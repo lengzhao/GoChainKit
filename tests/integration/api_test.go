@@ -20,7 +20,6 @@ import (
 	_ "github.com/lengzhao/GoChainKit/plugins/all"
 	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/pluginkit/config"
-	"gopkg.in/yaml.v3"
 	"io"
 	"net/http"
 	"os"
@@ -206,11 +205,11 @@ func TestAPIModelTransfersAndSnapshots(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			var cfg assembly.Config
-			if e = yaml.Unmarshal(data, &cfg); e != nil {
+			cfg, e := assembly.Decode(bytes.NewReader(data))
+			if e != nil {
 				t.Fatal(e)
 			}
-			// Modify through the YAML envelope, preserving the real production plugin graph.
+			// Modify the decoded production plugin graph.
 			graph := cfg.Plugins
 			plugin := func(id string) map[string]any { return graph[id].(map[string]any) }
 			dir := t.TempDir()

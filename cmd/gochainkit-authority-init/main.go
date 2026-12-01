@@ -132,5 +132,6 @@ func configuration(dir string, genesis int64, member valcap.Member) map[string]a
 		"api":         plugin("api/http", map[string]any{"listen": "127.0.0.1:0"}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model"}}),
 		"node":        plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api"}}),
 	}
-	return map[string]any{"root": "node", "plugins": p}
+	p["main"] = plugin("app/gochainkit", nil, map[string]any{"node": "node", "apis": []string{"api"}, "networks": []string{"network"}})
+	return p
 }

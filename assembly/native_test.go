@@ -36,13 +36,7 @@ func TestNativePresetHTTPSubmitAndReopen(t *testing.T) {
 				t.Fatal(err)
 			}
 			dir := t.TempDir()
-			lines := strings.Split(string(data), "\n")
-			for i, line := range lines {
-				if strings.HasPrefix(line, "  keys:") {
-					lines[i] = "  keys: {use: keystore/memory}"
-				}
-			}
-			cfg := strings.Join(lines, "\n")
+			cfg := string(data)
 			cfg = strings.ReplaceAll(cfg, "data/", filepath.ToSlash(dir)+"/")
 			for _, port := range []string{"8091", "8092"} {
 				cfg = strings.ReplaceAll(cfg, "127.0.0.1:"+port, "127.0.0.1:0")
@@ -51,12 +45,17 @@ func TestNativePresetHTTPSubmitAndReopen(t *testing.T) {
 				cfg = strings.ReplaceAll(cfg, "tcp/"+port, "tcp/0")
 			}
 			cfg = strings.ReplaceAll(cfg, "interval: 1s", "interval: 50ms")
+			decoded, err := Decode(strings.NewReader(cfg))
+			if err != nil {
+				t.Fatal(err)
+			}
+			decoded.Plugins["keys"] = map[string]any{"use": "keystore/memory"}
 			var previous string
 			var input wire.OutPoint
 			var script []byte
 			client := &http.Client{Timeout: 3 * time.Second}
 			for phase := 0; phase < 2; phase++ {
-				root, result, err := Load(context.Background(), strings.NewReader(cfg))
+				root, result, err := build.Build[core.Node](context.Background(), decoded.Plugins, decoded.Root)
 				if err != nil {
 					t.Fatal(err)
 				}

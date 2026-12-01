@@ -10,6 +10,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/plugins/api/http"
 	_ "github.com/lengzhao/GoChainKit/plugins/api/query"
 	_ "github.com/lengzhao/GoChainKit/plugins/api/utxo"
+	_ "github.com/lengzhao/GoChainKit/plugins/application"
 	_ "github.com/lengzhao/GoChainKit/plugins/archive"
 	_ "github.com/lengzhao/GoChainKit/plugins/authority"
 	_ "github.com/lengzhao/GoChainKit/plugins/backend"
