@@ -3,12 +3,11 @@
 package assembly
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/pluginkit/app/configio"
 	"github.com/lengzhao/pluginkit/build"
-	"gopkg.in/yaml.v3"
 	"io"
 )
 
@@ -20,25 +19,37 @@ type Config struct {
 }
 
 func Load(ctx context.Context, reader io.Reader) (core.Node, *build.Result, error) {
-	data, err := io.ReadAll(io.LimitReader(reader, MaxConfigBytes+1))
+	cfg, err := Decode(reader)
 	if err != nil {
 		return nil, nil, err
 	}
-	if len(data) > MaxConfigBytes {
-		return nil, nil, fmt.Errorf("configuration exceeds size limit")
-	}
-	var cfg Config
-	decoder := yaml.NewDecoder(bytes.NewReader(data))
-	decoder.KnownFields(true)
-	if err := decoder.Decode(&cfg); err != nil {
-		return nil, nil, err
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		return nil, nil, fmt.Errorf("expected a single configuration document")
-	}
-	if cfg.Root == "" || len(cfg.Plugins) == 0 {
-		return nil, nil, fmt.Errorf("root and plugins required")
-	}
 	return build.Build[core.Node](ctx, cfg.Plugins, cfg.Root)
+}
+
+// Decode accepts a flat PluginKit graph rooted at main, or the legacy
+// root/plugins envelope. Both CLI execution and programmatic loading use this
+// strict parser and the same size limit.
+func Decode(reader io.Reader) (Config, error) {
+	data, err := io.ReadAll(io.LimitReader(reader, MaxConfigBytes+1))
+	if err != nil {
+		return Config{}, err
+	}
+	if len(data) > MaxConfigBytes {
+		return Config{}, fmt.Errorf("configuration exceeds size limit")
+	}
+	graph, err := configio.Decode(configio.Document{Data: data})
+	if err != nil {
+		return Config{}, err
+	}
+	if root, legacy := graph["root"].(string); legacy {
+		plugins, ok := graph["plugins"].(map[string]any)
+		if len(graph) != 2 || root == "" || !ok || len(plugins) == 0 {
+			return Config{}, fmt.Errorf("legacy configuration requires only root and nonempty plugins")
+		}
+		return Config{Root: root, Plugins: plugins}, nil
+	}
+	if len(graph) == 0 {
+		return Config{}, fmt.Errorf("plugin graph required")
+	}
+	return Config{Root: "main", Plugins: graph}, nil
 }

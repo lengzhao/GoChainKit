@@ -4,7 +4,7 @@
 
 ## 适用范围与依据
 
-适用于框架维护者、插件作者和配置组装者。参考 AgentKit 的架构文档、schedule 和 compaction 插件、cap/compaction 接口及插件状态说明，并结合 PluginKit v0.1.6 的本地源码核对装配边界。
+适用于框架维护者、插件作者和配置组装者。参考 AgentKit 的架构文档、schedule 和 compaction 插件、cap/compaction 接口及插件状态说明，并结合 PluginKit 源码核对装配边界；当前依赖版本为 v0.2.1。
 
 以下“必须”是建议在 GoChainKit 中采用的规则，不表示 AgentKit 所有实现均已满足这些规则。AgentKit 的代码用法是参考，不能替代 PluginKit 上游 API 契约。
 
@@ -19,8 +19,10 @@
 - `runtime/<capability>`：确有多个消费者需要的共享实现，不负责插件注册。
 - `plugins/<capability>/<implementation>`：配置适配、构造、注册及具体实现。
 - `node`：链运行协调与生命周期。普通协调代码依赖接口；若注册为根插件，将注册适配放在 `plugins/node/default`。
-- `assembly`：导入选定插件并调用 PluginKit 构建依赖图。
-- `cmd/gochainkit`：命令行、信号处理及程序退出。
+- `assembly`：共用严格配置解析与旧格式兼容，并调用 PluginKit 构建依赖图，不导入插件实现。
+- `plugins/application`：普通 main 插件，运行 node 并报告显式依赖的监听地址。
+- `plugins/startup`：命令行解析、配置加载及受管理的应用执行。
+- `cmd/gochainkit`：导入插件并调用 PluginKit app.Main；宿主拥有信号与程序退出。
 
 生产插件包之间不得相互 import，包括为调用另一插件的 New 而建立的依赖。用 Deps 注入接口；共享算法提取到 runtime。仅 assembly、聚合注册包和集成测试可直接导入多个插件包。
 

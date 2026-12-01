@@ -1,0 +1,165 @@
+package startup
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
+	"github.com/lengzhao/GoChainKit/core"
+	_ "github.com/lengzhao/GoChainKit/plugins/all"
+	"github.com/lengzhao/pluginkit"
+	"github.com/lengzhao/pluginkit/app/launch"
+)
+
+func execute(t *testing.T, ctx context.Context, args ...string) (error, string) {
+	t.Helper()
+	var out bytes.Buffer
+	err := launch.Execute(ctx, Profile().Bootstrap, launch.Invocation{Args: args, Out: &out})
+	return err, out.String()
+}
+
+func TestStartupHelpAndInvalidArgumentsDoNotLoadConfig(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		code int
+	}{
+		{[]string{"--help", "--config", "/missing/config"}, 0},
+		{[]string{"--run-for=-1s", "--config", "/missing/config"}, 2},
+		{[]string{"--run-for=bad"}, 2},
+		{[]string{"--unknown"}, 2},
+		{[]string{"unexpected"}, 2},
+	} {
+		err, out := execute(t, context.Background(), tc.args...)
+		var stderr bytes.Buffer
+		if code := Profile().Finish(err, &stderr); code != tc.code {
+			t.Fatalf("%v: code %d: %v", tc.args, code, err)
+		}
+		if tc.code == 0 && !strings.Contains(out, "--run-for") {
+			t.Fatalf("missing help: %q", out)
+		}
+	}
+}
+
+func TestStartupBoundedNodeAndReopen(t *testing.T) {
+	data, err := os.ReadFile("../../presets/single.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := strings.ReplaceAll(string(data), "data/chain.db", filepath.Join(t.TempDir(), "chain.db"))
+	config = strings.ReplaceAll(config, "127.0.0.1:8080", "127.0.0.1:0")
+	path := filepath.Join(t.TempDir(), "node.yaml")
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		err, out := execute(t, ctx, "--config", path, "--run-for", "100ms")
+		cancel()
+		if err != nil || !strings.Contains(out, "API: http://127.0.0.1:") {
+			t.Fatalf("bounded run: %v output=%q", err, out)
+		}
+	}
+}
+
+var testKindSequence atomic.Uint64
+
+type failedMain struct {
+	business, cleanup error
+	wait              bool
+	started           chan struct{}
+}
+
+func (m *failedMain) Run(ctx context.Context) error {
+	if m.started != nil {
+		close(m.started)
+	}
+	if m.wait {
+		<-ctx.Done()
+	}
+	return m.business
+}
+func (m *failedMain) Close(context.Context) error { return m.cleanup }
+
+func TestStartupPreservesBusinessAndCleanupFailures(t *testing.T) {
+	boom := errors.New("business failed")
+	cleanup := errors.New("cleanup failed")
+	for _, tc := range []struct {
+		name              string
+		business, cleanup error
+		wait              bool
+	}{
+		{"business", boom, nil, false},
+		{"cleanup", nil, cleanup, true},
+		{"mixed", boom, cleanup, true},
+		{"business-usage", &launch.UsageError{Reason: "business usage failure"}, nil, false},
+		{"committed-cancel", &core.CommittedError{Cause: context.Canceled}, nil, true},
+		{"transaction-cancel", &core.TransactionError{Cause: context.Canceled}, nil, true},
+		{"service-cancel", &replicationcap.LocalServiceError{Cause: context.Canceled}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kind := fmt.Sprintf("test/startup/%s/%d", tc.name, testKindSequence.Add(1))
+			pluginkit.Register(kind, func() (*failedMain, error) {
+				return &failedMain{business: tc.business, cleanup: tc.cleanup, wait: tc.wait}, nil
+			})
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte("main: {use: "+kind+"}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err, _ := execute(t, context.Background(), "--config", path, "--run-for", "30ms")
+			var stderr bytes.Buffer
+			if Profile().Finish(err, &stderr) != 1 {
+				t.Fatalf("failure reported as success/usage: %v", err)
+			}
+			for _, want := range []error{tc.business, tc.cleanup} {
+				if want != nil && !errors.Is(err, want) {
+					t.Fatalf("lost %v: %v", want, err)
+				}
+			}
+		})
+	}
+}
+
+func TestStartupParentCancellationPreservesCommittedFailure(t *testing.T) {
+	for _, committed := range []bool{false, true} {
+		t.Run(fmt.Sprint(committed), func(t *testing.T) {
+			started := make(chan struct{})
+			var failure error = context.Canceled
+			wantCode := 0
+			if committed {
+				failure = &core.CommittedError{Cause: context.Canceled}
+				wantCode = 1
+			}
+			kind := fmt.Sprintf("test/startup/parent-cancel/%d", testKindSequence.Add(1))
+			pluginkit.Register(kind, func() (*failedMain, error) { return &failedMain{business: failure, wait: true, started: started}, nil })
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte("main: {use: "+kind+"}"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			go func() {
+				select {
+				case <-started:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+			err, _ := execute(t, ctx, "--config", path)
+			var stderr bytes.Buffer
+			if code := Profile().Finish(err, &stderr); code != wantCode {
+				t.Fatalf("exit=%d want=%d: %v", code, wantCode, err)
+			}
+			if committed && !errors.Is(err, failure) {
+				t.Fatalf("committed failure lost: %v", err)
+			}
+		})
+	}
+}

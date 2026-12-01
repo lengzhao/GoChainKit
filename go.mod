@@ -12,7 +12,7 @@ require (
 	github.com/btcsuite/btcd/wire/v2 v2.0.0
 	github.com/ethereum/go-ethereum v1.17.10
 	github.com/holiman/uint256 v1.3.2
-	github.com/lengzhao/pluginkit v0.1.6
+	github.com/lengzhao/pluginkit v0.2.1
 	github.com/libp2p/go-libp2p v0.50.0
 	github.com/multiformats/go-multiaddr v0.16.1
 	go.etcd.io/bbolt v1.4.0

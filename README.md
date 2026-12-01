@@ -80,7 +80,7 @@ go run ./cmd/gochainkit --config presets/single.yaml
 go run ./cmd/gochainkit --config presets/single.yaml --run-for 5s
 ```
 
-默认配置通过 PluginKit 共享一个 Ledger，根 node/default 负责账本与资源的启动、回滚、关闭和任务监督。重复启动命令会打开原账本并继续出块。API 地址随启动打印，客户端提交已经签名的协议交易；受理不代表确认。自定义程序可自行选择插件包，不必导入全部内置实现。详见 [节点运行](docs/node-runtime.md) 和 [外部 API](docs/api.md)。
+默认配置使用 PluginKit v0.2.1 的普通 `main` 插件入口：`app/gochainkit` 运行节点并打印监听地址，`node/default` 负责账本与资源的启动、回滚、关闭和任务监督。二进制通过 `app.Main` 启动，命令行解析也由启动插件提供。重复启动命令会打开原账本并继续出块。客户端提交已经签名的协议交易；受理不代表确认。自定义程序可自行选择插件包，不必导入全部内置实现。详见 [节点运行](docs/node-runtime.md) 和 [外部 API](docs/api.md)。
 
 ## PoW 开发网络
 

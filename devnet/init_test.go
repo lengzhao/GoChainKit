@@ -4,6 +4,8 @@ import (
 	"context"
 	"github.com/lengzhao/GoChainKit/assembly"
 	_ "github.com/lengzhao/GoChainKit/plugins/all"
+	"github.com/lengzhao/pluginkit/app/launch"
+	"github.com/lengzhao/pluginkit/build"
 	"os"
 	"path/filepath"
 	"testing"
@@ -33,10 +35,13 @@ func TestInitializeThreeIndependentNodesAndReuse(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, _, err = assembly.Load(ctx, file)
+		_, result, err := assembly.Load(ctx, file)
 		file.Close()
 		if err != nil {
 			t.Fatal("configuration does not assemble", err)
+		}
+		if _, err := build.RequireByID[launch.InvocationReceiver](result, "application entry", "main"); err != nil {
+			t.Fatal("generated configuration lacks an invocation-aware main", err)
 		}
 	}
 	again, err := Initialize(ctx, cfg)

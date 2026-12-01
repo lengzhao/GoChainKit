@@ -5,6 +5,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	_ "github.com/lengzhao/GoChainKit/plugins/all"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
+	"github.com/lengzhao/pluginkit"
 	"github.com/lengzhao/pluginkit/build"
 	"os"
 	"path/filepath"
@@ -99,6 +100,42 @@ func TestInvalidEnvelope(t *testing.T) {
 	for _, s := range []string{"root: node\nunknown: true\nplugins: {}", "root: node\nplugins: {}", "root: node\nplugins: {}\n---\nroot: other", strings.Repeat("x", MaxConfigBytes+1)} {
 		if _, _, err := Load(context.Background(), strings.NewReader(s)); err == nil {
 			t.Fatal("bad configuration accepted")
+		}
+	}
+}
+
+// Flat graphs must use the configured main, while old generated files remain usable.
+type configEntry struct{}
+
+func (*configEntry) Run(context.Context) error { return nil }
+func init() {
+	pluginkit.Register("test/assembly-entry", func() (*configEntry, error) { return &configEntry{}, nil })
+}
+
+func TestLoadFlatMainAndLegacyEnvelope(t *testing.T) {
+	for _, text := range []string{
+		"main: {use: test/assembly-entry}",
+		"root: worker\nplugins:\n  worker: {use: test/assembly-entry}",
+	} {
+		root, _, err := Load(context.Background(), strings.NewReader(text))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := root.Run(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestRejectAmbiguousAndMalformedGraphs(t *testing.T) {
+	for _, text := range []string{
+		"main: {use: node/default}\nmain: {use: node/default}",
+		"main: {use: node/default}\n---\nother: {}",
+		"1: {use: node/default}",
+		"root: node\nplugins: {}\nmain: {use: node/default}",
+	} {
+		if _, _, err := Load(context.Background(), strings.NewReader(text)); err == nil {
+			t.Fatalf("accepted %q", text)
 		}
 	}
 }

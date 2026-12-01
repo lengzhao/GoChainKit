@@ -224,7 +224,7 @@ func configuration(c Config, m Manifest, node Node) ([]byte, error) {
 	if err := yaml.Unmarshal(template, &graph); err != nil {
 		return nil, err
 	}
-	plugins := graph["plugins"].(map[string]any)
+	plugins := graph
 	config := func(id string, value any) { plugins[id].(map[string]any)["config"] = value }
 	data := filepath.Join(c.DataRoot, node.Name)
 	config("model", utxo.Config{Network: Network, CoinbaseMaturity: 5})

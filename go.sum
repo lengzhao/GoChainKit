@@ -145,8 +145,8 @@ github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
 github.com/leanovate/gopter v0.2.11 h1:vRjThO1EKPb/1NsDXuDrzldR28RLkBflWYcU9CvzWu4=
 github.com/leanovate/gopter v0.2.11/go.mod h1:aK3tzZP/C+p1m3SPRE4SYZFGP7jjkuSI4f7Xvpt0S9c=
-github.com/lengzhao/pluginkit v0.1.6 h1:Iqz5k6FP7PsL/dD/FFoPQMDmjwTwrnfdyD2Mdi3MWkY=
-github.com/lengzhao/pluginkit v0.1.6/go.mod h1:S5MLIgPYaRcG9zw1jRqF2RxTZwrE2DUC0rLWslk1Wm4=
+github.com/lengzhao/pluginkit v0.2.1 h1:BQGpW9RVyUAxP6u7gcmADbrMALIMrolZyM8hWVZlUHg=
+github.com/lengzhao/pluginkit v0.2.1/go.mod h1:S5MLIgPYaRcG9zw1jRqF2RxTZwrE2DUC0rLWslk1Wm4=
 github.com/libp2p/go-buffer-pool v0.1.0 h1:oK4mSFcQz7cTQIfqbe4MIj9gLW+mnanjyFtc6cdF0Y8=
 github.com/libp2p/go-buffer-pool v0.1.0/go.mod h1:N+vh8gMqimBzdKkSMVuydVDq+UV5QTWy5HSiZacSbPg=
 github.com/libp2p/go-flow-metrics v0.3.0 h1:q31zcHUvHnwDO0SHaukewPYgwOBSxtt830uJtUx6784=
