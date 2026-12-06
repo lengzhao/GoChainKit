@@ -95,8 +95,17 @@ type BlockValidator interface {
 type CandidateValidator interface {
 	ValidateCandidate(context.Context, ChainStore, Block, Block) error
 }
+
+// StateCommitter derives the commitment of base after applying one change set.
+// A nil base is the empty state. Changes follow ApplyStateChanges: deletions are
+// explicit, unique and disjoint from writes; neither base nor inputs are
+// mutated. The result must equal the commitment of the full resulting state
+// regardless of how base is stored, so an implementation may reuse
+// authenticated structure from base (incremental) or scan it (reference). Cost
+// should be proportional to the change set for production schemes; the
+// reference full-scan form is acceptable only for development chains.
 type StateCommitter interface {
-	StateCommitment(context.Context, map[string][]byte) (Commitment, error)
+	CommitState(ctx context.Context, base StateReader, writes map[string][]byte, deletes []string) (Commitment, error)
 }
 
 // Consumer-specific capability sets keep pure codecs reusable without exposing
@@ -223,11 +232,16 @@ type TransactionSelector interface {
 	Select(context.Context, []Transaction, int) ([]Transaction, error)
 }
 
-// StateReader is an immutable isolated snapshot. Reads return owned bytes/maps.
-// Entries supports reference full-state hashing; large backends may add iterators.
+// StateReader is an immutable isolated snapshot. Get returns ErrNotFound for an
+// absent key; a present empty value is distinct. Scan visits entries whose keys
+// start with prefix (nil for all) in ascending byte order, passing caller-owned
+// copies; an error from the callback stops the scan and is returned unchanged.
+// Consumers should read by key or by the narrowest prefix: whole-state scans
+// cost O(state) and belong only in reference algorithms and tooling. Root is
+// the committed state commitment, or empty for an uncommitted view.
 type StateReader interface {
 	Get(context.Context, []byte) ([]byte, error)
-	Entries(context.Context) (map[string][]byte, error)
+	Scan(context.Context, []byte, func(key, value []byte) error) error
 	Root() Commitment
 	Close() error
 }

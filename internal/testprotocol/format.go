@@ -121,8 +121,9 @@ func (p *Format) Transactions(b core.Block) ([]core.Transaction, error) {
 	}
 	return out, nil
 }
-func (p *Format) StateCommitment(ctx context.Context, state map[string][]byte) (core.Commitment, error) {
-	if err := ctx.Err(); err != nil {
+func (p *Format) CommitState(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (core.Commitment, error) {
+	state, err := core.MaterializeState(ctx, base, writes, deletes)
+	if err != nil {
 		return "", err
 	}
 	var b bytes.Buffer
@@ -142,7 +143,7 @@ func (p *Format) StateCommitment(ctx context.Context, state map[string][]byte) (
 	return core.Commitment(string(h[:])), nil
 }
 func (p *Format) Genesis(ctx context.Context) (core.Block, map[string][]byte, error) {
-	root, err := p.StateCommitment(ctx, nil)
+	root, err := p.CommitState(ctx, nil, nil, nil)
 	return Frame{Commitment: root}, map[string][]byte{}, err
 }
 func (p *Format) Draft(ctx context.Context, parent core.Block, txs []core.Transaction) (core.Block, error) {
@@ -203,22 +204,14 @@ func (e Executor) Execute(ctx context.Context, s core.StateReader, b core.Block)
 	if !ok {
 		return core.ExecutionResult{}, fmt.Errorf("not flex")
 	}
-	state, err := s.Entries(ctx)
-	if err != nil {
-		return core.ExecutionResult{}, err
-	}
-	if state == nil {
-		state = map[string][]byte{}
-	}
 	writes := map[string][]byte{}
 	for _, t := range v.Records {
 		if err := e.P.ValidateTransaction(ctx, t); err != nil {
 			return core.ExecutionResult{}, err
 		}
-		state[t.Label] = bytes.Clone(t.Body)
 		writes[t.Label] = bytes.Clone(t.Body)
 	}
-	root, err := e.P.StateCommitment(ctx, state)
+	root, err := e.P.CommitState(ctx, s, writes, nil)
 	return core.ExecutionResult{Parent: v.Ancestor, BlockID: b.ID(), Writes: writes, StateRoot: root}, err
 }
 

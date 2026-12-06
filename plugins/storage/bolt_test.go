@@ -97,7 +97,7 @@ func candidate(t *testing.T, s *KVStore) (core.ID, core.Block, core.ExecutionRes
 		t.Fatal(err)
 	}
 	state := map[string][]byte{string([]byte{0xff, 0, 0x80}): tx.Value}
-	root, _ := s.p.StateCommitment(ctx, state)
+	root, _ := s.p.CommitState(ctx, nil, state, nil)
 	r := core.ExecutionResult{Parent: parent, BlockID: draft.ID(), Writes: state, StateRoot: root, Receipts: []core.Receipt{{TransactionID: w.ID(), Data: []byte{1}}}}
 	b, err := mustProtocol("dev").Finalize(ctx, draft, r)
 	if err != nil {

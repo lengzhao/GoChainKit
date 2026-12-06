@@ -152,10 +152,10 @@ func TestPoWHandlerRequestCancellationNotFatal(t *testing.T) {
 // merely because the root cancellation raced it.
 type handlerNetwork struct {
 	networkcap.Network
-	installed chan func(context.Context, []byte) ([]byte, error)
+	installed chan networkcap.Handler
 }
 
-func (n handlerNetwork) Handle(h func(context.Context, []byte) ([]byte, error)) error {
+func (n handlerNetwork) Handle(h networkcap.Handler) error {
 	n.installed <- h
 	return nil
 }
@@ -175,7 +175,7 @@ func (l barrierHeadLedger) Head(context.Context) (core.ID, error) {
 func TestSyncShutdownJoinsHandlerLocalFailure(t *testing.T) {
 	failure := errors.New("local read failed while stopping")
 	entered, release := make(chan struct{}), make(chan struct{})
-	network := handlerNetwork{installed: make(chan func(context.Context, []byte) ([]byte, error), 1)}
+	network := handlerNetwork{installed: make(chan networkcap.Handler, 1)}
 	p := &chainSync{SyncDeps: SyncDeps{Rules: powTestProtocol{}, Ledger: barrierHeadLedger{entered: entered, release: release, failure: failure}, Pool: powTestPool{}, Network: network, Router: directRouter{network}}, interval: time.Hour, fatal: make(chan error, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -184,7 +184,7 @@ func TestSyncShutdownJoinsHandlerLocalFailure(t *testing.T) {
 	handler := <-network.installed
 	raw, _ := json.Marshal(p.message())
 	handled := make(chan struct{})
-	go func() { defer close(handled); handler(context.Background(), raw) }()
+	go func() { defer close(handled); handler(context.Background(), "peer", raw) }()
 	<-entered
 	cancel()
 	select {
@@ -199,7 +199,7 @@ func TestSyncShutdownJoinsHandlerLocalFailure(t *testing.T) {
 	if e := <-done; !errors.Is(e, failure) {
 		t.Fatalf("handler failure lost: %v", e)
 	}
-	if _, e := handler(context.Background(), raw); !errors.Is(e, core.ErrClosed) {
+	if _, e := handler(context.Background(), "peer", raw); !errors.Is(e, core.ErrClosed) {
 		t.Fatalf("stopped handler accepted work: %v", e)
 	}
 	if e := p.Run(context.Background()); !errors.Is(e, core.ErrClosed) {
@@ -277,10 +277,13 @@ func TestSyncImportMixedAlreadyCommittedRemainsLocal(t *testing.T) {
 type directRouter struct{ networkcap.Network }
 
 func (r directRouter) Register(_ string, h messagecap.Handler) (messagecap.Registration, error) {
-	return emptyRegistration{}, r.Handle(h)
+	return emptyRegistration{}, r.Handle(networkcap.Handler(h))
 }
 func (r directRouter) Request(ctx context.Context, peer, _ string, b []byte) ([]byte, error) {
 	return r.Network.Request(ctx, peer, b)
+}
+func (directRouter) Broadcast(context.Context, string, []byte) (messagecap.BroadcastResult, error) {
+	return messagecap.BroadcastResult{}, nil
 }
 
 type emptyRegistration struct{}

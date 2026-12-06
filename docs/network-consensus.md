@@ -43,6 +43,12 @@ consensus/pow 的 interval 控制挖矿尝试间隔，mining 默认为 true，�
 
 `sync/chain` 通过 `SyncDeps` 接收分支协议、只读账本视图、交易池、网络和导入器，负责主链分页追赶及交易传播。它通过显式注入的 MessageRouter 注册 `chain/sync/v1`；停止时注销路由、拒绝新请求、取消并等待已进入的处理器，再上报故障。Router 是同一 Network Handler 的唯一所有者，正文服务等其他消费者注册独立路由。见 [路由与引用正文](reference-bodies.md)。
 
+### 发送方身份、断开与广播
+
+Network Handler 签名为 `func(ctx, from, payload)`，`from` 是传输层认证的对端身份（libp2p 为 PeerID，取自加密连接而非载荷），与 `Peers()`、`Request` 使用相同编码。Router 把 `from` 原样交给路由处理器，并按发送方限制并发：`maxPerPeer`（默认 `max(1, maxConcurrent/4)`，不得超过 `maxConcurrent`），单个 peer 无法占满全部入站槽位。`Network.Disconnect(peer)` 关闭当前连接，不等于封禁，对端或种子重连仍可再次连接；封禁名单与持久化属于后续运维能力。
+
+`MessageRouter.Broadcast(ctx, route, data)` 对当前全部 peer 尽力扇出，逐个复用 `Request` 的字节、超时和出站并发预算；单个 peer 失败只计入 `BroadcastResult.Failed`，返回错误仅表示参数非法、已停止或取消。响应被丢弃，因此需要应答语义的场景仍应使用 `Request`。它是基于请求的扇出，不是 gossip/pubsub；大规模网络的多跳传播需另行实现。
+
 `consensus/pow` 只负责构块、封印调度与监督，通过 `PoWDeps` 接收协议、账本视图、构块器、导入器和同步服务；不隐藏创建子插件。链头改变时取消旧父块上的挖矿。同步和导入不要求 `WorkProtocol`，其他使用单父块分支的共识可以复用；多父块或 DAG 同步需要独立实现对应能力。
 
 构造时同时检查协议描述符和同一个 `LedgerID`，防止同协议的不同账本被误装配。网络对端的无效输入只拒绝该请求；本地依赖故障通过 `LocalServiceError` 上报，不因为与取消或交易错误同时发生而被吞掉。

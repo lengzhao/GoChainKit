@@ -20,7 +20,7 @@ Coordinator 位于 node 层，不导入插件实现。plugins/node 仅提供 Plu
 
 默认 KV 区块 ID 使用域分离的规范头部编码。它的交易根和回执根是列表哈希，不提供 Merkle 包含证明；其他协议可以使用自己的格式和承诺算法。
 
-StateReader 增加 Entries 方法，返回调用者拥有的完整快照，以供第一版执行器计算状态根。它不是大规模状态后端的最终性能接口；后续可在契约评审后改为有界迭代或可更新状态树。
+StateReader 提供 Get（按 key）与 Scan（按前缀、升序）两种读取，不再提供整份状态的 Entries。执行器与模型应按 key 或最窄前缀读取；`core.ReadState` / `core.MaterializeState` 是 O(状态) 的参考工具，只用于参考承诺、全量快照存储、测试和工具。状态根通过 `StateCommitter.CommitState(父快照, 变更集)` 计算，为增量状态树留出接口。
 
 ## 验证入口
 

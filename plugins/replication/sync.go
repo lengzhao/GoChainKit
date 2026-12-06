@@ -136,7 +136,7 @@ func (p *chainSync) Run(ctx context.Context) (returnErr error) {
 
 // serve links request cancellation with service shutdown and rejects new work
 // after Run stops. Run revokes its route and joins active handlers.
-func (p *chainSync) serve(ctx context.Context, raw []byte) ([]byte, error) {
+func (p *chainSync) serve(ctx context.Context, _ string, raw []byte) ([]byte, error) {
 	p.runMu.Lock()
 	if !p.accepting {
 		p.runMu.Unlock()

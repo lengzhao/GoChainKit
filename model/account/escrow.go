@@ -8,6 +8,7 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/asset"
+	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
 func escrowKey(id core.ID) string     { return "model/account/escrow/" + string(id) }
@@ -19,18 +20,19 @@ func (e *Engine) Lock(ctx context.Context, parent core.StateReader, lock assetca
 	if lock.ID == "" || lock.Amount == 0 {
 		return model.Transition{}, fmt.Errorf("invalid escrow")
 	}
-	state, err := parent.Entries(ctx)
-	if err != nil {
-		return model.Transition{}, err
-	}
+	state := view.New(parent)
 	k := escrowKey(lock.ID)
-	if _, exists := state[k]; exists {
+	if exists, err := state.Has(ctx, k); err != nil {
+		return model.Transition{}, err
+	} else if exists {
 		return model.Transition{}, fmt.Errorf("escrow exists")
 	}
-	if _, used := state[escrowUsedKey(lock.ID)]; used {
+	if used, err := state.Has(ctx, escrowUsedKey(lock.ID)); err != nil {
+		return model.Transition{}, err
+	} else if used {
 		return model.Transition{}, fmt.Errorf("escrow ID consumed")
 	}
-	balance, nonce, err := read(state, lock.Owner)
+	balance, nonce, err := read(ctx, state, lock.Owner)
 	if err != nil {
 		return model.Transition{}, err
 	}
@@ -47,12 +49,12 @@ func (e *Engine) Release(ctx context.Context, parent core.StateReader, release a
 	if release.ID == "" {
 		return model.Transition{}, fmt.Errorf("escrow ID required")
 	}
-	state, err := parent.Entries(ctx)
+	state := view.New(parent)
+	k := escrowKey(release.ID)
+	record, exists, err := state.Get(ctx, k)
 	if err != nil {
 		return model.Transition{}, err
 	}
-	k := escrowKey(release.ID)
-	record, exists := state[k]
 	if !exists {
 		return model.Transition{}, core.ErrNotFound
 	}
@@ -63,7 +65,7 @@ func (e *Engine) Release(ctx context.Context, parent core.StateReader, release a
 	if amount == 0 {
 		return model.Transition{}, fmt.Errorf("corrupt empty escrow")
 	}
-	balance, nonce, err := read(state, release.To)
+	balance, nonce, err := read(ctx, state, release.To)
 	if err != nil {
 		return model.Transition{}, err
 	}

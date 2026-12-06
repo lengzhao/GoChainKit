@@ -79,7 +79,7 @@ func prepareGenesis(ctx context.Context, p core.LedgerProtocol, access ...*bodyA
 	if _, e = decodeAvailableBlock(ctx, p, data, b.ID(), access...); e != nil {
 		return preparedCommit{}, e
 	}
-	root, e := p.StateCommitment(ctx, s)
+	root, e := p.CommitState(ctx, nil, s, nil)
 	return preparedCommit{ID: b.ID(), Block: bytes.Clone(data), State: copyState(s), Root: root}, e
 }
 func prepareCommit(ctx context.Context, p core.LedgerProtocol, chain core.LedgerReader, parent core.ID, b core.Block, r core.ExecutionResult, access ...*bodyAccess) (preparedCommit, error) {
@@ -98,16 +98,16 @@ func prepareCommit(ctx context.Context, p core.LedgerProtocol, chain core.Ledger
 	if e != nil {
 		return bad(e)
 	}
-	state, e := snap.Entries(ctx)
+	// The commitment is derived from the parent snapshot plus the change set, so
+	// incremental schemes need not see the full state. The full map is still
+	// materialized because this backend format stores one snapshot per block.
+	root, e := p.CommitState(ctx, snap, r.Writes, r.Deletes)
+	if e != nil {
+		snap.Close()
+		return bad(e)
+	}
+	state, e := core.MaterializeState(ctx, snap, r.Writes, r.Deletes)
 	snap.Close()
-	if e != nil {
-		return bad(e)
-	}
-	state, e = core.ApplyStateChanges(ctx, state, r.Writes, r.Deletes)
-	if e != nil {
-		return bad(e)
-	}
-	root, e := p.StateCommitment(ctx, state)
 	if e != nil {
 		return bad(e)
 	}
@@ -179,27 +179,3 @@ func prepareCommit(ctx context.Context, p core.LedgerProtocol, chain core.Ledger
 	}
 	return out, nil
 }
-
-type stateSnapshot struct {
-	State      map[string][]byte
-	Commitment core.Commitment
-}
-
-func (s *stateSnapshot) Get(ctx context.Context, key []byte) ([]byte, error) {
-	if e := ctx.Err(); e != nil {
-		return nil, e
-	}
-	v, ok := s.State[string(key)]
-	if !ok {
-		return nil, core.ErrNotFound
-	}
-	return bytes.Clone(v), nil
-}
-func (s *stateSnapshot) Entries(ctx context.Context) (map[string][]byte, error) {
-	if e := ctx.Err(); e != nil {
-		return nil, e
-	}
-	return copyState(s.State), nil
-}
-func (s *stateSnapshot) Root() core.Commitment { return s.Commitment }
-func (s *stateSnapshot) Close() error          { return nil }

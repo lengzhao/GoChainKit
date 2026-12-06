@@ -330,7 +330,7 @@ func assertPoWStateEqual(t *testing.T, nodes ...*powTestNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	entries, e := first.Entries(ctx)
+	entries, e := core.ReadState(ctx, first)
 	root := first.Root()
 	first.Close()
 	if e != nil {
@@ -345,7 +345,7 @@ func assertPoWStateEqual(t *testing.T, nodes ...*powTestNode) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		other, e := snap.Entries(ctx)
+		other, e := core.ReadState(ctx, snap)
 		sameRoot := snap.Root() == root
 		snap.Close()
 		if e != nil || !sameRoot || !reflect.DeepEqual(entries, other) {

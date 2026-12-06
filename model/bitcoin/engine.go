@@ -10,8 +10,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	stateview "github.com/lengzhao/GoChainKit/model/internal/view"
 	"math"
-	"sort"
 	"time"
 
 	"github.com/btcsuite/btcd/blockchain"
@@ -195,14 +195,9 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 	if median < 0 || median > math.MaxInt64-(1<<26) {
 		return model.Transition{}, fmt.Errorf("bitcoin model: invalid median time")
 	}
-	initial, err := parent.Entries(ctx)
-	if err != nil {
-		return model.Transition{}, err
-	}
-	state, err := core.ApplyStateChanges(ctx, initial, nil, nil)
-	if err != nil {
-		return model.Transition{}, err
-	}
+	// Coins and markers are read lazily by key; cost follows the block's inputs
+	// and outputs rather than the UTXO set size.
+	state := stateview.New(parent)
 	out := model.Transition{Writes: map[string][]byte{}}
 	spent := map[wire.OutPoint]bool{}
 	height := int32(h.Height())
@@ -217,7 +212,9 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		reject := func(d core.TransactionDisposition, cause error) (model.Transition, error) {
 			return model.Transition{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: cause}
 		}
-		if _, seen := state[marker(tx.ID())]; seen {
+		if seen, err := state.Has(ctx, marker(tx.ID())); err != nil {
+			return model.Transition{}, err
+		} else if seen {
 			return reject(core.TransactionRejected, fmt.Errorf("bitcoin transaction already executed"))
 		}
 		util := btcutil.NewTx(native)
@@ -228,10 +225,16 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		prevouts := make(map[wire.OutPoint]*wire.TxOut, len(native.TxIn))
 		locks := blockchain.SequenceLock{Seconds: -1, BlockHeight: -1}
 		for _, in := range native.TxIn {
-			raw, exists := state[outputKey(in.PreviousOutPoint)]
+			raw, exists, err := state.Get(ctx, outputKey(in.PreviousOutPoint))
+			if err != nil {
+				return model.Transition{}, err
+			}
 			if !exists {
 				d := core.TransactionDeferred
-				_, known := state[marker(core.ID(string(in.PreviousOutPoint.Hash[:])))]
+				known, err := state.Has(ctx, marker(core.ID(string(in.PreviousOutPoint.Hash[:]))))
+				if err != nil {
+					return model.Transition{}, err
+				}
 				if spent[in.PreviousOutPoint] || known || in.PreviousOutPoint.Hash == e.genesis {
 					d = core.TransactionRejected
 				}
@@ -279,7 +282,7 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 			return reject(core.TransactionRejected, err)
 		}
 		for _, in := range native.TxIn {
-			delete(state, outputKey(in.PreviousOutPoint))
+			state.Delete(outputKey(in.PreviousOutPoint))
 			spent[in.PreviousOutPoint] = true
 		}
 		hash := native.TxHash()
@@ -289,29 +292,26 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 			}
 			point := wire.OutPoint{Hash: hash, Index: uint32(i)}
 			key := outputKey(point)
-			if _, exists := state[key]; exists {
+			if exists, err := state.Has(ctx, key); err != nil {
+				return model.Transition{}, err
+			} else if exists {
 				return reject(core.TransactionRejected, fmt.Errorf("bitcoin output collision"))
 			}
 			raw, _ := json.Marshal(Output{coin.Value, coin.PkScript, height, median})
-			state[key] = raw
+			state.Set(key, raw)
 		}
-		state[marker(tx.ID())] = []byte{1}
+		state.Set(marker(tx.ID()), []byte{1})
 		receipt, _ := json.Marshal(struct {
 			Fee int64 `json:"fee,string"`
 		}{fee})
 		out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: receipt})
 	}
-	for k, v := range state {
-		if before, exists := initial[k]; !exists || !bytes.Equal(before, v) {
-			out.Writes[k] = bytes.Clone(v)
-		}
+	// Keep the canonical net difference against the parent: unchanged writes
+	// and deletions of keys the parent never had are dropped.
+	writes, deletes := state.Changes()
+	if out.Writes, out.Deletes, err = core.NetChanges(ctx, parent, writes, deletes); err != nil {
+		return model.Transition{}, err
 	}
-	for k := range initial {
-		if _, exists := state[k]; !exists {
-			out.Deletes = append(out.Deletes, k)
-		}
-	}
-	sort.Strings(out.Deletes)
 	return out, ctx.Err()
 }
 

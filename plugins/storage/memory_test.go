@@ -22,7 +22,7 @@ func TestCommitAndIsolation(t *testing.T) {
 		t.Fatal(e)
 	}
 	writes := map[string][]byte{string([]byte{255, 0, 128}): {255, 0, 128}}
-	root, _ := p.StateCommitment(ctx, writes)
+	root, _ := p.CommitState(ctx, nil, writes, nil)
 	r := core.ExecutionResult{Parent: head, BlockID: draft.ID(), Writes: writes, StateRoot: root}
 	b, e := p.Finalize(ctx, draft, r)
 	if e != nil {

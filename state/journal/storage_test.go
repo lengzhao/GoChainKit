@@ -41,7 +41,7 @@ func TestRealSnapshotRemainsBorrowedAndUnchanged(t *testing.T) {
 	if _, e = snap.Get(ctx, []byte("local")); !errors.Is(e, core.ErrNotFound) {
 		t.Fatal("journal modified snapshot", e)
 	}
-	if _, e = snap.Entries(ctx); e != nil {
+	if _, e = core.ReadState(ctx, snap); e != nil {
 		t.Fatal("journal closed borrowed snapshot", e)
 	}
 }

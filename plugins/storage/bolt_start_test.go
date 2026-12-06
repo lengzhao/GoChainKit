@@ -52,7 +52,7 @@ type barrierProtocol struct {
 	fail    bool
 }
 
-func (p *barrierProtocol) StateCommitment(ctx context.Context, state map[string][]byte) (core.Commitment, error) {
+func (p *barrierProtocol) CommitState(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (core.Commitment, error) {
 	p.mu.Lock()
 	p.calls++
 	n := p.calls
@@ -68,7 +68,7 @@ func (p *barrierProtocol) StateCommitment(ctx context.Context, state map[string]
 			return "", errors.New("recovery failed")
 		}
 	}
-	return p.baseProtocol.StateCommitment(ctx, state)
+	return p.baseProtocol.CommitState(ctx, base, writes, deletes)
 }
 func TestRecoveryNotPublished(t *testing.T) {
 	for _, stop := range []bool{false, true} {

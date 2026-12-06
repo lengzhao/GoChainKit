@@ -15,7 +15,12 @@ type nonceSnapshot struct {
 	state map[string][]byte
 }
 
-func (s nonceSnapshot) Entries(context.Context) (map[string][]byte, error) { return s.state, nil }
+func (s nonceSnapshot) Get(ctx context.Context, k []byte) ([]byte, error) {
+	return core.NewMapState(s.state, "").Get(ctx, k)
+}
+func (s nonceSnapshot) Scan(ctx context.Context, p []byte, fn func([]byte, []byte) error) error {
+	return core.NewMapState(s.state, "").Scan(ctx, p, fn)
+}
 func TestNonceDispositions(t *testing.T) {
 	for _, test := range []struct {
 		name            string

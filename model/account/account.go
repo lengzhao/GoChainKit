@@ -14,6 +14,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/asset"
+	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
 type Config struct {
@@ -122,10 +123,10 @@ func key(address assetcap.Address) string { return "model/account/address/" + st
 func encodeAccount(balance, nonce uint64) []byte {
 	return binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, balance), nonce)
 }
-func read(state map[string][]byte, address assetcap.Address) (uint64, uint64, error) {
-	data, ok := state[key(address)]
-	if !ok {
-		return 0, 0, nil
+func read(ctx context.Context, state *view.View, address assetcap.Address) (uint64, uint64, error) {
+	data, ok, err := state.Get(ctx, key(address))
+	if err != nil || !ok {
+		return 0, 0, err
 	}
 	if len(data) != 16 {
 		return 0, 0, fmt.Errorf("corrupt account record")
@@ -208,14 +209,7 @@ func (e *Engine) ValidateTransaction(ctx context.Context, tx core.Transaction) e
 	return nil
 }
 func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []core.Transaction) (model.Transition, error) {
-	state, err := parent.Entries(ctx)
-	if err != nil {
-		return model.Transition{}, err
-	}
-	state, err = core.ApplyStateChanges(ctx, state, nil, nil)
-	if err != nil {
-		return model.Transition{}, err
-	}
+	state := view.New(parent)
 	out := model.Transition{Writes: map[string][]byte{}}
 	var fees uint64
 	for _, tx := range txs {
@@ -224,7 +218,7 @@ func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []cor
 		}
 		t, _ := Unwrap(tx)
 		sender := asset.AddressOf(t.PublicKey)
-		balance, nonce, err := read(state, sender)
+		balance, nonce, err := read(ctx, state, sender)
 		if err != nil {
 			return model.Transition{}, err
 		}
@@ -242,8 +236,8 @@ func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []cor
 			return reject(core.TransactionDeferred, "insufficient balance")
 		}
 		// Apply sender first so a self-transfer debits only the fee.
-		state[key(sender)] = encodeAccount(balance-cost, t.Nonce)
-		receiverBalance, receiverNonce, err := read(state, t.To)
+		state.Set(key(sender), encodeAccount(balance-cost, t.Nonce))
+		receiverBalance, receiverNonce, err := read(ctx, state, t.To)
 		if err != nil {
 			return model.Transition{}, err
 		}
@@ -251,15 +245,14 @@ func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []cor
 		if err != nil {
 			return reject(core.TransactionRejected, "recipient balance overflow")
 		}
-		state[key(t.To)] = encodeAccount(receiverBalance, receiverNonce)
-		out.Writes[key(sender)] = bytes.Clone(state[key(sender)])
-		out.Writes[key(t.To)] = bytes.Clone(state[key(t.To)])
+		state.Set(key(t.To), encodeAccount(receiverBalance, receiverNonce))
 		fees, err = asset.Add(fees, t.Fee)
 		if err != nil {
 			return reject(core.TransactionRejected, "fee total overflow")
 		}
 		out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: []byte{1}})
 	}
+	out.Writes, _ = state.Changes()
 	out.Effects = []model.Effect{asset.Fee(fees)}
 	return out, nil
 }
@@ -270,15 +263,14 @@ func (e *Engine) Credit(ctx context.Context, parent core.StateReader, mint asset
 	if mint.ID == "" || mint.Amount == 0 {
 		return model.Transition{}, fmt.Errorf("invalid mint")
 	}
-	state, err := parent.Entries(ctx)
-	if err != nil {
-		return model.Transition{}, err
-	}
+	state := view.New(parent)
 	marker := "model/account/mint/" + string(mint.ID)
-	if _, exists := state[marker]; exists {
+	if exists, err := state.Has(ctx, marker); err != nil {
+		return model.Transition{}, err
+	} else if exists {
 		return model.Transition{}, fmt.Errorf("mint already applied")
 	}
-	balance, nonce, err := read(state, mint.To)
+	balance, nonce, err := read(ctx, state, mint.To)
 	if err != nil {
 		return model.Transition{}, err
 	}

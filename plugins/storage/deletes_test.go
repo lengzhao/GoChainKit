@@ -46,7 +46,7 @@ func TestExplicitDeletionAndEmptyValue(t *testing.T) {
 				pb, _ := s.Block(ctx, parent)
 				draft, _ := p.Draft(ctx, pb, nil)
 				snap, _ := s.Snapshot(ctx, parent)
-				entries, _ := snap.Entries(ctx)
+				entries, _ := core.ReadState(ctx, snap)
 				snap.Close()
 				for k, v := range writes {
 					entries[k] = v
@@ -54,7 +54,7 @@ func TestExplicitDeletionAndEmptyValue(t *testing.T) {
 				for _, k := range deletes {
 					delete(entries, k)
 				}
-				root, _ := p.StateCommitment(ctx, entries)
+				root, _ := p.CommitState(ctx, nil, entries, nil)
 				r := core.ExecutionResult{Parent: parent, BlockID: draft.ID(), Writes: writes, Deletes: deletes, StateRoot: root}
 				b, _ := p.Finalize(ctx, draft, r)
 				r.BlockID = b.ID()
@@ -119,13 +119,13 @@ func TestDeletionSurvivesBranchReorgAndRecovery(t *testing.T) {
 				pb, _ := s.Block(ctx, parent)
 				draft, _ := p.Draft(ctx, pb, nil)
 				snap, _ := s.Snapshot(ctx, parent)
-				entries, _ := snap.Entries(ctx)
+				entries, _ := core.ReadState(ctx, snap)
 				snap.Close()
 				entries, e := core.ApplyStateChanges(ctx, entries, w, d)
 				if e != nil {
 					t.Fatal(e)
 				}
-				root, _ := p.StateCommitment(ctx, entries)
+				root, _ := p.CommitState(ctx, nil, entries, nil)
 				r := core.ExecutionResult{Parent: parent, BlockID: draft.ID(), Writes: w, Deletes: d, StateRoot: root}
 				b, e := p.Finalize(ctx, draft, r)
 				if e != nil {

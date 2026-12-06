@@ -23,7 +23,7 @@ func TestSealedRoundTripAndCommitments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	root, _ := p.StateCommitment(ctx, s)
+	root, _ := p.CommitState(ctx, nil, s, nil)
 	r := core.ExecutionResult{Parent: g.ID(), BlockID: d.ID(), StateRoot: root}
 	b, err := p.Finalize(ctx, d, r)
 	if err != nil {

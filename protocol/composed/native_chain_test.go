@@ -255,11 +255,11 @@ func TestNativeChainsReorgNetworkAndRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ea, err := sa.Entries(ctx)
+			ea, err := core.ReadState(ctx, sa)
 			if err != nil {
 				t.Fatal(err)
 			}
-			eb, err := sb.Entries(ctx)
+			eb, err := core.ReadState(ctx, sb)
 			if err != nil {
 				t.Fatal(err)
 			}

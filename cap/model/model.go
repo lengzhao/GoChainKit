@@ -95,7 +95,7 @@ type TimestampContext interface{ Timestamp() int64 }
 // StateCommitmentContext computes commitments using the active protocol's
 // deterministic state encoding. It must not mutate the supplied state.
 type StateCommitmentContext interface {
-	StateCommitment(context.Context, map[string][]byte) (core.Commitment, error)
+	CommitState(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (core.Commitment, error)
 }
 
 // Provider optionally exposes the active execution engine to model-specific adapters.

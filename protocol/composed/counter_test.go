@@ -87,7 +87,7 @@ func (m contextualCounter) ExecuteInContext(ctx context.Context, s core.StateRea
 	if env.(model.HeightContext).Height() == 0 || env.(model.TimestampContext).Timestamp() == 0 {
 		panic("missing candidate coordinates")
 	}
-	if _, err := env.(model.StateCommitmentContext).StateCommitment(ctx, map[string][]byte{}); err != nil {
+	if _, err := env.(model.StateCommitmentContext).CommitState(ctx, nil, map[string][]byte{}, nil); err != nil {
 		return model.Transition{}, err
 	}
 	return m.Execute(ctx, s, txs)

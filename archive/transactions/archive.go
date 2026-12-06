@@ -139,7 +139,7 @@ func (a *Archive) Start(ctx context.Context) (out error) {
 	if e != nil {
 		return e
 	}
-	root, e := a.p.StateCommitment(ctx, state)
+	root, e := a.p.CommitState(ctx, nil, state, nil)
 	if e != nil {
 		return e
 	}

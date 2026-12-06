@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -44,14 +45,19 @@ func (e *executor) Execute(ctx context.Context, parent core.StateReader, candida
 	if b.Header.ChainID != e.chainID {
 		return fail(fmt.Errorf("wrong block chain"))
 	}
-	state, err := parent.Entries(ctx)
-	if err != nil {
-		return fail(err)
-	}
-	if state == nil {
-		state = make(map[string][]byte)
-	}
+	// Reads go to pending writes first, then to the parent by key: execution
+	// cost follows the transactions, not the size of the state.
 	writes := make(map[string][]byte)
+	read := func(k string) ([]byte, error) {
+		if v, ok := writes[k]; ok {
+			return v, nil
+		}
+		v, err := parent.Get(ctx, []byte(k))
+		if errors.Is(err, core.ErrNotFound) {
+			return nil, nil
+		}
+		return v, err
+	}
 	receipts := make([]core.Receipt, 0, len(b.Transactions))
 	for _, tx := range b.Transactions {
 		if err := ctx.Err(); err != nil {
@@ -61,7 +67,10 @@ func (e *executor) Execute(ctx context.Context, parent core.StateReader, candida
 			return fail(fmt.Errorf("%w: %v", core.ErrInvalidTransaction, err))
 		}
 		nk := nonceKey(tx.Sender())
-		stored := state[nk]
+		stored, err := read(nk)
+		if err != nil {
+			return fail(err)
+		}
 		var previous uint64
 		if len(stored) != 0 {
 			if len(stored) != 8 {
@@ -82,8 +91,6 @@ func (e *executor) Execute(ctx context.Context, parent core.StateReader, candida
 		encoded := make([]byte, 8)
 		binary.BigEndian.PutUint64(encoded, tx.Nonce)
 		key := string(ValueKey(tx.Sender(), tx.Key))
-		state[key] = bytes.Clone(tx.Value)
-		state[nk] = encoded
 		writes[key] = bytes.Clone(tx.Value)
 		writes[nk] = bytes.Clone(encoded)
 		receipts = append(receipts, core.Receipt{TransactionID: core.ID(string(id[:])), Data: []byte{1}})
@@ -91,7 +98,7 @@ func (e *executor) Execute(ctx context.Context, parent core.StateReader, candida
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
-	root, err := e.protocol.StateCommitment(ctx, state)
+	root, err := e.protocol.CommitState(ctx, parent, writes, nil)
 	if err != nil {
 		return fail(err)
 	}
