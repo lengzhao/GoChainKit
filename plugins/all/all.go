@@ -8,6 +8,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/plugins/api/evm"
 	_ "github.com/lengzhao/GoChainKit/plugins/api/height"
 	_ "github.com/lengzhao/GoChainKit/plugins/api/http"
+	_ "github.com/lengzhao/GoChainKit/plugins/api/ops"
 	_ "github.com/lengzhao/GoChainKit/plugins/api/query"
 	_ "github.com/lengzhao/GoChainKit/plugins/api/utxo"
 	_ "github.com/lengzhao/GoChainKit/plugins/application"

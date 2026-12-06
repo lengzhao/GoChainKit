@@ -123,17 +123,32 @@ func TestEVMQueriesAndReadOnlyCall(t *testing.T) {
 	if w.Code != 400 {
 		t.Fatalf("invalid call amount returned %d", w.Code)
 	}
-	lowGas,_:=json.Marshal(map[string]any{"to":address.Hex(),"gas":"1"})
-	w=httptest.NewRecorder();mux.ServeHTTP(w,httptest.NewRequest("POST","/v1/evm/call",bytes.NewReader(lowGas)))
-	if w.Code!=400{t.Fatalf("intrinsic gas error returned %d",w.Code)}
+	lowGas, _ := json.Marshal(map[string]any{"to": address.Hex(), "gas": "1"})
+	w = httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/v1/evm/call", bytes.NewReader(lowGas)))
+	if w.Code != 400 {
+		t.Fatalf("intrinsic gas error returned %d", w.Code)
+	}
 }
 
-func TestContractExecutionFailureIsNotServerFailure(t *testing.T){
-	address:=common.Address{3}
-	e,err:=evm.New(evm.Config{Network:"invalid-opcode",ChainID:"1337",Allocations:map[string]evm.Account{address.Hex():{Code:[]byte{0xfe}}}});if err!=nil{t.Fatal(err)}
-	r,err:=native.NewEVM(native.Config{},deps(t,e));if err!=nil{t.Fatal(err)}
-	mux:=http.NewServeMux();for _,route:=range r.Routes(){mux.Handle(route.Pattern,route.Handler)}
-	data,_:=json.Marshal(map[string]any{"to":address.Hex(),"gas":"100000"})
-	w:=httptest.NewRecorder();mux.ServeHTTP(w,httptest.NewRequest("POST","/v1/evm/call",bytes.NewReader(data)))
-	if w.Code!=422{t.Fatalf("invalid opcode returned %d: %s",w.Code,w.Body.String())}
+func TestContractExecutionFailureIsNotServerFailure(t *testing.T) {
+	address := common.Address{3}
+	e, err := evm.New(evm.Config{Network: "invalid-opcode", ChainID: "1337", Allocations: map[string]evm.Account{address.Hex(): {Code: []byte{0xfe}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := native.NewEVM(native.Config{}, deps(t, e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	for _, route := range r.Routes() {
+		mux.Handle(route.Pattern, route.Handler)
+	}
+	data, _ := json.Marshal(map[string]any{"to": address.Hex(), "gas": "100000"})
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/v1/evm/call", bytes.NewReader(data)))
+	if w.Code != 422 {
+		t.Fatalf("invalid opcode returned %d: %s", w.Code, w.Body.String())
+	}
 }
