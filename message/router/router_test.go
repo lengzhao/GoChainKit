@@ -11,18 +11,18 @@ import (
 
 type loopNetwork struct {
 	networkcap.Network
-	handler func(context.Context, []byte) ([]byte, error)
+	handler networkcap.Handler
 }
 
 func (n *loopNetwork) Protocol() core.ProtocolDescriptor {
 	return core.ProtocolDescriptor{Name: "test", Version: "1", Network: "test"}
 }
-func (n *loopNetwork) Handle(h func(context.Context, []byte) ([]byte, error)) error {
+func (n *loopNetwork) Handle(h networkcap.Handler) error {
 	n.handler = h
 	return nil
 }
-func (n *loopNetwork) Request(ctx context.Context, _ string, b []byte) ([]byte, error) {
-	return n.handler(ctx, b)
+func (n *loopNetwork) Request(ctx context.Context, peer string, b []byte) ([]byte, error) {
+	return n.handler(ctx, peer, b)
 }
 func TestRoutingLimitsAndClose(t *testing.T) {
 	n := &loopNetwork{}
@@ -30,11 +30,11 @@ func TestRoutingLimitsAndClose(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	reg, e := r.Register("echo/v1", func(_ context.Context, b []byte) ([]byte, error) { return b, nil })
+	reg, e := r.Register("echo/v1", func(_ context.Context, _ string, b []byte) ([]byte, error) { return b, nil })
 	if e != nil {
 		t.Fatal(e)
 	}
-	if _, e = r.Register("echo/v1", func(context.Context, []byte) ([]byte, error) { return nil, nil }); e == nil {
+	if _, e = r.Register("echo/v1", func(context.Context, string, []byte) ([]byte, error) { return nil, nil }); e == nil {
 		t.Fatal("duplicate accepted")
 	}
 	if e = r.Start(context.Background()); e != nil {
@@ -59,7 +59,7 @@ func TestRoutingLimitsAndClose(t *testing.T) {
 	if e = r.Stop(context.Background()); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = r.Register("late/v1", func(context.Context, []byte) ([]byte, error) { return nil, nil }); e == nil {
+	if _, e = r.Register("late/v1", func(context.Context, string, []byte) ([]byte, error) { return nil, nil }); e == nil {
 		t.Fatal("registration after stop")
 	}
 }
@@ -68,7 +68,7 @@ func TestShutdownCancelsAndJoins(t *testing.T) {
 	r, _ := New(Config{}, Deps{Network: n})
 	entered := make(chan struct{})
 	exited := make(chan struct{})
-	r.Register("wait/v1", func(ctx context.Context, _ []byte) ([]byte, error) {
+	r.Register("wait/v1", func(ctx context.Context, _ string, _ []byte) ([]byte, error) {
 		close(entered)
 		<-ctx.Done()
 		close(exited)

@@ -14,9 +14,12 @@ import (
 )
 
 type Config struct {
-	MaxBytes      int    `json:"maxBytes"`
-	MaxConcurrent int    `json:"maxConcurrent"`
-	Timeout       string `json:"timeout"`
+	MaxBytes      int `json:"maxBytes"`
+	MaxConcurrent int `json:"maxConcurrent"`
+	// MaxPerPeer bounds concurrent inbound requests from one authenticated
+	// sender. Zero selects max(1, MaxConcurrent/4).
+	MaxPerPeer int    `json:"maxPerPeer"`
+	Timeout    string `json:"timeout"`
 }
 type Deps struct {
 	Network networkcap.Network `json:"network"`
@@ -24,6 +27,8 @@ type Deps struct {
 type Router struct {
 	network         networkcap.Network
 	max             int
+	perPeer         int
+	inbound         map[string]int
 	timeout         time.Duration
 	slots           chan struct{}
 	outgoing        chan struct{}
@@ -68,11 +73,14 @@ func New(c Config, d Deps) (*Router, error) {
 			return nil, e
 		}
 	}
-	if c.MaxBytes < 1 || c.MaxBytes > 64<<20 || c.MaxConcurrent < 1 || c.MaxConcurrent > 4096 || timeout <= 0 {
+	if c.MaxPerPeer == 0 {
+		c.MaxPerPeer = max(1, c.MaxConcurrent/4)
+	}
+	if c.MaxBytes < 1 || c.MaxBytes > 64<<20 || c.MaxConcurrent < 1 || c.MaxConcurrent > 4096 || c.MaxPerPeer < 1 || c.MaxPerPeer > c.MaxConcurrent || timeout <= 0 {
 		return nil, fmt.Errorf("router: invalid limits")
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	return &Router{network: d.Network, max: c.MaxBytes, timeout: timeout, slots: make(chan struct{}, c.MaxConcurrent), outgoing: make(chan struct{}, c.MaxConcurrent), routes: map[string]*registration{}, life: ctx, cancel: cancel, done: make(chan struct{})}, nil
+	return &Router{network: d.Network, max: c.MaxBytes, perPeer: c.MaxPerPeer, inbound: map[string]int{}, timeout: timeout, slots: make(chan struct{}, c.MaxConcurrent), outgoing: make(chan struct{}, c.MaxConcurrent), routes: map[string]*registration{}, life: ctx, cancel: cancel, done: make(chan struct{})}, nil
 }
 func (r *Router) Protocol() core.ProtocolDescriptor { return r.network.Protocol() }
 func (r *Router) Register(name string, h messagecap.Handler) (messagecap.Registration, error) {
@@ -185,7 +193,70 @@ func (r *Router) Request(ctx context.Context, peer, route string, data []byte) (
 	}
 	return append([]byte(nil), raw...), nil
 }
-func (r *Router) dispatch(ctx context.Context, raw []byte) ([]byte, error) {
+
+// Broadcast fans one routed payload out to every currently connected peer.
+// Each delivery uses Request, so byte, timeout and outgoing concurrency bounds
+// apply per peer; failures are counted rather than returned.
+func (r *Router) Broadcast(ctx context.Context, route string, data []byte) (messagecap.BroadcastResult, error) {
+	if !routePattern.MatchString(route) || len(data) > r.max {
+		return messagecap.BroadcastResult{}, fmt.Errorf("router: request limit or route")
+	}
+	r.mu.Lock()
+	closed := r.closed || !r.started
+	r.mu.Unlock()
+	if closed {
+		return messagecap.BroadcastResult{}, core.ErrClosed
+	}
+	if e := ctx.Err(); e != nil {
+		return messagecap.BroadcastResult{}, e
+	}
+	var (
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		result messagecap.BroadcastResult
+	)
+	for _, peer := range r.network.Peers() {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, e := r.Request(ctx, peer, route, data)
+			mu.Lock()
+			defer mu.Unlock()
+			if e != nil {
+				result.Failed++
+			} else {
+				result.Delivered++
+			}
+		}()
+	}
+	wg.Wait()
+	if e := ctx.Err(); e != nil {
+		return result, e
+	}
+	return result, nil
+}
+
+// admit reserves one inbound slot for sender; the returned release
+// must be called exactly once.
+func (r *Router) admit(from string) (func(), bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.inbound[from] >= r.perPeer {
+		return nil, false
+	}
+	r.inbound[from]++
+	return func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if r.inbound[from]--; r.inbound[from] <= 0 {
+			delete(r.inbound, from)
+		}
+	}, true
+}
+func (r *Router) dispatch(ctx context.Context, from string, raw []byte) ([]byte, error) {
+	if from == "" {
+		return nil, fmt.Errorf("router: unauthenticated sender")
+	}
 	if len(raw) < 2 || len(raw) > r.max+130 {
 		return nil, fmt.Errorf("router: frame limit")
 	}
@@ -205,6 +276,11 @@ func (r *Router) dispatch(ctx context.Context, raw []byte) ([]byte, error) {
 	r.mu.Unlock()
 	defer r.active.Done()
 	defer reg.active.Done()
+	release, ok := r.admit(from)
+	if !ok {
+		return nil, fmt.Errorf("router: sender concurrency limit")
+	}
+	defer release()
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	stop := context.AfterFunc(reg.ctx, cancel)
 	defer stop()
@@ -218,7 +294,7 @@ func (r *Router) dispatch(ctx context.Context, raw []byte) ([]byte, error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
-	out, e := reg.handler(ctx, append([]byte(nil), raw[2+n:]...))
+	out, e := reg.handler(ctx, from, append([]byte(nil), raw[2+n:]...))
 	if e != nil {
 		return nil, e
 	}

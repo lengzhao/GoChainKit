@@ -4,13 +4,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/asset"
-	"sort"
-	"strings"
+	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
 func escrowKey(id core.ID) string     { return "model/utxo/escrow/" + string(id) }
@@ -29,52 +29,55 @@ func (e *Engine) Lock(ctx context.Context, parent core.StateReader, lock assetca
 	if lock.ID == "" || lock.Amount == 0 {
 		return model.Transition{}, fmt.Errorf("invalid escrow")
 	}
-	state, err := parent.Entries(ctx)
-	if err != nil {
-		return model.Transition{}, err
-	}
+	state := view.New(parent)
 	k := escrowKey(lock.ID)
-	if _, exists := state[k]; exists {
+	if exists, err := state.Has(ctx, k); err != nil {
+		return model.Transition{}, err
+	} else if exists {
 		return model.Transition{}, fmt.Errorf("escrow exists")
 	}
-	if _, used := state[escrowUsedKey(lock.ID)]; used {
+	if used, err := state.Has(ctx, escrowUsedKey(lock.ID)); err != nil {
+		return model.Transition{}, err
+	} else if used {
 		return model.Transition{}, fmt.Errorf("escrow ID consumed")
 	}
-	var keys []string
-	for key := range state {
-		if strings.HasPrefix(key, "model/utxo/output/") {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
+	// Outputs are keyed by outpoint, not owner, so selection scans the output
+	// prefix in ascending key order and stops once the amount is covered.
 	out := model.Transition{Writes: map[string][]byte{}}
 	var selected uint64
-	for _, key := range keys {
+	errEnough := errors.New("escrow selection complete")
+	err := state.Scan(ctx, outputPrefix, func(key string, value []byte) error {
 		if err := ctx.Err(); err != nil {
-			return model.Transition{}, err
+			return err
 		}
-		coin, err := decode(state[key])
+		coin, err := decode(value)
 		if err != nil {
-			return model.Transition{}, err
+			return err
 		}
 		if coin.To != lock.Owner {
-			continue
+			return nil
 		}
 		selected, err = asset.Add(selected, coin.Amount)
 		if err != nil {
-			return model.Transition{}, err
+			return err
 		}
 		out.Deletes = append(out.Deletes, key)
 		if selected >= lock.Amount {
-			break
+			return errEnough
 		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, errEnough) {
+		return model.Transition{}, err
 	}
 	if selected < lock.Amount {
 		return model.Transition{}, fmt.Errorf("insufficient escrow funds")
 	}
 	if selected > lock.Amount {
 		changeKey := outputKey(systemOutpoint("gochainkit/utxo/escrow-change/v1\x00", lock.ID))
-		if _, exists := state[changeKey]; exists {
+		if exists, err := state.Has(ctx, changeKey); err != nil {
+			return model.Transition{}, err
+		} else if exists {
 			return model.Transition{}, fmt.Errorf("escrow change collision")
 		}
 		out.Writes[changeKey] = encode(Output{To: lock.Owner, Amount: selected - lock.Amount})
@@ -89,12 +92,12 @@ func (e *Engine) Release(ctx context.Context, parent core.StateReader, release a
 	if release.ID == "" {
 		return model.Transition{}, fmt.Errorf("escrow ID required")
 	}
-	state, err := parent.Entries(ctx)
+	state := view.New(parent)
+	k := escrowKey(release.ID)
+	record, exists, err := state.Get(ctx, k)
 	if err != nil {
 		return model.Transition{}, err
 	}
-	k := escrowKey(release.ID)
-	record, exists := state[k]
 	if !exists {
 		return model.Transition{}, core.ErrNotFound
 	}
@@ -106,7 +109,9 @@ func (e *Engine) Release(ctx context.Context, parent core.StateReader, release a
 		return model.Transition{}, fmt.Errorf("corrupt empty escrow")
 	}
 	releasedKey := outputKey(systemOutpoint("gochainkit/utxo/escrow-release/v1\x00", release.ID))
-	if _, exists := state[releasedKey]; exists {
+	if exists, err := state.Has(ctx, releasedKey); err != nil {
+		return model.Transition{}, err
+	} else if exists {
 		return model.Transition{}, fmt.Errorf("escrow release collision")
 	}
 	return model.Transition{Writes: map[string][]byte{releasedKey: encode(Output{To: release.To, Amount: amount}), escrowUsedKey(release.ID): []byte{1}}, Deletes: []string{k}}, nil

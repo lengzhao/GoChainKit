@@ -30,7 +30,9 @@ func TestLibp2pRequestIdentityAndLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := b.Handle(func(_ context.Context, in []byte) ([]byte, error) { return append([]byte("echo:"), in...), nil }); err != nil {
+	if err := b.Handle(func(_ context.Context, from string, in []byte) ([]byte, error) {
+		return append([]byte(from+":"), in...), nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range []interface {
@@ -50,11 +52,23 @@ func TestLibp2pRequestIdentityAndLimits(t *testing.T) {
 		t.Fatal(peers)
 	}
 	out, err := a.Request(ctx, peers[0], []byte("hello"))
-	if err != nil || string(out) != "echo:hello" {
+	// The handler sees the transport-authenticated sender, not a payload claim.
+	if self := peerPart(a.Addresses()[0]); err != nil || string(out) != self+":hello" {
 		t.Fatal(string(out), err)
 	}
 	if _, err := a.Request(ctx, peers[0], bytes.Repeat([]byte{1}, 1025)); err == nil {
 		t.Fatal("oversized message accepted")
+	}
+	if err := b.Disconnect(ctx, peerPart(a.Addresses()[0])); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(2 * time.Second); len(b.Peers()) != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("peer still connected after Disconnect", b.Peers())
+		}
+	}
+	if err := b.Disconnect(ctx, peerPart(a.Addresses()[0])); err != nil {
+		t.Fatal("disconnecting an absent peer must not fail:", err)
 	}
 	old := a.Addresses()[0]
 	if err := a.Stop(ctx); err != nil {
@@ -79,7 +93,7 @@ func TestForeignChainRejected(t *testing.T) {
 	defer cancel()
 	a, _ := NewLibp2p(Config{Listen: []string{"/ip4/127.0.0.1/tcp/0"}}, Deps{Protocol: testprotocol.New("a"), Identity: testIdentity()})
 	b, _ := NewLibp2p(Config{Listen: []string{"/ip4/127.0.0.1/tcp/0"}}, Deps{Protocol: testprotocol.New("b"), Identity: testIdentity()})
-	b.Handle(func(context.Context, []byte) ([]byte, error) {
+	b.Handle(func(context.Context, string, []byte) ([]byte, error) {
 		t.Error("foreign chain reached handler")
 		return nil, nil
 	})
@@ -104,7 +118,7 @@ func TestRequestCancellationAndHandlerDrain(t *testing.T) {
 	b, _ := NewLibp2p(Config{Timeout: "2s"}, Deps{Protocol: p, Identity: testIdentity()})
 	entered := make(chan struct{})
 	drained := make(chan struct{})
-	b.Handle(func(ctx context.Context, _ []byte) ([]byte, error) {
+	b.Handle(func(ctx context.Context, _ string, _ []byte) ([]byte, error) {
 		close(entered)
 		<-ctx.Done()
 		close(drained)
@@ -159,7 +173,7 @@ func TestSameDescriptorDifferentGenesisRejected(t *testing.T) {
 	p := testprotocol.New("same")
 	a, _ := NewLibp2p(Config{}, Deps{Protocol: p, Identity: testIdentity()})
 	b, _ := NewLibp2p(Config{}, Deps{Protocol: otherGenesis{p}, Identity: testIdentity()})
-	b.Handle(func(context.Context, []byte) ([]byte, error) {
+	b.Handle(func(context.Context, string, []byte) ([]byte, error) {
 		t.Error("foreign genesis reached handler")
 		return nil, nil
 	})

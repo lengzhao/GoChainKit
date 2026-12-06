@@ -18,15 +18,8 @@ func (r Reader) Get(ctx context.Context, key []byte) ([]byte, error) {
 	}
 	return bytes.Clone(value), nil
 }
-func (r Reader) Entries(ctx context.Context) (map[string][]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	out := map[string][]byte{}
-	for k, v := range r {
-		out[k] = bytes.Clone(v)
-	}
-	return out, nil
+func (r Reader) Scan(ctx context.Context, prefix []byte, fn func(key, value []byte) error) error {
+	return core.NewMapState(r, "").Scan(ctx, prefix, fn)
 }
 func (r Reader) Root() core.Commitment { return "" }
 func (r Reader) Close() error          { return nil }

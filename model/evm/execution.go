@@ -68,7 +68,7 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		return model.Transition{}, err
 	}
 	defer m.close()
-	initial := m.initial
+	initial := m.meta
 	previous := binary.BigEndian.Uint64(initial[heightKey])
 	if previous == ^uint64(0) || height != previous+1 {
 		return model.Transition{}, fmt.Errorf("evm: noncontiguous execution height")
@@ -124,7 +124,7 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		if historyErr != nil {
 			return model.Transition{}, historyErr
 		}
-		if stateErr := m.state.Error(); stateErr != nil {
+		if stateErr := m.stateError(); stateErr != nil {
 			return model.Transition{}, stateErr
 		}
 		if err != nil {
@@ -162,7 +162,10 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		return model.Transition{}, historyErr
 	}
 	next[hashPrefix+string(binary.BigEndian.AppendUint64(nil, height-1))] = bytes.Clone(parentHash[:])
-	changes := m.changes(next)
+	changes, err := m.changes(next)
+	if err != nil {
+		return model.Transition{}, err
+	}
 	tr.Writes, tr.Deletes = changes.Writes, changes.Deletes
 	return tr, ctx.Err()
 }

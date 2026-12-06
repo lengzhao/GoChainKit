@@ -124,7 +124,7 @@ func (s *MemoryStore) Snapshot(ctx context.Context, id core.ID) (core.StateReade
 	if !ok {
 		return nil, core.ErrNotFound
 	}
-	return &stateSnapshot{State: copyState(state), Commitment: s.roots[id]}, nil
+	return core.NewMapState(state, s.roots[id]), nil
 }
 func (s *MemoryStore) Commit(ctx context.Context, parent core.ID, b core.Block, r core.ExecutionResult) error {
 	if s.policy != nil {

@@ -14,6 +14,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/asset"
+	"github.com/lengzhao/GoChainKit/model/internal/view"
 	"sort"
 )
 
@@ -279,14 +280,10 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 	return e.execute(ctx, parent, txs, h.Height())
 }
 func (e *Engine) execute(ctx context.Context, parent core.StateReader, txs []core.Transaction, height uint64) (model.Transition, error) {
-	state, err := parent.Entries(ctx)
-	if err != nil {
-		return model.Transition{}, err
-	}
-	state, err = core.ApplyStateChanges(ctx, state, nil, nil)
-	if err != nil {
-		return model.Transition{}, err
-	}
+	// Reads go through a key-addressed view; the transition below keeps its own
+	// net-change bookkeeping so in-block create+spend leaves no persisted delete.
+	state := view.New(parent)
+	var err error
 	out := model.Transition{Writes: map[string][]byte{}}
 	deleted := map[string]bool{}
 	spent := map[string]bool{}
@@ -307,7 +304,10 @@ func (e *Engine) execute(ctx context.Context, parent core.StateReader, txs []cor
 		var inputs, outputs uint64
 		for _, input := range t.Inputs {
 			k := outputKey(input.Previous)
-			data, exists := state[k]
+			data, exists, err := state.Get(ctx, k)
+			if err != nil {
+				return model.Transition{}, err
+			}
 			if !exists {
 				if spent[k] {
 					return reject(core.TransactionRejected, "in-block double spend")
@@ -321,21 +321,25 @@ func (e *Engine) execute(ctx context.Context, parent core.StateReader, txs []cor
 			if coin.To != asset.AddressOf(input.PublicKey) {
 				return reject(core.TransactionRejected, "input ownership mismatch")
 			}
-			if metadata, exists := state[maturityKey(k)]; exists {
+			metadata, exists, err := state.Get(ctx, maturityKey(k))
+			if err != nil {
+				return model.Transition{}, err
+			}
+			if exists {
 				if len(metadata) != 16 {
 					return model.Transition{}, fmt.Errorf("corrupt coinbase metadata")
 				}
 				if height < binary.BigEndian.Uint64(metadata[8:]) {
 					return reject(core.TransactionDeferred, "coinbase immature")
 				}
-				delete(state, maturityKey(k))
+				state.Delete(maturityKey(k))
 				deleted[maturityKey(k)] = true
 			}
 			inputs, err = asset.Add(inputs, coin.Amount)
 			if err != nil {
 				return reject(core.TransactionRejected, "input amount overflow")
 			}
-			delete(state, k)
+			state.Delete(k)
 			spent[k] = true
 			// Outputs produced and consumed inside one execution need no persisted delete.
 			if _, created := out.Writes[k]; created {
@@ -351,11 +355,16 @@ func (e *Engine) execute(ctx context.Context, parent core.StateReader, txs []cor
 				return reject(core.TransactionRejected, "output amount overflow")
 			}
 			k := outputKey(points[i])
-			if _, exists := state[k]; exists || deleted[k] {
+			exists, err := state.Has(ctx, k)
+			if err != nil {
+				return model.Transition{}, err
+			}
+			if exists || deleted[k] {
 				return reject(core.TransactionRejected, "output collision")
 			}
-			state[k] = encode(coin)
-			out.Writes[k] = bytes.Clone(state[k])
+			encoded := encode(coin)
+			state.Set(k, encoded)
+			out.Writes[k] = bytes.Clone(encoded)
 		}
 		if outputs > inputs {
 			return reject(core.TransactionRejected, "outputs exceed inputs")
@@ -388,15 +397,16 @@ func (e *Engine) CreditAtHeight(ctx context.Context, parent core.StateReader, mi
 	}
 	hash := sha256.Sum256(append([]byte("gochainkit/utxo/mint/v1\x00"), []byte(mint.ID)...))
 	k := outputKey(Outpoint{TransactionID: hash})
-	state, err := parent.Entries(ctx)
-	if err != nil {
-		return model.Transition{}, err
-	}
+	state := view.New(parent)
 	marker := "model/utxo/mint/" + string(mint.ID)
-	if _, exists := state[marker]; exists {
+	if exists, err := state.Has(ctx, marker); err != nil {
+		return model.Transition{}, err
+	} else if exists {
 		return model.Transition{}, fmt.Errorf("mint already applied")
 	}
-	if _, exists := state[k]; exists {
+	if exists, err := state.Has(ctx, k); err != nil {
+		return model.Transition{}, err
+	} else if exists {
 		return model.Transition{}, fmt.Errorf("mint output collision")
 	}
 	if height > ^uint64(0)-e.maturity {

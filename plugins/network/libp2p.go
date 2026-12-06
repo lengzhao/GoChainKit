@@ -50,7 +50,7 @@ type Transport struct {
 	genesis    [32]byte
 	timeout    time.Duration
 	h          host.Host
-	handler    func(context.Context, []byte) ([]byte, error)
+	handler    networkcap.Handler
 	ctx        context.Context
 	cancel     context.CancelFunc
 	done       chan struct{}
@@ -118,7 +118,7 @@ func NewLibp2p(cfg Config, d Deps) (*Transport, error) {
 	return &Transport{cfg: cfg, identity: d.Identity, descriptor: d.Protocol.Protocol(), genesis: sha256.Sum256(encoded), timeout: timeout, slots: make(chan struct{}, 32), outgoing: make(chan struct{}, 32)}, nil
 }
 func (t *Transport) Protocol() core.ProtocolDescriptor { return t.descriptor }
-func (t *Transport) Handle(fn func(context.Context, []byte) ([]byte, error)) error {
+func (t *Transport) Handle(fn networkcap.Handler) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if fn == nil || t.handler != nil || t.closed {
@@ -251,6 +251,23 @@ func (t *Transport) Connect(ctx context.Context, addr string) error {
 	}
 	return h.Connect(ctx, *info)
 }
+
+// Disconnect closes every current connection to the peer. Unknown or already
+// disconnected peers are not an error; reconnection is not prevented.
+func (t *Transport) Disconnect(ctx context.Context, id string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	h, err := t.host()
+	if err != nil {
+		return err
+	}
+	p, err := peer.Decode(id)
+	if err != nil {
+		return err
+	}
+	return h.Network().ClosePeer(p)
+}
 func (t *Transport) write(w io.Writer, e envelope) error {
 	data, err := json.Marshal(e)
 	if err != nil {
@@ -366,7 +383,7 @@ func (t *Transport) receive(stream net.Stream) {
 	if handler == nil {
 		response.Error = "handler unavailable"
 	} else {
-		response.Payload, err = handler(ctx, request.Payload)
+		response.Payload, err = handler(ctx, stream.Conn().RemotePeer().String(), request.Payload)
 		if err != nil {
 			response.Payload = nil
 			response.Error = "request rejected"

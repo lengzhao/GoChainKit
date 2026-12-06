@@ -498,7 +498,7 @@ func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtoco
 		if e != nil {
 			return nil, e
 		}
-		entries, e := snap.Entries(ctx)
+		entries, e := core.ReadState(ctx, snap)
 		root := snap.Root()
 		snap.Close()
 		if e != nil {

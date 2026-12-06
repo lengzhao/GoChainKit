@@ -32,7 +32,7 @@ func (e *Engine) Account(ctx context.Context, parent core.StateReader, address c
 	}
 	defer m.close()
 	out := Account{Balance: m.state.GetBalance(address).ToBig().String(), Nonce: m.state.GetNonce(address), Code: bytes.Clone(m.state.GetCode(address))}
-	if err = m.state.Error(); err != nil {
+	if err = m.stateError(); err != nil {
 		return Account{}, err
 	}
 	return out, ctx.Err()
@@ -45,7 +45,7 @@ func (e *Engine) Storage(ctx context.Context, parent core.StateReader, address c
 	}
 	defer m.close()
 	value := m.state.GetState(address, key)
-	if err = m.state.Error(); err != nil {
+	if err = m.stateError(); err != nil {
 		return common.Hash{}, err
 	}
 	return value, ctx.Err()
@@ -107,7 +107,7 @@ func (e *Engine) call(ctx context.Context, parent core.StateReader, request Call
 		return CallResult{}, err
 	}
 	defer m.close()
-	entries := m.initial
+	entries := m.meta
 	height, timestamp := binary.BigEndian.Uint64(entries[heightKey]), binary.BigEndian.Uint64(entries[timeKey])
 	var anchoredHashes model.BlockHashContext
 	if execution != nil {
@@ -168,7 +168,7 @@ func (e *Engine) call(ctx context.Context, parent core.StateReader, request Call
 	if historyErr != nil {
 		return CallResult{}, historyErr
 	}
-	if stateErr := m.state.Error(); stateErr != nil {
+	if stateErr := m.stateError(); stateErr != nil {
 		return CallResult{}, stateErr
 	}
 	if err != nil {

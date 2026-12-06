@@ -12,27 +12,6 @@ import (
 	"sort"
 )
 
-type stateReader struct {
-	state map[string][]byte
-	root  core.Commitment
-}
-
-func (s stateReader) Get(ctx context.Context, k []byte) ([]byte, error) {
-	if e := ctx.Err(); e != nil {
-		return nil, e
-	}
-	v, ok := s.state[string(k)]
-	if !ok {
-		return nil, core.ErrNotFound
-	}
-	return bytes.Clone(v), nil
-}
-func (s stateReader) Entries(ctx context.Context) (map[string][]byte, error) {
-	return core.ApplyStateChanges(ctx, s.state, nil, nil)
-}
-func (s stateReader) Root() core.Commitment { return s.root }
-func (s stateReader) Close() error          { return nil }
-
 // Execute runs model semantics independently of consensus proof production.
 func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b core.Block) (core.ExecutionResult, error) {
 	p, history := executor.protocol, executor.history
@@ -41,10 +20,6 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 		return core.ExecutionResult{}, e
 	}
 	txs, e := p.Transactions(b)
-	if e != nil {
-		return core.ExecutionResult{}, e
-	}
-	initial, e := s.Entries(ctx)
 	if e != nil {
 		return core.ExecutionResult{}, e
 	}
@@ -90,10 +65,13 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 	if e != nil {
 		return core.ExecutionResult{}, e
 	}
-	next, e := core.ApplyStateChanges(ctx, initial, transition.Writes, transition.Deletes)
+	// The model's changes are viewed lazily over the parent; nothing here reads
+	// more state than the model and the optional currency credit touch.
+	next, e := core.NewOverlay(s, transition.Writes, transition.Deletes)
 	if e != nil {
 		return core.ExecutionResult{}, e
 	}
+	writes, deletes := next.Changes()
 	if p.economics != nil {
 		economics := p.economics
 		currency := p.currency
@@ -120,38 +98,30 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 			data = binary.BigEndian.AppendUint64(data, v.Header.Height)
 			data = append(data, v.Header.Producer...)
 			mint := assetcap.Mint{ID: core.ID(string(DoubleHash(data))), To: to, Amount: amount}
-			reader := stateReader{next, core.Commitment(string(stateHash(next)))}
 			var credit model.Transition
 			if contextual, ok := currency.(assetcap.HeightCurrency); ok {
-				credit, e = contextual.CreditAtHeight(ctx, reader, mint, v.Header.Height)
+				credit, e = contextual.CreditAtHeight(ctx, next, mint, v.Header.Height)
 			} else {
-				credit, e = currency.Credit(ctx, reader, mint)
+				credit, e = currency.Credit(ctx, next, mint)
 			}
 			if e != nil {
 				return core.ExecutionResult{}, e
 			}
-			next, e = core.ApplyStateChanges(ctx, next, credit.Writes, credit.Deletes)
-			if e != nil {
+			if _, e = core.NewOverlay(next, credit.Writes, credit.Deletes); e != nil {
 				return core.ExecutionResult{}, e
 			}
+			writes, deletes = stackChanges(writes, deletes, credit.Writes, credit.Deletes)
 		}
 	}
-	writes := map[string][]byte{}
-	var deletes []string
-	for k, v := range next {
-		old, exists := initial[k]
-		if !exists || !bytes.Equal(v, old) {
-			writes[k] = bytes.Clone(v)
-		}
+	writes, deletes, e = core.NetChanges(ctx, s, writes, deletes)
+	if e != nil {
+		return core.ExecutionResult{}, e
 	}
-	for k := range initial {
-		if _, exists := next[k]; !exists {
-			deletes = append(deletes, k)
-		}
+	root, e := p.CommitState(ctx, s, writes, deletes)
+	if e != nil {
+		return core.ExecutionResult{}, e
 	}
-	sort.Strings(deletes)
-	root := stateHash(next)
-	r := core.ExecutionResult{Parent: core.ID(string(v.Header.Parent)), BlockID: b.ID(), Writes: writes, Deletes: deletes, StateRoot: core.Commitment(string(root))}
+	r := core.ExecutionResult{Parent: core.ID(string(v.Header.Parent)), BlockID: b.ID(), Writes: writes, Deletes: deletes, StateRoot: root}
 	for _, receipt := range transition.Receipts {
 		r.Receipts = append(r.Receipts, core.Receipt{TransactionID: receipt.TransactionID, Data: bytes.Clone(receipt.Data)})
 	}
@@ -195,8 +165,8 @@ func (e executionContext) Candidate() core.Block       { return e.candidate }
 func (e executionContext) History() model.BlockHistory { return e.history }
 func (p *Protocol) executionProtocol() *Protocol       { return p }
 
-func (e executionContext) StateCommitment(ctx context.Context, state map[string][]byte) (core.Commitment, error) {
-	return e.protocol.StateCommitment(ctx, state)
+func (e executionContext) CommitState(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (core.Commitment, error) {
+	return e.protocol.CommitState(ctx, base, writes, deletes)
 }
 
 // Execution history is anchored to the execution parent. Auxiliary certificates
@@ -371,4 +341,27 @@ type queryHistoryChain struct{ model.BlockHistory }
 
 func (queryHistoryChain) Receipt(context.Context, core.ID) (core.Receipt, error) {
 	return core.Receipt{}, core.ErrNotFound
+}
+
+// stackChanges applies a second change set on top of a first, both relative to
+// the same base, returning one combined set. Inputs are owned by the caller.
+func stackChanges(writes map[string][]byte, deletes []string, upperWrites map[string][]byte, upperDeletes []string) (map[string][]byte, []string) {
+	gone := map[string]bool{}
+	for _, k := range deletes {
+		gone[k] = true
+	}
+	for k, v := range upperWrites {
+		writes[k] = bytes.Clone(v)
+		delete(gone, k)
+	}
+	for _, k := range upperDeletes {
+		delete(writes, k)
+		gone[k] = true
+	}
+	out := make([]string, 0, len(gone))
+	for k := range gone {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return writes, out
 }

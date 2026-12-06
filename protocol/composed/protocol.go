@@ -332,8 +332,11 @@ func (p *Protocol) ValidateBlock(ctx context.Context, chain core.ChainStore, par
 func (p *Protocol) ValidateProposal(ctx context.Context, chain core.ChainStore, parent, b core.Block, r core.ExecutionResult) error {
 	return p.validate(ctx, chain, parent, b, r, false)
 }
-func (p *Protocol) StateCommitment(ctx context.Context, state map[string][]byte) (core.Commitment, error) {
-	if e := ctx.Err(); e != nil {
+
+// CommitState is the reference full-recompute commitment: O(state) per call.
+func (p *Protocol) CommitState(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (core.Commitment, error) {
+	state, e := core.MaterializeState(ctx, base, writes, deletes)
+	if e != nil {
 		return "", e
 	}
 	return core.Commitment(string(stateHash(state))), nil

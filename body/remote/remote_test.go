@@ -14,14 +14,14 @@ import (
 
 type net struct {
 	networkcap.Network
-	h func(context.Context, []byte) ([]byte, error)
+	h networkcap.Handler
 	p *testprotocol.Format
 }
 
 func (n *net) Protocol() core.ProtocolDescriptor                               { return n.p.Protocol() }
-func (n *net) Handle(h func(context.Context, []byte) ([]byte, error)) error    { n.h = h; return nil }
+func (n *net) Handle(h networkcap.Handler) error                               { n.h = h; return nil }
 func (n *net) Peers() []string                                                 { return []string{"peer"} }
-func (n *net) Request(ctx context.Context, _ string, b []byte) ([]byte, error) { return n.h(ctx, b) }
+func (n *net) Request(ctx context.Context, p string, b []byte) ([]byte, error) { return n.h(ctx, p, b) }
 
 type source struct {
 	*testprotocol.Format

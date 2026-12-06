@@ -91,7 +91,7 @@ VM 不直接推进链头，不决定最终性，也不绕过 Committer 写数据
 
 ### 状态应用与增量承诺
 
-StateReader 强制提供 Entries，执行与提交阶段复制整份状态，每块保存完整快照。ExecutionResult 目前只有 Writes，没有明确删除语义。
+（2026-12 更新）契约已改为增量形式：StateReader 只提供 Get/Scan，StateCommitter 为 `CommitState(base, writes, deletes)`，ExecutionResult 有显式 Deletes。参考协议仍全量重算承诺，存储后端仍每块保存完整快照；这两处是实现层的 O(状态) 点，替换为增量状态树不再需要修改 core。
 
 小规模参考实现可以保留。大状态或 UTXO 等需要删除能力的实现接入前，应明确写入/删除变更集、隔离状态视图、应用变更和计算承诺的边界，允许增量树或有界遍历。
 

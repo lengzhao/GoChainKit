@@ -9,10 +9,11 @@ import (
 	"github.com/ethereum/go-ethereum/core/tracing"
 	"github.com/ethereum/go-ethereum/params"
 	"github.com/holiman/uint256"
+	"github.com/lengzhao/GoChainKit/core"
 )
 
 func TestNativeSnapshotBudgetRoundTrip(t *testing.T) {
-	m, err := newStateSession(nil)
+	m, err := newStateSession(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +32,7 @@ func TestNativeSnapshotBudgetRoundTrip(t *testing.T) {
 	if budget == 0 {
 		t.Fatal("no native state data")
 	}
-	restored, err := newStateSessionWithLimit(entries, budget)
+	restored, err := newStateSessionWithLimit(context.Background(), core.NewMapState(entries, ""), budget)
 	if err != nil {
 		t.Fatalf("snapshot exported at its native byte budget cannot be restored: %v", err)
 	}
@@ -40,11 +41,11 @@ func TestNativeSnapshotBudgetRoundTrip(t *testing.T) {
 	if err != nil || string(roundTrip[rootKey]) != string(entries[rootKey]) {
 		t.Fatalf("boundary export: %v", err)
 	}
-	if rejected, err := newStateSessionWithLimit(entries, budget-1); err == nil {
+	if rejected, err := newStateSessionWithLimit(context.Background(), core.NewMapState(entries, ""), budget-1); err == nil {
 		rejected.close()
 		t.Fatal("oversized native snapshot restored")
 	}
-	restored, err = newStateSession(entries)
+	restored, err = newStateSession(context.Background(), core.NewMapState(entries, ""))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -10,10 +10,10 @@ import (
 
 type snapshot struct{}
 
-func (snapshot) Get(context.Context, []byte) ([]byte, error)        { return nil, core.ErrNotFound }
-func (snapshot) Entries(context.Context) (map[string][]byte, error) { return map[string][]byte{}, nil }
-func (snapshot) Root() core.Commitment                              { return "" }
-func (snapshot) Close() error                                       { return nil }
+func (snapshot) Get(context.Context, []byte) ([]byte, error)                    { return nil, core.ErrNotFound }
+func (snapshot) Scan(context.Context, []byte, func([]byte, []byte) error) error { return nil }
+func (snapshot) Root() core.Commitment                                          { return "" }
+func (snapshot) Close() error                                                   { return nil }
 func TestExecuteFinalize(t *testing.T) {
 	ctx := context.Background()
 	p, _ := protocol.New(protocol.Config{ChainID: "test"})

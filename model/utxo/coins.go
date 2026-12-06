@@ -3,10 +3,10 @@ package utxo
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"sort"
 	"strings"
 )
 
@@ -31,39 +31,35 @@ type Coin struct {
 // Coins lists an owner's outputs in deterministic outpoint order. It reads one
 // immutable snapshot, honors cancellation, and returns caller-owned values.
 func (e *Engine) Coins(ctx context.Context, s core.StateReader, owner assetcap.Address, height uint64) ([]Coin, error) {
-	state, err := s.Entries(ctx)
-	if err != nil {
-		return nil, err
-	}
-	keys := make([]string, 0)
-	for key := range state {
-		if strings.HasPrefix(key, outputPrefix) {
-			keys = append(keys, key)
-		}
-	}
-	sort.Strings(keys)
+	// Outputs are keyed by outpoint, so listing one owner scans the output
+	// prefix (ascending key order) rather than the whole state.
 	out := make([]Coin, 0)
-	for _, key := range keys {
-		if err = ctx.Err(); err != nil {
-			return nil, err
+	err := s.Scan(ctx, []byte(outputPrefix), func(k, data []byte) error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
+		key := string(k)
 		suffix := strings.TrimPrefix(key, outputPrefix)
 		if len(suffix) != 36 {
-			return nil, fmt.Errorf("corrupt outpoint")
+			return fmt.Errorf("corrupt outpoint")
 		}
-		value, err := decode(state[key])
+		value, err := decode(data)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		if value.To != owner {
-			continue
+			return nil
 		}
 		coin := Coin{Output: value, Spendable: true}
 		copy(coin.Outpoint.TransactionID[:], suffix[:32])
 		coin.Outpoint.Index = binary.BigEndian.Uint32([]byte(suffix[32:]))
-		if metadata, exists := state[maturityKey(key)]; exists {
+		metadata, err := s.Get(ctx, []byte(maturityKey(key)))
+		if err != nil && !errors.Is(err, core.ErrNotFound) {
+			return err
+		}
+		if err == nil {
 			if len(metadata) != 16 {
-				return nil, fmt.Errorf("corrupt coinbase metadata")
+				return fmt.Errorf("corrupt coinbase metadata")
 			}
 			coin.Coinbase = true
 			coin.CreatedHeight = binary.BigEndian.Uint64(metadata)
@@ -71,6 +67,10 @@ func (e *Engine) Coins(ctx context.Context, s core.StateReader, owner assetcap.A
 			coin.Spendable = height >= coin.MatureHeight
 		}
 		out = append(out, coin)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }

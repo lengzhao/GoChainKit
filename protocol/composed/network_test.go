@@ -250,7 +250,7 @@ func TestComposedAccountUTXORealNetworkAndRestart(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				state, _ := snap.Entries(ctx)
+				state, _ := core.ReadState(ctx, snap)
 				if i == 0 {
 					entries = state
 					rootHash = snap.Root()

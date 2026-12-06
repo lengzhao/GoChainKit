@@ -25,7 +25,7 @@ Protocol 由一组较小能力组成，开发者可以组合实现：
 - BlockFactory：创世、草稿和根据执行结果定稿。
 - CandidateValidator：执行前核对候选绑定当前 canonical cursor，旧候选返回 ErrConflict；格式错误不能伪装成链头冲突。
 - BlockValidator：验证具体协议的引用关系、执行绑定和承诺；可以查询 ChainStore 检查额外引用。
-- StateCommitter：计算具体协议的状态承诺。
+- StateCommitter：`CommitState(base, writes, deletes)` 由父状态加变更集得出承诺；nil base 表示空状态。结果必须等于完整结果状态的承诺，实现可以增量复用 base 的认证结构，也可以全量重算（参考实现）。
 - ProtocolBound：返回协议名称、版本、网络描述符。
 
 编码必须确定；解码结果重新编码后必须得到相同的规范字节，ID 也必须保持不变。返回对象与字节由调用方拥有，不能引用可变的全局对象。具体协议负责输入大小、字段、签名域和算法约束。

@@ -213,7 +213,7 @@ func pureMissing(e error) bool {
 	}
 	return false
 }
-func (s *Server) serve(ctx context.Context, raw []byte) ([]byte, error) {
+func (s *Server) serve(ctx context.Context, _ string, raw []byte) ([]byte, error) {
 	if len(raw) > 2048 {
 		return nil, core.ErrFull
 	}

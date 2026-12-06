@@ -53,9 +53,9 @@ type nullPoWNetwork struct {
 	descriptor core.ProtocolDescriptor
 }
 
-func (n nullPoWNetwork) Protocol() core.ProtocolDescriptor                        { return n.descriptor }
-func (nullPoWNetwork) Handle(func(context.Context, []byte) ([]byte, error)) error { return nil }
-func (nullPoWNetwork) Peers() []string                                            { return nil }
+func (n nullPoWNetwork) Protocol() core.ProtocolDescriptor { return n.descriptor }
+func (nullPoWNetwork) Handle(networkcap.Handler) error     { return nil }
+func (nullPoWNetwork) Peers() []string                     { return nil }
 
 type boundPoWHost struct {
 	core.ConsensusHost

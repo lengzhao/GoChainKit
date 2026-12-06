@@ -354,14 +354,14 @@ func (s *KVStore) Snapshot(ctx context.Context, id core.ID) (core.StateReader, e
 	if e != nil {
 		return nil, e
 	}
-	actual, e := s.p.StateCommitment(ctx, state)
+	actual, e := s.p.CommitState(ctx, nil, state, nil)
 	if e != nil {
 		return nil, e
 	}
 	if root != actual {
 		return nil, fmt.Errorf("corrupt state")
 	}
-	return &stateSnapshot{State: state, Commitment: root}, nil
+	return core.NewMapState(state, root), nil
 }
 func (s *KVStore) Commit(ctx context.Context, parent core.ID, b core.Block, r core.ExecutionResult) error {
 	if s.policy != nil {

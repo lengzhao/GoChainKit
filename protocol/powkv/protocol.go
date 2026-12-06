@@ -166,8 +166,11 @@ func (p *protocol) Transactions(b core.Block) ([]core.Transaction, error) {
 	}
 	return out, nil
 }
-func (p *protocol) StateCommitment(ctx context.Context, s map[string][]byte) (core.Commitment, error) {
-	if e := ctx.Err(); e != nil {
+
+// CommitState is the reference full-recompute commitment: O(state) per call.
+func (p *protocol) CommitState(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (core.Commitment, error) {
+	s, e := core.MaterializeState(ctx, base, writes, deletes)
+	if e != nil {
 		return "", e
 	}
 	h := StateRoot(s)
