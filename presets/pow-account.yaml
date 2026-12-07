@@ -7,7 +7,7 @@ rule:
   config: {retargetInterval: 20, targetSpacing: 10, initialReward: 50, halvingInterval: 100}
 protocol:
   use: protocol/composed-pow
-  config: {network: composed-account, genesisTime: 1700000000, producer: '0300000000000000000000000000000000000000000000000000000000000000'}
+  config: {network: composed-account, genesisTime: 1700000000, producer: '0300000000000000000000000000000000000000000000000000000000000000', stateCommitment: state-tree/v1}
   deps: {model: model, rule: rule, choice: rule}
 backend:
   use: backend/bolt

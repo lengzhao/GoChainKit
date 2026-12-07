@@ -49,7 +49,13 @@ func startPoWNodeMode(t *testing.T, p consensuscap.WorkProtocol, path string, mi
 	if e != nil {
 		t.Fatal(e)
 	}
-	baseProtocol, _ := kv.New(kv.Config{ChainID: p.Protocol().Network})
+	// The inner KV protocol must share the PoW protocol's commitment scheme
+	// (protocol version 1 = flat/v1, 2 = state-tree/v1).
+	commitment := ""
+	if p.Protocol().Version == "2" {
+		commitment = "state-tree/v1"
+	}
+	baseProtocol, _ := kv.New(kv.Config{ChainID: p.Protocol().Network, StateCommitment: commitment})
 	inner, _ := kv.NewExecutor(baseProtocol)
 	ex, e := pow.NewExecutor(p, inner)
 	if e != nil {
@@ -157,7 +163,8 @@ func minePoW(t *testing.T, n *powTestNode, count int) {
 	}
 }
 func TestPoWThreeNodesReorgRestartAndPagedCatchup(t *testing.T) {
-	p, e := pow.New(pow.Config{ChainID: "three-nodes"})
+	// Runs under state-tree/v1; the other network tests keep flat/v1.
+	p, e := pow.New(pow.Config{ChainID: "three-nodes", StateCommitment: "state-tree/v1"})
 	if e != nil {
 		t.Fatal(e)
 	}

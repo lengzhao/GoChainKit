@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/core"
@@ -44,7 +45,12 @@ type chain struct {
 func newChain(b *testing.B, kind string) *chain {
 	b.Helper()
 	ctx := context.Background()
-	p, err := kv.New(kv.Config{ChainID: "bench"})
+	// A "-tree" suffix selects the state-tree/v1 commitment scheme.
+	commitment := ""
+	if strings.HasSuffix(kind, "-tree") {
+		kind, commitment = strings.TrimSuffix(kind, "-tree"), "state-tree/v1"
+	}
+	p, err := kv.New(kv.Config{ChainID: "bench", StateCommitment: commitment})
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -153,7 +159,7 @@ func (c *chain) grow(b *testing.B, entries int) {
 // ns/op is per block; tx/s is derived. Cost growth across state sizes exposes
 // the full-snapshot / full-state-root scan.
 func BenchmarkBlock(b *testing.B) {
-	for _, kind := range []string{"memory", "bolt"} {
+	for _, kind := range []string{"memory", "bolt", "bolt-tree"} {
 		for _, entries := range []int{1_000, 10_000, 50_000} {
 			b.Run(fmt.Sprintf("%s/state=%d", kind, entries), func(b *testing.B) {
 				c := newChain(b, kind)
