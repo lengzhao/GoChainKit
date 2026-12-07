@@ -44,6 +44,22 @@ ledger:
 
 区块和交易通过 Protocol 编码为字节，再写入存储封装，恢复时通过对应协议解码；不保存 Go 接口实例，也不依赖默认格式。状态与通用元数据采用 gob 封装，保留二进制键值。当前格式为 3（2026-12 起：状态树替代每块完整快照）。格式 2 的库打开时返回 `ErrNeedsMigration`，需先用 `gochainkit-storage migrate` 离线迁移；格式 1 或缺少必要创世绑定的库会被拒绝。
 
+## 离线维护：迁移与全量审计
+
+节点必须先停止（Bolt 持有独占锁）。
+
+```sh
+# format 2 → 3：写入 chain.db.migrating 并逐块核对（树校验、条目与原快照逐项一致），
+# 成功后原文件改名为 chain.db.bak。失败时原文件不动，残留输出留待检查。
+gochainkit-storage migrate --db data/chain.db
+
+# 全量审计：只按配置构建账本子图（协议、后端、选链策略），不触及网络与密钥；
+# 逐块由父状态与执行结果重新推导，并核对整棵状态树与协议承诺。
+gochainkit-storage verify --config presets/single.yaml   # --ledger 指定账本插件 ID，默认 ledger
+```
+
+迁移不需要协议：区块、索引、承诺与执行结果逐字节复制，承诺因状态内容不变而保持有效；协议层面的核对由 `verify` 完成。确认 `verify` 通过后再删除 `.bak`。
+
 ## 原子性与恢复
 
 协议验证、编解码和状态承诺计算在存储锁与事务外完成，事务中重新检查 canonical head，再原子保存。具体区块的引用、序号与承诺规则由协议校验，通用存储不访问默认区块头。重复区块返回 ErrAlreadyCommitted，链头变化返回 ErrConflict。
