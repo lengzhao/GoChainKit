@@ -14,7 +14,7 @@ import (
 )
 
 // An import must not enumerate unrelated side branches or recreate canonical
-// index buckets. Recovery deliberately remains a complete integrity check.
+// index buckets. Recovery still re-derives every branch record structurally.
 func TestBranchImportTouchesOnlyRelevantRecords(t *testing.T) {
 	ctx := context.Background()
 	p, _ := pow.New(pow.Config{ChainID: "incremental"})
