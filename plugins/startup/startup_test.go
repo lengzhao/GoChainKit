@@ -113,7 +113,15 @@ func TestStartupPreservesBusinessAndCleanupFailures(t *testing.T) {
 			if err := os.WriteFile(path, []byte("main: {use: "+kind+"}"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			err, _ := execute(t, context.Background(), "--config", path, "--run-for", "30ms")
+			// The bounded-run timer starts before config loading, so a short
+			// deadline can expire before Run is entered under load; that is a
+			// clean bounded exit, not this test's subject. Immediate failures
+			// get a deadline that never fires; waiting cases a generous one.
+			runFor := "10s"
+			if tc.wait {
+				runFor = "500ms"
+			}
+			err, _ := execute(t, context.Background(), "--config", path, "--run-for", runFor)
 			var stderr bytes.Buffer
 			if Profile().Finish(err, &stderr) != 1 {
 				t.Fatalf("failure reported as success/usage: %v", err)
