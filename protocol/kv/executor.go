@@ -18,7 +18,7 @@ func (e *executor) Protocol() core.ProtocolDescriptor { return e.protocol.Protoc
 
 // NewExecutor constructs KV execution semantics independently of plugin assembly.
 func NewExecutor(p core.ExecutionProtocol) (core.Executor, error) {
-	if p == nil || p.Protocol().Name != "kv" || p.Protocol().Version != "1" {
+	if p == nil || p.Protocol().Name != "kv" || p.Protocol().Version != "1" && p.Protocol().Version != "2" {
 		return nil, fmt.Errorf("incompatible KV protocol")
 	}
 	if err := p.Protocol().Validate(); err != nil {

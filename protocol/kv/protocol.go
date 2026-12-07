@@ -8,13 +8,21 @@ import (
 	"fmt"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
+	"github.com/lengzhao/GoChainKit/protocol/internal/scheme"
 	"math"
 )
 
 type Config struct {
 	ChainID string `json:"chainID"`
+	// StateCommitment selects the state-root scheme: "flat/v1" (default) or
+	// "state-tree/v1". It is a chain rule bound into the protocol version
+	// ("1" / "2") and every block header version.
+	StateCommitment string `json:"stateCommitment,omitempty"`
 }
-type protocol struct{ network string }
+type protocol struct {
+	network string
+	scheme  scheme.Scheme
+}
 type transaction struct {
 	value Transaction
 	id    core.ID
@@ -68,10 +76,14 @@ func New(c Config) (core.Protocol, error) {
 	if c.ChainID == "" || len(c.ChainID) > MaxChainIDBytes {
 		return nil, fmt.Errorf("invalid chainID")
 	}
-	return &protocol{c.ChainID}, nil
+	sc, e := scheme.Parse(c.StateCommitment)
+	if e != nil {
+		return nil, e
+	}
+	return &protocol{network: c.ChainID, scheme: sc}, nil
 }
 func (p *protocol) Protocol() core.ProtocolDescriptor {
-	return core.ProtocolDescriptor{Name: "kv", Version: "1", Network: p.network}
+	return core.ProtocolDescriptor{Name: "kv", Version: fmt.Sprint(uint32(p.scheme)), Network: p.network}
 }
 
 func (p *protocol) EncodeTransaction(t core.Transaction) ([]byte, error) {
@@ -139,14 +151,24 @@ func (p *protocol) Transactions(b core.Block) ([]core.Transaction, error) {
 	return out, nil
 }
 
-// CommitState is the reference full-recompute commitment: O(state) per call.
+// CommitState follows the configured scheme: flat/v1 rehashes the full state
+// (O(state)); state-tree/v1 extends the parent tree (O(changes × depth)).
 func (p *protocol) CommitState(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (core.Commitment, error) {
-	s, e := core.MaterializeState(ctx, base, writes, deletes)
+	h, e := p.stateRoot(ctx, base, writes, deletes)
 	if e != nil {
 		return "", e
 	}
-	h := StateRoot(s)
 	return core.Commitment(string(h[:])), nil
+}
+func (p *protocol) stateRoot(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (Hash, error) {
+	if p.scheme == scheme.Tree {
+		return scheme.TreeRoot(ctx, base, writes, deletes)
+	}
+	s, e := core.MaterializeState(ctx, base, writes, deletes)
+	if e != nil {
+		return Hash{}, e
+	}
+	return StateRoot(s), nil
 }
 func (p *protocol) Genesis(ctx context.Context) (core.Block, map[string][]byte, error) {
 	if e := ctx.Err(); e != nil {
@@ -154,7 +176,11 @@ func (p *protocol) Genesis(ctx context.Context) (core.Block, map[string][]byte, 
 	}
 	s := map[string][]byte{}
 	r, _ := TransactionRoot(nil)
-	b, e := WrapBlock(Block{Header: BlockHeader{Version: 1, ChainID: p.network, TransactionRoot: r, StateRoot: StateRoot(s), ReceiptRoot: ReceiptRoot(nil)}})
+	root, e := p.stateRoot(ctx, nil, s, nil)
+	if e != nil {
+		return nil, nil, e
+	}
+	b, e := WrapBlock(Block{Header: BlockHeader{Version: uint32(p.scheme), ChainID: p.network, TransactionRoot: r, StateRoot: root, ReceiptRoot: ReceiptRoot(nil)}})
 	return b, s, e
 }
 func (p *protocol) Draft(ctx context.Context, parent core.Block, txs []core.Transaction) (core.Block, error) {
@@ -169,7 +195,7 @@ func (p *protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 		return nil, fmt.Errorf("invalid parent")
 	}
 	id, _ := v.ID()
-	b := Block{Header: BlockHeader{Version: 1, ChainID: p.network, Height: v.Header.Height + 1, Parent: id}}
+	b := Block{Header: BlockHeader{Version: uint32(p.scheme), ChainID: p.network, Height: v.Header.Height + 1, Parent: id}}
 	for _, t := range txs {
 		if e = p.ValidateTransaction(ctx, t); e != nil {
 			return nil, e
@@ -230,7 +256,7 @@ func (p *protocol) ValidateBlock(ctx context.Context, _ core.ChainStore, parent,
 	if e != nil {
 		return e
 	}
-	if pv.Header.Height == math.MaxUint64 || bv.Header.Height != pv.Header.Height+1 || bv.Header.Version != 1 || bv.Header.ChainID != p.network || pv.Header.ChainID != p.network || core.ID(string(bv.Header.Parent[:])) != parent.ID() {
+	if pv.Header.Height == math.MaxUint64 || bv.Header.Height != pv.Header.Height+1 || bv.Header.Version != uint32(p.scheme) || bv.Header.ChainID != p.network || pv.Header.ChainID != p.network || core.ID(string(bv.Header.Parent[:])) != parent.ID() {
 		return fmt.Errorf("invalid ancestry")
 	}
 	transactions, e := p.Transactions(b)
@@ -268,7 +294,7 @@ func (p *protocol) ValidateCandidate(ctx context.Context, _ core.ChainStore, par
 	if err != nil {
 		return err
 	}
-	if pv.Header.Version != 1 || bv.Header.Version != 1 || pv.Header.ChainID != p.network || bv.Header.ChainID != p.network {
+	if pv.Header.Version != uint32(p.scheme) || bv.Header.Version != uint32(p.scheme) || pv.Header.ChainID != p.network || bv.Header.ChainID != p.network {
 		return fmt.Errorf("invalid candidate protocol")
 	}
 	if core.ID(string(bv.Header.Parent[:])) != parent.ID() {
