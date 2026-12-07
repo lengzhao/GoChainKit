@@ -234,50 +234,7 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 	if e != nil {
 		return e
 	}
-	reader := &KVStore{body: s.body, owner: s.owner, p: s.p, policy: s.policy, db: database}
-	head, e := reader.Head(ctx)
-	if e == nil {
-		_, e = reader.Block(ctx, head)
-	}
-	if e == nil {
-		snap, err := reader.Snapshot(ctx, head)
-		if err != nil {
-			e = err
-		} else {
-			if head == g.ID && snap.Root() != g.Root {
-				e = fmt.Errorf("genesis state mismatch")
-			}
-			snap.Close()
-		}
-	}
-	if e == nil && head != g.ID {
-		var result core.ExecutionResult
-		e = reader.view(ctx, func(tx capstorage.Reader) error { return get(tx, "results", []byte(head), &result) })
-		if e == nil {
-			var parent, block core.Block
-			parent, e = reader.Block(ctx, result.Parent)
-			if e == nil {
-				block, e = reader.Block(ctx, head)
-			}
-			if e == nil {
-				e = s.p.ValidateBlock(ctx, reader, parent, block, result)
-			}
-			if e == nil {
-				var snap core.StateReader
-				snap, e = reader.Snapshot(ctx, head)
-				if e == nil {
-					if snap.Root() != result.StateRoot {
-						e = fmt.Errorf("recovered result root mismatch")
-					}
-					snap.Close()
-				}
-			}
-		}
-	}
-	if e == nil && isWork {
-		e = reader.validateBranches(ctx, wp, g)
-	}
-	return e
+	return s.verifyOpened(ctx, database, g, wp)
 }
 func (s *KVStore) Stop(ctx context.Context) error {
 	if e := ctx.Err(); e != nil {

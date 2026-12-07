@@ -9,7 +9,7 @@
 - `mempool/memory`：保存有界待处理交易。
 - `protocol/kv`：默认格式、编解码、构块与验证规则；通过依赖图注入。
 - `executor/kv`：验证签名与连续序号，在发送者命名空间内写入键值，序号纳入状态根。
-- `storage/memory`：提供创世块、快照、区块与回执查询及锁内原子提交。
+- `storage/memory`：内存账本（即构造时打开的 `storage/kv + backend/memory`），提供创世块、快照、区块与回执查询及原子提交。
 - `builder/basic`：选取交易、隔离执行、计算根并绑定候选结果；不移除交易。
 - `node/coordinator`：重新执行验证提议，提交成功后清理交易池。
 - `consensus/single`：按固定间隔驱动提议、验证、提交；暂时无候选或链头冲突继续下一轮，内部错误终止运行，取消时退出。
