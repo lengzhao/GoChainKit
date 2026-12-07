@@ -1,7 +1,7 @@
 # Development-only single-node chain. Relative database paths use the process cwd.
 protocol:
   use: protocol/kv
-  config: {chainID: dev}
+  config: {chainID: dev, stateCommitment: state-tree/v1}
 backend:
   use: backend/bolt
   config: {path: data/chain.db}

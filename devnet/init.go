@@ -229,7 +229,7 @@ func configuration(c Config, m Manifest, node Node) ([]byte, error) {
 	data := filepath.Join(c.DataRoot, node.Name)
 	config("model", utxo.Config{Network: Network, CoinbaseMaturity: 5})
 	config("rule", pow.Config{InitialBits: 0x207fffff, LimitBits: 0x207fffff, RetargetInterval: 20, TargetSpacing: 2, MedianWindow: 11, FutureDrift: 7200, InitialReward: 5000000000, HalvingInterval: 150, Currency: true})
-	config("protocol", map[string]any{"network": Network, "genesisTime": m.GenesisTime, "producer": node.Address})
+	config("protocol", map[string]any{"network": Network, "genesisTime": m.GenesisTime, "producer": node.Address, "stateCommitment": "state-tree/v1"})
 	config("backend", map[string]any{"path": filepath.Join(data, "chain.db")})
 	config("keys", map[string]any{"directory": filepath.Join(data, "keys")})
 	seeds := []string{}

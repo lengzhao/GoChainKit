@@ -112,7 +112,7 @@ func startAuthorityNode(t *testing.T, path string, producer int, clock func() ti
 	if producer >= 0 {
 		id = []byte(members[producer].ID)
 	}
-	p, e := composed.New(composed.Config{Network: "authority-network", GenesisTime: authorityGenesis, Producer: id, Clock: clock}, model, rule, &choice.Choice{})
+	p, e := composed.New(composed.Config{Network: "authority-network", GenesisTime: authorityGenesis, Producer: id, Clock: clock, StateCommitment: "state-tree/v1"}, model, rule, &choice.Choice{})
 	must(e)
 	s, e := store.NewKV(store.KVConfig{}, store.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(path, "chain.db")), Protocol: p})
 	must(e)

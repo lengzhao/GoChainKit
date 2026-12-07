@@ -13,7 +13,7 @@ rule:
   config: {retargetInterval: 20, targetSpacing: 10, initialReward: 0, halvingInterval: 100}
 protocol:
   use: protocol/composed-pow
-  config: {network: native-evm, genesisTime: 1700000000, producer: '0300000000000000000000000000000000000000000000000000000000000000'}
+  config: {network: native-evm, genesisTime: 1700000000, producer: '0300000000000000000000000000000000000000000000000000000000000000', stateCommitment: state-tree/v1}
   deps: {model: model, rule: rule, choice: rule}
 backend:
   use: backend/bolt

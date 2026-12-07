@@ -109,7 +109,7 @@ func configuration(dir string, genesis int64, member valcap.Member) map[string]a
 		"verifier":    plugin("signer/ed25519-verifier", nil, nil),
 		"rule":        plugin("rules/poa", map[string]any{"genesisTime": genesis, "slotSeconds": 2, "epochSlots": 100}, m("members", "members", "verifier", "verifier")),
 		"choice":      plugin("choice/authority", nil, nil),
-		"protocol":    plugin("protocol/composed", map[string]any{"network": "authority-dev", "genesisTime": genesis, "producer": hex.EncodeToString([]byte(member.ID))}, m("model", "model", "rule", "rule", "choice", "choice")),
+		"protocol":    plugin("protocol/composed", map[string]any{"network": "authority-dev", "genesisTime": genesis, "producer": hex.EncodeToString([]byte(member.ID)), "stateCommitment": "state-tree/v1"}, m("model", "model", "rule", "rule", "choice", "choice")),
 		"backend":     plugin("backend/bolt", map[string]any{"path": filepath.Join(dir, "chain.db")}, nil),
 		"ledger":      plugin("storage/kv", nil, m("protocol", "protocol", "backend", "backend")),
 		"pool":        plugin("mempool/memory", map[string]any{"maxTransactions": 1000, "maxBytes": 16777216}, m("protocol", "protocol")),
