@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -9,9 +10,9 @@ import (
 	bolt "go.etcd.io/bbolt"
 )
 
-// Build a pre-backend format-2 file directly with bbolt rather than using KVStore.
-// Namespace/gob layout must remain readable after the storage abstraction changes.
-func TestLegacyFormatTwoOpens(t *testing.T) {
+// Build a format-2 file directly with bbolt rather than using KVStore. Format 3
+// must refuse it with the migration error instead of misreading the layout.
+func TestLegacyFormatTwoRequiresMigration(t *testing.T) {
 	ctx := context.Background()
 	p := mustProtocol("dev")
 	g, e := prepareGenesis(ctx, p)
@@ -35,7 +36,7 @@ func TestLegacyFormatTwoOpens(t *testing.T) {
 		for _, v := range []struct {
 			n, k string
 			v    any
-		}{{"meta", "genesisID", g.ID}, {"meta", "genesisRoot", g.Root}, {"meta", "genesisBytes", g.Block}, {"meta", "protocol", p.Protocol()}, {"meta", "head", g.ID}, {"blocks", string(g.ID), g.Block}, {"states", string(g.ID), g.State}, {"roots", string(g.ID), g.Root}} {
+		}{{"meta", "genesisID", g.ID}, {"meta", "genesisRoot", g.Root}, {"meta", "genesisBytes", g.Block}, {"meta", "protocol", p.Protocol()}, {"meta", "head", g.ID}, {"blocks", string(g.ID), g.Block}, {"states", string(g.ID), map[string][]byte{}}, {"roots", string(g.ID), g.Root}} {
 			data, e := encode(v.v)
 			if e != nil {
 				return e
@@ -56,15 +57,7 @@ func TestLegacyFormatTwoOpens(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e = s.Start(ctx); e != nil {
-		t.Fatal(e)
-	}
-	defer s.Stop(ctx)
-	if h, e := s.Head(ctx); e != nil || h != g.ID {
-		t.Fatal(h, e)
-	}
-	parent, b, r := candidate(t, s)
-	if e = s.Commit(ctx, parent, b, r); e != nil {
-		t.Fatal(e)
+	if e = s.Start(ctx); !errors.Is(e, ErrNeedsMigration) {
+		t.Fatal("format 2 opened without migration:", e)
 	}
 }

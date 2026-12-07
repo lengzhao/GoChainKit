@@ -24,6 +24,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 )
@@ -310,3 +311,13 @@ func commonPrefix(a, b []byte) int {
 	return i
 }
 func concat(a, b []byte) []byte { return append(append(make([]byte, 0, len(a)+len(b)), a...), b...) }
+
+// MarshalText encodes the ID as lowercase hex, for JSON records.
+func (id NodeID) MarshalText() ([]byte, error) { return []byte(hex.EncodeToString(id[:])), nil }
+func (id *NodeID) UnmarshalText(b []byte) error {
+	if len(b) != 64 {
+		return fmt.Errorf("statetree: node ID must be 64 hex characters")
+	}
+	_, err := hex.Decode(id[:], b)
+	return err
+}

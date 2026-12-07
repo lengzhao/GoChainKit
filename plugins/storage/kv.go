@@ -11,13 +11,26 @@ import (
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/storage/statetree"
 	"github.com/lengzhao/pluginkit"
 	"sync"
 )
 
-var buckets = []string{"meta", "blocks", "states", "transactions", "receipts", "roots", "results"}
+var buckets = []string{"meta", "blocks", "stateRoots", "nodes", "transactions", "receipts", "roots", "results"}
 
-type KVConfig struct{}
+// ErrNeedsMigration rejects a format 2 database; it must be converted offline
+// before this version can open it.
+var ErrNeedsMigration = errors.New("storage format 2 requires migration to format 3: run gochainkit-storage migrate")
+
+// storageFormat 3 stores state as a content-addressed tree (nodes) with one
+// root per block (stateRoots) instead of a full snapshot per block.
+const storageFormat = "3"
+
+type KVConfig struct {
+	// NodeCacheBytes bounds the state-tree node cache; 0 selects
+	// DefaultNodeCacheBytes and a negative value disables caching.
+	NodeCacheBytes int `json:"nodeCacheBytes,omitempty"`
+}
 type KVDeps struct {
 	Archive      bodycap.TransactionArchive `json:"archive,omitempty"`
 	Materializer bodycap.Materializer       `json:"materializer,omitempty"`
@@ -39,10 +52,11 @@ type KVStore struct {
 	startDone   chan struct{}
 	startCancel context.CancelFunc
 	beforeHead  func() error
+	nodes       *nodeStore
 }
 
 func init() { pluginkit.Register("storage/kv", NewKV) }
-func NewKV(_ KVConfig, d KVDeps) (*KVStore, error) {
+func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	if d.Backend == nil || d.Protocol == nil {
 		return nil, fmt.Errorf("backend and protocol required")
 	}
@@ -57,7 +71,12 @@ func NewKV(_ KVConfig, d KVDeps) (*KVStore, error) {
 	if e != nil {
 		return nil, e
 	}
-	return &KVStore{policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol}, nil
+	if c.NodeCacheBytes == 0 {
+		c.NodeCacheBytes = DefaultNodeCacheBytes
+	}
+	s := &KVStore{policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol}
+	s.nodes = newNodeStore(c.NodeCacheBytes, s.database)
+	return s, nil
 }
 func (s *KVStore) Protocol() core.ProtocolDescriptor { return s.p.Protocol() }
 func encode(v any) ([]byte, error) {
@@ -144,7 +163,10 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 			if e != nil {
 				return e
 			}
-			if !bytes.Equal(format, []byte("2")) {
+			if bytes.Equal(format, []byte("2")) {
+				return ErrNeedsMigration
+			}
+			if !bytes.Equal(format, []byte(storageFormat)) {
 				return fmt.Errorf("unsupported storage format")
 			}
 			var stored core.ProtocolDescriptor
@@ -216,14 +238,17 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 				return e
 			}
 		}
-		if e := tx.Put("meta", []byte("format"), []byte("2")); e != nil {
+		if e := tx.Put("meta", []byte("format"), []byte(storageFormat)); e != nil {
+			return e
+		}
+		if e := putNodes(tx, g.nodes); e != nil {
 			return e
 		}
 		for _, v := range []struct {
 			b string
 			k []byte
 			v any
-		}{{"meta", []byte("genesisID"), g.ID}, {"meta", []byte("genesisRoot"), g.Root}, {"meta", []byte("genesisBytes"), g.Block}, {"meta", []byte("protocol"), desc}, {"meta", []byte("head"), g.ID}, {"blocks", []byte(g.ID), g.Block}, {"states", []byte(g.ID), g.State}, {"roots", []byte(g.ID), g.Root}} {
+		}{{"meta", []byte("genesisID"), g.ID}, {"meta", []byte("genesisRoot"), g.Root}, {"meta", []byte("genesisBytes"), g.Block}, {"meta", []byte("protocol"), desc}, {"meta", []byte("head"), g.ID}, {"blocks", []byte(g.ID), g.Block}, {"stateRoots", []byte(g.ID), g.Tree}, {"roots", []byte(g.ID), g.Root}} {
 			if e := put(tx, v.b, v.k, v.v); e != nil {
 				return e
 			}
@@ -299,11 +324,15 @@ func (s *KVStore) Transaction(ctx context.Context, id core.ID) (TransactionRecor
 	t, e := decodeStoredTransaction(s.p, r.Data, id)
 	return TransactionRecord{Transaction: t, BlockID: r.BlockID, Index: r.Index}, e
 }
+
+// Snapshot opens one immutable state version in O(1). Reads load tree nodes
+// on demand and verify each node's hash, so local corruption surfaces on the
+// path that touches it rather than through a full recomputation per snapshot.
 func (s *KVStore) Snapshot(ctx context.Context, id core.ID) (core.StateReader, error) {
-	var state map[string][]byte
+	var tree statetree.NodeID
 	var root core.Commitment
 	e := s.view(ctx, func(tx capstorage.Reader) error {
-		if e := get(tx, "states", []byte(id), &state); e != nil {
+		if e := get(tx, "stateRoots", []byte(id), &tree); e != nil {
 			return e
 		}
 		return get(tx, "roots", []byte(id), &root)
@@ -311,14 +340,17 @@ func (s *KVStore) Snapshot(ctx context.Context, id core.ID) (core.StateReader, e
 	if e != nil {
 		return nil, e
 	}
-	actual, e := s.p.CommitState(ctx, nil, state, nil)
-	if e != nil {
-		return nil, e
+	return statetree.NewReader(s.nodes, tree, root), nil
+}
+
+// database returns the open handle for node reads.
+func (s *KVStore) database() (capstorage.Database, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return nil, core.ErrClosed
 	}
-	if root != actual {
-		return nil, fmt.Errorf("corrupt state")
-	}
-	return core.NewMapState(state, root), nil
+	return s.db, nil
 }
 func (s *KVStore) Commit(ctx context.Context, parent core.ID, b core.Block, r core.ExecutionResult) error {
 	if s.policy != nil {
@@ -347,7 +379,7 @@ func (s *KVStore) Commit(ctx context.Context, parent core.ID, b core.Block, r co
 	if parent != head {
 		return core.ErrConflict
 	}
-	v, e := prepareCommit(ctx, s.p, s, parent, b, r, s.body)
+	v, e := prepareCommit(ctx, s.p, s, s.nodes, parent, b, r, s.body)
 	if e != nil {
 		return e
 	}
@@ -359,6 +391,9 @@ func (s *KVStore) Commit(ctx context.Context, parent core.ID, b core.Block, r co
 	e = s.db.Update(ctx, func(tx capstorage.Writer) error { return s.commit(ctx, tx, parent, v) })
 	if errors.Is(e, capstorage.ErrCommitUnknown) {
 		return errors.Join(core.ErrCommitUnknown, e)
+	}
+	if e == nil {
+		s.cacheNodes(v.nodes)
 	}
 	return e
 }
@@ -385,10 +420,13 @@ func (s *KVStore) commit(ctx context.Context, tx capstorage.Writer, parent core.
 			return fmt.Errorf("transaction already confirmed")
 		}
 	}
+	if e := putNodes(tx, v.nodes); e != nil {
+		return e
+	}
 	for _, item := range []struct {
 		b string
 		v any
-	}{{"blocks", v.Block}, {"states", v.State}, {"roots", v.Root}, {"results", v.Result}} {
+	}{{"blocks", v.Block}, {"stateRoots", v.Tree}, {"roots", v.Root}, {"results", v.Result}} {
 		if e := put(tx, item.b, []byte(v.ID), item.v); e != nil {
 			return e
 		}
@@ -424,4 +462,11 @@ func hasRecord(tx capstorage.Reader, n string, k []byte) (bool, error) {
 		return false, nil
 	}
 	return e == nil, e
+}
+
+// cacheNodes warms the node cache with nodes from a durable commit.
+func (s *KVStore) cacheNodes(nodes map[statetree.NodeID][]byte) {
+	for id, enc := range nodes {
+		s.nodes.add(id, enc)
+	}
 }

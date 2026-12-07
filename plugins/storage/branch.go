@@ -8,6 +8,7 @@ import (
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/storage/statetree"
 )
 
 type branchNode struct {
@@ -49,9 +50,8 @@ func branchGenesis(ctx context.Context, p chaincap.BranchProtocol, policy chainc
 	}
 	return branchNode{Score: bytes.Clone(score), Finalized: final, Prepared: g}, nil
 }
-func branchCandidate(ctx context.Context, p chaincap.BranchProtocol, policy chaincap.BranchPolicy, chain core.LedgerReader, parent core.ID, b core.Block, r core.ExecutionResult, graph map[core.ID]branchNode, access ...*bodyAccess) (branchNode, error) {
-	ancestor, ok := graph[parent]
-	if !ok {
+func branchCandidate(ctx context.Context, p chaincap.BranchProtocol, policy chaincap.BranchPolicy, chain core.LedgerReader, nodes statetree.Store, parent core.ID, b core.Block, r core.ExecutionResult, graph map[core.ID]branchNode, access ...*bodyAccess) (branchNode, error) {
+	if _, ok := graph[parent]; !ok {
 		return branchNode{}, core.ErrNotFound
 	}
 	link, e := p.Parent(b)
@@ -61,31 +61,59 @@ func branchCandidate(ctx context.Context, p chaincap.BranchProtocol, policy chai
 	if link != parent {
 		return branchNode{}, core.ErrConflict
 	}
-	v, e := prepareCommit(ctx, p, chain, parent, b, r, access...)
+	v, e := prepareCommit(ctx, p, chain, nodes, parent, b, r, access...)
 	if e != nil {
 		return branchNode{}, e
 	}
+	if e = checkRepeatedTransactions(graph, parent, v.Transactions); e != nil {
+		return branchNode{}, e
+	}
+	score, final, e := branchPolicyFields(ctx, policy, chain, graph, parent, b)
+	if e != nil {
+		return branchNode{}, e
+	}
+	return branchNode{Parent: parent, Score: score, Finalized: final, Prepared: v}, nil
+}
+
+// checkRepeatedTransactions rejects a transaction already confirmed on the
+// candidate's ancestry.
+func checkRepeatedTransactions(graph map[core.ID]branchNode, parent core.ID, txs map[core.ID]storedTransaction) error {
 	path, e := branchPath(graph, parent)
 	if e != nil {
-		return branchNode{}, e
+		return e
 	}
 	for _, ancestorID := range path {
-		for tx := range v.Transactions {
+		for tx := range txs {
 			if _, exists := graph[ancestorID].Prepared.Transactions[tx]; exists {
-				return branchNode{}, fmt.Errorf("transaction repeated in branch")
+				return fmt.Errorf("transaction repeated in branch")
 			}
 		}
 	}
+	return nil
+}
+
+// branchPolicyFields derives a child's score and finality from its parent's
+// record and the policy. It needs the block only, never its state, so recovery
+// can re-derive it for every stored block cheaply.
+func branchPolicyFields(ctx context.Context, policy chaincap.BranchPolicy, chain core.ChainStore, graph map[core.ID]branchNode, parent core.ID, b core.Block) ([]byte, core.ID, error) {
+	ancestor, ok := graph[parent]
+	if !ok {
+		return nil, "", core.ErrNotFound
+	}
+	path, e := branchPath(graph, parent)
+	if e != nil {
+		return nil, "", e
+	}
 	score, e := policy.Score(ctx, readOnlyHistory{chain}, b, bytes.Clone(ancestor.Score))
 	if e != nil {
-		return branchNode{}, e
+		return nil, "", e
 	}
 	final, e := policy.Finalized(ctx, readOnlyHistory{chain}, b)
 	if e != nil {
-		return branchNode{}, e
+		return nil, "", e
 	}
 	if final != "" && final != b.ID() && !containsID(path, final) {
-		return branchNode{}, fmt.Errorf("finalized block is not an ancestor")
+		return nil, "", fmt.Errorf("finalized block is not an ancestor")
 	}
 	// A branch cannot forget or move backwards from its own inherited finality.
 	if ancestor.Finalized != "" {
@@ -94,11 +122,11 @@ func branchCandidate(ctx context.Context, p chaincap.BranchProtocol, policy chai
 		} else if final != b.ID() {
 			fp, e := branchPath(graph, final)
 			if e != nil || !containsID(fp, ancestor.Finalized) {
-				return branchNode{}, fmt.Errorf("branch finality regression")
+				return nil, "", fmt.Errorf("branch finality regression")
 			}
 		}
 	}
-	return branchNode{Parent: parent, Score: bytes.Clone(score), Finalized: final, Prepared: v}, nil
+	return bytes.Clone(score), final, nil
 }
 func planBranch(ctx context.Context, p chaincap.BranchProtocol, policy chaincap.BranchPolicy, chain core.ChainStore, graph map[core.ID]branchNode, old, id core.ID, access ...*bodyAccess) (branchPlan, error) {
 	out := branchPlan{Head: old}
@@ -141,7 +169,7 @@ func branchChange(ctx context.Context, p chaincap.BranchProtocol, graph map[core
 // prepareBranchImport shares validation and planning while backends retain ownership
 // of their atomic commit and head compare-and-swap. Published branch records are
 // immutable; loading ancestors on demand needs no lock across policy callbacks.
-func prepareBranchImport(ctx context.Context, p chaincap.BranchProtocol, policy chaincap.BranchPolicy, chain core.LedgerReader, head, parent core.ID, b core.Block, r core.ExecutionResult, linear bool, load func(core.ID) (branchNode, error), access ...*bodyAccess) (branchNode, branchPlan, chaincap.BranchChange, error) {
+func prepareBranchImport(ctx context.Context, p chaincap.BranchProtocol, policy chaincap.BranchPolicy, chain core.LedgerReader, nodes statetree.Store, head, parent core.ID, b core.Block, r core.ExecutionResult, linear bool, load func(core.ID) (branchNode, error), access ...*bodyAccess) (branchNode, branchPlan, chaincap.BranchChange, error) {
 	var empty branchNode
 	var plan branchPlan
 	var change chaincap.BranchChange
@@ -178,7 +206,7 @@ func prepareBranchImport(ctx context.Context, p chaincap.BranchProtocol, policy 
 			tip = n.Parent
 		}
 	}
-	n, e := branchCandidate(ctx, p, policy, chain, parent, b, r, graph, access...)
+	n, e := branchCandidate(ctx, p, policy, chain, nodes, parent, b, r, graph, access...)
 	if e != nil {
 		return empty, plan, change, e
 	}
@@ -208,7 +236,7 @@ func (s *KVStore) importBlock(ctx context.Context, parent core.ID, b core.Block,
 		e := s.view(ctx, func(tx capstorage.Reader) error { return get(tx, "branches", []byte(id), &n) })
 		return n, e
 	}
-	n, plan, change, e := prepareBranchImport(ctx, p, s.policy, s, head, parent, b, r, linear, load, s.body)
+	n, plan, change, e := prepareBranchImport(ctx, p, s.policy, s, s.nodes, head, parent, b, r, linear, load, s.body)
 	if e != nil {
 		return change, e
 	}
@@ -220,6 +248,9 @@ func (s *KVStore) importBlock(ctx context.Context, parent core.ID, b core.Block,
 	e = s.db.Update(ctx, func(tx capstorage.Writer) error { return s.commitBranch(ctx, tx, head, n, plan) })
 	if errors.Is(e, capstorage.ErrCommitUnknown) {
 		return change, errors.Join(core.ErrCommitUnknown, e)
+	}
+	if e == nil {
+		s.cacheNodes(n.Prepared.nodes)
 	}
 	return change, e
 }
@@ -243,10 +274,13 @@ func (s *KVStore) commitBranch(ctx context.Context, tx capstorage.Writer, expect
 	if e := put(tx, "branches", []byte(id), n); e != nil {
 		return e
 	}
+	if e := putNodes(tx, n.Prepared.nodes); e != nil {
+		return e
+	}
 	for _, item := range []struct {
 		b string
 		v any
-	}{{"blocks", n.Prepared.Block}, {"states", n.Prepared.State}, {"roots", n.Prepared.Root}, {"results", n.Prepared.Result}} {
+	}{{"blocks", n.Prepared.Block}, {"stateRoots", n.Prepared.Tree}, {"roots", n.Prepared.Root}, {"results", n.Prepared.Result}} {
 		if e := put(tx, item.b, []byte(id), item.v); e != nil {
 			return e
 		}

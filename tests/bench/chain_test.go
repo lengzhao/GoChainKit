@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"fmt"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -20,6 +21,9 @@ import (
 )
 
 const txsPerBlock = 100
+
+// lastBoltPath is the file of the most recent bolt chain, for disk metrics.
+var lastBoltPath string
 
 type ledger interface {
 	core.Ledger
@@ -53,7 +57,9 @@ func newChain(b *testing.B, kind string) *chain {
 		}
 		l = m
 	case "bolt":
-		be, err := backend.NewBolt(backend.BoltConfig{Path: filepath.Join(b.TempDir(), "chain.db")})
+		path := filepath.Join(b.TempDir(), "chain.db")
+		lastBoltPath = path
+		be, err := backend.NewBolt(backend.BoltConfig{Path: path})
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -188,4 +194,57 @@ func BenchmarkStateCommitment(b *testing.B) {
 			}
 		})
 	}
+}
+
+// BenchmarkSnapshotGet measures opening the head state and reading one key,
+// the path every block's builder, coordinator and importer take.
+func BenchmarkSnapshotGet(b *testing.B) {
+	for _, entries := range []int{1_000, 10_000, 50_000} {
+		b.Run(fmt.Sprintf("bolt/state=%d", entries), func(b *testing.B) {
+			c := newChain(b, "bolt")
+			c.grow(b, entries)
+			head, err := c.ledger.Head(c.ctx)
+			if err != nil {
+				b.Fatal(err)
+			}
+			key := []byte(fmt.Sprintf("k%012d", entries/2))
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				snap, err := c.ledger.Snapshot(c.ctx, head)
+				if err != nil {
+					b.Fatal(err)
+				}
+				_, _ = snap.Get(c.ctx, key)
+				snap.Close()
+			}
+		})
+	}
+}
+
+// BenchmarkDiskPerBlock reports bolt file growth per committed block against
+// a pre-grown state (bytes/block), the storage cost of keeping every version.
+func BenchmarkDiskPerBlock(b *testing.B) {
+	for _, entries := range []int{1_000, 10_000} {
+		b.Run(fmt.Sprintf("bolt/state=%d", entries), func(b *testing.B) {
+			c := newChain(b, "bolt")
+			c.grow(b, entries)
+			const blocks = 20
+			before := fileSize(b, lastBoltPath)
+			for i := 0; i < blocks; i++ {
+				c.fill(b, txsPerBlock)
+				c.step(b, b)
+			}
+			after := fileSize(b, lastBoltPath)
+			b.ReportMetric(float64(after-before)/blocks, "bytes/block")
+			b.ReportMetric(float64(after), "file-bytes")
+		})
+	}
+}
+
+func fileSize(b *testing.B, path string) int64 {
+	st, err := os.Stat(path)
+	if err != nil {
+		b.Fatal(err)
+	}
+	return st.Size()
 }
