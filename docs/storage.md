@@ -8,7 +8,11 @@
 
 `cap/storage` 只定义命名空间 KV 事务能力，不依赖区块、交易、签名、链头或共识。只读事务不暴露写操作，写回调失败或提交前取消会回滚；事务及命名空间句柄仅在回调期间有效。返回字节由调用方拥有，扫描按字节序确定排列。不得在事务回调内递归开启同一数据库事务或把句柄交给后台任务。
 
-既有直接内存账本 `storage/memory` 保留为独立的开发参考实现；`storage/kv + backend/memory` 用于验证通用账本能替换后端。两者职责不同，不用兼容别名把它们混为同一实现。
+`storage/memory` 是构造时即打开的 `storage/kv + backend/memory`，与 KV 账本共用提交、分支导入与恢复校验的同一实现（2026-12 起，此前为独立实现，维护两份分支与提交逻辑）。它不暴露 Start/Stop，运行器把它视为始终可用的账本，数据随进程释放。需要显式生命周期或验证后端替换时，直接装配 `storage/kv` 与 `backend/memory`。
+
+## 代码结构
+
+`plugins/storage` 按职责分文件：`prepare.go` 提交前准备与校验；`kv.go` 生命周期、读取与线性提交；`branch.go` 分支候选与导入事务；`graph.go` 无 IO 的分支图算法（祖先路径、重组路径与索引增量、最终性保持），有独立表格测试；`recover.go` 打开数据库后的恢复校验；`policy.go` 选链策略解析，未显式注入且协议为 WorkProtocol 时使用 `choice/work`（`cumulative-work/v1`）。
 
 链读取、状态快照与提交三个依赖必须引用同一个 storage 实例。测试 `TestPersistentProductionGraph` 提供真实 PluginKit 装配示例。
 

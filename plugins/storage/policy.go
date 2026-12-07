@@ -5,45 +5,17 @@ import (
 	"fmt"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
+	"github.com/lengzhao/GoChainKit/choice/work"
 	"github.com/lengzhao/GoChainKit/core"
-	"math/big"
 )
 
-// workPolicy preserves the legacy cumulative-work rule behind a policy adapter.
-type workPolicy struct{ p consensuscap.WorkProtocol }
-
-func (p workPolicy) Protocol() core.ProtocolDescriptor { return p.p.Protocol() }
-func (p workPolicy) PolicyID() string                  { return "cumulative-work/v1" }
-func (p workPolicy) Score(ctx context.Context, _ core.ChainStore, b core.Block, parent []byte) ([]byte, error) {
-	if e := ctx.Err(); e != nil {
-		return nil, e
-	}
-	w, e := p.p.Work(b)
-	if e != nil {
-		return nil, e
-	}
-	link, e := p.p.Parent(b)
-	if e != nil {
-		return nil, e
-	}
-	if w == nil || w.Sign() < 0 || link != "" && w.Sign() == 0 || link == "" && w.Sign() != 0 {
-		return nil, fmt.Errorf("invalid block work")
-	}
-	return new(big.Int).Add(new(big.Int).SetBytes(parent), w).Bytes(), nil
-}
-func (p workPolicy) Prefer(ctx context.Context, _ core.ChainStore, _, _ core.Block, a, b []byte) (bool, error) {
-	return new(big.Int).SetBytes(b).Cmp(new(big.Int).SetBytes(a)) > 0, ctx.Err()
-}
-func (p workPolicy) Finalized(ctx context.Context, _ core.ChainStore, _ core.Block) (core.ID, error) {
-	return "", ctx.Err()
-}
 func resolvePolicy(d Deps) (chaincap.BranchPolicy, error) {
 	policy := d.Policy
 	if policy == nil {
 		if p, ok := d.Protocol.(chaincap.BranchPolicy); ok {
 			policy = p
 		} else if p, ok := d.Protocol.(consensuscap.WorkProtocol); ok {
-			policy = workPolicy{p}
+			policy, _ = work.New(p)
 		}
 	}
 	if policy == nil {
