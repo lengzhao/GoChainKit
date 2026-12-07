@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/storage/statetree"
 )
 
 type storedTransaction struct {
@@ -14,22 +15,19 @@ type storedTransaction struct {
 	Index   uint64
 }
 type preparedCommit struct {
-	Result       core.ExecutionResult
-	ID           core.ID
-	Block        []byte
-	State        map[string][]byte
+	Result core.ExecutionResult
+	ID     core.ID
+	Block  []byte
+	// Tree is the state-tree root of this block's state. Nodes holds the tree
+	// nodes this commit creates; they are written beside the block and, being
+	// unexported, are not part of the gob-encoded record.
+	Tree         statetree.NodeID
+	nodes        map[statetree.NodeID][]byte
 	Root         core.Commitment
 	Transactions map[core.ID]storedTransaction
 	Receipts     map[core.ID]core.Receipt
 }
 
-func copyState(s map[string][]byte) map[string][]byte {
-	o := make(map[string][]byte, len(s))
-	for k, v := range s {
-		o[k] = bytes.Clone(v)
-	}
-	return o
-}
 func decodeStoredBlock(p core.LedgerProtocol, data []byte, id core.ID) (core.Block, error) {
 	b, e := p.DecodeBlock(bytes.Clone(data))
 	if e != nil {
@@ -80,9 +78,13 @@ func prepareGenesis(ctx context.Context, p core.LedgerProtocol, access ...*bodyA
 		return preparedCommit{}, e
 	}
 	root, e := p.CommitState(ctx, nil, s, nil)
-	return preparedCommit{ID: b.ID(), Block: bytes.Clone(data), State: copyState(s), Root: root}, e
+	if e != nil {
+		return preparedCommit{}, e
+	}
+	tree, nodes, e := statetree.Apply(ctx, statetree.MapStore{}, statetree.EmptyRoot, s, nil)
+	return preparedCommit{ID: b.ID(), Block: bytes.Clone(data), Tree: tree, nodes: nodes, Root: root}, e
 }
-func prepareCommit(ctx context.Context, p core.LedgerProtocol, chain core.LedgerReader, parent core.ID, b core.Block, r core.ExecutionResult, access ...*bodyAccess) (preparedCommit, error) {
+func prepareCommit(ctx context.Context, p core.LedgerProtocol, chain core.LedgerReader, nodes statetree.Store, parent core.ID, b core.Block, r core.ExecutionResult, access ...*bodyAccess) (preparedCommit, error) {
 	bad := func(e error) (preparedCommit, error) { return preparedCommit{}, e }
 	if e := ctx.Err(); e != nil {
 		return bad(e)
@@ -98,16 +100,18 @@ func prepareCommit(ctx context.Context, p core.LedgerProtocol, chain core.Ledger
 	if e != nil {
 		return bad(e)
 	}
-	// The commitment is derived from the parent snapshot plus the change set, so
-	// incremental schemes need not see the full state. The full map is still
-	// materialized because this backend format stores one snapshot per block.
+	defer snap.Close()
+	parentTree, ok := snap.(interface{ TreeRoot() statetree.NodeID })
+	if !ok {
+		return bad(fmt.Errorf("ledger snapshot has no state tree"))
+	}
+	// The protocol commitment comes from the parent snapshot plus the change
+	// set; the state tree copies only the changed paths.
 	root, e := p.CommitState(ctx, snap, r.Writes, r.Deletes)
 	if e != nil {
-		snap.Close()
 		return bad(e)
 	}
-	state, e := core.MaterializeState(ctx, snap, r.Writes, r.Deletes)
-	snap.Close()
+	tree, newNodes, e := statetree.Apply(ctx, nodes, parentTree.TreeRoot(), r.Writes, r.Deletes)
 	if e != nil {
 		return bad(e)
 	}
@@ -143,7 +147,7 @@ func prepareCommit(ctx context.Context, p core.LedgerProtocol, chain core.Ledger
 	if e != nil {
 		return bad(e)
 	}
-	out := preparedCommit{ID: b.ID(), Block: bytes.Clone(data), State: copyState(state), Root: root, Transactions: map[core.ID]storedTransaction{}, Receipts: map[core.ID]core.Receipt{}}
+	out := preparedCommit{ID: b.ID(), Block: bytes.Clone(data), Tree: tree, nodes: newNodes, Root: root, Transactions: map[core.ID]storedTransaction{}, Receipts: map[core.ID]core.Receipt{}}
 	for i, t := range txs {
 		if t == nil || t.ID() == "" {
 			return bad(fmt.Errorf("invalid transaction"))
@@ -178,4 +182,12 @@ func prepareCommit(ctx context.Context, p core.LedgerProtocol, chain core.Ledger
 		out.Result.Receipts = append(out.Result.Receipts, receipt)
 	}
 	return out, nil
+}
+
+func copyState(s map[string][]byte) map[string][]byte {
+	o := make(map[string][]byte, len(s))
+	for k, v := range s {
+		o[k] = bytes.Clone(v)
+	}
+	return o
 }
