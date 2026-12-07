@@ -12,6 +12,7 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
+	"github.com/lengzhao/GoChainKit/protocol/internal/scheme"
 
 	"math"
 	"math/big"
@@ -22,9 +23,13 @@ import (
 type Config struct {
 	Network       string
 	ReferenceBody bool
-	GenesisTime   int64
-	Producer      []byte
-	Clock         func() time.Time
+	// StateCommitment selects "flat/v1" (default) or "state-tree/v1". A
+	// non-default scheme is appended to the genesis binding, so it changes the
+	// protocol descriptor and genesis of the chain.
+	StateCommitment string
+	GenesisTime     int64
+	Producer        []byte
+	Clock           func() time.Time
 }
 type Protocol struct {
 	cfg        Config
@@ -35,6 +40,7 @@ type Protocol struct {
 	choice     Choice
 	descriptor core.ProtocolDescriptor
 	binding    []byte
+	scheme     scheme.Scheme
 	genesis    Envelope
 	state      map[string][]byte
 }
@@ -125,7 +131,20 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 		c.Clock = time.Now
 	}
 	c.Producer = bytes.Clone(c.Producer)
-	root := stateHash(state)
+	sc, e := scheme.Parse(c.StateCommitment)
+	if e != nil {
+		return nil, e
+	}
+	var root []byte
+	if sc == scheme.Tree {
+		tree, e := scheme.TreeRoot(context.Background(), nil, state, nil)
+		if e != nil {
+			return nil, e
+		}
+		root = tree[:]
+	} else {
+		root = stateHash(state)
+	}
 	bindingData, e := json.Marshal(struct {
 		Network      string
 		GenesisTime  int64
@@ -139,8 +158,11 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	if c.ReferenceBody {
 		bindingData = append(bindingData, []byte("/reference-body/v1")...)
 	}
+	if sc == scheme.Tree {
+		bindingData = append(bindingData, []byte("/"+scheme.TreeName)...)
+	}
 	binding := DoubleHash(bindingData)
-	p := &Protocol{cfg: c, engine: engine, economics: economics, currency: currency, rule: rule, choice: choice, binding: binding, state: state, descriptor: core.ProtocolDescriptor{Name: "composed", Version: "1/" + hex.EncodeToString(binding), Network: c.Network}}
+	p := &Protocol{cfg: c, engine: engine, economics: economics, currency: currency, rule: rule, choice: choice, binding: binding, scheme: sc, state: state, descriptor: core.ProtocolDescriptor{Name: "composed", Version: "1/" + hex.EncodeToString(binding), Network: c.Network}}
 	p.genesis = Envelope{Header: Header{Version: 1, Binding: bytes.Clone(binding), Timestamp: c.GenesisTime, StateRoot: root, TransactionsRoot: transactionRoot(nil), ReceiptsRoot: receiptRoot(nil)}}
 	p.genesis.Header.Consensus, e = rule.Genesis(p.genesis.Header)
 	if e != nil {
@@ -333,8 +355,13 @@ func (p *Protocol) ValidateProposal(ctx context.Context, chain core.ChainStore, 
 	return p.validate(ctx, chain, parent, b, r, false)
 }
 
-// CommitState is the reference full-recompute commitment: O(state) per call.
+// CommitState follows the bound scheme: flat/v1 rehashes the full state
+// (O(state)); state-tree/v1 extends the parent tree (O(changes × depth)).
 func (p *Protocol) CommitState(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (core.Commitment, error) {
+	if p.scheme == scheme.Tree {
+		root, e := scheme.TreeRoot(ctx, base, writes, deletes)
+		return core.Commitment(string(root[:])), e
+	}
 	state, e := core.MaterializeState(ctx, base, writes, deletes)
 	if e != nil {
 		return "", e

@@ -15,6 +15,8 @@ type ComposedConfig struct {
 	ReferenceBody bool   `json:"referenceBody"`
 	GenesisTime   int64  `json:"genesisTime"`
 	Producer      string `json:"producer"`
+	// StateCommitment: "flat/v1" (default) or "state-tree/v1"; a chain rule.
+	StateCommitment string `json:"stateCommitment,omitempty"`
 }
 type ComposedDeps struct {
 	Model  model.Engine    `json:"model"`
@@ -32,7 +34,7 @@ func composedConfig(c ComposedConfig) (composed.Config, error) {
 	if e != nil {
 		return composed.Config{}, fmt.Errorf("invalid producer hex: %w", e)
 	}
-	return composed.Config{Network: c.Network, ReferenceBody: c.ReferenceBody, GenesisTime: c.GenesisTime, Producer: producer}, nil
+	return composed.Config{Network: c.Network, ReferenceBody: c.ReferenceBody, GenesisTime: c.GenesisTime, Producer: producer, StateCommitment: c.StateCommitment}, nil
 }
 func NewComposed(c ComposedConfig, d ComposedDeps) (core.Protocol, error) {
 	cfg, e := composedConfig(c)

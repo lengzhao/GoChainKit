@@ -15,10 +15,11 @@ type adaptedExecutor struct {
 
 // NewExecutor adapts an explicitly supplied KV executor to PoW block envelopes.
 func NewExecutor(p consensuscap.WorkProtocol, inner core.Executor) (core.Executor, error) {
-	if p == nil || p.Protocol().Name != "powkv" || p.Protocol().Version != "1" {
+	if p == nil || p.Protocol().Name != "powkv" || p.Protocol().Version != "1" && p.Protocol().Version != "2" {
 		return nil, fmt.Errorf("incompatible protocol")
 	}
-	expected := core.ProtocolDescriptor{Name: "kv", Version: "1", Network: p.Protocol().Network}
+	// The inner KV executor must use the same state-commitment scheme.
+	expected := core.ProtocolDescriptor{Name: "kv", Version: p.Protocol().Version, Network: p.Protocol().Network}
 	if err := core.RequireCompatible(expected, inner); err != nil {
 		return nil, err
 	}

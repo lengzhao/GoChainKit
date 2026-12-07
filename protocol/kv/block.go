@@ -40,7 +40,7 @@ func ReceiptRoot(receipts []Receipt) Hash {
 // and consensus validation of state/receipts remain the caller's responsibility.
 func (b Block) ID() (Hash, error) {
 	h := b.Header
-	if h.Version != 1 || h.ChainID == "" || len(h.ChainID) > MaxChainIDBytes {
+	if (h.Version != 1 && h.Version != 2) || h.ChainID == "" || len(h.ChainID) > MaxChainIDBytes {
 		return Hash{}, errors.New("invalid block header")
 	}
 	root, err := TransactionRoot(b.Transactions)

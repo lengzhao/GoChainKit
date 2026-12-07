@@ -26,6 +26,17 @@ Protocol 由一组较小能力组成，开发者可以组合实现：
 - CandidateValidator：执行前核对候选绑定当前 canonical cursor，旧候选返回 ErrConflict；格式错误不能伪装成链头冲突。
 - BlockValidator：验证具体协议的引用关系、执行绑定和承诺；可以查询 ChainStore 检查额外引用。
 - StateCommitter：`CommitState(base, writes, deletes)` 由父状态加变更集得出承诺；nil base 表示空状态。结果必须等于完整结果状态的承诺，实现可以增量复用 base 的认证结构，也可以全量重算（参考实现）。
+
+### 状态承诺方案
+
+内置协议（`protocol/kv`、`protocol/powkv`、`protocol/composed`）通过配置 `stateCommitment` 选择方案，方案是链规则：
+
+| 方案 | 状态根 | 每块开销 | 身份绑定 |
+|---|---|---|---|
+| `flat/v1`（默认） | 全量排序状态的域分离哈希 | O(状态) | kv/powkv 协议版本 `1`、区块头版本 1；composed 绑定不变 |
+| `state-tree/v1` | `storage/statetree` 根节点 ID（空状态为全零） | O(变更 × 深度) | kv/powkv 协议版本 `2`、区块头版本 2；composed 创世绑定追加 `/state-tree/v1` |
+
+两种方案的创世和协议描述符不同，存储与网络会拒绝混用。`state-tree/v1` 下账本保存的状态树根与协议承诺逐字节相同；当 `CommitState` 的 base 是账本快照（实现 `statetree.Source`）时只重建变更路径，其他 reader 会被物化后重建，结果相同。节点编码与哈希规格见 `storage/statetree` 包注释，属于共识规则。已有 `flat/v1` 链不受影响，不能原地切换方案。
 - ProtocolBound：返回协议名称、版本、网络描述符。
 
 编码必须确定；解码结果重新编码后必须得到相同的规范字节，ID 也必须保持不变。返回对象与字节由调用方拥有，不能引用可变的全局对象。具体协议负责输入大小、字段、签名域和算法约束。
