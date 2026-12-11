@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	bolt "go.etcd.io/bbolt"
 	"os"
@@ -25,6 +26,18 @@ func NewBolt(c BoltConfig) (capstorage.Backend, error) {
 	}
 	return boltFactory{c}, nil
 }
+
+// DataFiles reports the database file for resource metrics (observe.DataFileProvider).
+func (f boltFactory) DataFiles() []observe.DataFile {
+	path, e := filepath.Abs(f.cfg.Path)
+	if e != nil {
+		path = f.cfg.Path
+	}
+	return []observe.DataFile{{Name: filepath.Base(path), Path: path}}
+}
+
+var _ observe.DataFileProvider = boltFactory{}
+
 func (f boltFactory) Open(ctx context.Context) (capstorage.Database, error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e

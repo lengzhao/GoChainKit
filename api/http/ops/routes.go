@@ -8,14 +8,18 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"time"
 
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/runtime/resource"
 )
 
 // HeadReader is the cheap committed-head probe. It must not take a state snapshot.
@@ -43,18 +47,22 @@ type HeightReader interface {
 // Deps: Ledger is required; the rest are optional and their metrics are
 // omitted when absent. Height also requires the ledger to read blocks
 // (core.ChainStore). Metrics appends an event registry such as observe/metrics.
+// Storage lists backends whose local files (observe.DataFileProvider, e.g.
+// backend/bolt) are reported by size and filesystem free space.
 type Deps struct {
-	Ledger  HeadReader         `json:"ledger"`
-	Pool    core.Mempool       `json:"pool,omitempty"`
-	Network networkcap.Network `json:"network,omitempty"`
-	Height  HeightReader       `json:"height,omitempty"`
-	Metrics observe.Exporter   `json:"metrics,omitempty"`
+	Ledger  HeadReader                 `json:"ledger"`
+	Pool    core.Mempool               `json:"pool,omitempty"`
+	Network networkcap.Network         `json:"network,omitempty"`
+	Height  HeightReader               `json:"height,omitempty"`
+	Metrics observe.Exporter           `json:"metrics,omitempty"`
+	Storage []observe.DataFileProvider `json:"storage,omitempty"`
 }
 
 type Routes struct {
 	cfg     Config
 	d       Deps
 	blocks  core.ChainStore // set with Height
+	files   []observe.DataFile
 	timeout time.Duration
 	started time.Time
 }
@@ -96,6 +104,23 @@ func New(c Config, d Deps) (*Routes, error) {
 	if isNil(d.Metrics) {
 		d.Metrics = nil
 	}
+	var files []observe.DataFile
+	names := map[string]bool{}
+	for _, p := range d.Storage {
+		if isNil(p) {
+			return nil, fmt.Errorf("ops API storage entry missing")
+		}
+		for _, f := range p.DataFiles() {
+			if f.Name == "" || !filepath.IsAbs(f.Path) {
+				return nil, fmt.Errorf("ops API storage file needs a name and absolute path")
+			}
+			if names[f.Name] {
+				return nil, fmt.Errorf("ops API storage file name %q repeated", f.Name)
+			}
+			names[f.Name] = true
+			files = append(files, f)
+		}
+	}
 	if c.MinPeers < 0 {
 		return nil, fmt.Errorf("ops API minPeers must not be negative")
 	}
@@ -109,7 +134,7 @@ func New(c Config, d Deps) (*Routes, error) {
 			return nil, fmt.Errorf("ops API probeTimeout must be a positive duration")
 		}
 	}
-	return &Routes{cfg: c, d: d, blocks: blocks, timeout: t, started: time.Now()}, nil
+	return &Routes{cfg: c, d: d, blocks: blocks, files: files, timeout: t, started: time.Now()}, nil
 }
 
 func (r *Routes) Protocol() core.ProtocolDescriptor { return r.d.Ledger.Protocol() }
@@ -201,6 +226,7 @@ func (r *Routes) metrics(w http.ResponseWriter, req *http.Request) {
 	g("gochainkit_go_goroutines", "Number of goroutines.", float64(runtime.NumGoroutine()))
 	g("gochainkit_go_heap_alloc_bytes", "Heap bytes allocated and in use.", float64(ms.HeapAlloc))
 	m("counter", "gochainkit_go_gc_cycles_total", "Completed GC cycles.", float64(ms.NumGC))
+	r.resources(&b)
 	if r.d.Metrics != nil {
 		_ = r.d.Metrics.WriteMetrics(&b) // bytes.Buffer writes do not fail
 	}
@@ -224,4 +250,41 @@ func (r *Routes) headHeight(ctx context.Context) (uint64, bool) {
 	}
 	h, err := r.d.Height.BlockHeight(b)
 	return h, err == nil
+}
+
+var labelEscape = strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`)
+
+// resources renders storage file sizes, filesystem space and descriptor use.
+// Readers unsupported on the platform, and files not yet created, are omitted.
+func (r *Routes) resources(b *bytes.Buffer) {
+	type sample struct {
+		file  string
+		value float64
+	}
+	family := func(name, help string, samples []sample) {
+		if len(samples) == 0 {
+			return
+		}
+		fmt.Fprintf(b, "# HELP %s %s\n# TYPE %s gauge\n", name, help, name)
+		for _, s := range samples {
+			fmt.Fprintf(b, "%s{file=\"%s\"} %g\n", name, labelEscape.Replace(s.file), s.value)
+		}
+	}
+	var sizes, avail, total []sample
+	for _, f := range r.files {
+		if info, err := os.Stat(f.Path); err == nil {
+			sizes = append(sizes, sample{f.Name, float64(info.Size())})
+		}
+		if u, ok := resource.Filesystem(filepath.Dir(f.Path)); ok {
+			avail = append(avail, sample{f.Name, float64(u.Available)})
+			total = append(total, sample{f.Name, float64(u.Size)})
+		}
+	}
+	family("gochainkit_storage_file_size_bytes", "Size of a local storage file.", sizes)
+	family("gochainkit_storage_filesystem_avail_bytes", "Bytes available to the node on the filesystem holding a storage file.", avail)
+	family("gochainkit_storage_filesystem_size_bytes", "Total size of the filesystem holding a storage file.", total)
+	if open, limit, ok := resource.OpenFiles(); ok {
+		fmt.Fprintf(b, "# HELP gochainkit_process_open_fds Open file descriptors.\n# TYPE gochainkit_process_open_fds gauge\ngochainkit_process_open_fds %d\n", open)
+		fmt.Fprintf(b, "# HELP gochainkit_process_max_fds Soft limit on open file descriptors.\n# TYPE gochainkit_process_max_fds gauge\ngochainkit_process_max_fds %d\n", limit)
+	}
 }

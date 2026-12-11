@@ -3,6 +3,7 @@ package metrics
 import (
 	"bytes"
 	"fmt"
+	"math"
 	"regexp"
 	"strings"
 	"sync"
@@ -159,4 +160,24 @@ func TestRegistryConcurrent(t *testing.T) {
 	body := scrape(t, r)
 	checkFormat(t, body)
 	requireLines(t, body, "gochainkit_blocks_imported_total 1600", "gochainkit_chain_reorg_depth_count 1600", `gochainkit_storage_errors_total{op="commit"} 1600`)
+}
+
+func TestRegistryConsensusExtensions(t *testing.T) {
+	r := New()
+	if body := scrape(t, r); strings.Contains(body, "gochainkit_poa_") || strings.Contains(body, "gochainkit_pow_") {
+		t.Fatalf("consensus metrics before any report\n%s", body)
+	}
+	r.AuthoritySlot(true)
+	r.AuthoritySlot(false)
+	r.AuthoritySlot(false)
+	r.WorkDifficulty(math.NaN())
+	body := scrape(t, r)
+	checkFormat(t, body)
+	requireLines(t, body, "gochainkit_poa_slots_signed_total 1", "gochainkit_poa_slots_missed_total 2", "gochainkit_poa_consecutive_missed_slots 2")
+	if strings.Contains(body, "gochainkit_pow_difficulty") {
+		t.Fatal("invalid difficulty exported")
+	}
+	r.AuthoritySlot(true)
+	r.WorkDifficulty(256)
+	requireLines(t, scrape(t, r), "gochainkit_poa_consecutive_missed_slots 0", "gochainkit_poa_slots_signed_total 2", "gochainkit_pow_difficulty 256")
 }
