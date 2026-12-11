@@ -28,16 +28,38 @@ importer:                                   # PoW/PoA 经 importer 提交
 replication:
   use: sync/chain
   deps: {..., observer: metrics}
+consensus:                                  # PoW：上报链头难度
+  use: consensus/pow
+  deps: {..., observer: metrics}
+producer:                                   # PoA：上报本节点 slot 签名/漏块
+  use: seal/authority
+  deps: {rule: rule, signer: signer, observer: metrics}
 api-ops:
   use: api/ops
   config: {probeTimeout: 2s, minPeers: 0}   # 均可省略
-  deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics}
+  deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics, storage: [backend]}
 api:
   use: api/http
   deps: {query: api-query, modules: [api-ops], observer: metrics}
 ```
 
-`presets/single.yaml` 与 `presets/pow.yaml` 已完整接线。所有 `observer`、`metrics`、`height`、`pool`、`network` 依赖都是可选的：缺省时组件持有 nil 接口，每个事件点只多一次 nil 判断，相应指标省略而不是输出 0。`ledger` 必须与 `api-query` 使用同一账本，否则启动失败；`height` 必须与账本协议兼容，且账本须能按 ID 读区块。
+所有 `observer`、`metrics`、`height`、`pool`、`network`、`storage` 依赖都是可选的：缺省时组件持有 nil 接口，每个事件点只多一次 nil 判断，相应指标省略而不是输出 0。`ledger` 必须与 `api-query` 使用同一账本，否则启动失败；`height` 必须与账本协议兼容，且账本须能按 ID 读区块；`storage` 列出实现 `observe.DataFileProvider` 的后端（`backend/bolt`），文件名（标签 `file`）在同一节点内不得重复。
+
+### 内置配置覆盖
+
+全部内置预设、devnet 模板和 `gochainkit-authority-init` 生成的配置都接入了 `observe/metrics` 与 `api-ops`（`/healthz`、`/readyz`、`/metrics` 挂在各自的 `api` 上）。集成测试 `TestPresetsExportCoreMetrics` 逐一装配真实节点、抓取 `/metrics` 并断言核心指标。
+
+| 配置 | 协议 / 共识 | 链高度 | 出块来源 | 共识指标 | 存储文件 |
+| --- | --- | --- | --- | --- | --- |
+| `presets/single.yaml` | kv / single | ✓ | host | — | chain.db |
+| `presets/pow.yaml` | powkv / pow | ✓ | importer | 难度（恒为 256） | chain.db |
+| `presets/pow-account.yaml`、`pow-utxo.yaml` | composed-pow / pow | ✓ | importer | 难度 | chain.db |
+| `presets/pow-reference.yaml` | composed-pow（引用正文）/ pow | ✓ | importer | 难度 | chain.db、archive.db |
+| `presets/native-bitcoin.yaml`、`native-evm.yaml` | composed-pow / pow | ✓ | importer | 难度 | chain.db |
+| `devnet/template.yaml`（`gochainkit-devnet init` 生成） | composed-pow / pow | ✓ | importer | 难度 | chain.db |
+| `gochainkit-authority-init` 生成的 `node.yaml` | composed / authority (PoA) | ✓ | importer | slot 签名 / 漏块 | chain.db |
+
+`presets/transactions.yaml` 是无链的交易工具服务，不含账本，不接 `api/ops`。内置协议（kv、powkv、composed）都实现 `BlockHeight`，因此所有链配置都有 `gochainkit_chain_head_height`；第三方协议未实现时省略该指标。PoW/PoA 配置中 `node/coordinator` 不提交区块，故未接 `observer`，出块计数来自 `importer/branch`。devnet 生成的配置监听 `0.0.0.0:8080`，`/metrics` 随之对容器网络开放，仅适合开发网络。
 
 ## 观测钩子
 
@@ -51,6 +73,11 @@ api:
 | 交易池 | `MempoolObserver.MempoolRejected(reason)` | `mempool/memory.Add`：`ErrFull` 计 `full`，`ErrInvalidTransaction` 计 `invalid`；重复提交被静默接受，不计 |
 | 同步 | `SyncObserver.SyncStatus(local, best, known)` | `sync/chain` 每轮结束后；同步响应新增可选 `Height` 字段（对端规范链高度），旧版本节点不带该字段时不参与计算 |
 | HTTP | `HTTPObserver.HTTPRequest(route, method, status, elapsed)` | `api/http`：外层包装 `runtime/http` 有界处理器，记录最终状态码（含 429/503 与响应超限）；路由取 ServeMux 匹配的模板 |
+| PoA（可选扩展） | `AuthorityObserver.AuthoritySlot(signed)` | `seal/authority`：签名成功时报 signed；`Ready` 首次看到更晚的 slot 时，若上一个被观察的 slot 轮到本节点且未签名，报 missed |
+| PoW（可选扩展） | `WorkObserver.WorkDifficulty(expectedHashes)` | `consensus/pow`：每个轮询周期链头变化时读取链头区块的 `Work`（创世无工作量，不报） |
+| 存储文件（可选扩展） | `DataFileProvider.DataFiles()` | `backend/bolt` 报告数据库文件；`api/ops` 抓取时读取文件大小与所在文件系统空间 |
+
+共识扩展接口在 `cap/observe` 中定义，由共识组件以自己的可选 `observer` 依赖接收；`runtime/metrics` 只实现接口，不引用任何共识包，共识包也不引用 metrics。
 
 ## 指标
 
@@ -79,6 +106,33 @@ api:
 | `gochainkit_http_requests_total` | counter | `route`、`method`、`status` | 每个已完成请求 |
 | `gochainkit_http_request_duration_seconds` | histogram | `route`、`method`、`le` = 5ms…10s | 请求耗时 |
 
+资源（抓取时读取；需 `storage` 依赖或对应平台）：
+
+| 名称 | 类型 | 标签 | 平台 | 说明 |
+| --- | --- | --- | --- | --- |
+| `gochainkit_storage_file_size_bytes` | gauge | `file` | 全部 | 存储文件大小；文件尚未创建时省略 |
+| `gochainkit_storage_filesystem_avail_bytes` | gauge | `file` | linux、darwin | 存储文件所在文件系统中非特权进程可用字节（`statfs` 的 `Bavail`） |
+| `gochainkit_storage_filesystem_size_bytes` | gauge | `file` | linux、darwin | 该文件系统总字节 |
+| `gochainkit_process_open_fds` | gauge | — | linux | 打开的文件描述符数（`/proc/self/fd`） |
+| `gochainkit_process_max_fds` | gauge | — | linux | `RLIMIT_NOFILE` 软限制 |
+
+平台相关实现在 `runtime/resource`（build tag：`statfs_unix.go` 为 `linux || darwin`，`fds_linux.go` 为 `linux`），其他平台对应指标省略。bbolt 文件只增不缩（释放的页在文件内复用），文件大小反映历史峰值。
+
+共识（首次上报后才出现；其他共识的节点不输出）：
+
+| 名称 | 类型 | 说明 |
+| --- | --- | --- |
+| `gochainkit_poa_slots_signed_total` | counter | 轮到本节点签名者、且已签名的 slot 数 |
+| `gochainkit_poa_slots_missed_total` | counter | 轮到本节点签名者、slot 结束仍未签名的数量 |
+| `gochainkit_poa_consecutive_missed_slots` | gauge | 自上次签名以来连续漏掉的本节点 slot 数 |
+| `gochainkit_pow_difficulty` | gauge | 已提交链头的工作量，即封装该块的期望哈希次数；powkv 为常量 256 |
+
+PoA 判定说明：
+
+- 以 slot 为单位：每个 slot 只判一次。GCK-13 规定同一 slot 最多签一次，因此同一 slot 内发生重组后 `Ready` 拒绝再签，这不算漏块；签名后区块因冲突未能导入仍记为已签名。
+- 只判定被 `Ready` 观察到的 slot：进程停止、或一次轮询跨过整个 slot 时，期间的 slot 不判定（计数偏乐观）；共识轮询间隔应明显小于 `slotSeconds`。
+- 只有配置了 `producer`（本地签名者）的节点输出这些指标；多成员时只统计轮到本节点的 slot。
+
 标签基数有界：`route` 是注册的路由模板（去掉方法前缀，如 `/v1/blocks/{id}`），未匹配归为 `unmatched`，不使用原始路径；`method` 归一到 GET/HEAD/POST/PUT/PATCH/DELETE/OPTIONS/other；`(route, method, status)` 组合超过 512 后新组合并入 `route="other"`。
 
 注意：
@@ -105,9 +159,30 @@ api:
 | GoChainKitMempoolSaturated | 交易池因满拒绝持续 10m | warning |
 | GoChainKitHTTPServerErrors | 5xx 比例 > 5% 持续 10m | warning |
 | GoChainKitHTTPLatencyHigh | 路由 p95 > 1s 持续 10m | warning |
+| GoChainKitDiskSpaceLow | 存储所在文件系统可用 < 10% 持续 10m | warning |
+| GoChainKitDiskSpaceCritical | 可用 < 5% 持续 5m | critical |
+| GoChainKitDiskFillingUp | 按 6h 趋势预测 24h 内写满，持续 30m | warning |
+| GoChainKitDatabaseGrowthFast | 存储文件 1h 内增长 > 1GiB | warning |
+| GoChainKitFileDescriptorsHigh | 文件描述符 > 软限制 80% 持续 10m（linux） | warning |
+| GoChainKitPoAMissedSlots | 连续漏掉本节点 slot ≥ 3，持续 1m | critical |
+| GoChainKitPoAMissRateHigh | 1h 内本节点 slot 漏块率 > 20%，持续 15m | warning |
+| GoChainKitPoWDifficultyDrop | 难度低于 6h 内最大值的一半，持续 15m | warning |
 
-在 Prometheus 配置的 `rule_files` 中引用该文件，抓取任务名取 `gochainkit`（或修改 `GoChainKitTargetDown` 的 `job` 选择器）；通知路由由 Alertmanager 负责。
+在 Prometheus 配置的 `rule_files` 中引用该文件，抓取任务名取 `gochainkit`（或修改 `GoChainKitTargetDown` 的 `job` 选择器）。
 
-## 尚未覆盖
+### Alertmanager 路由
 
-磁盘占用、文件句柄等资源指标；其余 presets（pow-account、pow-utxo、native-*、devnet 模板等）的 `api-ops` 与观测接线；PoA 漏块等共识专属指标；Alertmanager 路由与通知渠道示例。
+[deploy/prometheus/alertmanager.example.yaml](../deploy/prometheus/alertmanager.example.yaml) 按 `severity` 路由：`critical` 发往 `oncall-pager`（10s 分组等待，1h 重复），`warning` 发往 `team-chat`（12h 重复），其余落到 `default`；按 `alertname`、`instance` 分组；同一实例存在 critical 告警时抑制其 warning（例如 DiskSpaceCritical 抑制 DiskSpaceLow）。示例接收端是本地 webhook 地址，部署时替换为实际的 PagerDuty/Slack/邮件等配置。
+
+### 校验
+
+- `make rules`：本地有 `promtool`（Prometheus v3.16.0）时执行 `promtool check rules`，有 `amtool`（Alertmanager v0.35.1）时执行 `amtool check-config`；缺少工具时打印获取方式并跳过，不报错。`make ci` 包含该目标。也可用固定版本镜像：`make rules PROMTOOL="docker run --rm -v $PWD:/w -w /w --entrypoint promtool prom/prometheus:v3.16.0"`（`AMTOOL` 同理，镜像 `prom/alertmanager:v0.35.1`）。
+- CI 的 `alert-rules` 任务用上述固定版本的官方镜像执行同一目标，规则或路由配置不合法时失败。
+- 集成测试另外校验规则引用的每个 `gochainkit_*` 指标至少由一个内置配置导出（平台不支持的资源指标除外）。
+
+## 已知限制
+
+- 文件描述符指标仅 linux；文件系统空间仅 linux、darwin；其他平台省略。
+- PoA 漏块只统计进程运行期间被观察到的 slot，不覆盖停机期间；跨进程重启的“每 slot 只签一次”保护不在本次范围内（见 GCK-13）。
+- PoW 难度为链头区块的工作量，不是下一块的目标；需要目标值时按 `rules/pow` 的 compact bits 自行换算。
+- `/metrics` 无独立鉴权，生产中需限定监听地址或置于鉴权代理之后（独立管理入口仍属待办）。

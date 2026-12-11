@@ -1,0 +1,42 @@
+# Example Alertmanager routing for deploy/prometheus/gochainkit-alerts.yaml.
+# Every GoChainKit rule carries severity critical or warning. Replace the
+# receivers' webhook URLs with your paging and chat integrations (or switch
+# to pagerduty_configs/slack_configs/email_configs); validate with
+#   amtool check-config deploy/prometheus/alertmanager.example.yaml
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: default
+  group_by: [alertname, instance]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - receiver: oncall-pager
+      matchers: ['severity="critical"']
+      group_wait: 10s
+      repeat_interval: 1h
+    - receiver: team-chat
+      matchers: ['severity="warning"']
+      repeat_interval: 12h
+
+# While an instance has a firing critical alert, its warnings are held back
+# (e.g. DiskSpaceCritical hides DiskSpaceLow, TargetDown hides the rest).
+inhibit_rules:
+  - source_matchers: ['severity="critical"']
+    target_matchers: ['severity="warning"']
+    equal: [instance]
+
+receivers:
+  - name: default
+    webhook_configs:
+      - url: http://127.0.0.1:9095/alerts/default
+  - name: oncall-pager
+    webhook_configs:
+      - url: http://127.0.0.1:9095/alerts/critical
+        send_resolved: true
+  - name: team-chat
+    webhook_configs:
+      - url: http://127.0.0.1:9095/alerts/warning
+        send_resolved: true
