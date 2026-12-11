@@ -1,0 +1,32 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/lengzhao/GoChainKit/tests/bench
+cpu: Apple M4
+BenchmarkBranches/base=1000/sides=0/import-side-10         	      26	  43552811 ns/op	58162122 B/op	  601286 allocs/op
+BenchmarkBranches/base=1000/sides=0/reorg-10               	      21	  54202202 ns/op	         4.000 detached/op	64237230 B/op	  625480 allocs/op
+BenchmarkBranches/base=1000/sides=10/import-side-10        	      28	  41370089 ns/op	59230896 B/op	  608886 allocs/op
+BenchmarkBranches/base=1000/sides=10/reorg-10              	      22	  55678216 ns/op	         4.000 detached/op	65342117 B/op	  630976 allocs/op
+BenchmarkBranches/base=1000/sides=10/storage-10            	1000000000	     45518 B/side-block	     20093 branches-B/side-block	     22391 file-B/side-block	      9245 nodes-B/side-block	       0 B/op	       0 allocs/op
+BenchmarkBranches/base=1000/sides=100/import-side-10       	      26	  43135264 ns/op	68475200 B/op	  657873 allocs/op
+BenchmarkBranches/base=1000/sides=100/reorg-10             	      19	  55918266 ns/op	         4.000 detached/op	74705951 B/op	  679867 allocs/op
+BenchmarkBranches/base=1000/sides=100/storage-10           	1000000000	     40239 B/side-block	     20096 branches-B/side-block	      1638 file-B/side-block	      3961 nodes-B/side-block	       0 B/op	       0 allocs/op
+BenchmarkDiskGrowth/linear/state=10000/writes=1-10         	       1	      2959 B/block	       953.2 blocks-B/block	         0 file-B/block	       685.2 nodes-B/block	       122.0 receipts-B/block	       580.0 results-B/block	        68.00 roots-B/block	       108.1 stateRoots-B/block	       443.0 transactions-B/block	1676713232 B/op	12826324 allocs/op
+BenchmarkDiskGrowth/linear/state=10000/writes=10-10        	       3	     12318 B/block	      3872 blocks-B/block	         0 file-B/block	       671.1 nodes-B/block	      1220 receipts-B/block	      1930 results-B/block	        68.00 roots-B/block	       108.7 stateRoots-B/block	      4448 transactions-B/block	46427458 B/op	  300816 allocs/op
+BenchmarkDiskGrowth/linear/state=10000/writes=100-10       	       1	    105851 B/block	     33029 blocks-B/block	         0 file-B/block	       517.6 nodes-B/block	     12200 receipts-B/block	     15430 results-B/block	        68.00 roots-B/block	       108.1 stateRoots-B/block	     44498 transactions-B/block	952037360 B/op	 6561406 allocs/op
+BenchmarkDiskGrowth/linear/state=10000/writes=1000-10      	       1	   1044384 B/block	    324633 blocks-B/block	   1729167 file-B/block	       526.4 nodes-B/block	    122000 receipts-B/block	    150435 results-B/block	        68.00 roots-B/block	       108.1 stateRoots-B/block	    446614 transactions-B/block	7919503448 B/op	62789191 allocs/op
+BenchmarkDiskGrowth/branch/state=10000/writes=1-10         	       1	      5488 B/block	       980.6 blocks-B/block	      2501 branches-B/block	         1.176 branches-dup	         0.4557 branches-share	         0 file-B/block	       685.2 nodes-B/block	       122.0 receipts-B/block	       580.0 results-B/block	        68.00 roots-B/block	       108.1 stateRoots-B/block	       443.0 transactions-B/block	6547214392 B/op	46084930 allocs/op
+BenchmarkDiskGrowth/branch/state=10000/writes=10-10        	       1	     23324 B/block	      3898 blocks-B/block	     10980 branches-B/block	         0.9552 branches-dup	         0.4708 branches-share	         0 file-B/block	       671.1 nodes-B/block	      1220 receipts-B/block	      1930 results-B/block	        68.00 roots-B/block	       108.7 stateRoots-B/block	      4448 transactions-B/block	2570024904 B/op	18135439 allocs/op
+BenchmarkDiskGrowth/branch/state=10000/writes=100-10       	       1	    201637 B/block	     33056 blocks-B/block	     95759 branches-B/block	         0.9104 branches-dup	         0.4749 branches-share	    335872 file-B/block	       517.6 nodes-B/block	     12200 receipts-B/block	     15430 results-B/block	        68.00 roots-B/block	       108.1 stateRoots-B/block	     44498 transactions-B/block	4036107848 B/op	28188117 allocs/op
+BenchmarkDiskGrowth/branch/state=10000/writes=1000-10      	       1	   1989595 B/block	    324659 blocks-B/block	    945185 branches-B/block	         0.9056 branches-dup	         0.4751 branches-share	   2639790 file-B/block	       526.4 nodes-B/block	    122000 receipts-B/block	    150435 results-B/block	        68.00 roots-B/block	       108.1 stateRoots-B/block	    446614 transactions-B/block	17788460680 B/op	128363290 allocs/op
+BenchmarkChainHeight/linear/height=1000/produce-10         	      69	  16637265 ns/op	 1731038 B/op	   13235 allocs/op
+BenchmarkChainHeight/linear/height=1000/head-10            	 1630478	       741.9 ns/op	    2512 B/op	      33 allocs/op
+BenchmarkChainHeight/branch/height=1000/produce-10         	      24	  48101267 ns/op	60478196 B/op	  616907 allocs/op
+BenchmarkChainHeight/branch/height=1000/head-10            	 1631168	       741.4 ns/op	    2640 B/op	      33 allocs/op
+BenchmarkChainHeight/branch/height=1000/import-10          	      27	  44280211 ns/op	59966684 B/op	  610901 allocs/op
+BenchmarkChainHeight/branch/height=1000/at-height/genesis-10         	       4	 307120615 ns/op	73725496 B/op	  531577 allocs/op
+BenchmarkChainHeight/branch/height=1000/at-height/tip-10-10          	     350	   3342446 ns/op	  806799 B/op	    5809 allocs/op
+BenchmarkChainHeight/branch/height=1000/sync-cold-10                 	       4	 318465042 ns/op	74572382 B/op	  506558 allocs/op
+BenchmarkChainHeight/branch/height=1000/sync-page/from-genesis-10    	     100	  10553572 ns/op	 3762978 B/op	   15940 allocs/op
+BenchmarkChainHeight/branch/height=1000/sync-page/near-tip-10        	     100	  10231630 ns/op	 3738568 B/op	   15948 allocs/op
+BenchmarkChainHeight/linear/height=10000/produce-10                  	      68	  18121423 ns/op	 2034244 B/op	   13514 allocs/op
+BenchmarkChainHeight/linear/height=10000/head-10                     	 1605859	       774.7 ns/op	    2512 B/op	      33 allocs/op

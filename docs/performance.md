@@ -1,0 +1,40 @@
+# 性能基线
+
+## 运行方法
+
+在项目根目录运行 `make bench-smoke` 执行 CI 使用的小规模单次冒烟；`make bench` 执行完整基准。也可按需选择：
+
+```sh
+GCK_BENCH_HEIGHTS=1000 GCK_BENCH_STATES=1000,10000 GCK_BENCH_SIDES=0,10,100 go test ./tests/bench -run '^$' -bench 'Benchmark(ChainHeight|Branches|Restart)$' -benchmem -timeout 0
+GCK_BENCH_DISK_STATE=10000 GCK_BENCH_WRITES=1,10,100,1000 GCK_BENCH_BLOCKS=50 go test ./tests/bench -run '^$' -bench '^BenchmarkDiskGrowth$' -benchtime=1x -timeout 0
+```
+
+完整默认规模：高度 1,000/10,000；主链高度 1,000、侧链数 0/10/100（每条 3 块）；恢复状态 1,000/10,000/100,000 键；磁盘增长以 10,000 键初始状态、每块 1/10/100/1,000 次写入、50 块采样。可用 `GCK_BENCH_BASE`、`GCK_BENCH_HEIGHTS`、`GCK_BENCH_SIDES`、`GCK_BENCH_STATES`、`GCK_BENCH_DISK_STATE`、`GCK_BENCH_WRITES`、`GCK_BENCH_BLOCKS` 调整。构造大规模夹具耗时很长，基准间复用夹具；磁盘增长是单次统计，必须使用 `-benchtime=1x`，文件大小受 Bolt 页面分配和空闲空间影响，逻辑字节更适合比较。
+
+基准使用真实 Bolt 文件和生产插件栈，linear 对应 single/kv，branch 对应 pow/powkv。高度实验每块 10 笔交易，循环更新约 1,000 个键；同步不包含网络 IO。重启只计账本 Start，文件处于温缓存，不包括冷盘和整个进程启动。磁盘的逻辑字节为 bucket 内键值长度之和，不包括页、空闲空间等。运行期间的写入签名和夹具构造不计入部分计时，详见各 benchmark 注释。
+
+## 初始观测
+
+2026-12-11，本机 macOS arm64、Apple M4；单机观测，不是跨机器性能承诺。以下来自 [原始日志](benchmarks/2026-12-11-m4-partial.txt) 的部分运行，未完成全部默认规模；重复采样和不同机器的数据仍需补充。
+
+| 场景 | 结果 |
+| --- | ---: |
+| linear 高度 1,000 / 10,000 出块 | 16.6 / 18.1 ms/块 |
+| branch 高度 1,000 出块 / 导入 | 48.1 / 44.3 ms/块，约 60 MB 分配/次 |
+| branch 高度 1,000 查创世 / tip-10 | 307 / 3.34 ms |
+| branch 高度 1,000 同步冷启动 / 热分页 | 318 / 10.2–10.6 ms（32 块页） |
+| 1,000 主链、0 / 10 / 100 条侧链时侧块导入 | 43.6 / 41.4 / 43.1 ms |
+| 同条件下 4 块深重组 | 54.2 / 55.7 / 55.9 ms |
+| 重启：linear / branch 高度 1,000，温缓存，单次 | 41.6 ms / 3.73 s |
+| 重启：状态约 1,000 键，linear / branch，温缓存，单次冒烟 | 46.4 / 257 ms |
+| 每块 10 次写入，linear / branch 逻辑增长 | 12,318 / 23,324 B/块 |
+| 每块 100 次写入，linear / branch 逻辑增长 | 105,851 / 201,637 B/块 |
+
+在这些磁盘样本中 branch 的 `branches` bucket 占新增逻辑字节约 46–48%，10 或 100 次写入时总量约为 linear 的 1.9 倍。它的记录包含与 blocks、transactions、receipts、results 重叠的数据；`branches-dup` 是 bucket 字节与这些 bucket 总量的比值，不是逐字节去重测量。侧链数测试的每侧块逻辑增长约 40–46 KB；其文件增长受 Bolt 空间复用影响较大。
+
+## 优化方向和缺口
+
+1. 优先检查 branch 导入/出块的随高度增长和内存分配，目标是消除每块对历史数据的线性扫描或复制；以同机器的高度 1k/10k 曲线、ns/op 和 B/op 为对照。当前 10k branch 夹具尚未完成，不能给出 10k 数值或量化承诺。
+2. 检查 branch 记录与其他 bucket 的重复存储，评估引用式存储及迁移兼容性；目标是在保证重组和恢复正确性的前提下显著降低每块逻辑增量。
+3. 高度查询从 head 遍历，冷同步构建索引也遍历历史；可评估持久化高度索引与读取时重复签名验证的成本。目标是缩短远距离查询和冷同步，保持校验边界不变。
+4. 补齐 10k branch、100k 状态恢复、冷盘恢复与多次独立采样，再根据实际服务目标设置数值 SLO；本次数据不足以断言生产容量。

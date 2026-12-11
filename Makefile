@@ -1,4 +1,4 @@
-.PHONY: build vet test race fmt bench rules ci
+.PHONY: build vet test race fmt bench bench-smoke rules ci
 
 # Pinned Prometheus tooling. Override with a docker wrapper, e.g.
 #   make rules PROMTOOL="docker run --rm -v $$PWD:/w -w /w --entrypoint promtool prom/prometheus:$(PROMETHEUS_VERSION)"
@@ -24,8 +24,22 @@ race:
 fmt:
 	@out=$$(gofmt -l $$(git ls-files '*.go')); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi
 
+# Full local baseline (tens of minutes at default scale; see docs/performance.md).
 bench:
-	go test ./tests/bench -run '^$$' -bench . -benchmem
+	go test ./tests/bench -run '^$$' -bench '^Benchmark(Block|StateCommitment|ChainHeight|Branches|Restart)$$' -benchmem -timeout 0
+	go test ./tests/bench -run '^$$' -bench '^BenchmarkDiskGrowth$$' -benchmem -benchtime=1x -timeout 0
+
+# Small-scale single-iteration run of every baseline so the suite cannot rot
+# (CI job bench-smoke). Scale knobs are documented in tests/bench/harness_test.go.
+BENCH_SMOKE_ENV := GCK_BENCH_HEIGHTS=100 GCK_BENCH_SIDES=0,4 GCK_BENCH_BASE=100 \
+	GCK_BENCH_STATES=1000 GCK_BENCH_DISK_STATE=1000 GCK_BENCH_WRITES=10 GCK_BENCH_BLOCKS=5
+bench-smoke:
+	go test ./tests/bench -run '^$$' -benchtime=1x \
+		-bench '^BenchmarkBlock$$/^memory$$/^state=1000$$'
+	go test ./tests/bench -run '^$$' -benchtime=1x \
+		-bench '^BenchmarkStateCommitment$$/^entries=1000$$'
+	$(BENCH_SMOKE_ENV) go test ./tests/bench -run '^$$' -benchtime=1x \
+		-bench '^Benchmark(ChainHeight|Branches|DiskGrowth|Restart)$$'
 
 # Validates the example alert rules and Alertmanager routing. Without the
 # tools it prints how to get them and succeeds, so local `make ci` never
