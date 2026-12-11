@@ -32,7 +32,14 @@ type Config struct {
 	Seeds           []string `json:"seeds"`
 	MaxMessageBytes int      `json:"maxMessageBytes"`
 	Timeout         string   `json:"timeout"`
+	// MaxInboundPerPeer bounds concurrent inbound streams from one peer, so a
+	// single peer holding slow streams cannot occupy all 32 inbound slots.
+	// Zero selects 4; valid values are 1..32.
+	MaxInboundPerPeer int `json:"maxInboundPerPeer"`
 }
+
+const inboundSlots = 32
+
 type networkProtocol interface {
 	core.ProtocolBound
 	core.GenesisProvider
@@ -59,6 +66,7 @@ type Transport struct {
 	wg         sync.WaitGroup
 	slots      chan struct{}
 	outgoing   chan struct{}
+	inbound    map[peer.ID]int
 }
 type envelope struct {
 	Protocol core.ProtocolDescriptor
@@ -89,6 +97,12 @@ func NewLibp2p(cfg Config, d Deps) (*Transport, error) {
 			return nil, fmt.Errorf("network: invalid timeout")
 		}
 	}
+	if cfg.MaxInboundPerPeer == 0 {
+		cfg.MaxInboundPerPeer = 4
+	}
+	if cfg.MaxInboundPerPeer < 1 || cfg.MaxInboundPerPeer > inboundSlots {
+		return nil, fmt.Errorf("network: maxInboundPerPeer must be 1..%d", inboundSlots)
+	}
 	if len(cfg.Listen) == 0 {
 		cfg.Listen = []string{"/ip4/127.0.0.1/tcp/0"}
 	}
@@ -115,7 +129,7 @@ func NewLibp2p(cfg Config, d Deps) (*Transport, error) {
 	}
 	cfg.Listen = append([]string(nil), cfg.Listen...)
 	cfg.Seeds = append([]string(nil), cfg.Seeds...)
-	return &Transport{cfg: cfg, identity: d.Identity, descriptor: d.Protocol.Protocol(), genesis: sha256.Sum256(encoded), timeout: timeout, slots: make(chan struct{}, 32), outgoing: make(chan struct{}, 32)}, nil
+	return &Transport{cfg: cfg, identity: d.Identity, descriptor: d.Protocol.Protocol(), genesis: sha256.Sum256(encoded), timeout: timeout, slots: make(chan struct{}, inboundSlots), outgoing: make(chan struct{}, 32), inbound: map[peer.ID]int{}}, nil
 }
 func (t *Transport) Protocol() core.ProtocolDescriptor { return t.descriptor }
 func (t *Transport) Handle(fn networkcap.Handler) error {
@@ -291,9 +305,14 @@ func (t *Transport) read(r io.Reader) (envelope, error) {
 	if n > uint32(2*t.cfg.MaxMessageBytes+4096) {
 		return e, fmt.Errorf("network: frame exceeds limit")
 	}
-	data := make([]byte, int(n))
-	if _, err := io.ReadFull(r, data); err != nil {
+	// Grow with received bytes instead of trusting the declared length, so a
+	// peer cannot pin a maximal buffer per stream by sending only a header.
+	data, err := io.ReadAll(io.LimitReader(r, int64(n)))
+	if err != nil {
 		return e, err
+	}
+	if len(data) != int(n) {
+		return e, io.ErrUnexpectedEOF
 	}
 	if err := json.Unmarshal(data, &e); err != nil {
 		return e, err
@@ -348,8 +367,9 @@ func (t *Transport) Request(ctx context.Context, id string, payload []byte) ([]b
 	return response.Payload, nil
 }
 func (t *Transport) receive(stream net.Stream) {
+	remote := stream.Conn().RemotePeer()
 	t.mu.Lock()
-	if t.closed {
+	if t.closed || t.inbound[remote] >= t.cfg.MaxInboundPerPeer {
 		t.mu.Unlock()
 		stream.Reset()
 		return
@@ -361,12 +381,20 @@ func (t *Transport) receive(stream net.Stream) {
 		stream.Reset()
 		return
 	}
+	t.inbound[remote]++
 	t.wg.Add(1)
 	handler := t.handler
 	base := t.ctx
 	t.mu.Unlock()
 	defer t.wg.Done()
-	defer func() { <-t.slots }()
+	defer func() {
+		t.mu.Lock()
+		if t.inbound[remote]--; t.inbound[remote] <= 0 {
+			delete(t.inbound, remote)
+		}
+		t.mu.Unlock()
+		<-t.slots
+	}()
 	defer stream.Close()
 	ctx, cancel := context.WithTimeout(base, t.timeout)
 	defer cancel()
@@ -383,7 +411,7 @@ func (t *Transport) receive(stream net.Stream) {
 	if handler == nil {
 		response.Error = "handler unavailable"
 	} else {
-		response.Payload, err = handler(ctx, stream.Conn().RemotePeer().String(), request.Payload)
+		response.Payload, err = handler(ctx, remote.String(), request.Payload)
 		if err != nil {
 			response.Payload = nil
 			response.Error = "request rejected"
