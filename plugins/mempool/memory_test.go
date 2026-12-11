@@ -11,7 +11,7 @@ import (
 
 func TestCapacitySelectionAndOwnership(t *testing.T) {
 	ctx := context.Background()
-	p, err := NewMemory(MemoryConfig{MaxTransactions: 1, MaxBytes: 4096}, Deps{testprotocol.New("custom")})
+	p, err := NewMemory(MemoryConfig{MaxTransactions: 1, MaxBytes: 4096}, Deps{Protocol: testprotocol.New("custom")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestCapacitySelectionAndOwnership(t *testing.T) {
 	}
 }
 func TestInvalidAndCanceled(t *testing.T) {
-	p, err := NewMemory(MemoryConfig{MaxTransactions: 10, MaxBytes: 4096}, Deps{testprotocol.New("custom")})
+	p, err := NewMemory(MemoryConfig{MaxTransactions: 10, MaxBytes: 4096}, Deps{Protocol: testprotocol.New("custom")})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestInvalidAndCanceled(t *testing.T) {
 	}
 }
 func TestConcurrentPoolAccess(t *testing.T) {
-	p, err := NewMemory(MemoryConfig{MaxTransactions: 100, MaxBytes: 1 << 20}, Deps{testprotocol.New("custom")})
+	p, err := NewMemory(MemoryConfig{MaxTransactions: 100, MaxBytes: 1 << 20}, Deps{Protocol: testprotocol.New("custom")})
 	if err != nil {
 		t.Fatal(err)
 	}

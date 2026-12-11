@@ -24,7 +24,7 @@ ledger:
 pool:
   use: mempool/memory
   config: {maxTransactions: 1000, maxBytes: 16777216}
-  deps: {protocol: protocol}
+  deps: {protocol: protocol, ledger: ledger}
 executor:
   use: executor/composed
   deps: {protocol: protocol, history: ledger}
