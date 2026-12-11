@@ -70,7 +70,8 @@
   - 2026-12-06 CI 已接入（`.github/workflows/ci.yml`，本地 `make ci`）：gofmt、build、vet、race 全量测试、基准冒烟。尚缺长期运行、资源耗尽、网络分区和异常退出验证。
 
 - [ ] **安全审查遗留项**（见 [生产就绪度与安全审查](docs/security-review.md)，2026-12-11）：H-1～H-5、M-1、L-5 已修复。
-  - 2026-12-11 H-5 已修复：`core.AdmissionChecker`/`cap/model.Admitter` 链头预检，`mempool/memory` 可选 `ledger` 依赖、Deferred 上限与 TTL、池满只淘汰 Deferred、按发送方限额与 nonce 窗口，HTTP 与同步共用。费率淘汰/替换归入下方“持久交易池与替换策略”。
+  - 2026-12-11 H-5 已修复：`core.AdmissionChecker`/`cap/model.Admitter` 链头预检，`mempool/memory` 可选 `ledger` 依赖、Deferred 上限与 TTL、池满只淘汰 Deferred、按发送方限额与 nonce 窗口，HTTP 与同步共用。
+  - 2026-12-11 GCK-14：同步只转发可执行条目（`core.ExecutableMempool`），`/metrics` 只读计数（`core.MempoolInspector`，L-2 一并修复），链头重检按 `recheckBudget` 分批，EVM 预检补固有 gas。费率淘汰/替换归入下方“持久交易池与替换策略”。
   - M-2 UTXO 按所有者索引，替代每次查询全量扫描输出集。
   - M-3 侧链准入策略：最小累计工作量/检查点、最大分叉深度、按 peer 配额，与历史裁剪一并设计。
   - M-4 修复 PoA 三节点集成测试的链头稳定性竞争。

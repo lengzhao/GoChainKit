@@ -34,7 +34,7 @@
 
 不保留旧扩展接口的 core/model 路径、别名或转发函数；无消费者的旧 Message/Transport 定义已删除。模型实现仍位于 `model/account`、`model/utxo`；`model/asset` 仅保留地址派生、费用编码与安全加法等算法助手。状态应用直接使用 `core.ApplyStateChanges`，cap 不包含应用算法。交易编码、磁盘格式与链规则未因此改变。
 
-`core.AdmissionChecker` 是 core 中的可选协议能力，消费者为 `mempool/memory`，由 protocol/kv、protocol/powkv 与 composed 协议实现；未实现或交易池未配置 `ledger` 时降级为无状态准入，行为与以前一致。
+`core.AdmissionChecker` 是 core 中的可选协议能力，消费者为 `mempool/memory`，由 protocol/kv、protocol/powkv 与 composed 协议实现；未实现或交易池未配置 `ledger` 时降级为无状态准入，行为与以前一致。`core.ExecutableMempool`（同步只传播可执行条目）与 `core.MempoolInspector`（`/metrics` 只读计数）是交易池的可选能力，由 `mempool/memory` 实现，消费者未发现时回退到 `Candidates`。
 
 ## 契约边界
 

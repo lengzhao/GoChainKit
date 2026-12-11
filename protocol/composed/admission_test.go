@@ -169,6 +169,19 @@ func TestEVMAdmissionNonceAndFunds(t *testing.T) {
 	if ids := poolIDs(t, n.pool); len(ids) != 1 || !ids[later.ID()] {
 		t.Fatal("pool after block", ids)
 	}
+	// Calldata raises intrinsic gas above the 21000 limit: refused for good.
+	raw, err := types.SignTx(types.NewTx(&types.LegacyTx{Nonce: 1, To: &recipient, Data: []byte{1}, Gas: 21000, GasPrice: big.NewInt(2)}), types.LatestSignerForChainID(big.NewInt(1337)), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, _ := raw.MarshalBinary()
+	short, err := e.DecodeTransaction(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = n.pool.Add(ctx, short); err == nil || errors.Unwrap(err) != core.ErrInvalidTransaction {
+		t.Fatal("pool admitted gas below intrinsic", err)
+	}
 }
 
 func TestBitcoinAdmissionSpentAndUnknownInputs(t *testing.T) {

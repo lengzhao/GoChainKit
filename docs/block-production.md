@@ -52,7 +52,8 @@ go test ./tests/integration -v
 | `deferredTTL` | `10m` | (0, 24h] | 暂不可执行条目的存活时限 |
 | `maxPerSender` | 64 | >0 | 同一发送方（`Admission.Sender`）的条目上限 |
 | `nonceWindow` | 64 | >0 | 允许领先链头状态的最大缺失前驱数，超出直接拒绝 |
+| `recheckBudget` | 256 | >0 | 链头变化后单次 `Add`/`Candidates`/`Executable` 最多重新预检的条数，其余在后续调用中按“最久未检”优先继续 |
 
-后四项只在依赖中配置 `ledger`、且协议实现 `core.AdmissionChecker` 时生效；预设、devnet 模板与 `gochainkit-authority-init` 均已配置 `deps: {protocol: protocol, ledger: ledger}`。不配置 `ledger` 时交易池只做无状态校验，暂不可执行交易可长期占满池（安全审查 H-5），只适合受信任的本地测试。
+后五项只在依赖中配置 `ledger`、且协议实现 `core.AdmissionChecker` 时生效；预设、devnet 模板与 `gochainkit-authority-init` 均已配置 `deps: {protocol: protocol, ledger: ledger}`。不配置 `ledger` 时交易池只做无状态校验，暂不可执行交易可长期占满池（安全审查 H-5），只适合受信任的本地测试。
 
-准入语义与淘汰顺序见 [接口](interfaces.md#状态化准入)。这些都是本地策略，不改变链规则或创世。预检不替代执行：构块器仍以执行结果为准，跳过 Deferred、驱逐 Rejected（例如 EVM 预检不检查固有 gas）。交易池不按费率排序或替换。
+准入语义与淘汰顺序见 [接口](interfaces.md#状态化准入)。这些都是本地策略，不改变链规则或创世。预检不替代执行：构块器仍以执行结果为准，跳过 Deferred、驱逐 Rejected（例如超出 `recheckBudget` 尚未重检的条目、EVM 预检不覆盖的执行期失败）。同步只转发可执行条目，`/metrics` 只读计数，二者都不触发重检。交易池不按费率排序或替换。

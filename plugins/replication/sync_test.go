@@ -107,6 +107,40 @@ func TestPoWLargeTransactionBudgetAndRotation(t *testing.T) {
 	}
 }
 
+// executablePoWPool holds one executable and one deferred entry.
+type executablePoWPool struct {
+	listPoWPool
+	executable []core.Transaction
+}
+
+func (p executablePoWPool) Executable(context.Context) ([]core.Transaction, error) {
+	return p.executable, nil
+}
+func TestPendingPropagatesOnlyExecutable(t *testing.T) {
+	p, _ := pow.New(pow.Config{ChainID: "gossip"})
+	key := ed25519.NewKeyFromSeed(make([]byte, 32))
+	wrap := func(nonce uint64) core.Transaction {
+		tx := pow.Transaction{ChainID: "gossip", Nonce: nonce, Key: []byte("k"), Value: []byte("v")}
+		tx.Sign(key)
+		out, _ := pow.WrapTransaction(tx)
+		return out
+	}
+	ready, waiting := wrap(1), wrap(9)
+	want, _ := p.EncodeTransaction(ready)
+	c := &chainSync{SyncDeps: SyncDeps{Rules: p, Pool: executablePoWPool{listPoWPool{txs: []core.Transaction{ready, waiting}}, []core.Transaction{ready}}}}
+	for range 2 {
+		out, e := c.pendingBytes(context.Background(), 2<<20)
+		if e != nil || len(out) != 1 || string(out[0]) != string(want) {
+			t.Fatal("deferred entry propagated", len(out), e)
+		}
+	}
+	// Pools without the capability keep propagating all candidates.
+	c = &chainSync{SyncDeps: SyncDeps{Rules: p, Pool: listPoWPool{txs: []core.Transaction{ready, waiting}}}}
+	if out, e := c.pendingBytes(context.Background(), 2<<20); e != nil || len(out) != 2 {
+		t.Fatal("fallback to candidates", len(out), e)
+	}
+}
+
 type failingPoWLedger struct {
 	chaincap.BranchLedger
 	err error

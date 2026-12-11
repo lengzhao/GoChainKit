@@ -227,6 +227,31 @@ type Mempool interface {
 	Remove(context.Context, []ID) error
 }
 
+// MempoolStats is a point-in-time count of pool contents. Deferred counts
+// entries whose latest classification was not executable at head; it is zero
+// for pools without stateful admission.
+type MempoolStats struct {
+	Transactions int
+	Deferred     int
+	Bytes        int
+}
+
+// MempoolInspector is an optional read-only Mempool capability. Stats must not
+// run admission checks or otherwise do work proportional to state reads, so
+// metrics and probes can call it freely.
+type MempoolInspector interface {
+	Stats() MempoolStats
+}
+
+// ExecutableMempool is an optional Mempool capability for propagation. It
+// returns the entries whose latest classification is executable at head, in
+// the same order and with the same ownership rules as Candidates. Entries not
+// yet reclassified after the head moved keep their previous classification.
+// Pools without stateful admission return every entry.
+type ExecutableMempool interface {
+	Executable(context.Context) ([]Transaction, error)
+}
+
 // Admission classifies one transaction against the canonical head state for
 // pool admission only; it never changes block validity. Deferred means not
 // executable on top of head alone (for example a missing nonce predecessor or

@@ -67,7 +67,7 @@ ProtocolDescriptor 用于拒绝显然不匹配的依赖组合，不替代协议�
 | --- | --- | --- |
 | protocol/kv、protocol/powkv | nonce 已消耗拒绝；下一 nonce 可执行；更大 nonce 为 Deferred，Gap=缺口 | 发送方地址 |
 | model/account | 同上，另：下一 nonce 余额不足 amount+fee 时 Deferred | 发送方地址 |
-| model/evm | 只读发送方账户：nonce 过低或发送方有代码拒绝；nonce 超前 Deferred；余额不足 gas×feeCap+value 时 Deferred；不运行 EVM | 发送方地址 |
+| model/evm | 只读发送方账户：gasLimit 低于固有 gas（与执行同用 geth `IntrinsicGas` 与链规则）、nonce 过低或发送方有代码拒绝；nonce 超前 Deferred；余额不足 gas×feeCap+value 时 Deferred；不运行 EVM | 发送方地址 |
 | model/utxo | 按执行规则单笔试执行：输入不可用、coinbase 未成熟为 Deferred | 首个输入的所有者 |
 | model/bitcoin | composed 单笔试执行：已知交易的输出被花费拒绝；未知输入、时间锁/序列锁 Deferred；脚本失败拒绝 | 无 |
 
@@ -77,7 +77,12 @@ ProtocolDescriptor 用于拒绝显然不匹配的依赖组合，不替代协议�
 2. 同一 Sender 的条目不超过 `maxPerSender`，超出返回 `ErrFull`。
 3. Deferred 条目不超过 `maxDeferred`，新的 Deferred 条目挤出最旧的 Deferred 条目；Deferred 持续 `deferredTTL` 后被驱逐。
 4. 池满（条数或字节）时只淘汰 Deferred 条目（最旧优先），且仅在淘汰后新条目能放下时才淘汰；可执行条目从不因新交易被淘汰。可执行条目已占满时返回 `ErrFull`。
-5. 链头变化后，`Add`/`Candidates` 先在池锁外对基于旧链头分类的条目重新预检：永久无效的驱逐，其余更新分类；新转为 Deferred 的条目从此刻计 TTL，并重新受 `maxDeferred` 约束。
+5. 链头变化后，`Add`/`Candidates`/`Executable` 先在池锁外对基于旧链头分类的条目重新预检：永久无效的驱逐，其余更新分类；新转为 Deferred 的条目从此刻计 TTL，并重新受 `maxDeferred` 约束。单次调用最多重检 `recheckBudget` 条，按“最久未检”优先，其余保留旧分类留待后续调用；未重检的条目仍由构块执行结果兜底（跳过 Deferred、驱逐 Rejected），正确性不依赖重检进度。
+
+交易池另有两项可选只读能力，不支持的实现无需改动：
+
+- `core.ExecutableMempool.Executable(ctx)`：按 Candidates 的顺序与副本规则，只返回最近一次分类为可执行的条目（未重检的条目沿用旧分类）。同步传播（`pendingBytes`）优先使用它，因此本节点的 Deferred 条目只留在本地；交易池未实现时回退到 Candidates。无状态池返回全部条目。
+- `core.MempoolInspector.Stats()`：返回 `core.MempoolStats{Transactions, Deferred, Bytes}` 计数快照，不做任何预检或状态读取。`/metrics` 优先使用它，未实现时回退到 Candidates。
 
 配置项见 [区块生产](block-production.md#交易池准入)。
 
