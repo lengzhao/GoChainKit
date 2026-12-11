@@ -6,6 +6,8 @@ Transition 返回 Writes、Deletes、Receipts 与模型自定 Effects。Apply �
 
 可选 ContextualEngine 接受 Parent、Candidate 和只读 History；Parent 是执行基线，不规定区块只能有一个引用。额外的高度、时间或证明能力可通过具体上下文的类型能力提供，基础 Engine 无需实现。区块定稿与挖矿/投票签名分离。
 
+可选 Admitter 供交易池按链头状态预检单笔交易，区分永久无效、暂不可执行与可执行（[接口](interfaces.md#状态化准入)）；未实现时 composed 用单笔试执行得到同样的分类。
+
 ## 当前参考实现
 
 - model/account：Ed25519签名转账、余额、nonce、手续费、金额溢出及重放检查；自转账只扣手续费。

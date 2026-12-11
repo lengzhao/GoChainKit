@@ -76,8 +76,9 @@ func TestDeferredAndRejectedTransactions(t *testing.T) {
 	if err != nil || len(left) != 0 {
 		t.Fatal("pool not cleaned", err)
 	}
-	if err := pool.Add(ctx, ready); err != nil {
-		t.Fatal(err)
+	// Stateful admission rejects the replay at the pool boundary.
+	if err := pool.Add(ctx, ready); !errors.Is(err, core.ErrInvalidTransaction) {
+		t.Fatal("confirmed transaction readmitted", err)
 	}
 	block, err := host.Propose(ctx)
 	if err != nil {

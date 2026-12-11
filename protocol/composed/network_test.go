@@ -58,6 +58,13 @@ func eventually(t *testing.T, check func() bool) {
 }
 func startNode(t *testing.T, p *composed.WorkProtocol, path string) *composedNode {
 	t.Helper()
+	return startNodeWith(t, p, path, mempool.MemoryConfig{MaxTransactions: 100, MaxBytes: 2 << 20}, true)
+}
+
+// startNodeWith selects the pool configuration; stateless omits the ledger
+// dependency, as a node without stateful admission would.
+func startNodeWith(t *testing.T, p *composed.WorkProtocol, path string, poolConfig mempool.MemoryConfig, stateful bool) *composedNode {
+	t.Helper()
 	sd := storage.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(path, "chain.db")), Protocol: p}
 	var archive *transactions.Archive
 	var local *materializer.Materializer
@@ -78,7 +85,11 @@ func startNode(t *testing.T, p *composed.WorkProtocol, path string) *composedNod
 	if e != nil {
 		t.Fatal(e)
 	}
-	pool, e := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 100, MaxBytes: 2 << 20}, mempool.Deps{Protocol: p})
+	poolDeps := mempool.Deps{Protocol: p}
+	if stateful {
+		poolDeps.Ledger = s
+	}
+	pool, e := mempool.NewMemory(poolConfig, poolDeps)
 	if e != nil {
 		t.Fatal(e)
 	}

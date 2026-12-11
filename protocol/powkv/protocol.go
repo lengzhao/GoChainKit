@@ -436,3 +436,10 @@ func (p *protocol) Seal(ctx context.Context, b core.Block) (core.Block, error) {
 		v.Nonce++
 	}
 }
+
+// CheckAdmission uses KV nonce admission; PoW envelopes do not change it.
+func (p *protocol) CheckAdmission(ctx context.Context, _ core.ChainStore, _ core.Block, state core.StateReader, t core.Transaction) (core.Admission, error) {
+	return kv.CheckAdmission(ctx, p.network, state, t)
+}
+
+var _ core.AdmissionChecker = (*protocol)(nil)

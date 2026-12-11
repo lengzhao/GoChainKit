@@ -24,7 +24,7 @@ plugins:
   backend: {use: backend/bolt, config: {path: %s}}
   ledger: {use: storage/kv, deps: {protocol: protocol, backend: backend}}
   executor: {use: executor/composed, deps: {protocol: protocol, history: ledger}}
-  pool: {use: mempool/memory, config: {maxTransactions: 100, maxBytes: 2097152}, deps: {protocol: protocol}}
+  pool: {use: mempool/memory, config: {maxTransactions: 100, maxBytes: 2097152}, deps: {protocol: protocol, ledger: ledger}}
   selector: {use: selector/fifo, deps: {protocol: protocol}}
   builder: {use: builder/basic, config: {maxTransactionBytes: 1048576}, deps: {protocol: protocol, ledger: ledger, pool: pool, selector: selector, executor: executor}}
   host: {use: node/coordinator, deps: {protocol: protocol, ledger: ledger, builder: builder, executor: executor, pool: pool}}

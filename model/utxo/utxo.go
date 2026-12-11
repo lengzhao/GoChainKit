@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
@@ -420,3 +421,33 @@ func (e *Engine) CreditAtHeight(ctx context.Context, parent core.StateReader, mi
 }
 
 var _ assetcap.Currency = (*Engine)(nil)
+
+// CheckAdmission executes the single transaction at head with execution rules.
+// Unavailable inputs and immature coinbase stay deferred, as in execution. The
+// quota key is the owner of the first input, which the signature binds.
+func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core.Transaction, execution model.ExecutionContext) (core.Admission, error) {
+	if err := e.ValidateTransaction(ctx, tx); err != nil {
+		return core.Admission{}, err
+	}
+	var height uint64
+	if h, ok := execution.(model.HeightContext); ok {
+		height = h.Height()
+	} else if e.maturity != 0 {
+		return core.Admission{}, fmt.Errorf("utxo maturity requires height context")
+	}
+	t, _ := Unwrap(tx)
+	owner := asset.AddressOf(t.Inputs[0].PublicKey)
+	out := core.Admission{Sender: string(owner[:])}
+	_, err := e.execute(ctx, s, []core.Transaction{tx}, height)
+	if err == nil {
+		return out, nil
+	}
+	var disposition *core.TransactionError
+	if errors.As(err, &disposition) && disposition.Disposition == core.TransactionDeferred {
+		out.Deferred = true
+		return out, nil
+	}
+	return core.Admission{}, err
+}
+
+var _ model.Admitter = (*Engine)(nil)

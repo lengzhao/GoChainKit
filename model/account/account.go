@@ -282,3 +282,27 @@ func (e *Engine) Credit(ctx context.Context, parent core.StateReader, mint asset
 }
 
 var _ assetcap.Currency = (*Engine)(nil)
+
+// CheckAdmission applies the execution nonce and balance rules to one
+// transaction at head: consumed nonces are rejected; a later nonce is deferred
+// with its predecessor gap; the next nonce is deferred until balance covers it.
+func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core.Transaction, _ model.ExecutionContext) (core.Admission, error) {
+	if err := e.ValidateTransaction(ctx, tx); err != nil {
+		return core.Admission{}, err
+	}
+	t, _ := Unwrap(tx)
+	sender := asset.AddressOf(t.PublicKey)
+	a, err := ReadAccount(ctx, s, sender)
+	if err != nil {
+		return core.Admission{}, err
+	}
+	if a.Nonce == ^uint64(0) || t.Nonce <= a.Nonce {
+		return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("nonce already consumed")}
+	}
+	out := core.Admission{Sender: string(sender[:]), Gap: t.Nonce - a.Nonce - 1}
+	cost, _ := asset.Add(t.Amount, t.Fee)
+	out.Deferred = out.Gap != 0 || a.Balance < cost
+	return out, nil
+}
+
+var _ model.Admitter = (*Engine)(nil)

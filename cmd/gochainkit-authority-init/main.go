@@ -112,7 +112,7 @@ func configuration(dir string, genesis int64, member valcap.Member) map[string]a
 		"protocol":    plugin("protocol/composed", map[string]any{"network": "authority-dev", "genesisTime": genesis, "producer": hex.EncodeToString([]byte(member.ID)), "stateCommitment": "state-tree/v1"}, m("model", "model", "rule", "rule", "choice", "choice")),
 		"backend":     plugin("backend/bolt", map[string]any{"path": filepath.Join(dir, "chain.db")}, nil),
 		"ledger":      plugin("storage/kv", nil, m("protocol", "protocol", "backend", "backend")),
-		"pool":        plugin("mempool/memory", map[string]any{"maxTransactions": 1000, "maxBytes": 16777216}, m("protocol", "protocol")),
+		"pool":        plugin("mempool/memory", map[string]any{"maxTransactions": 1000, "maxBytes": 16777216}, m("protocol", "protocol", "ledger", "ledger")),
 		"executor":    plugin("executor/composed", nil, m("protocol", "protocol", "history", "ledger")),
 		"selector":    plugin("selector/fifo", nil, m("protocol", "protocol")),
 		"builder":     plugin("builder/basic", map[string]any{"maxTransactionBytes": 1048576}, m("protocol", "protocol", "ledger", "ledger", "pool", "pool", "executor", "executor", "selector", "selector")),
