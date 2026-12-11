@@ -12,7 +12,7 @@
 | H-2 | 高 | 导入器先拉正文、执行交易，后校验封印 | 已修复 |
 | H-3 | 高 | 同步服务每个请求遍历整条主链 | 已修复 |
 | H-4 | 高 | 构块对 Deferred/Rejected 候选逐个重试，O(n²) | 已修复 |
-| H-5 | 高 | 交易池可被永久 Deferred 交易填满并经同步扩散 | 部分缓解（H-4），后续任务 |
+| H-5 | 高 | 交易池可被永久 Deferred 交易填满并经同步扩散 | 已修复（需配置 ledger 依赖；费率淘汰为后续任务） |
 | M-1 | 中 | libp2p 入站流无按 peer 限制，帧缓冲按声明长度预分配 | 已修复 |
 | M-2 | 中 | UTXO 余额查询每次全量扫描输出集 | 后续任务 |
 | M-3 | 中 | 有效侧链块无保存上限（低难度分叉、成员旧 slot 分叉） | 后续任务 |
@@ -68,7 +68,9 @@
 - 位置：`plugins/mempool/memory.go:42-74`（`Add` 只做无状态校验，满后返回 ErrFull，无淘汰）；`api/service.go:154`（`admit`）；`plugins/replication/sync.go:394`（`pendingBytes` 把交易池内容随同步传播）；`model/utxo/utxo.go:315`（输入不存在时为 Deferred）；EVM nonce 过高、KV nonce 缺前驱、Bitcoin 时间锁同理。
 - 描述：交易池准入只验证编码与签名，不检查状态。攻击者用任意新密钥签名引用不存在输出的 UTXO 交易，即可通过准入。这类交易永远不会被确认，也不会被淘汰（`builder` 只移除 Rejected），在 `maxTransactions`（默认配置 1000）或 `maxBytes` 用满后，所有正常交易都返回 `429 capacity`。同步还会把这些交易推送到所有 peer 的交易池，因此影响全网。
 - 触发条件：未认证 HTTP `POST /v1/transactions`，或任一 libp2p 对端在同步请求中附带交易。
-- 处理结论：部分缓解，主体列为后续任务。H-4 已消除由此引起的出块停滞，交易准入拒绝服务仍然存在。根治需要设计层改动：模型提供基于当前链头状态的准入预检能力（输入存在性、nonce 窗口、费用下限），交易池按费率或时限淘汰并限制每个发送方的条目数，同步准入使用同一预检。这些改动涉及 `core.Mempool` 契约与模型能力，不适合在本次审查中直接修改。
+- 处理结论：已修复（GCK-10）。新增可选协议能力 `core.AdmissionChecker` 与模型能力 `cap/model.Admitter`，按 canonical 链头状态把交易分为永久无效（拒绝，HTTP 422）、暂不可执行（Deferred，有限接纳）和可执行；KV/PoW-KV、账户、EVM、UTXO、Bitcoin 均已实现（契约见 [接口](interfaces.md#状态化准入)）。`mempool/memory` 新增可选 `ledger` 依赖，HTTP 受理、同步传播与重组回填都经同一 `Add` 预检；Deferred 条目受 `maxDeferred`（默认 maxTransactions/4）与 `deferredTTL`（默认 10m）约束，池满时只淘汰 Deferred 条目，可执行交易不会被垃圾挡住；按 `Admission.Sender` 限额 `maxPerSender`（默认 64），nonce 缺口超过 `nonceWindow`（默认 64）直接拒绝；链头推进后重检并驱逐已永久无效的条目。H-4 的 `maxSkips` 仍限制构块重试。预设、devnet 与 authority-init 均已接 `ledger`；未配置时保持原无状态行为（仍有风险）。
+- 残余风险：Deferred 份额仍可被持续洪泛轮换，攻击者可挤出诚实的 Deferred 交易（例如先于前驱到达的后续 nonce），但不再影响可执行交易；UTXO 输入不可用时无法区分“已花费”与“未知”（Bitcoin 可识别已知交易的输出），使用新密钥即可绕过按发送方限额，由 Deferred 总量与 TTL 兜底；可执行交易之间不按费率淘汰或替换，持有资金的攻击者可用可执行交易占满 `maxTransactions`（受每发送方限额约束，需真实余额/输出）；同步仍会转发本节点的 Deferred 条目，但对端按自身配额接纳。费率排序/替换与持久池已列入 TODO。
+- 回归测试：`plugins/mempool/admission_test.go`（洪泛、字节界、TTL、链头重检、按发送方与 nonce 窗口、并发计数）；`api/http/admission_test.go` `TestHTTPFloodOfDeferredTransactions`；`protocol/composed/admission_test.go` `TestPropagatedFloodBoundedByStatefulAdmission`（无状态节点经同步向有状态节点洪泛）、`TestEVMAdmissionNonceAndFunds`、`TestBitcoinAdmissionSpentAndUnknownInputs`；`protocol/kv`、`model/account`、`model/utxo` 的 `admission_test.go`。
 
 ## 中危
 

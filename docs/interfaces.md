@@ -45,12 +45,41 @@ ProtocolDescriptor 用于拒绝显然不匹配的依赖组合，不替代协议�
 
 ## 构块 执行与提交
 
-1. Mempool 通过协议验证和编码交易，保存独立字节副本，按编码长度限制容量。
+1. Mempool 通过协议验证和编码交易，保存独立字节副本，按编码长度限制容量。配置了状态化准入时（见下文），还按当前链头状态分类并有界保存暂不可执行交易。
 2. TransactionSelector 从 Mempool.Candidates 的副本中按预算选择；BlockBuilder 读取当前 head 对应对象，经协议 Draft 生成候选，不能直接填写某个默认区块头。
 3. Executor 在隔离 StateReader 上运行草稿，返回通用 Writes、收据载荷和状态承诺；Parent 绑定本次读取的 canonical cursor，BlockID 绑定草稿 ID。
 4. 协议 Finalize 将执行结果纳入具体格式。构块器把 ExecutionResult.BlockID 重新绑定为最终区块 ID，再验证提议。
 5. Coordinator 先调用 ValidateCandidate，再重新执行和验证，不信任缓存执行结果。
 6. 存储核对写入集对应的状态承诺与协议验证结果，在原子重查 head 后一起保存数据，成功后交易池才移除交易。
+
+### 状态化准入
+
+`core.AdmissionChecker` 是协议的可选能力：`CheckAdmission(ctx, history, head, state, tx)` 按 canonical 链头区块与其快照对单笔交易做准入预检，返回 `core.Admission{Deferred, Sender, Gap}`。
+
+- 永久无效（在当前链头上不可能再执行，如 nonce 已消耗、输入已花费、所有权或金额不符）返回匹配 `ErrInvalidTransaction` 的错误；其他错误是本地故障，不能当作交易无效。
+- `Deferred=true` 表示仅凭链头不可执行（缺前驱 nonce、输入暂不可用、余额暂不足、时间锁/成熟度未到），与执行器的 `TransactionDeferred` 语义一致；`false` 表示可在链头之上单独执行。
+- `Sender` 是不透明的配额分组键，空值表示不参与按发送方限额；`Gap` 是序号类模型缺少的前驱个数，其他模型为 0。
+- 预检只用于本地准入，不改变区块有效性、链规则或创世；不得修改状态，不计算状态承诺，读取范围限于交易涉及的键。
+
+`cap/model.Admitter` 是模型的对应可选能力，签名为 `CheckAdmission(ctx, state, tx, execution)`；`execution` 是链头之上下一块的执行上下文（本地时钟时间、高度+1，不含共识字段），模型不需要上下文时为 nil。composed 协议对实现 Admitter 的模型直接调用，否则只用模型对该交易做单笔试执行（不记账奖励/费用、不算状态根）并映射 Rejected/Deferred。
+
+| 实现 | 预检 | Sender |
+| --- | --- | --- |
+| protocol/kv、protocol/powkv | nonce 已消耗拒绝；下一 nonce 可执行；更大 nonce 为 Deferred，Gap=缺口 | 发送方地址 |
+| model/account | 同上，另：下一 nonce 余额不足 amount+fee 时 Deferred | 发送方地址 |
+| model/evm | 只读发送方账户：nonce 过低或发送方有代码拒绝；nonce 超前 Deferred；余额不足 gas×feeCap+value 时 Deferred；不运行 EVM | 发送方地址 |
+| model/utxo | 按执行规则单笔试执行：输入不可用、coinbase 未成熟为 Deferred | 首个输入的所有者 |
+| model/bitcoin | composed 单笔试执行：已知交易的输出被花费拒绝；未知输入、时间锁/序列锁 Deferred；脚本失败拒绝 | 无 |
+
+`mempool/memory` 的可选依赖 `ledger`（`core.LedgerReader`）与协议的 AdmissionChecker 同时存在时启用状态化准入；缺任一时保持仅无状态校验的原行为。启用后：
+
+1. `Add` 先按链头预检：永久无效或 `Gap > nonceWindow` 返回仅包装 `ErrInvalidTransaction` 的错误（HTTP 422，同步视为对端交易无效）。HTTP 受理与同步传播、重组回填都经过同一个 `Add`。
+2. 同一 Sender 的条目不超过 `maxPerSender`，超出返回 `ErrFull`。
+3. Deferred 条目不超过 `maxDeferred`，新的 Deferred 条目挤出最旧的 Deferred 条目；Deferred 持续 `deferredTTL` 后被驱逐。
+4. 池满（条数或字节）时只淘汰 Deferred 条目（最旧优先），且仅在淘汰后新条目能放下时才淘汰；可执行条目从不因新交易被淘汰。可执行条目已占满时返回 `ErrFull`。
+5. 链头变化后，`Add`/`Candidates` 先在池锁外对基于旧链头分类的条目重新预检：永久无效的驱逐，其余更新分类；新转为 Deferred 的条目从此刻计 TTL，并重新受 `maxDeferred` 约束。
+
+配置项见 [区块生产](block-production.md#交易池准入)。
 
 ExecutionResult 中的 Parent 是执行基线，不是要求具体区块只能有一个父引用。自定义协议可以保存额外引用并在 ValidateBlock 中检查。
 

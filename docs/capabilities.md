@@ -20,7 +20,7 @@
 | `cap/network` | libp2p、同步与 CLI：有界请求、身份连接及唯一 handler | 已接入现有网络插件与消费方 |
 | `cap/replication` | 导入、同步与监督：区块导入、传播运行器、本地故障标记 | 已接入 importer/branch、sync/chain、PoW 与 PoA |
 | `cap/asset` | 可选资产模型与经济规则：Currency、Escrow 及其值类型 | 已接入账户、UTXO、composed；32 字节地址仅约束此资产族 |
-| `cap/model` | composed Executor、模型插件：交易执行、变更与确定性执行上下文；可选 Provider 向专属查询适配器暴露实际模型 | 已接入现有账户、UTXO、composed 及可选模型查询；唯一规范定义 |
+| `cap/model` | composed Executor、模型插件：交易执行、变更与确定性执行上下文；可选 Provider 向专属查询适配器暴露实际模型；可选 Admitter 供交易池按链头状态预检 | 已接入现有账户、UTXO、composed 及可选模型查询；Admitter 已由账户、UTXO、EVM 实现，Bitcoin 走 composed 单笔试执行；唯一规范定义 |
 | `cap/validator` | 规则与调度：绑定父块的有序成员集合 | 静态成员已接入 PoA；动态状态成员尚未实现 |
 | `cap/signer` | 共识签名及验证适配：签名套件、公钥、链/用途/版本域分离 | 已提供版本化 Ed25519 验签与 keystore Signer，独立公钥预检 |
 | `cap/body` | 引用体协议、同步与导入：解析引用、获取交易、完整装配 | 已提供独立正文归档、本地/远端补齐与请求服务，接入 composed 引用模式、导入、存储和分支恢复 |
@@ -33,6 +33,8 @@
 | `cap/keystore` | 可选本地机密保存、独占创建与口令来源 | 内存/加密文件实现，libp2p 身份适配消费；不强制 Signer 导出私钥 |
 
 不保留旧扩展接口的 core/model 路径、别名或转发函数；无消费者的旧 Message/Transport 定义已删除。模型实现仍位于 `model/account`、`model/utxo`；`model/asset` 仅保留地址派生、费用编码与安全加法等算法助手。状态应用直接使用 `core.ApplyStateChanges`，cap 不包含应用算法。交易编码、磁盘格式与链规则未因此改变。
+
+`core.AdmissionChecker` 是 core 中的可选协议能力，消费者为 `mempool/memory`，由 protocol/kv、protocol/powkv 与 composed 协议实现；未实现或交易池未配置 `ledger` 时降级为无状态准入，行为与以前一致。
 
 ## 契约边界
 

@@ -6,7 +6,7 @@
 
 ## 模块
 
-- `mempool/memory`：保存有界待处理交易。
+- `mempool/memory`：保存有界待处理交易；配置 `ledger` 依赖后按链头状态准入（见下文）。
 - `protocol/kv`：默认格式、编解码、构块与验证规则；通过依赖图注入。
 - `executor/kv`：验证签名与连续序号，在发送者命名空间内写入键值，序号纳入状态根。
 - `storage/memory`：内存账本（即构造时打开的 `storage/kv + backend/memory`），提供创世块、快照、区块与回执查询及原子提交。
@@ -39,3 +39,20 @@ go test ./tests/integration -v
 目前已有 bbolt 持久化和独立节点命令，见 storage.md 与 node-runtime.md。尚无对等网络或分布式共识保证，选用内存后端时历史状态随进程退出丢失。
 
 交易池仅提供候选副本，selector/fifo 负责按预算选择。构块器依 TransactionError 分类有限次剔除或延后候选；协调器在执行前验证候选绑定当前链头。Ledger owner 将构块读取、重新执行与原子提交绑定到同一账本。
+
+## 交易池准入
+
+`mempool/memory` 配置：
+
+| 字段 | 默认 | 取值 | 说明 |
+| --- | --- | --- | --- |
+| `maxTransactions` | 无，必填 | >0 | 条数上限 |
+| `maxBytes` | 无，必填 | >0 | 编码字节上限 |
+| `maxDeferred` | `max(1, maxTransactions/4)` | 1..maxTransactions | 暂不可执行条目上限，超出挤出最旧的暂不可执行条目 |
+| `deferredTTL` | `10m` | (0, 24h] | 暂不可执行条目的存活时限 |
+| `maxPerSender` | 64 | >0 | 同一发送方（`Admission.Sender`）的条目上限 |
+| `nonceWindow` | 64 | >0 | 允许领先链头状态的最大缺失前驱数，超出直接拒绝 |
+
+后四项只在依赖中配置 `ledger`、且协议实现 `core.AdmissionChecker` 时生效；预设、devnet 模板与 `gochainkit-authority-init` 均已配置 `deps: {protocol: protocol, ledger: ledger}`。不配置 `ledger` 时交易池只做无状态校验，暂不可执行交易可长期占满池（安全审查 H-5），只适合受信任的本地测试。
+
+准入语义与淘汰顺序见 [接口](interfaces.md#状态化准入)。这些都是本地策略，不改变链规则或创世。预检不替代执行：构块器仍以执行结果为准，跳过 Deferred、驱逐 Rejected（例如 EVM 预检不检查固有 gas）。交易池不按费率排序或替换。
