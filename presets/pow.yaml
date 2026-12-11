@@ -62,7 +62,7 @@ api-ops:
 api:
   use: api/http
   config: {listen: '127.0.0.1:8081'}
-  deps: {query: api-query, network: network, modules: [api-ops], observer: metrics}
+  deps: {query: api-query, network: network, observer: metrics}
 node:
   use: node/default
   config: {shutdownTimeout: 5s}

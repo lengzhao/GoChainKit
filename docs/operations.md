@@ -1,6 +1,6 @@
 # 运维探针与指标
 
-插件 `api/ops` 为 `api/http` 贡献三条只读路由。它不含链内容、不接受写入，仅返回固定字符串和数值；生产中应把监听地址限定在可信网络或置于鉴权代理之后（独立管理入口仍属待办）。
+插件 `api/ops` 为独立的 `api/admin` 管理入口贡献三条只读路由。管理入口默认关闭，启用后只监听指定的回环 IP，所有请求须携带 Bearer 令牌。公共 `api/http` 拒绝装配此插件。
 
 | 路由 | 含义 |
 | --- | --- |
@@ -38,16 +38,20 @@ api-ops:
   use: api/ops
   config: {probeTimeout: 2s, minPeers: 0}   # 均可省略
   deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics, storage: [backend]}
-api:
-  use: api/http
-  deps: {query: api-query, modules: [api-ops], observer: metrics}
+admin:
+  use: api/admin
+  config: {enabled: true, listen: '127.0.0.1:9090', tokenEnv: GOCHAINKIT_ADMIN_TOKEN, auditFile: data/admin-audit.log}
+  deps: {query: api-query, network: network, modules: [api-ops], observer: metrics}
+# 在 node/default 的 resources 和 workers 中均加入 admin。
+# 为 network/libp2p 设置 config.banFile: data/peer-bans.json 才能封禁。
+# tokenEnv 指向一个事先设置的非空环境变量，建议使用至少 32 字节随机令牌；勿把令牌写入配置文件。
 ```
 
 所有 `observer`、`metrics`、`height`、`pool`、`network`、`storage` 依赖都是可选的：缺省时组件持有 nil 接口，每个事件点只多一次 nil 判断，相应指标省略而不是输出 0。`ledger` 必须与 `api-query` 使用同一账本，否则启动失败；`height` 必须与账本协议兼容，且账本须能按 ID 读区块；`storage` 列出实现 `observe.DataFileProvider` 的后端（`backend/bolt`），文件名（标签 `file`）在同一节点内不得重复。
 
 ### 内置配置覆盖
 
-全部内置预设、devnet 模板和 `gochainkit-authority-init` 生成的配置都接入了 `observe/metrics` 与 `api-ops`（`/healthz`、`/readyz`、`/metrics` 挂在各自的 `api` 上）。集成测试 `TestPresetsExportCoreMetrics` 逐一装配真实节点、抓取 `/metrics` 并断言核心指标。
+内置预设、devnet 模板和 authority 配置保留 `observe/metrics` 与 `api/ops` 的定义，但默认不启用管理监听。需要探针时按上例显式添加管理服务；集成测试为每个配置启用管理服务后抓取指标。
 
 | 配置 | 协议 / 共识 | 链高度 | 出块来源 | 共识指标 | 存储文件 |
 | --- | --- | --- | --- | --- | --- |
@@ -59,7 +63,13 @@ api:
 | `devnet/template.yaml`（`gochainkit-devnet init` 生成） | composed-pow / pow | ✓ | importer | 难度 | chain.db |
 | `gochainkit-authority-init` 生成的 `node.yaml` | composed / authority (PoA) | ✓ | importer | slot 签名 / 漏块 | chain.db |
 
-`presets/transactions.yaml` 是无链的交易工具服务，不含账本，不接 `api/ops`。内置协议（kv、powkv、composed）都实现 `BlockHeight`，因此所有链配置都有 `gochainkit_chain_head_height`；第三方协议未实现时省略该指标。PoW/PoA 配置中 `node/coordinator` 不提交区块，故未接 `observer`，出块计数来自 `importer/branch`。devnet 生成的配置监听 `0.0.0.0:8080`，`/metrics` 随之对容器网络开放，仅适合开发网络。
+`presets/transactions.yaml` 是无链的交易工具服务，不含账本，不接 `api/ops`。内置协议（kv、powkv、composed）都实现 `BlockHeight`，因此所有链配置都有 `gochainkit_chain_head_height`；第三方协议未实现时省略该指标。PoW/PoA 配置中 `node/coordinator` 不提交区块，故未接 `observer`，出块计数来自 `importer/branch`。devnet 生成的公共 API 默认监听 `127.0.0.1:8080`。容器部署需要访问时须有意识地配置监听及网络隔离。
+
+## 管理操作和审计
+
+设置 `GOCHAINKIT_ADMIN_TOKEN` 后，使用 `Authorization: Bearer <令牌>` 访问管理监听。`GET /v1/admin/node` 返回协议、监听地址和 peer 列表；公共 `/v1/node` 不包含地址和 peer。`POST /v1/admin/peers/{peerID}/disconnect` 仅断开当前连接，`POST /v1/admin/peers/{peerID}/ban` 持久封禁并断开，`DELETE /v1/admin/peers/{peerID}/ban` 解封。封禁文件应位于私有、持久的目录，重启时加载；损坏或不可读时网络启动失败。封禁按经过认证的 libp2p peer ID 拦截出入站连接。未配置 `banFile` 时封禁操作失败。
+
+审计文件以 JSON 行追加，记录时间、方法、目标和结果，不记录令牌。每次管理访问及管理操作均记录；审计不可写或达到 64 MiB 上限时拒绝新操作。未授权请求最多每秒记录一次且不记录请求路径。保护审计文件和封禁文件的目录与备份，配置容量监控；轮转后重启服务以打开新文件。管理服务是明文 HTTP，因此仅允许回环 IP；远程访问应通过受保护的隧道。`/healthz`、`/readyz` 和 `/metrics` 同样需要令牌。
 
 ## 观测钩子
 
@@ -185,4 +195,4 @@ PoA 判定说明：
 - 文件描述符指标仅 linux；文件系统空间仅 linux、darwin；其他平台省略。
 - PoA 漏块只统计进程运行期间被观察到的 slot，不覆盖停机期间；跨进程重启的“每 slot 只签一次”保护不在本次范围内（见 GCK-13）。
 - PoW 难度为链头区块的工作量，不是下一块的目标；需要目标值时按 `rules/pow` 的 compact bits 自行换算。
-- `/metrics` 无独立鉴权，生产中需限定监听地址或置于鉴权代理之后（独立管理入口仍属待办）。
+- `/metrics` 仅在显式启用管理入口并配置 `api/ops` 后可用，抓取请求须携带令牌。

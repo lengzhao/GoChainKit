@@ -3,7 +3,9 @@ package integration
 import (
 	"bytes"
 	"context"
+	apihttp "github.com/lengzhao/GoChainKit/api/http"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,7 +39,12 @@ func presetGraph(t *testing.T, name string) map[string]any {
 
 func scrapeMetrics(t *testing.T, url string) string {
 	t.Helper()
-	resp, e := apiClient.Get(url + "/metrics")
+	req, e := http.NewRequest("GET", url+"/metrics", nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	req.Header.Set("Authorization", "Bearer integration-admin-token")
+	resp, e := apiClient.Do(req)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -47,6 +54,41 @@ func scrapeMetrics(t *testing.T, url string) string {
 		t.Fatalf("scrape: %d %v", resp.StatusCode, e)
 	}
 	return string(body)
+}
+
+// startObservedGraph explicitly enables the separately authenticated ops listener.
+func startObservedGraph(t *testing.T, graph map[string]any) (string, string, *build.Result) {
+	t.Helper()
+	t.Setenv("GCK_INTEGRATION_ADMIN_TOKEN", "integration-admin-token")
+	graph["admin"] = map[string]any{"use": "api/admin", "config": map[string]any{"enabled": true, "listen": "127.0.0.1:0", "tokenEnv": "GCK_INTEGRATION_ADMIN_TOKEN", "auditFile": filepath.Join(t.TempDir(), "audit.log")}, "deps": map[string]any{"query": "api-query", "modules": []string{"api-ops"}, "observer": "metrics"}}
+	deps := graph["node"].(map[string]any)["deps"].(map[string]any)
+	appendName := func(key string) {
+		switch old := deps[key].(type) {
+		case []any:
+			deps[key] = append(old, "admin")
+		case []string:
+			deps[key] = append(old, "admin")
+		case nil:
+			deps[key] = []string{"admin"}
+		default:
+			t.Fatalf("unexpected %s: %T", key, old)
+		}
+	}
+	appendName("resources")
+	appendName("workers")
+	public, result, _ := startAPIGraph(t, graph)
+	admin, e := build.RequireByID[*apihttp.AdminServer](result, "admin", "admin")
+	if e != nil {
+		t.Fatal(e)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(admin.Addresses()) == 0 {
+		if time.Now().After(deadline) {
+			t.Fatal("admin start timeout")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return public, admin.Addresses()[0], result
 }
 
 // metricValue returns the sample value of one exact series, or -1 if absent.
@@ -83,10 +125,19 @@ func TestSinglePresetExposesChainStorageAndHTTPMetrics(t *testing.T) {
 	plugin("backend")["config"] = map[string]any{"path": filepath.Join(t.TempDir(), "chain.db")}
 	plugin("api")["config"] = map[string]any{"listen": "127.0.0.1:0"}
 	plugin("consensus")["config"] = map[string]any{"interval": "20ms"}
-	url, _, _ := startAPIGraph(t, graph)
+	url, metricsURL, _ := startObservedGraph(t, graph)
 
 	apiCall(t, url+"/v1/blocks/zz", "GET", nil, 400)
-	body := waitMetrics(t, url, func(b string) bool {
+	apiCall(t, url+"/metrics", "GET", nil, 404)
+	resp, err := apiClient.Get(metricsURL + "/metrics")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != 401 {
+		t.Fatalf("unauthenticated metrics: %d", resp.StatusCode)
+	}
+	body := waitMetrics(t, metricsURL, func(b string) bool {
 		return metricValue(b, "gochainkit_blocks_produced_total") >= 3 && metricValue(b, "gochainkit_chain_head_height") >= 3
 	})
 	for series, want := range map[string]float64{
@@ -117,8 +168,8 @@ func TestPoWPresetReportsProductionImportAndSyncGap(t *testing.T) {
 		plugin("api")["config"] = map[string]any{"listen": "127.0.0.1:0"}
 		plugin("consensus")["config"] = map[string]any{"interval": "20ms", "mining": mining}
 		plugin("replication")["config"] = map[string]any{"interval": "50ms"}
-		url, result, _ := startAPIGraph(t, graph)
-		return url, result
+		_, metricsURL, result := startObservedGraph(t, graph)
+		return metricsURL, result
 	}
 	minerURL, miner := node(true, nil)
 	transport, e := build.RequireByID[*network.Transport](miner, "network", "network")
@@ -248,9 +299,9 @@ func TestPresetsExportCoreMetrics(t *testing.T) {
 			} else {
 				graphOverrides(graph, dir)
 			}
-			url, result, _ := startAPIGraph(t, graph)
+			url, metricsURL, result := startObservedGraph(t, graph)
 			apiCall(t, url+"/v1/blocks/zz", "GET", nil, 400)
-			body := waitMetrics(t, url, func(b string) bool {
+			body := waitMetrics(t, metricsURL, func(b string) bool {
 				ok := metricValue(b, "gochainkit_blocks_produced_total") >= 1 && metricValue(b, "gochainkit_chain_head_height") >= 1
 				switch c.consensus {
 				case "pow":
@@ -326,8 +377,8 @@ func powFollower(t *testing.T, miner *build.Result) string {
 	graphOverrides(graph, t.TempDir())
 	graph["network"].(map[string]any)["config"].(map[string]any)["seeds"] = transport.Addresses()
 	graph["consensus"].(map[string]any)["config"].(map[string]any)["mining"] = false
-	url, _, _ := startAPIGraph(t, graph)
-	return waitMetrics(t, url, func(b string) bool {
+	_, metricsURL, _ := startObservedGraph(t, graph)
+	return waitMetrics(t, metricsURL, func(b string) bool {
 		return metricValue(b, "gochainkit_sync_best_peer_height") >= 1 && metricValue(b, "gochainkit_sync_gap_blocks") >= 0
 	})
 }

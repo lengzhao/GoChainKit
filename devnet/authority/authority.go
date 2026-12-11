@@ -122,7 +122,7 @@ func Configuration(dir string, genesis int64, member valcap.Member) map[string]a
 		"api-query":   plugin("api/query", nil, m("protocol", "protocol", "ledger", "ledger", "pool", "pool")),
 		"api-model":   plugin("api/account", nil, m("protocol", "protocol", "query", "api-query")),
 		"api-ops":     plugin("api/ops", nil, map[string]any{"ledger": "ledger", "pool": "pool", "network": "network", "height": "protocol", "metrics": "metrics", "storage": []string{"backend"}}),
-		"api":         plugin("api/http", map[string]any{"listen": "127.0.0.1:0"}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model", "api-ops"}, "observer": "metrics"}),
+		"api":         plugin("api/http", map[string]any{"listen": "127.0.0.1:0"}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model"}, "observer": "metrics"}),
 		"node":        plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api"}}),
 	}
 	p["main"] = plugin("app/gochainkit", nil, map[string]any{"node": "node", "apis": []string{"api"}, "networks": []string{"network"}})

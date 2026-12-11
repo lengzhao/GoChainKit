@@ -28,6 +28,7 @@ import (
 const wireProtocol protocol.ID = "/gochainkit/request/1"
 
 type Config struct {
+	BanFile         string   `json:"banFile"`
 	Listen          []string `json:"listen"`
 	Seeds           []string `json:"seeds"`
 	MaxMessageBytes int      `json:"maxMessageBytes"`
@@ -50,6 +51,7 @@ type Deps struct {
 	Identity networkcap.Libp2pIdentity `json:"identity"`
 }
 type Transport struct {
+	bans       *banSet
 	mu         sync.RWMutex
 	cfg        Config
 	identity   networkcap.Libp2pIdentity
@@ -127,9 +129,13 @@ func NewLibp2p(cfg Config, d Deps) (*Transport, error) {
 	if err != nil {
 		return nil, err
 	}
+	bans, err := loadBans(cfg.BanFile)
+	if err != nil {
+		return nil, err
+	}
 	cfg.Listen = append([]string(nil), cfg.Listen...)
 	cfg.Seeds = append([]string(nil), cfg.Seeds...)
-	return &Transport{cfg: cfg, identity: d.Identity, descriptor: d.Protocol.Protocol(), genesis: sha256.Sum256(encoded), timeout: timeout, slots: make(chan struct{}, inboundSlots), outgoing: make(chan struct{}, 32), inbound: map[peer.ID]int{}}, nil
+	return &Transport{bans: bans, cfg: cfg, identity: d.Identity, descriptor: d.Protocol.Protocol(), genesis: sha256.Sum256(encoded), timeout: timeout, slots: make(chan struct{}, inboundSlots), outgoing: make(chan struct{}, 32), inbound: map[peer.ID]int{}}, nil
 }
 func (t *Transport) Protocol() core.ProtocolDescriptor { return t.descriptor }
 func (t *Transport) Handle(fn networkcap.Handler) error {
@@ -160,7 +166,7 @@ func (t *Transport) Start(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	h, err := libp2p.New(libp2p.Identity(key), libp2p.ListenAddrStrings(t.cfg.Listen...), libp2p.DisableRelay())
+	h, err := libp2p.New(libp2p.Identity(key), libp2p.ListenAddrStrings(t.cfg.Listen...), libp2p.DisableRelay(), libp2p.ConnectionGater(t.bans))
 	if err != nil {
 		return err
 	}
@@ -263,6 +269,9 @@ func (t *Transport) Connect(ctx context.Context, addr string) error {
 	if err != nil {
 		return err
 	}
+	if !t.bans.allowed(info.ID) {
+		return fmt.Errorf("network: peer banned")
+	}
 	return h.Connect(ctx, *info)
 }
 
@@ -345,6 +354,9 @@ func (t *Transport) Request(ctx context.Context, id string, payload []byte) ([]b
 	if err != nil {
 		return nil, err
 	}
+	if !t.bans.allowed(p) {
+		return nil, fmt.Errorf("network: peer banned")
+	}
 	stream, err := h.NewStream(ctx, p, wireProtocol)
 	if err != nil {
 		return nil, err
@@ -369,7 +381,7 @@ func (t *Transport) Request(ctx context.Context, id string, payload []byte) ([]b
 func (t *Transport) receive(stream net.Stream) {
 	remote := stream.Conn().RemotePeer()
 	t.mu.Lock()
-	if t.closed || t.inbound[remote] >= t.cfg.MaxInboundPerPeer {
+	if t.closed || !t.bans.allowed(remote) || t.inbound[remote] >= t.cfg.MaxInboundPerPeer {
 		t.mu.Unlock()
 		stream.Reset()
 		return

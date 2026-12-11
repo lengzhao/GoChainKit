@@ -4,6 +4,7 @@ package all
 
 import (
 	_ "github.com/lengzhao/GoChainKit/plugins/api/account"
+	_ "github.com/lengzhao/GoChainKit/plugins/api/admin"
 	_ "github.com/lengzhao/GoChainKit/plugins/api/bitcoin"
 	_ "github.com/lengzhao/GoChainKit/plugins/api/evm"
 	_ "github.com/lengzhao/GoChainKit/plugins/api/height"
