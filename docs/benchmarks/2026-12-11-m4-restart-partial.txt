@@ -1,0 +1,8 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/lengzhao/GoChainKit/tests/bench
+cpu: Apple M4
+BenchmarkRestart/linear/height=1000-10         	       1	  41604791 ns/op	  752912 B/op	   10788 allocs/op
+BenchmarkRestart/branch/height=1000-10         	       1	3726797500 ns/op	596626240 B/op	 5945470 allocs/op
+BenchmarkRestart/linear/state=1000-10          	       1	  46393333 ns/op	 3834912 B/op	   36235 allocs/op
+BenchmarkRestart/branch/state=1000-10          	       1	 256550542 ns/op	50091864 B/op	  537291 allocs/op

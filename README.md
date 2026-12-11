@@ -57,6 +57,7 @@ API 默认位于本机 8081–8083，钱包命令为 `gochainkit-wallet`。启�
 - [编程与模块接口规范](docs/development-conventions.md)
 - [实现计划](docs/plans/2026-10-17-gochainkit-implementation.md)
 - [持久化存储](docs/storage.md)
+- [性能基线与扩展瓶颈](docs/performance.md)
 - [密钥保存与身份适配](docs/key-management.md)
 - [模块与协议接口](docs/interfaces.md)
 - [外部 API、插件装配与资源限制](docs/api.md)

@@ -43,7 +43,8 @@ jobs:
           PROMTOOL="docker run --rm -v $PWD:/w -w /w --entrypoint promtool $PROMETHEUS_IMAGE"
           AMTOOL="docker run --rm -v $PWD:/w -w /w --entrypoint amtool $ALERTMANAGER_IMAGE"
   bench-smoke:
-    # Compiles and runs a couple of benchmarks once so the baseline suite cannot rot.
+    # Runs every baseline once at small scale (make bench-smoke, ~1 minute) so
+    # the suite cannot rot. Scale and full-run commands: docs/performance.md.
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -52,4 +53,4 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - run: go test ./tests/bench -run '^$' -bench 'Block/memory/state=1000|StateCommitment/entries=1000' -benchtime=1x
+      - run: make bench-smoke
