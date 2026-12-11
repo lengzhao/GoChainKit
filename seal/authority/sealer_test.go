@@ -91,3 +91,51 @@ func TestMixedSlotFaultNotRetried(t *testing.T) {
 		t.Fatal("mixed Seal fault swallowed", e)
 	}
 }
+
+// A reorg inside the member's own slot must not produce a second signed block
+// for that slot on the new parent (GCK-13 / M-4).
+func TestNoSecondSignatureInSameSlot(t *testing.T) {
+	ctx := context.Background()
+	pub, key, _ := ed25519.GenerateKey(nil)
+	members, _ := static.New(static.Config{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: pub}}}})
+	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 1, EpochSlots: 10}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
+	store := keystore.NewMemory()
+	store.Create(ctx, "consensus", key)
+	signer, _ := custody.New(custody.Config{KeyID: "consensus"}, custody.Deps{Store: store})
+	now := int64(103)
+	sealer, _ := New(Config{Clock: func() time.Time { return time.Unix(now, 0) }}, Deps{Rule: rule, Signer: signer})
+	candidate := func(parent composed.Envelope, ts int64) (core.Block, core.Block) {
+		h := composed.Header{Version: 1, Binding: make([]byte, 32), Parent: []byte(parent.ID()), Height: parent.Header.Height + 1, Timestamp: ts, Producer: []byte("a"), StateRoot: make([]byte, 32), ReceiptsRoot: make([]byte, 32)}
+		h.Consensus, _ = rule.Draft(ctx, parent, h)
+		pb, _ := composed.Wrap(parent)
+		c, _ := composed.Wrap(composed.Envelope{Header: h})
+		return pb, c
+	}
+	genesis := composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Timestamp: 100}}
+	// First block of slot 3, built on genesis.
+	gb, first := candidate(genesis, 103)
+	if e := sealer.Ready(ctx, gb); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := sealer.Seal(ctx, gb, first); e != nil {
+		t.Fatal(e)
+	}
+	// The node then reorgs onto a sibling branch from slot 1, still inside slot 3.
+	sibling := composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Parent: []byte(genesis.ID()), Height: 1, Timestamp: 101}}
+	sb, second := candidate(sibling, 103)
+	if e := sealer.Ready(ctx, sb); !errors.Is(e, core.ErrNoProposal) {
+		t.Fatal("ready for an already signed slot", e)
+	}
+	if _, e := sealer.Seal(ctx, sb, second); !errors.Is(e, core.ErrNoProposal) {
+		t.Fatal("equivocating block signed", e)
+	}
+	// The next own slot is signable again.
+	now = 104
+	if e := sealer.Ready(ctx, sb); e != nil {
+		t.Fatal(e)
+	}
+	sb, next := candidate(sibling, 104)
+	if _, e := sealer.Seal(ctx, sb, next); e != nil {
+		t.Fatal(e)
+	}
+}

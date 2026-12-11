@@ -16,7 +16,7 @@
 | M-1 | 中 | libp2p 入站流无按 peer 限制，帧缓冲按声明长度预分配 | 已修复 |
 | M-2 | 中 | UTXO 余额查询每次全量扫描输出集 | 后续任务 |
 | M-3 | 中 | 有效侧链块无保存上限（低难度分叉、成员旧 slot 分叉） | 后续任务 |
-| M-4 | 中 | 集成测试 `TestAuthorityThreeNodesHTTPForkAndObserverRecovery` 偶发失败 | 后续任务 |
+| M-4 | 中 | PoA 签名器在同一 slot 内重组后会再签一个块（同 slot 双签），导致集成测试 `TestAuthorityThreeNodesHTTPForkAndObserverRecovery` 偶发失败 | 已修复 |
 | L-1 | 低 | `GET /v1/node` 公开 peer 与监听地址 | 接受风险 |
 | L-2 | 低 | `/metrics` 每次抓取复制并解码整个交易池 | 接受风险 |
 | L-3 | 低 | 高度查询与 PoW 难度校验按祖先遍历 | 接受风险 |
@@ -96,13 +96,13 @@
 - 触发条件：PoW 网络中的任一对端（难度越低越容易）；PoA 网络中的任一成员。
 - 处理结论：后续任务。需要侧链准入策略，例如最小累计工作量或检查点、最大分叉深度、每个 peer 的侧链配额，并与 TODO 中的“历史/侧链裁剪”一并设计。
 
-### M-4 PoA 三节点集成测试偶发失败
+### M-4 PoA 三节点集成测试偶发失败（根因：签名器同 slot 双签）
 
-- 严重度：中（影响 CI 可信度，不是安全漏洞）
-- 位置：`tests/integration/authority_network_test.go:302`
-- 描述：在 main 上以 `-race -count=60` 运行可以复现。测试在三个节点链头一致后取 `target`，随后发生同高度重组（较小 ID 的分支后到），导致 API 返回的 `at` 与 `target` 不一致。
-- 触发条件：时序竞争，与本次修改无关。
-- 处理结论：后续任务。应在断言前等待链头稳定，或断言 `at` 等于各节点当前链头。
+- 严重度：中。CI 不可信，并且诚实成员会在同一 slot 签出两个互相冲突的块。
+- 位置：`seal/authority/sealer.go` `Sealer.Seal`/`Ready`；表现在 `tests/integration/authority_network_test.go` 的 `at` 断言。
+- 描述：在 main 上以 `-race -count=60` 运行可以复现。原签名器只检查“当前 slot 大于父块 slot 且轮到本成员”，不记录自己已经签过哪些 slot。测试中三个断开的成员各自在 slot 1/2/3 出块。连接时时钟仍停在 slot 3，member-2 重组到 winner（slot 1 的块）后，又在 slot 3 以 winner 为父签出第二个高度 2 的块，即同 slot 双签。测试在这个块上等到三节点链头一致并取作 `target`，随后 member-0 在 slot 4 出了高度 3 的块，API 返回的 `at` 因此与 `target` 不一致。失败输出：`target` 为 `h=2 ts=genesis+3 prod=member-2`，`at` 为 `h=3 ts=genesis+4 prod=member-0`。
+- 触发条件：成员在本 slot 已出块，又在同一 slot 内因重组切换到另一个父块。时序决定测试是否失败。
+- 处理结论：已修复，是生产代码缺陷，没有只放宽测试。`Sealer` 用互斥锁记录已签名的最高 slot，`Seal` 拒绝为不高于它的 slot 再签名，`Ready` 也会提前返回 `ErrNoProposal`。每个签名器进程每个 slot 最多签一个块，重组后放弃本 slot 剩余时间，等下一个属于自己的 slot。限制：记录只在内存中，同一 slot 内重启不受保护；验证规则仍不拒绝双签，双签证据与惩罚不在本次范围。回归测试：`seal/authority/sealer_test.go` `TestNoSecondSignatureInSameSlot`。集成测试另断言 slot 4 的链头只能是 member-0 以 winner 为父的高度 2 块。`go test -race -count=100` 连续通过。
 
 ## 低危
 
