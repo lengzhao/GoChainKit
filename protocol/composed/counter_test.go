@@ -296,3 +296,43 @@ func TestExecutionHistoryExcludesLocalSideBranches(t *testing.T) {
 		t.Fatal("local side branch leaked into execution history")
 	}
 }
+
+// Regression (security review GCK-1 H-2): ValidateSeal checks proof-of-work
+// from the header alone, so importers can reject bad seals before execution.
+func TestValidateSealRejectsInsufficientWork(t *testing.T) {
+	ctx := context.Background()
+	r, _ := pow.New(pow.Config{})
+	clock := func() time.Time { return time.Unix(1000000010, 0) }
+	p, e := composed.NewPoW(composed.Config{Network: "seal", GenesisTime: 1000000000, Clock: clock}, counterModel{testprotocol.New("seal")}, r, r)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var _ consensuscap.SealValidator = p
+	s, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	head, _ := s.Head(ctx)
+	parent, _ := s.Block(ctx, head)
+	draft, e := p.Draft(ctx, parent, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	sealed, e := p.Seal(ctx, draft)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = p.ValidateSeal(ctx, s, parent, sealed); e != nil {
+		t.Fatal(e)
+	}
+	envelope, _ := composed.Unwrap(sealed)
+	proof, _ := pow.DecodeProof(envelope.Header.Consensus)
+	for {
+		proof.Nonce++
+		envelope.Header.Consensus = pow.EncodeProof(proof)
+		if _, e = r.Work(envelope); e != nil {
+			break
+		}
+	}
+	bad, _ := composed.Wrap(envelope)
+	if e = p.ValidateSeal(ctx, s, parent, bad); e == nil {
+		t.Fatal("insufficient work passed seal precheck")
+	}
+}

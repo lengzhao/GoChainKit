@@ -246,3 +246,55 @@ func TestIdentityFailureClearsReturnedMaterial(t *testing.T) {
 		t.Fatal("failed identity started network")
 	}
 }
+
+// Regression (security review GCK-1 M-1): one peer holding idle inbound
+// streams must not exhaust the shared inbound slots for every other peer.
+func TestInboundStreamsBoundedPerPeer(t *testing.T) {
+	ctx := context.Background()
+	p := testprotocol.New("per-peer")
+	server, _ := NewLibp2p(Config{Timeout: "3s", MaxInboundPerPeer: 2}, Deps{Protocol: p, Identity: testIdentity()})
+	greedy, _ := NewLibp2p(Config{Timeout: "3s"}, Deps{Protocol: p, Identity: testIdentity()})
+	honest, _ := NewLibp2p(Config{Timeout: "3s"}, Deps{Protocol: p, Identity: testIdentity()})
+	server.Handle(func(_ context.Context, _ string, b []byte) ([]byte, error) { return b, nil })
+	for _, n := range []*Transport{server, greedy, honest} {
+		if err := n.Start(ctx); err != nil {
+			t.Fatal(err)
+		}
+		defer n.Stop(context.Background())
+	}
+	for _, n := range []*Transport{greedy, honest} {
+		if err := n.Connect(ctx, server.Addresses()[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	target := server.h.ID()
+	for range 2 {
+		s, err := greedy.h.NewStream(ctx, target, wireProtocol)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Reset()
+		if _, err = s.Write([]byte{0}); err != nil { // open the stream, never finish the frame
+			t.Fatal(err)
+		}
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		server.mu.RLock()
+		held := server.inbound[greedy.h.ID()]
+		server.mu.RUnlock()
+		if held == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("idle streams not admitted: %d", held)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, err := greedy.Request(ctx, target.String(), []byte("more")); err == nil {
+		t.Fatal("per-peer inbound limit not enforced")
+	}
+	if out, err := honest.Request(ctx, target.String(), []byte("hello")); err != nil || string(out) != "hello" {
+		t.Fatalf("other peer starved: %q %v", out, err)
+	}
+}

@@ -1,0 +1,171 @@
+# 生产就绪度与安全审查（GCK-1）
+
+审查日期：2026-12-11。范围：HTTP API、libp2p 网络与消息路由、密钥、共识/验证、配置默认值与 `cmd/` 入口。依据为本仓库源码与现有测试；修复后 `make ci`（gofmt、build、vet、`go test -race ./...`）通过。
+
+本文只记录可由外部输入或配置真实触发的问题，不罗列泛化建议。位置中标注“main”的行号指修复前 main 分支，其余为当前分支。严重度按“谁能触发 × 影响”判定：未认证网络/HTTP 对端可致链停顿、改写主链或持续资源放大为高；需特定条件或影响有界为中；仅本地配置、开发路径或信息暴露为低。
+
+## 结论摘要
+
+| 编号 | 严重度 | 问题 | 结论 |
+| --- | --- | --- | --- |
+| H-1 | 高 | PoA 不校验未来时间戳，单个成员可独自改写主链 | 已修复 |
+| H-2 | 高 | 导入器先拉正文、执行交易，后校验封印 | 已修复 |
+| H-3 | 高 | 同步服务每个请求遍历整条主链 | 已修复 |
+| H-4 | 高 | 构块对 Deferred/Rejected 候选逐个重试，O(n²) | 已修复 |
+| H-5 | 高 | 交易池可被永久 Deferred 交易填满并经同步扩散 | 部分缓解（H-4），后续任务 |
+| M-1 | 中 | libp2p 入站流无按 peer 限制，帧缓冲按声明长度预分配 | 已修复 |
+| M-2 | 中 | UTXO 余额查询每次全量扫描输出集 | 后续任务 |
+| M-3 | 中 | 有效侧链块无保存上限（低难度分叉、成员旧 slot 分叉） | 后续任务 |
+| M-4 | 中 | 集成测试 `TestAuthorityThreeNodesHTTPForkAndObserverRecovery` 偶发失败 | 后续任务 |
+| L-1 | 低 | `GET /v1/node` 公开 peer 与监听地址 | 接受风险 |
+| L-2 | 低 | `/metrics` 每次抓取复制并解码整个交易池 | 接受风险 |
+| L-3 | 低 | 高度查询与 PoW 难度校验按祖先遍历 | 接受风险 |
+| L-4 | 低 | HTTP 响应在内存中缓冲 | 接受风险 |
+| L-5 | 低 | PoW `futureDrift` 无上界，时钟加法可溢出 | 已修复 |
+| L-6 | 低 | 口令仅来自环境变量，无强度校验；compose 带开发默认口令 | 接受风险 |
+| L-7 | 低 | 钱包信任节点返回的币额与网络名 | 接受风险 |
+| L-8 | 低 | devnet 容器内监听 0.0.0.0；`protocol/powkv` 无封印预检 | 接受风险 |
+
+已核对且未发现问题的部分见文末。
+
+## 高危
+
+### H-1 PoA 不校验未来时间戳
+
+- 严重度：高
+- 位置：`rules/poa/rules.go:158`（main，`Validate`）；`choice/authority/choice.go:26`
+- 描述：PoA 验证只要求 slot 单调前进与轮值签名，不比较本机时钟。成员的 slot 每隔“成员数”出现一次，任一成员都可以离线为自己未来的 slot 连续签块（时间戳每块前进 n 个 slot），瞬间造出任意长度的合法链。`choice/authority` 按高度选链，诚实节点会导入并切换到这条链。
+- 触发条件：任一被攻破或恶意的轮值成员；无需其他成员配合。
+- 处理结论：已修复。已封印区块时间戳超过本机时钟 `futureDrift` 秒即拒绝，默认 `max(15, 2×slotSeconds)`，取值 1..86400。时钟到达后，该块可重新导入。这是与 PoW `futureDrift` 相同的本地准入检查，不计入规则身份，已有链的协议绑定不变。回归测试：`rules/poa/rules_test.go` `TestSealedFutureBlockRejectedUntilClockReachesIt`。
+
+### H-2 导入器在校验封印前拉取正文并执行交易
+
+- 严重度：高
+- 位置：`plugins/replication/importer.go:57`（main，`Import`）；`protocol/composed/protocol.go:300`（main，`ValidateCandidate`）
+- 描述：导入顺序原为“补齐正文 → ValidateCandidate → 执行全部交易 → ValidateBlock”。PoW 规则没有实现 `CandidateRule`，工作量与 PoA 签名都只在执行后检查。引用正文链还会先向其他 peer 拉取正文。
+- 触发条件：任一通过协议与创世握手的 libp2p 对端（创世公开），经 `chain/sync/v1` 返回工作量或签名无效的区块（每页最多 32 块、2 MiB），每块都会触发完整执行与正文拉取。
+- 处理结论：已修复。新增可选能力 `cap/consensus.SealValidator`。`composed.Protocol.ValidateSeal` 只用区块头校验父链接、绑定与规则封印：工作量、难度、权威签名和时间戳上限。`importer/branch` 在补齐正文和执行之前调用它，`ValidateBlock` 在执行后仍然必须调用。回归测试：`plugins/replication/importer_test.go` `TestImporterChecksSealBeforeFetchOrExecution`，`protocol/composed/counter_test.go` `TestValidateSealRejectsInsufficientWork`。
+
+### H-3 同步服务每个请求遍历整条主链
+
+- 严重度：高
+- 位置：`plugins/replication/sync.go:174`、`:232`（main，`canonical`/`handle`）
+- 描述：`handle` 持有同步全局锁，从链头逐块读取并解码到创世，再在内存中匹配 locator，单次请求的代价为 O(链高)。本地每个 tick 对每个 peer 的 `syncPeer` 也会重复一次。链增长后，单次遍历可能超过 5 s 的 Router 超时，导致同步永久失败。
+- 触发条件：任一已连接对端持续发送 `chain/sync/v1` 请求；链足够长时，诚实流量也会触发。
+- 处理结论：已修复。主链 ID 索引（升序 ID 加位置表）缓存在同步服务中；链头变化时，只从新链头回溯到缓存中的共同祖先，增量截断和追加。请求只读取返回页内的区块，语义与原实现一致：取最高共享 locator，游标优先，无匹配时从创世开始。回归测试：`plugins/replication/sync_test.go` `TestSyncServeReadsBoundedAndFollowsReorg`，覆盖重复请求的读取量与重组后的分页。
+
+### H-4 构块对不可执行候选逐个重试
+
+- 严重度：高
+- 位置：`plugins/builder/basic.go:89-128`（main）；`protocol/composed/protocol.go:266`（`Draft` 内逐笔验签）
+- 描述：执行器每报告一笔 Deferred/Rejected 交易，构块器只移除这一笔，然后重新 Draft（逐笔验签）并执行整个提案。交易池中有 n 笔此类交易时，单次构块需要约 n²/2 次验签和执行；交易池上限为 1000 时，约为 50 万次 Ed25519 验签。PoA slot 为 2 s，构块超时后会错过 slot，PoW 出块同样停滞。
+- 触发条件：见 H-5。任何人都能提交无状态校验有效、但永远处于 Deferred 的交易，例如 UTXO 引用不存在的输出。
+- 处理结论：已修复。新增 `builder/basic.maxSkips`（默认 32，取值 1..4096）。超过该次数后只保留失败项之前的前缀，再超过一倍则产出空块，单次构块最多执行 `2×maxSkips+2` 次。Deferred 交易仍留在交易池中。回归测试：`plugins/builder/basic_test.go` `TestBuildBoundsDeferredRetries`。
+
+### H-5 交易池可被永久 Deferred 交易填满
+
+- 严重度：高
+- 位置：`plugins/mempool/memory.go:42-74`（`Add` 只做无状态校验，满后返回 ErrFull，无淘汰）；`api/service.go:154`（`admit`）；`plugins/replication/sync.go:394`（`pendingBytes` 把交易池内容随同步传播）；`model/utxo/utxo.go:315`（输入不存在时为 Deferred）；EVM nonce 过高、KV nonce 缺前驱、Bitcoin 时间锁同理。
+- 描述：交易池准入只验证编码与签名，不检查状态。攻击者用任意新密钥签名引用不存在输出的 UTXO 交易，即可通过准入。这类交易永远不会被确认，也不会被淘汰（`builder` 只移除 Rejected），在 `maxTransactions`（默认配置 1000）或 `maxBytes` 用满后，所有正常交易都返回 `429 capacity`。同步还会把这些交易推送到所有 peer 的交易池，因此影响全网。
+- 触发条件：未认证 HTTP `POST /v1/transactions`，或任一 libp2p 对端在同步请求中附带交易。
+- 处理结论：部分缓解，主体列为后续任务。H-4 已消除由此引起的出块停滞，交易准入拒绝服务仍然存在。根治需要设计层改动：模型提供基于当前链头状态的准入预检能力（输入存在性、nonce 窗口、费用下限），交易池按费率或时限淘汰并限制每个发送方的条目数，同步准入使用同一预检。这些改动涉及 `core.Mempool` 契约与模型能力，不适合在本次审查中直接修改。
+
+## 中危
+
+### M-1 libp2p 入站流无按 peer 限制
+
+- 严重度：中
+- 位置：`plugins/network/libp2p.go:350`（main，`receive`）；`:294`（main，`read` 按声明长度 `make`）
+- 描述：传输层共有 32 个入站槽，在读取请求之前分配，Router 的 `maxPerPeer` 要到读取完成后才生效。单个 peer 打开 32 个流且不发送数据，就能占满全部槽位，持续整个超时时间（默认 5 s），之后可以重复。帧长度头只要声明约 8 MiB，就会立即分配对应缓冲。
+- 触发条件：任一可连接的 libp2p 对端，无需通过协议握手。
+- 处理结论：已修复。新增 `network/libp2p.maxInboundPerPeer`（默认 4，取值 1..32），在占用全局槽位之前检查。帧缓冲随实际收到的字节增长。回归测试：`plugins/network/libp2p_test.go` `TestInboundStreamsBoundedPerPeer`。大量伪造 PeerID 仍可分摊占用槽位，需要连接管理与封禁名单，已归入 TODO 的“独立管理入口”。
+
+### M-2 UTXO 余额查询全量扫描
+
+- 严重度：中
+- 位置：`model/utxo/coins.go:37`；`api/http/utxo/routes.go:132`
+- 描述：`GET /v1/addresses/{address}/utxos` 每次扫描整个输出前缀，再按所有者过滤，代价为 O(UTXO 集)，与 `limit/offset` 无关。请求会检查取消，因此受 `requestTimeout`（10 s）与 `maxConcurrent`（64）约束，但单个客户端即可让节点 CPU 与存储读取持续饱和。
+- 触发条件：未认证 HTTP 客户端并发请求。
+- 处理结论：后续任务。需要按所有者建立索引；索引是否进入状态承诺属于协议决策，也可作为本地派生索引，需要单独设计。在此之前，生产部署应把查询 API 放在带限流的反向代理之后。
+
+### M-3 有效侧链块无保存上限
+
+- 严重度：中
+- 位置：`plugins/replication/importer.go`（任何验证通过的分支都会执行并保存）；`plugins/storage/branch.go`
+- 描述：PoW 链在首次调整难度之前使用 `initialBits`。开发预设的难度极低，攻击者可以从创世附近低成本挖出任意多个侧链块；PoA 成员可以用自己过去的 slot 从任意祖先分叉签块。这些块都是有效块，会被执行并永久保存，导致磁盘与执行开销无界增长。
+- 触发条件：PoW 网络中的任一对端（难度越低越容易）；PoA 网络中的任一成员。
+- 处理结论：后续任务。需要侧链准入策略，例如最小累计工作量或检查点、最大分叉深度、每个 peer 的侧链配额，并与 TODO 中的“历史/侧链裁剪”一并设计。
+
+### M-4 PoA 三节点集成测试偶发失败
+
+- 严重度：中（影响 CI 可信度，不是安全漏洞）
+- 位置：`tests/integration/authority_network_test.go:302`
+- 描述：在 main 上以 `-race -count=60` 运行可以复现。测试在三个节点链头一致后取 `target`，随后发生同高度重组（较小 ID 的分支后到），导致 API 返回的 `at` 与 `target` 不一致。
+- 触发条件：时序竞争，与本次修改无关。
+- 处理结论：后续任务。应在断言前等待链头稳定，或断言 `at` 等于各节点当前链头。
+
+## 低危
+
+### L-1 `GET /v1/node` 公开网络拓扑
+
+- 严重度：低
+- 位置：`api/http/server.go:226-232`
+- 描述：未认证请求可以拿到本节点 multiaddr 与全部 peer ID，便于攻击者定位网络。
+- 处理结论：接受风险。默认监听 127.0.0.1，开发网络需要该信息。对外暴露 API 前，应通过配置移除 `network` 依赖或在代理层屏蔽该路由；管理与公开查询的分离已列入 TODO。
+
+### L-2 `/metrics` 每次复制交易池
+
+- 严重度：低
+- 位置：`api/http/ops/routes.go:151`
+- 描述：每次抓取都调用 `Pool.Candidates`，复制并解码全部交易（最多 `maxBytes`，即 16 MiB），只是为了计数。
+- 处理结论：接受风险。单次请求有 `probeTimeout` 与 HTTP 并发上限约束，ops 路由文档要求绑定可信接口。交易池提供计数接口时一并修改。
+
+### L-3 祖先遍历型查询与校验
+
+- 严重度：低
+- 位置：`query/height`（`AtHeight` 按锚点遍历，见 `docs/reference-bodies.md`）；`rules/pow/rules.go:185-209`（每块最多回溯 `retargetInterval` 个祖先）
+- 描述：高度查询为 O(锚点高度)，PoW 每块验证最多读取 2016 个祖先（默认值）。
+- 处理结论：接受风险。前者受 HTTP 超时与并发约束，文档已说明它不是持久化高度索引；后者有界，并已由 H-2 前移到执行之前。持久化高度索引已列入 TODO 的性能项。
+
+### L-4 HTTP 响应全量缓冲
+
+- 严重度：低
+- 位置：`runtime/http/server.go:275`
+- 描述：为了统一错误改写，响应先写入内存，最多 `maxResponseBytes`（8 MiB）× `maxConcurrent`（64），约 512 MiB。
+- 处理结论：接受风险。缓冲总量有界且可配置，部署时应按内存调小两者。
+
+### L-5 PoW `futureDrift` 无上界
+
+- 严重度：低
+- 位置：`rules/pow/rules.go:175`
+- 描述：`Clock().Unix()+FutureDrift` 可能溢出为负数，之后所有区块都被判为“过于未来”。
+- 处理结论：已修复。限制为不超过 `MaxFutureDrift`（2³²），只拒绝此前会导致故障的配置，不改变规则身份。回归测试：`rules/pow/rules_test.go` `TestFutureDriftUpperBound`。
+
+### L-6 口令来源与开发默认口令
+
+- 严重度：低
+- 位置：`plugins/secret/env.go:25`；`wallet/secret.go:17`；`compose.yaml:7`
+- 描述：口令只能通过环境变量提供，同用户进程和 `/proc/<pid>/environ` 可以读取，也没有强度校验。compose 未设置口令时会回退到 `development-only-change-me`。
+- 处理结论：接受风险。KDF 为 scrypt（N=2¹⁷，r=8，p=1）+ AES-256-GCM，弱口令只影响离线破解成本。默认口令只用于本地演示，`docs/docker-devnet.md` 已写明。生产应通过 `secret` 插件接入 KMS 或文件型密钥来源（当前可另写 `SecretSource` 插件）。
+
+### L-7 钱包信任节点响应
+
+- 严重度：低
+- 位置：`wallet/wallet.go`（`Send` 使用 `/v1/node` 返回的网络名与 `/utxos` 返回的币额）
+- 描述：UTXO 签名不承诺输入金额。恶意或被劫持的节点可以少报币额，使找零变少、多出的部分成为手续费；也可以返回错误的网络名。
+- 处理结论：接受风险。钱包设计上连接自有节点，默认地址为 127.0.0.1，远程连接应使用 https。将输入金额纳入签名需要升级协议。
+
+### L-8 开发网络监听地址与开发协议
+
+- 严重度：低
+- 位置：`devnet/init.go:241`、`:247`；`protocol/powkv/protocol.go:285`
+- 描述：devnet 节点在容器内监听 0.0.0.0，compose 只把端口发布到 127.0.0.1。`protocol/powkv` 为 8 位难度的开发协议，没有实现 `SealValidator`，仍是先执行后校验。
+- 处理结论：接受风险。两者都只用于开发，生产链应使用 composed 协议与自定义监听配置。
+
+## 已核对且未发现问题
+
+- HTTP：`runtime/http` 默认值为请求体 2 MiB+1 KiB（`MaxBytesReader`）、`ReadHeaderTimeout` 5 s、`ReadTimeout`/`WriteTimeout` 15 s、`IdleTimeout` 30 s、请求超时 10 s、并发 64（超出立即返回 429），默认监听 127.0.0.1。请求 JSON 拒绝未知字段与尾随数据，ID 长度受限，错误响应只含固定错误码。EVM `call` 的 gas 受区块 `gasLimit` 约束，超时会取消解释器。交易工具服务的请求体与并发上限均有界。
+- 消息路由：帧与路由名长度、全局及按 peer 的并发、超时、响应大小都有上限；未认证发送方被拒绝。正文服务的请求体为 2 KiB，ID 为 1 KiB，正文经过规范编码与 ID 复核。
+- 同步：请求中的交易总量不超过 2 MiB，locator 不超过 128 个，响应页不超过 32 块、2 MiB，区块解码前先检查 4 MiB 上限与规范 JSON。
+- 密钥：scrypt + AES-GCM，AAD 绑定 key ID；目录 0700、文件 0600，拒绝符号链接与宽松权限；用 `os.Root` 防止路径逃逸；写入采用临时文件、fsync、link 方式；口令与私钥用后清零；签名错误不回显存储信息。authority-init 与 devnet 拒绝覆盖已有目录。
+- 共识与模型：PoW 紧凑难度要求规范编码，难度调整有夹逼与上限；金额运算均使用带溢出检查的 `asset.Add`；UTXO 检查同交易与同区块内的双花和输出冲突；PoA 签名域绑定完整区块头与链绑定。外部输入路径上未发现 panic（唯一的 `panic` 位于 `storage/statetree` 内部的不可达分支）。

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"
@@ -54,7 +55,31 @@ func NewImporter(_ ImportConfig, d ImportDeps) (replicationcap.BlockImporter, er
 }
 func (p *branchImporter) Protocol() core.ProtocolDescriptor { return p.ImportDeps.Rules.Protocol() }
 func (p *branchImporter) LedgerID() *core.LedgerIdentity    { return p.Ledger.LedgerID() }
+
+// precheckSeal rejects blocks with invalid consensus evidence before any body
+// fetch or execution, when the protocol offers cap/consensus.SealValidator.
+func (p *branchImporter) precheckSeal(ctx context.Context, b core.Block) error {
+	seals, ok := p.Rules.(consensuscap.SealValidator)
+	if !ok {
+		return nil
+	}
+	parent, e := p.Rules.Parent(b)
+	if e != nil {
+		return e
+	}
+	pb, e := p.Ledger.Block(ctx, parent)
+	if e != nil {
+		if onlyExpected(e, func(e error) bool { return e == core.ErrNotFound }) {
+			return e
+		}
+		return localService(e)
+	}
+	return seals.ValidateSeal(ctx, supervisedChain{p.Ledger}, pb, b)
+}
 func (p *branchImporter) Import(ctx context.Context, b core.Block, r *core.ExecutionResult) (returnErr error) {
+	if e := p.precheckSeal(ctx, b); e != nil {
+		return e
+	}
 	if p.Materializer != nil {
 		if _, err := p.Rules.Transactions(b); err != nil {
 			var e error

@@ -12,7 +12,17 @@ import (
 
 type BasicConfig struct {
 	MaxTransactionBytes int `json:"maxTransactionBytes"`
+	// MaxSkips bounds how many deferred/rejected candidates one Build removes
+	// one at a time before it falls back to the prefix ahead of the failure, and
+	// after twice that many retries to an empty block. Each retry re-drafts and
+	// re-executes the whole proposal, so unbounded retries let a pool full of
+	// never-executable transactions cost O(n^2) work per block. Zero selects 32.
+	MaxSkips int `json:"maxSkips"`
 }
+
+// MaxSkipsLimit is the largest accepted MaxSkips.
+const MaxSkipsLimit = 4096
+
 type Deps struct {
 	Protocol core.BuilderProtocol     `json:"protocol"`
 	Pool     core.Mempool             `json:"pool"`
@@ -27,6 +37,12 @@ type builder struct {
 
 func init() { pluginkit.Register("builder/basic", NewBasic) }
 func NewBasic(cfg BasicConfig, d Deps) (core.BlockBuilder, error) {
+	if cfg.MaxSkips == 0 {
+		cfg.MaxSkips = 32
+	}
+	if cfg.MaxSkips < 0 || cfg.MaxSkips > MaxSkipsLimit {
+		return nil, fmt.Errorf("builder/basic: maxSkips must be 1..%d", MaxSkipsLimit)
+	}
 	if cfg.MaxTransactionBytes <= 0 || d.Protocol == nil || d.Pool == nil || d.Ledger == nil || d.Executor == nil || d.Selector == nil {
 		return nil, fmt.Errorf("builder/basic: dependencies and positive budget required")
 	}
@@ -85,8 +101,11 @@ func (b *builder) Build(ctx context.Context, head core.ID) (core.Block, core.Exe
 			return fail(fmt.Errorf("codec changed transaction identity"))
 		}
 	}
-	// Each retry removes exactly one candidate from this proposal. Deferred items
-	// remain in the pool; rejected items are evicted. Work is bounded by candidates+1.
+	// Each retry removes one candidate from this proposal. Deferred items
+	// remain in the pool; rejected items are evicted. After MaxSkips retries only
+	// the prefix ahead of the reported candidate is kept, and after 2*MaxSkips
+	// the proposal is empty, so work is bounded by 2*MaxSkips+2 executions.
+	skips := 0
 	for {
 		if err := ctx.Err(); err != nil {
 			return fail(err)
@@ -124,7 +143,15 @@ func (b *builder) Build(ctx context.Context, head core.ID) (core.Block, core.Exe
 					return fail(err)
 				}
 			}
-			txs = append(txs[:index], txs[index+1:]...)
+			skips++
+			switch {
+			case skips > 2*b.cfg.MaxSkips:
+				txs = nil
+			case skips > b.cfg.MaxSkips:
+				txs = txs[:index]
+			default:
+				txs = append(txs[:index], txs[index+1:]...)
+			}
 			continue
 		}
 		if result.Parent != head {

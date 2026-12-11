@@ -23,6 +23,17 @@ type ProposalValidator interface {
 	ValidateProposal(context.Context, core.ChainStore, core.Block, core.Block, core.ExecutionResult) error
 }
 
+// SealValidator checks a sealed block's execution- and body-independent consensus
+// evidence (header linkage, proof-of-work, authority signature, timestamp bounds)
+// against its stored parent. Importers call it before fetching bodies or
+// executing transactions so an unauthenticated peer cannot make the node do
+// that work for a block whose seal is invalid. It is a pre-filter only:
+// ValidateBlock remains mandatory after execution. It performs no writes, may
+// read history through chain, and is safe for concurrent use.
+type SealValidator interface {
+	ValidateSeal(ctx context.Context, chain core.ChainStore, parent, b core.Block) error
+}
+
 // BlockSealer performs consensus proof production after execution finalization.
 type BlockSealer interface {
 	Seal(context.Context, core.Block) (core.Block, error)

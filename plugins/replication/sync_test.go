@@ -289,3 +289,86 @@ func (directRouter) Broadcast(context.Context, string, []byte) (messagecap.Broad
 type emptyRegistration struct{}
 
 func (emptyRegistration) Close() error { return nil }
+
+type linearProtocol struct {
+	powTestProtocol
+	parents map[core.ID]core.ID
+}
+
+func (p linearProtocol) Parent(b core.Block) (core.ID, error) { return p.parents[b.ID()], nil }
+
+type countingLedger struct {
+	chaincap.BranchLedger
+	head  *core.ID
+	reads *int
+}
+
+func (l countingLedger) Head(context.Context) (core.ID, error) { return *l.head, nil }
+func (l countingLedger) Block(_ context.Context, id core.ID) (core.Block, error) {
+	*l.reads++
+	return powTestBlock(id), nil
+}
+
+// Regression (security review GCK-1 H-3): serving a sync request used to read
+// and decode the whole canonical chain on every request. The canonical index is
+// now cached and updated incrementally, including across reorganizations.
+func TestSyncServeReadsBoundedAndFollowsReorg(t *testing.T) {
+	parents := map[core.ID]core.ID{}
+	id := func(prefix string, i int) core.ID {
+		return core.ID(prefix + string(rune('A'+i/26)) + string(rune('a'+i%26)))
+	}
+	const height = 400
+	for i := 1; i <= height; i++ {
+		parents[id("b", i)] = id("b", i-1)
+	}
+	head, reads := id("b", height), 0
+	p := &chainSync{SyncDeps: SyncDeps{Rules: linearProtocol{parents: parents}, Ledger: countingLedger{head: &head, reads: &reads}, Pool: powTestPool{}}}
+	request := func(locator core.ID) []string {
+		t.Helper()
+		raw, _ := json.Marshal(syncMessage{Descriptor: p.Rules.Protocol(), Locator: [][]byte{[]byte(locator)}})
+		out, e := p.handle(context.Background(), raw)
+		if e != nil {
+			t.Fatal(e)
+		}
+		var resp syncMessage
+		if e = json.Unmarshal(out, &resp); e != nil {
+			t.Fatal(e)
+		}
+		var got []string
+		for _, b := range resp.Blocks {
+			got = append(got, string(b))
+		}
+		return got
+	}
+	if got := request(id("b", height-2)); len(got) != 2 || got[0] != string(id("b", height-1)) || got[1] != string(head) {
+		t.Fatalf("unexpected page %v", got)
+	}
+	reads = 0
+	for range 50 {
+		request(id("b", height-2))
+	}
+	if reads != 50*2 {
+		t.Fatalf("repeated requests read %d blocks; want only the served pages", reads)
+	}
+	// Reorganize: replace the last two blocks with a three-block branch.
+	parents[id("x", 1)] = id("b", height-2)
+	parents[id("x", 2)] = id("x", 1)
+	parents[id("x", 3)] = id("x", 2)
+	head, reads = id("x", 3), 0
+	got := request(id("b", height-3))
+	want := []string{string(id("b", height-2)), string(id("x", 1)), string(id("x", 2)), string(id("x", 3))}
+	if len(got) != len(want) {
+		t.Fatalf("reorg page %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("reorg page %v, want %v", got, want)
+		}
+	}
+	if reads > 3+len(want) {
+		t.Fatalf("reorg update read %d blocks", reads)
+	}
+	if got := request(id("b", height)); len(got) != 32 || got[0] != string(id("b", 0)) {
+		t.Fatalf("stale side-branch locator must fall back to genesis page: %d %v", len(got), got[:1])
+	}
+}

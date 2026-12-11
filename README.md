@@ -65,6 +65,7 @@ API 默认位于本机 8081–8083，钱包命令为 `gochainkit-wallet`。启�
 - [GOVM 功能差距与源码依据](docs/govm-feature-map.md)
 - [GOVM 能力接口与插件组合草案](docs/plans/2026-10-20-govm-cap-design.md)
 - [GOVM 基础插件与 PoA 运行](docs/govm-foundation.md)
+- [生产就绪度与安全审查](docs/security-review.md)
 
 后续按需求扩展外部访问能力与持久化压力验证。
 

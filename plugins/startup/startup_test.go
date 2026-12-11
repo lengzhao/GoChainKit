@@ -60,8 +60,11 @@ func TestStartupBoundedNodeAndReopen(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		err, out := execute(t, ctx, "--config", path, "--run-for", "100ms")
+		// The run-for timer starts before config decoding and plugin assembly, so
+		// leave enough headroom for slow race-enabled CI runners to reach the API
+		// report before the bounded run cancels start-up.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		err, out := execute(t, ctx, "--config", path, "--run-for", "1s")
 		cancel()
 		if err != nil || !strings.Contains(out, "API: http://127.0.0.1:") {
 			t.Fatalf("bounded run: %v output=%q", err, out)

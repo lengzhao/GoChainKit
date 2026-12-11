@@ -28,6 +28,11 @@ type Config struct {
 	Currency         bool             `json:"currency"`
 	Clock            func() time.Time `json:"-"`
 }
+
+// MaxFutureDrift bounds FutureDrift (seconds) so the local-clock comparison
+// cannot overflow int64.
+const MaxFutureDrift = 1 << 32
+
 type Rules struct {
 	cfg      Config
 	limit    *big.Int
@@ -87,7 +92,7 @@ func New(c Config) (*Rules, error) {
 	if e != nil {
 		return nil, e
 	}
-	if initial.Cmp(limit) > 0 || c.RetargetInterval < 2 || c.RetargetInterval > 1000000 || c.TargetSpacing <= 0 || uint64(c.TargetSpacing) > uint64(math.MaxInt64)/c.RetargetInterval/4 || c.MedianWindow < 1 || c.MedianWindow > 101 || c.FutureDrift < 1 {
+	if initial.Cmp(limit) > 0 || c.RetargetInterval < 2 || c.RetargetInterval > 1000000 || c.TargetSpacing <= 0 || uint64(c.TargetSpacing) > uint64(math.MaxInt64)/c.RetargetInterval/4 || c.MedianWindow < 1 || c.MedianWindow > 101 || c.FutureDrift < 1 || c.FutureDrift > MaxFutureDrift {
 		return nil, fmt.Errorf("invalid PoW parameters")
 	}
 	if c.Clock == nil {
