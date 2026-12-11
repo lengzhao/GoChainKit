@@ -10,6 +10,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/rules/poa"
+	"sync"
 	"time"
 )
 
@@ -27,6 +28,12 @@ type Config struct {
 type Sealer struct {
 	deps  Deps
 	clock func() time.Time
+	// mu serializes Seal so that at most one block is signed per slot. signed
+	// is the highest slot this sealer has produced a signature for; a reorg
+	// within that slot must not cause a second, conflicting block (equivocation).
+	// The guard is process-local: a restart within the same slot is not covered.
+	mu     sync.Mutex
+	signed uint64
 }
 
 func New(c Config, d Deps) (*Sealer, error) {
@@ -36,7 +43,13 @@ func New(c Config, d Deps) (*Sealer, error) {
 	if c.Clock == nil {
 		c.Clock = time.Now
 	}
-	return &Sealer{d, c.Clock}, nil
+	return &Sealer{deps: d, clock: c.Clock}, nil
+}
+
+func (s *Sealer) lastSigned() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.signed
 }
 
 // Ready is local scheduling only; historical rule validation never uses the clock.
@@ -57,7 +70,7 @@ func (s *Sealer) Ready(ctx context.Context, parent core.Block) error {
 	if e != nil {
 		return e
 	}
-	if slot <= old {
+	if slot <= old || slot <= s.lastSigned() {
 		return core.ErrNoProposal
 	}
 	h := composed.Header{Timestamp: now}
@@ -119,9 +132,15 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 	if e != nil {
 		return nil, e
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slot <= s.signed {
+		return nil, core.ErrNoProposal
+	}
 	v.Proof, e = s.deps.Signer.Sign(ctx, domain, payload)
 	if e != nil {
 		return nil, e
 	}
+	s.signed = slot
 	return composed.Wrap(v)
 }

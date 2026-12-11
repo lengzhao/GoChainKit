@@ -249,6 +249,14 @@ func TestAuthorityThreeNodesHTTPForkAndObserverRecovery(t *testing.T) {
 		return head(nodes[0]) == head(nodes[1]) && head(nodes[1]) == head(nodes[2])
 	})
 	target := head(nodes[0])
+	// Each member signs at most one block per slot, so after the merge (still
+	// in slot 3) only member-0's slot-4 block can extend the winner. A height-2
+	// block from any earlier slot would be an equivocation by its producer.
+	if b, e := nodes[0].ledger.Block(ctx, target); e != nil {
+		t.Fatal(e)
+	} else if v, e := composed.Unwrap(b); e != nil || v.Header.Height != 2 || v.Header.Timestamp != authorityGenesis+4 || string(v.Header.Producer) != "member-0" || !bytes.Equal(v.Header.Parent, []byte(winner)) {
+		t.Fatalf("unexpected slot 4 head: %+v, %v", v.Header, e)
+	}
 	var expectedRoot core.Commitment
 	assertState := func(n *authorityNode) {
 		t.Helper()
