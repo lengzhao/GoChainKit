@@ -18,7 +18,7 @@
 | M-3 | 中 | 有效侧链块无保存上限（低难度分叉、成员旧 slot 分叉） | 后续任务 |
 | M-4 | 中 | PoA 签名器在同一 slot 内重组后会再签一个块（同 slot 双签），导致集成测试 `TestAuthorityThreeNodesHTTPForkAndObserverRecovery` 偶发失败 | 已修复 |
 | L-1 | 低 | `GET /v1/node` 公开 peer 与监听地址 | 接受风险 |
-| L-2 | 低 | `/metrics` 每次抓取复制并解码整个交易池 | 接受风险 |
+| L-2 | 低 | `/metrics` 每次抓取复制并解码整个交易池 | 已修复（交易池实现 `core.MempoolInspector` 时） |
 | L-3 | 低 | 高度查询与 PoW 难度校验按祖先遍历 | 接受风险 |
 | L-4 | 低 | HTTP 响应在内存中缓冲 | 接受风险 |
 | L-5 | 低 | PoW `futureDrift` 无上界，时钟加法可溢出 | 已修复 |
@@ -69,8 +69,12 @@
 - 描述：交易池准入只验证编码与签名，不检查状态。攻击者用任意新密钥签名引用不存在输出的 UTXO 交易，即可通过准入。这类交易永远不会被确认，也不会被淘汰（`builder` 只移除 Rejected），在 `maxTransactions`（默认配置 1000）或 `maxBytes` 用满后，所有正常交易都返回 `429 capacity`。同步还会把这些交易推送到所有 peer 的交易池，因此影响全网。
 - 触发条件：未认证 HTTP `POST /v1/transactions`，或任一 libp2p 对端在同步请求中附带交易。
 - 处理结论：已修复（GCK-10）。新增可选协议能力 `core.AdmissionChecker` 与模型能力 `cap/model.Admitter`，按 canonical 链头状态把交易分为永久无效（拒绝，HTTP 422）、暂不可执行（Deferred，有限接纳）和可执行；KV/PoW-KV、账户、EVM、UTXO、Bitcoin 均已实现（契约见 [接口](interfaces.md#状态化准入)）。`mempool/memory` 新增可选 `ledger` 依赖，HTTP 受理、同步传播与重组回填都经同一 `Add` 预检；Deferred 条目受 `maxDeferred`（默认 maxTransactions/4）与 `deferredTTL`（默认 10m）约束，池满时只淘汰 Deferred 条目，可执行交易不会被垃圾挡住；按 `Admission.Sender` 限额 `maxPerSender`（默认 64），nonce 缺口超过 `nonceWindow`（默认 64）直接拒绝；链头推进后重检并驱逐已永久无效的条目。H-4 的 `maxSkips` 仍限制构块重试。预设、devnet 与 authority-init 均已接 `ledger`；未配置时保持原无状态行为（仍有风险）。
-- 残余风险：Deferred 份额仍可被持续洪泛轮换，攻击者可挤出诚实的 Deferred 交易（例如先于前驱到达的后续 nonce），但不再影响可执行交易；UTXO 输入不可用时无法区分“已花费”与“未知”（Bitcoin 可识别已知交易的输出），使用新密钥即可绕过按发送方限额，由 Deferred 总量与 TTL 兜底；可执行交易之间不按费率淘汰或替换，持有资金的攻击者可用可执行交易占满 `maxTransactions`（受每发送方限额约束，需真实余额/输出）；同步仍会转发本节点的 Deferred 条目，但对端按自身配额接纳。费率排序/替换与持久池已列入 TODO。
-- 回归测试：`plugins/mempool/admission_test.go`（洪泛、字节界、TTL、链头重检、按发送方与 nonce 窗口、并发计数）；`api/http/admission_test.go` `TestHTTPFloodOfDeferredTransactions`；`protocol/composed/admission_test.go` `TestPropagatedFloodBoundedByStatefulAdmission`（无状态节点经同步向有状态节点洪泛）、`TestEVMAdmissionNonceAndFunds`、`TestBitcoinAdmissionSpentAndUnknownInputs`；`protocol/kv`、`model/account`、`model/utxo` 的 `admission_test.go`。
+- 残余风险：Deferred 份额仍可被持续洪泛轮换，攻击者可挤出诚实的 Deferred 交易（例如先于前驱到达的后续 nonce），但不再影响可执行交易；UTXO 输入不可用时无法区分“已花费”与“未知”（Bitcoin 可识别已知交易的输出），使用新密钥即可绕过按发送方限额，由 Deferred 总量与 TTL 兜底；可执行交易之间不按费率淘汰或替换，持有资金的攻击者可用可执行交易占满 `maxTransactions`（受每发送方限额约束，需真实余额/输出）。费率排序/替换与持久池已列入 TODO。
+- 残余风险处理（GCK-14）：
+  - 同步传播：`mempool/memory` 实现 `core.ExecutableMempool`，`pendingBytes` 只转发最近分类为可执行的条目，Deferred 条目不再经本节点扩散。选择按分类过滤而非按来源 peer 限额：交易池不记录来源 peer（HTTP、同步、重组回填共用 `Add`），按 peer 计数需要改 `Mempool.Add` 契约，而对端本身仍按自身 `maxDeferred`/`maxPerSender` 接纳；过滤在发送端即切断 Deferred 的放大路径。未实现该能力的交易池仍转发全部候选。尚未重检的条目沿用旧分类，可能短暂转发刚变为不可执行的条目，由对端准入拒绝或延期。
+  - 重检开销：链头变化后每次 `Add`/`Candidates`/`Executable` 最多重检 `recheckBudget`（默认 256）条，按最久未检优先轮转，持续出块时也不会让尾部条目永远得不到重检；`/metrics` 改读 `core.MempoolInspector` 计数，不再触发重检。单次调用的最坏代价从 O(池大小) 次状态会话降为 O(recheckBudget)；扫描判定哪些条目过期仍为 O(池大小) 的内存操作。未重检条目由构块执行结果兜底。`GET /v1/transactions/{id}` 查询未命中确认索引时仍走 Candidates，受同一预算约束。
+  - EVM 固有 gas：`model/evm` 预检用 geth `IntrinsicGas`（与执行相同的消息字段与链规则）拒绝 gasLimit 不足的交易（`ErrInvalidTransaction`，HTTP 422），不再入池后才在构块时被驱逐。
+- 回归测试：`plugins/mempool/admission_test.go`（洪泛、字节界、TTL、链头重检、按发送方与 nonce 窗口、并发计数）；`plugins/mempool/hardening_test.go`（Executable 过滤、Stats 不重检、重检预算续检与轮转公平、配置校验）；`plugins/replication/sync_test.go` `TestPendingPropagatesOnlyExecutable`；`model/evm/intrinsic_test.go` `TestAdmissionRejectsBelowIntrinsicGas`；`api/http/admission_test.go` `TestHTTPFloodOfDeferredTransactions`；`protocol/composed/admission_test.go` `TestPropagatedFloodBoundedByStatefulAdmission`（无状态节点经同步向有状态节点洪泛）、`TestEVMAdmissionNonceAndFunds`、`TestBitcoinAdmissionSpentAndUnknownInputs`；`protocol/kv`、`model/account`、`model/utxo` 的 `admission_test.go`。
 
 ## 中危
 
@@ -120,7 +124,7 @@
 - 严重度：低
 - 位置：`api/http/ops/routes.go:151`
 - 描述：每次抓取都调用 `Pool.Candidates`，复制并解码全部交易（最多 `maxBytes`，即 16 MiB），只是为了计数。
-- 处理结论：接受风险。单次请求有 `probeTimeout` 与 HTTP 并发上限约束，ops 路由文档要求绑定可信接口。交易池提供计数接口时一并修改。
+- 处理结论：已修复（GCK-14）。交易池可选实现 `core.MempoolInspector.Stats()`，`/metrics` 只读计数（并新增 Deferred 条数与字节数），不复制交易、不触发状态化重检；`mempool/memory` 已实现，未实现的交易池仍回退到 Candidates（原风险保留）。回归测试：`api/http/ops/routes_test.go` `TestMetricsReadPoolStatsWithoutCandidates`。
 
 ### L-3 祖先遍历型查询与校验
 

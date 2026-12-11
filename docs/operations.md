@@ -24,7 +24,7 @@ api:
 
 ## 当前指标
 
-`gochainkit_up`、`gochainkit_start_time_seconds`、`gochainkit_ledger_head_readable`、`gochainkit_ready`、`gochainkit_mempool_transactions`、`gochainkit_network_peers`（需 network）、`gochainkit_go_goroutines`、`gochainkit_go_heap_alloc_bytes`、`gochainkit_go_gc_cycles_total`、`gochainkit_scrape_duration_seconds`。
+`gochainkit_up`、`gochainkit_start_time_seconds`、`gochainkit_ledger_head_readable`、`gochainkit_ready`、`gochainkit_mempool_transactions`、`gochainkit_mempool_deferred_transactions` 与 `gochainkit_mempool_bytes`（交易池实现 `core.MempoolInspector` 时，如 `mempool/memory`）、`gochainkit_network_peers`（需 network）、`gochainkit_go_goroutines`、`gochainkit_go_heap_alloc_bytes`、`gochainkit_go_gc_cycles_total`、`gochainkit_scrape_duration_seconds`。
 
 指标在抓取时读取依赖，不在共识热路径插桩，因此不会影响出块。
 
