@@ -1,0 +1,91 @@
+# Example Prometheus alerting rules for GoChainKit nodes exposing api/ops
+# /metrics with an observe/metrics registry wired in (see docs/operations.md).
+# Thresholds assume second-scale block intervals; tune them per chain. Rules
+# whose metric is absent on a node (for example sync gauges on a node without
+# sync/chain) simply never fire.
+groups:
+  - name: gochainkit-availability
+    rules:
+      - alert: GoChainKitTargetDown
+        expr: up{job="gochainkit"} == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} metrics endpoint unreachable"
+      - alert: GoChainKitNotReady
+        expr: gochainkit_ready == 0
+        for: 2m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} /readyz failing (head unreadable or too few peers)"
+      - alert: GoChainKitNoPeers
+        expr: gochainkit_network_peers < 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} has no connected peers"
+
+  - name: gochainkit-chain
+    rules:
+      - alert: GoChainKitHeadStalled
+        expr: delta(gochainkit_chain_head_height[10m]) <= 0
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} canonical head has not advanced for 15m"
+      - alert: GoChainKitSyncLagging
+        # Peer heights are unauthenticated claims; confirm against other nodes.
+        expr: gochainkit_sync_gap_blocks > 20
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} is {{ $value }} blocks behind its best peer"
+      - alert: GoChainKitDeepReorg
+        expr: >
+          increase(gochainkit_chain_reorg_depth_count[15m])
+          - increase(gochainkit_chain_reorg_depth_bucket{le="5"}[15m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} reorganized more than 5 blocks"
+      - alert: GoChainKitFrequentReorgs
+        expr: increase(gochainkit_chain_reorgs_total[1h]) > 10
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} saw {{ $value }} reorganizations in 1h"
+      - alert: GoChainKitInvalidBlocks
+        expr: increase(gochainkit_blocks_rejected_total{reason="invalid"}[15m]) > 10
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} rejected {{ $value }} invalid blocks in 15m"
+
+  - name: gochainkit-storage-mempool
+    rules:
+      - alert: GoChainKitStorageErrors
+        expr: increase(gochainkit_storage_errors_total[5m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} storage {{ $labels.op }} failures"
+      - alert: GoChainKitMempoolSaturated
+        expr: increase(gochainkit_mempool_rejected_total{reason="full"}[10m]) > 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} transaction pool rejecting entries as full"
+
+  - name: gochainkit-http
+    rules:
+      - alert: GoChainKitHTTPServerErrors
+        expr: >
+          sum by (instance) (rate(gochainkit_http_requests_total{status=~"5.."}[5m]))
+          / sum by (instance) (rate(gochainkit_http_requests_total[5m])) > 0.05
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} HTTP 5xx ratio above 5%"
+      - alert: GoChainKitHTTPLatencyHigh
+        expr: >
+          histogram_quantile(0.95, sum by (instance, route, le) (rate(gochainkit_http_request_duration_seconds_bucket[5m]))) > 1
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.route }} p95 latency above 1s"

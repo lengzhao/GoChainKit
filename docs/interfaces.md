@@ -86,6 +86,8 @@ ProtocolDescriptor 用于拒绝显然不匹配的依赖组合，不替代协议�
 
 配置项见 [区块生产](block-production.md#交易池准入)。
 
+`cap/observe` 定义只写的观测接口（`ChainObserver`、`StorageObserver`、`MempoolObserver`、`SyncObserver`、`HTTPObserver`）与 `Exporter`。消费方以可选依赖 `observer` 接收，结果确定后调用；实现必须并发安全、不阻塞、不回调上报组件，标签取值只来自包内常量等有界集合。观测不影响链行为；未装配时组件持有 nil 接口。详见 [运维探针与指标](operations.md)。
+
 ExecutionResult 中的 Parent 是执行基线，不是要求具体区块只能有一个父引用。自定义协议可以保存额外引用并在 ValidateBlock 中检查。
 
 ## 存储与恢复

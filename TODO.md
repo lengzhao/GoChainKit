@@ -64,6 +64,7 @@
   - 2026-12-07 已有 `gochainkit-storage migrate`（format 2→3，校验后替换、保留 .bak）与 `verify`（离线全量审计）。存储已改为不可变状态树（阶段 A），剩余增量状态承诺（阶段 B）与历史裁剪。尚缺在线一致性备份、快照导入导出。
 - [ ] **观测能力**：链头/同步差距、peer、交易池、出块、重组、存储错误及资源使用指标；健康/就绪状态与告警接线。
   - 2026-12-06 已有 `api/ops`：`/healthz`、`/readyz`（链头可读、可选 minPeers）、`/metrics`（进程、链头可读、交易池、peer）。尚缺链高度/同步差距、出块/重组计数、存储错误与 HTTP 请求指标（需 core 外事件钩子）及告警接线。
+  - 2026-12-11 GCK-2：`cap/observe` 事件钩子（core 外、可选依赖）+ `observe/metrics` 登记表，新增链头高度、同步差距（同步响应带可选对端高度）、出块/导入/被拒块、重组次数与深度、存储读/提交错误、交易池拒绝、HTTP 请求计数与耗时；single、pow presets 已接线；告警示例 `deploy/prometheus/gochainkit-alerts.yaml`。尚缺磁盘/文件句柄等资源指标、其余 presets 接线、共识专属指标（如 PoA 漏块）与 Alertmanager 路由示例。
 - [ ] **独立管理入口**：生产启停、peer 断开/封禁等能力；明确鉴权、权限和审计，不与公共查询默认混用。
   - 2026-12-06 已具备底层原语：Network Handler 携带认证发送方、`Network.Disconnect`、Router 按 peer 限流与 `Broadcast`。封禁名单、持久化与管理入口仍待实现。
 - [ ] **自动化验证**：持续集成接入单元/集成测试、race、vet；增加长期运行、资源耗尽、网络分区和异常退出验证。
