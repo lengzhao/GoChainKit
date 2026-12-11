@@ -2,15 +2,20 @@ package integration
 
 import (
 	"bytes"
+	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/lengzhao/GoChainKit/assembly"
+	"github.com/lengzhao/GoChainKit/devnet"
+	"github.com/lengzhao/GoChainKit/devnet/authority"
 	"github.com/lengzhao/GoChainKit/plugins/network"
 	"github.com/lengzhao/pluginkit/build"
 	"gopkg.in/yaml.v3"
@@ -136,7 +141,9 @@ func TestPoWPresetReportsProductionImportAndSyncGap(t *testing.T) {
 			t.Fatalf("missing %s\n%s", series, body)
 		}
 	}
-	checkAlertRules(t, body)
+	if metricValue(body, "gochainkit_pow_difficulty") <= 0 {
+		t.Fatalf("follower lacks head difficulty\n%s", body)
+	}
 	// The miner sees the follower as a peer at a height not above its own.
 	body = waitMetrics(t, minerURL, func(b string) bool { return metricValue(b, "gochainkit_sync_best_peer_height") >= 0 })
 	if metricValue(body, "gochainkit_blocks_produced_total") < 3 || metricValue(body, `gochainkit_storage_errors_total{op="commit"}`) != 0 {
@@ -144,9 +151,191 @@ func TestPoWPresetReportsProductionImportAndSyncGap(t *testing.T) {
 	}
 }
 
+// graphOverrides points a decoded graph at ephemeral ports, fast schedules and,
+// when dir is set, temporary state. Generated configurations already keep
+// their state (and keys) in a temporary directory.
+func graphOverrides(graph map[string]any, dir string) {
+	set := func(id, key string, v any) {
+		p, ok := graph[id].(map[string]any)
+		if !ok {
+			return
+		}
+		cfg, _ := p["config"].(map[string]any)
+		if cfg == nil {
+			cfg = map[string]any{}
+			p["config"] = cfg
+		}
+		cfg[key] = v
+	}
+	if dir != "" {
+		set("backend", "path", filepath.Join(dir, "chain.db"))
+		set("archive-backend", "path", filepath.Join(dir, "archive.db"))
+		set("keys", "directory", filepath.Join(dir, "keys"))
+	}
+	set("network", "listen", []string{"/ip4/127.0.0.1/tcp/0"})
+	set("network", "seeds", []string{})
+	set("api", "listen", "127.0.0.1:0")
+	set("replication", "interval", "50ms")
+	if c, ok := graph["consensus"].(map[string]any); ok && c["use"] != "consensus/authority" {
+		set("consensus", "interval", "20ms")
+	} else {
+		set("consensus", "interval", "50ms")
+	}
+}
+
+func decodeGraph(t *testing.T, path string) map[string]any {
+	t.Helper()
+	data, e := os.ReadFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	cfg, e := assembly.Decode(bytes.NewReader(data))
+	if e != nil {
+		t.Fatal(e)
+	}
+	return cfg.Plugins
+}
+
+// TestPresetsExportCoreMetrics assembles a real node from every shipped preset
+// and generated configuration, scrapes /metrics and requires the core series.
+// The union of all scrapes must cover every metric the alert rules reference.
+func TestPresetsExportCoreMetrics(t *testing.T) {
+	t.Setenv("GOCHAINKIT_KEYSTORE_PASSWORD", "integration-only-password")
+	preset := func(name string) func(*testing.T, string) map[string]any {
+		return func(t *testing.T, _ string) map[string]any { return presetGraph(t, name) }
+	}
+	cases := []struct {
+		name      string
+		graph     func(*testing.T, string) map[string]any
+		network   bool
+		consensus string // single, pow or poa
+		files     []string
+		generated bool
+	}{
+		{"single", preset("single.yaml"), false, "single", []string{"chain.db"}, false},
+		// follower: a second, non-mining node also exercises sync gap gauges.
+		{"pow", preset("pow.yaml"), true, "pow", []string{"chain.db"}, false},
+		{"pow-account", preset("pow-account.yaml"), true, "pow", []string{"chain.db"}, false},
+		{"pow-utxo", preset("pow-utxo.yaml"), true, "pow", []string{"chain.db"}, false},
+		{"pow-reference", preset("pow-reference.yaml"), true, "pow", []string{"chain.db", "archive.db"}, false},
+		{"native-bitcoin", preset("native-bitcoin.yaml"), true, "pow", []string{"chain.db"}, false},
+		{"native-evm", preset("native-evm.yaml"), true, "pow", []string{"chain.db"}, false},
+		{"devnet-template", func(t *testing.T, dir string) map[string]any {
+			m, e := devnet.Initialize(context.Background(), devnet.Config{Directory: filepath.Join(dir, "devnet"), DataRoot: filepath.Join(dir, "devnet-data")})
+			if e != nil {
+				t.Fatal(e)
+			}
+			return decodeGraph(t, m.Nodes[0].Config)
+		}, true, "pow", []string{"chain.db"}, true},
+		{"authority-init", func(t *testing.T, dir string) map[string]any {
+			// Genesis two seconds back puts the clock in slot 1, the first
+			// producible slot.
+			path, e := authority.Initialize(context.Background(), filepath.Join(dir, "authority"), time.Now().Unix()-2)
+			if e != nil {
+				t.Fatal(e)
+			}
+			return decodeGraph(t, path)
+		}, true, "poa", []string{"chain.db"}, true},
+	}
+	fsSupported := runtime.GOOS == "linux" || runtime.GOOS == "darwin"
+	var bodies []string
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			graph := c.graph(t, dir)
+			if c.generated {
+				graphOverrides(graph, "")
+			} else {
+				graphOverrides(graph, dir)
+			}
+			url, result, _ := startAPIGraph(t, graph)
+			apiCall(t, url+"/v1/blocks/zz", "GET", nil, 400)
+			body := waitMetrics(t, url, func(b string) bool {
+				ok := metricValue(b, "gochainkit_blocks_produced_total") >= 1 && metricValue(b, "gochainkit_chain_head_height") >= 1
+				switch c.consensus {
+				case "pow":
+					ok = ok && metricValue(b, "gochainkit_pow_difficulty") > 0
+				case "poa":
+					ok = ok && metricValue(b, "gochainkit_poa_slots_signed_total") >= 1
+				}
+				if c.network {
+					ok = ok && metricValue(b, "gochainkit_sync_local_height") >= 0
+				}
+				return ok
+			})
+			for series, want := range map[string]float64{
+				"gochainkit_up":                                1,
+				"gochainkit_ready":                             1,
+				"gochainkit_ledger_head_readable":              1,
+				`gochainkit_storage_errors_total{op="commit"}`: 0,
+				`gochainkit_storage_errors_total{op="read"}`:   0,
+				`gochainkit_http_requests_total{route="/v1/blocks/{id}",method="GET",status="400"}`: 1,
+			} {
+				if got := metricValue(body, series); got != want {
+					t.Fatalf("%s = %v, want %v\n%s", series, got, want, body)
+				}
+			}
+			present := []string{"gochainkit_mempool_transactions", "gochainkit_blocks_imported_total", "gochainkit_chain_reorgs_total",
+				`gochainkit_mempool_rejected_total{reason="full"}`, `gochainkit_blocks_rejected_total{reason="invalid"}`}
+			if c.network {
+				present = append(present, "gochainkit_network_peers", "gochainkit_sync_local_height")
+			}
+			if c.consensus == "poa" {
+				present = append(present, "gochainkit_poa_slots_missed_total", "gochainkit_poa_consecutive_missed_slots")
+			}
+			for _, f := range c.files {
+				present = append(present, `gochainkit_storage_file_size_bytes{file="`+f+`"}`)
+				if fsSupported {
+					present = append(present, `gochainkit_storage_filesystem_avail_bytes{file="`+f+`"}`, `gochainkit_storage_filesystem_size_bytes{file="`+f+`"}`)
+				}
+			}
+			if runtime.GOOS == "linux" {
+				present = append(present, "gochainkit_process_open_fds", "gochainkit_process_max_fds")
+			}
+			for _, series := range present {
+				if metricValue(body, series) < 0 {
+					t.Fatalf("missing %s\n%s", series, body)
+				}
+			}
+			if metricValue(body, `gochainkit_storage_file_size_bytes{file="chain.db"}`) <= 0 {
+				t.Fatalf("empty database size\n%s", body)
+			}
+			if c.consensus != "pow" && metricValue(body, "gochainkit_pow_difficulty") >= 0 || c.consensus != "poa" && metricValue(body, "gochainkit_poa_slots_signed_total") >= 0 {
+				t.Fatalf("foreign consensus metrics\n%s", body)
+			}
+			bodies = append(bodies, body)
+			if c.name == "pow" {
+				bodies = append(bodies, powFollower(t, result))
+			}
+		})
+	}
+	if len(bodies) == len(cases) {
+		checkAlertRules(t, bodies)
+	}
+}
+
+// powFollower starts a non-mining pow.yaml node seeded with miner and returns
+// its scrape once it reports a peer height.
+func powFollower(t *testing.T, miner *build.Result) string {
+	t.Helper()
+	transport, e := build.RequireByID[*network.Transport](miner, "network", "network")
+	if e != nil {
+		t.Fatal(e)
+	}
+	graph := presetGraph(t, "pow.yaml")
+	graphOverrides(graph, t.TempDir())
+	graph["network"].(map[string]any)["config"].(map[string]any)["seeds"] = transport.Addresses()
+	graph["consensus"].(map[string]any)["config"].(map[string]any)["mining"] = false
+	url, _, _ := startAPIGraph(t, graph)
+	return waitMetrics(t, url, func(b string) bool {
+		return metricValue(b, "gochainkit_sync_best_peer_height") >= 1 && metricValue(b, "gochainkit_sync_gap_blocks") >= 0
+	})
+}
+
 // checkAlertRules parses the shipped rule examples and requires every
-// gochainkit metric they reference to be exported by a fully wired node.
-func checkAlertRules(t *testing.T, body string) {
+// gochainkit metric they reference to be exported by at least one of the
+// scraped nodes, except metrics this platform does not implement.
+func checkAlertRules(t *testing.T, bodies []string) {
 	t.Helper()
 	data, e := os.ReadFile("../../deploy/prometheus/gochainkit-alerts.yaml")
 	if e != nil {
@@ -173,7 +362,11 @@ func checkAlertRules(t *testing.T, body string) {
 				t.Fatalf("incomplete rule %+v in %s", r, g.Name)
 			}
 			for _, name := range names.FindAllString(r.Expr, -1) {
-				if !regexp.MustCompile(`(?m)^` + name + `[{ ]`).MatchString(body) {
+				if strings.HasPrefix(name, "gochainkit_process_") && runtime.GOOS != "linux" ||
+					strings.HasPrefix(name, "gochainkit_storage_filesystem_") && runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
+					continue
+				}
+				if !regexp.MustCompile(`(?m)^` + name + `[{ ]`).MatchString(strings.Join(bodies, "\n")) {
 					t.Fatalf("rule %s references %s, which the node does not export", r.Alert, name)
 				}
 			}
