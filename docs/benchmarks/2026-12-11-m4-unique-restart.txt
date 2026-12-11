@@ -6,3 +6,4 @@ BenchmarkRestart/linear/state=1000-10         	       1	  35025416 ns/op	   4194
 BenchmarkRestart/branch/state=1000-10         	       1	 148904626 ns/op	   8388608 file-bytes	51236032 B/op	  554337 allocs/op
 BenchmarkRestart/linear/state=10000-10        	       1	  95126584 ns/op	  33636352 file-bytes	18589160 B/op	  368514 allocs/op
 BenchmarkRestart/branch/state=10000-10        	       1	2200968667 ns/op	  33570816 file-bytes	459695336 B/op	 5494934 allocs/op
+BenchmarkRestart/linear/state=100000-10       	       1	 406711375 ns/op	 185204736 file-bytes	176192888 B/op	 3894077 allocs/op
