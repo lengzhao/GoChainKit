@@ -134,6 +134,23 @@ func (t boltTx) scan(n string, p []byte, fn func([]byte, []byte) error) error {
 	}
 	return nil
 }
+func (t boltTx) keysAfter(n string, after []byte, limit int) ([][]byte, error) {
+	b := t.t.Bucket([]byte(n))
+	if b == nil {
+		return nil, capstorage.ErrNotFound
+	}
+	c := b.Cursor()
+	k, _ := c.Seek(after)
+	if len(after) > 0 && bytes.Equal(k, after) {
+		k, _ = c.Next()
+	}
+	out := make([][]byte, 0, limit)
+	for ; k != nil && len(out) < limit; k, _ = c.Next() {
+		out = append(out, bytes.Clone(k))
+	}
+	return out, nil
+}
+
 func (t boltTx) create(n string) error { _, e := t.t.CreateBucket([]byte(n)); return e }
 func (t boltTx) put(n string, k, v []byte) error {
 	b := t.t.Bucket([]byte(n))

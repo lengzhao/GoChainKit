@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"os"
 	"path/filepath"
@@ -185,5 +186,54 @@ func TestBoltConstructorDoesNotCreateFiles(t *testing.T) {
 	}
 	if _, e := os.Stat(filepath.Dir(path)); !os.IsNotExist(e) {
 		t.Fatalf("constructor performed IO: %v", e)
+	}
+}
+
+func TestKeyPagination(t *testing.T) {
+	ctx := context.Background()
+	boltBackend, err := NewBolt(BoltConfig{Path: filepath.Join(t.TempDir(), "page.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []capstorage.Backend{NewMemory(), boltBackend} {
+		db, err := b.Open(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer db.Close()
+		err = db.Update(ctx, func(w capstorage.Writer) error {
+			if err := w.CreateNamespace("page"); err != nil {
+				return err
+			}
+			for _, k := range []string{"a", "b", "c"} {
+				if err := w.Put("page", []byte(k), []byte(k)); err != nil {
+					return err
+				}
+			}
+			pager, ok := w.(interface {
+				KeysAfter(string, []byte, int) ([][]byte, error)
+			})
+			if !ok {
+				return fmt.Errorf("pagination unsupported")
+			}
+			first, err := pager.KeysAfter("page", nil, 2)
+			if err != nil {
+				return err
+			}
+			if len(first) != 2 || string(first[0]) != "a" || string(first[1]) != "b" {
+				return fmt.Errorf("bad first page: %q", first)
+			}
+			second, err := pager.KeysAfter("page", first[1], 2)
+			if err != nil {
+				return err
+			}
+			if len(second) != 1 || string(second[0]) != "c" {
+				return fmt.Errorf("bad second page: %q", second)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
 	}
 }

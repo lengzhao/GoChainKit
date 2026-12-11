@@ -351,6 +351,10 @@ func (p *protocol) ValidateCandidate(ctx context.Context, _ core.ChainStore, par
 }
 
 // Parent reports the protocol ancestry cursor.
+// AllowsSideBranchPruning declares that powkv has parent-only block references
+// and its validation does not consult unrelated historical blocks.
+func (p *protocol) AllowsSideBranchPruning() bool { return true }
+
 func (p *protocol) Parent(b core.Block) (core.ID, error) {
 	v, e := UnwrapBlock(b)
 	if e != nil {
