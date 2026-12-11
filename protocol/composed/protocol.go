@@ -308,6 +308,29 @@ func (p *Protocol) ValidateCandidate(ctx context.Context, history core.ChainStor
 	}
 	return nil
 }
+
+// ValidateSeal implements cap/consensus.SealValidator using header fields only,
+// so reference-body blocks need not be materialized first.
+func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, parent, b core.Block) error {
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	old, e := Unwrap(parent)
+	if e != nil {
+		return e
+	}
+	v, e := Unwrap(b)
+	if e != nil {
+		return e
+	}
+	if old.Header.Height == math.MaxUint64 || v.Header.Height != old.Header.Height+1 || core.ID(string(v.Header.Parent)) != parent.ID() {
+		return core.ErrConflict
+	}
+	if v.Header.Version != 1 || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) {
+		return fmt.Errorf("invalid composed header")
+	}
+	return p.rule.Validate(ctx, history, old, v, true)
+}
 func (p *Protocol) common(ctx context.Context, parent, b core.Block) error {
 	if e := ctx.Err(); e != nil {
 		return e

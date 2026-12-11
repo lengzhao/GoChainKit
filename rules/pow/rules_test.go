@@ -145,3 +145,14 @@ func TestRetargetBoundsRewardsAndBinding(t *testing.T) {
 		t.Fatal("nondeterministic proof")
 	}
 }
+
+// Regression (security review GCK-1 L-5): an oversized futureDrift used to
+// overflow Clock()+FutureDrift and reject every block as "too far in future".
+func TestFutureDriftUpperBound(t *testing.T) {
+	if _, e := New(Config{FutureDrift: MaxFutureDrift + 1}); e == nil {
+		t.Fatal("overflowing futureDrift accepted")
+	}
+	if _, e := New(Config{FutureDrift: MaxFutureDrift}); e != nil {
+		t.Fatal(e)
+	}
+}

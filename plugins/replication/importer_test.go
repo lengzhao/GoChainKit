@@ -297,3 +297,52 @@ func TestImporterHydrationLocalFailureClassification(t *testing.T) {
 		}
 	}
 }
+
+type sealRejectingRules struct {
+	importRules
+	checked *int
+}
+
+func (r sealRejectingRules) ValidateSeal(context.Context, core.ChainStore, core.Block, core.Block) error {
+	*r.checked++
+	return errors.New("invalid seal")
+}
+
+type countingMaterializer struct {
+	bodycap.Materializer
+	calls *int
+}
+
+func (m countingMaterializer) Materialize(_ context.Context, b core.Block) (core.Block, error) {
+	*m.calls++
+	return b, nil
+}
+
+type countingExecutor struct {
+	core.Executor
+	calls *int
+}
+
+func (e countingExecutor) Execute(context.Context, core.StateReader, core.Block) (core.ExecutionResult, error) {
+	*e.calls++
+	return core.ExecutionResult{}, nil
+}
+
+// Regression (security review GCK-1 H-2): a peer-supplied block with an invalid
+// seal must be rejected before bodies are fetched or transactions executed.
+func TestImporterChecksSealBeforeFetchOrExecution(t *testing.T) {
+	var _ consensuscap.SealValidator = sealRejectingRules{}
+	checked, fetched, executed := 0, 0, 0
+	imp := &branchImporter{ImportDeps: ImportDeps{
+		Rules:        sealRejectingRules{checked: &checked},
+		Ledger:       snapshotLedger{reader: errorReader{}},
+		Executor:     countingExecutor{calls: &executed},
+		Materializer: countingMaterializer{calls: &fetched},
+	}}
+	if err := imp.Import(context.Background(), powTestBlock("candidate"), nil); err == nil {
+		t.Fatal("invalid seal accepted")
+	}
+	if checked != 1 || fetched != 0 || executed != 0 {
+		t.Fatalf("seal checked %d, fetched %d, executed %d", checked, fetched, executed)
+	}
+}

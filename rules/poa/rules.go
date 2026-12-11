@@ -13,6 +13,7 @@ import (
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
+	"time"
 )
 
 // ScheduleError denotes a deterministic slot/member mismatch. Dependency faults
@@ -28,6 +29,21 @@ func localSchedule(e error) error {
 }
 
 type Config struct {
+	GenesisTime int64  `json:"genesisTime"`
+	SlotSeconds int64  `json:"slotSeconds"`
+	EpochSlots  uint64 `json:"epochSlots"`
+	// FutureDrift is a local admission bound, in seconds, for sealed blocks whose
+	// timestamp is ahead of the local clock. It is not part of the rule identity.
+	// Zero selects max(15, 2*SlotSeconds); valid values are 1..86400.
+	FutureDrift int64            `json:"futureDrift,omitempty"`
+	Clock       func() time.Time `json:"-"`
+}
+
+// MaxFutureDrift bounds FutureDrift so clock arithmetic cannot overflow.
+const MaxFutureDrift = 86400
+
+// identityConfig keeps the rule identity independent of local admission policy.
+type identityConfig struct {
 	GenesisTime int64  `json:"genesisTime"`
 	SlotSeconds int64  `json:"slotSeconds"`
 	EpochSlots  uint64 `json:"epochSlots"`
@@ -50,11 +66,20 @@ func New(c Config, d Deps) (*Rules, error) {
 	if c.GenesisTime <= 0 || c.SlotSeconds <= 0 || c.EpochSlots == 0 || d.Members == nil || d.Verifier == nil || d.Members.Identity() == "" {
 		return nil, fmt.Errorf("PoA configuration and dependencies required")
 	}
+	if c.FutureDrift == 0 {
+		c.FutureDrift = max(15, 2*min(c.SlotSeconds, MaxFutureDrift))
+	}
+	if c.FutureDrift < 1 || c.FutureDrift > MaxFutureDrift {
+		return nil, fmt.Errorf("PoA futureDrift must be 1..%d seconds", MaxFutureDrift)
+	}
+	if c.Clock == nil {
+		c.Clock = time.Now
+	}
 	r := &Rules{cfg: c, deps: d}
 	data, _ := json.Marshal(struct {
-		Config  Config
+		Config  identityConfig
 		Members []byte
-	}{c, []byte(d.Members.Identity())})
+	}{identityConfig{c.GenesisTime, c.SlotSeconds, c.EpochSlots}, []byte(d.Members.Identity())})
 	r.id = "rotating-poa/v1/" + hex.EncodeToString(composed.DoubleHash(data))
 	return r, nil
 }
@@ -161,6 +186,13 @@ func (r *Rules) Validate(ctx context.Context, h core.ChainStore, parent, b compo
 			return localSchedule(e)
 		}
 		return e
+	}
+	// A member may otherwise sign blocks for its own far-future slots and,
+	// under height-based choice, outgrow the honest chain alone. Like the PoW
+	// future-drift bound, this is an admission check against the local clock;
+	// such blocks become acceptable once the clock reaches them.
+	if sealed && b.Header.Timestamp > r.cfg.Clock().Unix()+r.cfg.FutureDrift {
+		return fmt.Errorf("PoA block too far in future")
 	}
 	if !sealed {
 		if len(b.Proof) != 0 {

@@ -11,6 +11,7 @@ import (
 	suite "github.com/lengzhao/GoChainKit/signer/ed25519"
 	"github.com/lengzhao/GoChainKit/validator/static"
 	"testing"
+	"time"
 )
 
 func TestDeterministicSlotsAndEmptyProof(t *testing.T) {
@@ -78,7 +79,7 @@ func TestRotationBindingAndUnknownSuite(t *testing.T) {
 			t.Fatal("forged epoch")
 		}
 	}
-	for _, cc := range []Config{{100, 3, 2}, {100, 2, 3}, {101, 2, 2}} {
+	for _, cc := range []Config{{GenesisTime: 100, SlotSeconds: 3, EpochSlots: 2}, {GenesisTime: 100, SlotSeconds: 2, EpochSlots: 3}, {GenesisTime: 101, SlotSeconds: 2, EpochSlots: 2}} {
 		changed, _ := New(cc, Deps{Members: provider, Verifier: &suite.Verifier{}})
 		if changed.ID() == r.ID() {
 			t.Fatal("config unbound")
@@ -89,5 +90,57 @@ func TestRotationBindingAndUnknownSuite(t *testing.T) {
 	r, _ = New(c, Deps{Members: bad, Verifier: &suite.Verifier{}})
 	if _, e := r.Genesis(parent.Header); e == nil {
 		t.Fatal("unsupported suite accepted during protocol construction")
+	}
+}
+
+// Regression (security review GCK-1 H-1): a member must not be able to sign
+// blocks for far-future slots and outgrow the honest chain under height choice.
+func TestSealedFutureBlockRejectedUntilClockReachesIt(t *testing.T) {
+	ctx := context.Background()
+	pub, private, _ := ed25519.GenerateKey(nil)
+	members, _ := static.New(static.Config{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: pub}}}})
+	now := int64(1000)
+	c := Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 4, Clock: func() time.Time { return time.Unix(now, 0) }}
+	r, e := New(c, Deps{Members: members, Verifier: &suite.Verifier{}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	plain, _ := New(Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 4, FutureDrift: 60}, Deps{Members: members, Verifier: &suite.Verifier{}})
+	if plain.ID() != r.ID() {
+		t.Fatal("local futureDrift/clock must not change the rule identity")
+	}
+	parent := composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Timestamp: 100}}
+	parent.Header.Consensus, _ = r.Genesis(parent.Header)
+	seal := func(timestamp int64) composed.Envelope {
+		h := composed.Header{Version: 1, Binding: make([]byte, 32), Height: 1, Timestamp: timestamp, Producer: []byte("a"), Parent: []byte(parent.ID())}
+		var err error
+		if h.Consensus, err = r.Draft(ctx, parent, h); err != nil {
+			t.Fatal(err)
+		}
+		domain, payload, err := Signing(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := composed.Envelope{Header: h}
+		if b.Proof, err = suite.Sign(private, domain, payload); err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	if e = r.Validate(ctx, nil, parent, seal(now), true); e != nil {
+		t.Fatal(e)
+	}
+	future := seal(now + 3600)
+	if e = r.Validate(ctx, nil, parent, future, true); e == nil {
+		t.Fatal("far-future sealed block accepted")
+	}
+	now += 3600
+	if e = r.Validate(ctx, nil, parent, future, true); e != nil {
+		t.Fatalf("block must be valid once the clock reaches it: %v", e)
+	}
+	for _, drift := range []int64{-1, MaxFutureDrift + 1} {
+		if _, e = New(Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 4, FutureDrift: drift}, Deps{Members: members, Verifier: &suite.Verifier{}}); e == nil {
+			t.Fatalf("futureDrift %d accepted", drift)
+		}
 	}
 }
