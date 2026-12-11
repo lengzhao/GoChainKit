@@ -1,0 +1,49 @@
+go test ./tests/bench -run '^$' -benchtime=1x \
+		-bench '^BenchmarkBlock$/^memory$/^state=1000$'
+goos: darwin
+goarch: arm64
+pkg: github.com/lengzhao/GoChainKit/tests/bench
+cpu: Apple M4
+BenchmarkBlock/memory/state=1000-10         	       1	 164898000 ns/op	       606.4 tx/s
+PASS
+ok  	github.com/lengzhao/GoChainKit/tests/bench	2.708s
+go test ./tests/bench -run '^$' -benchtime=1x \
+		-bench '^BenchmarkStateCommitment$/^entries=1000$'
+goos: darwin
+goarch: arm64
+pkg: github.com/lengzhao/GoChainKit/tests/bench
+cpu: Apple M4
+BenchmarkStateCommitment/entries=1000-10         	       1	    271083 ns/op
+PASS
+ok  	github.com/lengzhao/GoChainKit/tests/bench	0.211s
+GCK_BENCH_HEIGHTS=100 GCK_BENCH_SIDES=0,4 GCK_BENCH_BASE=100 GCK_BENCH_STATES=1000 GCK_BENCH_DISK_STATE=1000 GCK_BENCH_WRITES=10 GCK_BENCH_BLOCKS=5 go test ./tests/bench -run '^$' -benchtime=1x \
+		-bench '^Benchmark(ChainHeight|Branches|DiskGrowth|Restart)$'
+goos: darwin
+goarch: arm64
+pkg: github.com/lengzhao/GoChainKit/tests/bench
+cpu: Apple M4
+BenchmarkBranches/base=100/sides=0/import-side-10         	       1	  20134334 ns/op
+BenchmarkBranches/base=100/sides=0/reorg-10               	       1	  28179750 ns/op	         4.000 detached/op
+BenchmarkBranches/base=100/sides=4/import-side-10         	       1	  18930666 ns/op
+BenchmarkBranches/base=100/sides=4/reorg-10               	       1	  32178625 ns/op	         4.000 detached/op
+BenchmarkBranches/base=100/sides=4/storage-10             	       1	     40854 B/side-block	     20096 branches-B/side-block	         0 file-B/side-block	      4574 nodes-B/side-block
+BenchmarkDiskGrowth/linear/state=1000/writes=10-10        	       1	     13682 B/block	      3855 blocks-B/block	         0 file-B/block	      2063 nodes-B/block	      1220 receipts-B/block	      1930 results-B/block	        68.00 roots-B/block	       107.8 stateRoots-B/block	      4438 transactions-B/block
+BenchmarkDiskGrowth/branch/state=1000/writes=10-10        	       1	     24661 B/block	      3881 blocks-B/block	     10953 branches-B/block	         0.9550 branches-dup	         0.4441 branches-share	         0 file-B/block	      2063 nodes-B/block	      1220 receipts-B/block	      1930 results-B/block	        68.00 roots-B/block	       107.8 stateRoots-B/block	      4438 transactions-B/block
+BenchmarkChainHeight/linear/height=100/produce-10         	       1	  17481584 ns/op
+BenchmarkChainHeight/linear/height=100/head-10            	       1	      2875 ns/op
+BenchmarkChainHeight/branch/height=100/produce-10         	       1	  22702041 ns/op
+BenchmarkChainHeight/branch/height=100/head-10            	       1	      3083 ns/op
+BenchmarkChainHeight/branch/height=100/import-10          	       1	  24365957 ns/op
+BenchmarkChainHeight/branch/height=100/at-height/genesis-10         	       1	  35228291 ns/op
+BenchmarkChainHeight/branch/height=100/at-height/tip-10-10          	       1	   4135792 ns/op
+BenchmarkChainHeight/branch/height=100/sync-cold-10                 	       1	  58003625 ns/op
+BenchmarkChainHeight/branch/height=100/sync-page/from-genesis-10    	       1	  14440625 ns/op
+BenchmarkChainHeight/branch/height=100/sync-page/near-tip-10        	       1	  13930625 ns/op
+BenchmarkRestart/linear/height=100-10                               	       1	  13853542 ns/op	   4194304 file-bytes
+BenchmarkRestart/branch/height=100-10                               	       1	 153458292 ns/op	   8388608 file-bytes
+BenchmarkRestart/linear/state=1000-10                               	       1	  34769749 ns/op	   4194304 file-bytes
+BenchmarkRestart/branch/state=1000-10                               	       1	 180611583 ns/op	   8388608 file-bytes
+BenchmarkRestart/branch/base=100/sides=0-10                         	       1	 137273459 ns/op	   8388608 file-bytes
+BenchmarkRestart/branch/base=100/sides=4-10                         	       1	 157854375 ns/op	   8388608 file-bytes
+PASS
+ok  	github.com/lengzhao/GoChainKit/tests/bench	17.544s

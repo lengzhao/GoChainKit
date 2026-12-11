@@ -95,7 +95,7 @@ func BenchmarkBranches(b *testing.B) {
 func sideTxs(b *testing.B, acct *account, count int) []core.Transaction {
 	out := make([]core.Transaction, count)
 	for i := range out {
-		out[i] = acct.tx(b, fmt.Sprintf("f%x-%d", acct.key[32:36], acct.nonce), make([]byte, 64))
+		out[i] = acct.tx(b, fmt.Sprintf("f%x-%d", acct.key[32:36], acct.nonce), 64)
 	}
 	return out
 }

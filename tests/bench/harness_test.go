@@ -90,9 +90,18 @@ func newAccount(seed string) *account {
 	return &account{key: ed25519.NewKeyFromSeed(s[:])}
 }
 
-func (a *account) tx(b *testing.B, key string, value []byte) core.Transaction {
+// tx signs the next transaction writing key. The value is size pseudo-random
+// bytes unique per (signer, nonce): constant values would let content-addressed
+// state-tree leaves deduplicate and understate node storage.
+func (a *account) tx(b *testing.B, key string, size int) core.Transaction {
 	a.nonce++
-	t := kv.Transaction{ChainID: benchChainID, Nonce: a.nonce, Key: []byte(key), Value: value}
+	value := make([]byte, 0, size+sha256.Size)
+	seed := sha256.Sum256(append(append([]byte(key), a.key[32:]...), strconv.FormatUint(a.nonce, 10)...))
+	for len(value) < size {
+		value = append(value, seed[:]...)
+		seed = sha256.Sum256(seed[:])
+	}
+	t := kv.Transaction{ChainID: benchChainID, Nonce: a.nonce, Key: []byte(key), Value: value[:size]}
 	if err := t.Sign(a.key); err != nil {
 		b.Fatal(err)
 	}
@@ -224,14 +233,13 @@ func (n *node) head(b *testing.B) core.ID {
 // queue adds count main-account transactions. keySpace > 0 rotates keys over
 // that many entries (constant state); 0 writes a new key per transaction.
 func (n *node) queue(b *testing.B, count, keySpace, valueSize int) {
-	value := make([]byte, valueSize)
 	for i := 0; i < count; i++ {
 		k := n.keyN
 		n.keyN++
 		if keySpace > 0 {
 			k %= uint64(keySpace)
 		}
-		if err := n.pool.Add(n.ctx, n.main.tx(b, fmt.Sprintf("k%012d", k), value)); err != nil {
+		if err := n.pool.Add(n.ctx, n.main.tx(b, fmt.Sprintf("k%012d", k), valueSize)); err != nil {
 			b.Fatal(err)
 		}
 	}
@@ -416,7 +424,7 @@ func (n *node) sideChain(b *testing.B, parent core.ID, length int, acct *account
 	for j := 0; j < length; j++ {
 		list := make([]core.Transaction, txs)
 		for k := range list {
-			list[k] = acct.tx(b, fmt.Sprintf("s%x-%d", acct.key.Public().(ed25519.PublicKey)[:4], acct.nonce), make([]byte, 64))
+			list[k] = acct.tx(b, fmt.Sprintf("s%x-%d", acct.key.Public().(ed25519.PublicKey)[:4], acct.nonce), 64)
 		}
 		blk, res := n.child(b, parent, list)
 		if err := n.imp.Import(n.ctx, blk, &res); err != nil {
