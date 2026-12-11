@@ -146,7 +146,14 @@ func (r *Routes) metrics(w http.ResponseWriter, req *http.Request) {
 	g("gochainkit_start_time_seconds", "Unix start time of the ops routes.", float64(r.started.Unix()))
 	g("gochainkit_ledger_head_readable", "1 when the committed head can be read within the probe timeout.", b2f(headOK))
 	g("gochainkit_ready", "1 when /readyz would report ready.", b2f(reason == ""))
-	if r.d.Pool != nil {
+	// Pools exposing core.MempoolInspector are read by counters, which never
+	// trigger stateful reclassification; others fall back to Candidates.
+	if inspector, ok := r.d.Pool.(core.MempoolInspector); ok {
+		stats := inspector.Stats()
+		g("gochainkit_mempool_transactions", "Transactions currently in the pool.", float64(stats.Transactions))
+		g("gochainkit_mempool_deferred_transactions", "Pool transactions last classified as not executable at head.", float64(stats.Deferred))
+		g("gochainkit_mempool_bytes", "Encoded bytes held by the pool.", float64(stats.Bytes))
+	} else if r.d.Pool != nil {
 		ctx, cancel := context.WithTimeout(req.Context(), r.timeout)
 		txs, err := r.d.Pool.Candidates(ctx)
 		cancel()

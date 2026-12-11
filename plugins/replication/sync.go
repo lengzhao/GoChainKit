@@ -391,8 +391,14 @@ func (p *chainSync) admit(ctx context.Context, tx core.Transaction) error {
 
 // pendingBytes rotates the starting candidate so a full pool cannot starve
 // later transactions. The request budget accommodates a maximal KV transaction.
+// Pools exposing core.ExecutableMempool propagate only executable entries, so
+// entries deferred locally are not relayed for peers to hold.
 func (p *chainSync) pendingBytes(ctx context.Context, budget int) ([][]byte, error) {
-	txs, e := p.Pool.Candidates(ctx)
+	list := p.Pool.Candidates
+	if executable, ok := p.Pool.(core.ExecutableMempool); ok {
+		list = executable.Executable
+	}
+	txs, e := list(ctx)
 	if e != nil {
 		return nil, e
 	}

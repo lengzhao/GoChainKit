@@ -100,3 +100,53 @@ func TestConfigValidation(t *testing.T) {
 		t.Fatal("accepted nil ledger")
 	}
 }
+
+// inspectedPool fails the test if metrics fall back to Candidates.
+type inspectedPool struct {
+	core.Mempool
+	t *testing.T
+}
+
+func (p inspectedPool) Candidates(context.Context) ([]core.Transaction, error) {
+	p.t.Error("metrics listed candidates, which may trigger stateful rechecks")
+	return nil, nil
+}
+func (inspectedPool) Stats() core.MempoolStats {
+	return core.MempoolStats{Transactions: 7, Deferred: 3, Bytes: 512}
+}
+
+type listedPool struct{ core.Mempool }
+
+func (listedPool) Candidates(context.Context) ([]core.Transaction, error) {
+	return []core.Transaction{testprotocol.Tx{Label: "a"}, testprotocol.Tx{Label: "b"}}, nil
+}
+
+func TestMetricsReadPoolStatsWithoutCandidates(t *testing.T) {
+	p := testprotocol.New("ops")
+	l, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	if e != nil {
+		t.Fatal(e)
+	}
+	inner, e := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 10, MaxBytes: 1 << 20}, mempool.Deps{Protocol: p})
+	if e != nil {
+		t.Fatal(e)
+	}
+	r, e := New(Config{}, Deps{Ledger: ledger{l, false}, Pool: inspectedPool{inner, t}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	body := get(r, "/metrics").Body.String()
+	for _, want := range []string{"gochainkit_mempool_transactions 7", "gochainkit_mempool_deferred_transactions 3", "gochainkit_mempool_bytes 512"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %q in\n%s", want, body)
+		}
+	}
+	r, e = New(Config{}, Deps{Ledger: ledger{l, false}, Pool: listedPool{inner}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	body = get(r, "/metrics").Body.String()
+	if !strings.Contains(body, "gochainkit_mempool_transactions 2") || strings.Contains(body, "gochainkit_mempool_deferred_transactions") {
+		t.Fatalf("pool without stats must fall back to candidates:\n%s", body)
+	}
+}

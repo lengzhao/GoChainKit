@@ -3,10 +3,12 @@ package mempool
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"github.com/lengzhao/GoChainKit/core"
+	"slices"
 	"sync"
 	"time"
 )
@@ -30,6 +32,12 @@ type MemoryConfig struct {
 	// NonceWindow rejects entries more than this many sequence predecessors
 	// ahead of head state; default 64.
 	NonceWindow uint64 `json:"nonceWindow"`
+	// RecheckBudget bounds how many entries one Add, Candidates or Executable
+	// call reclassifies after the head moves; default 256. Entries beyond it
+	// keep their previous classification and are rechecked by later calls,
+	// least recently checked first. Block building does not depend on it:
+	// execution still disposes of entries that became invalid.
+	RecheckBudget int `json:"recheckBudget"`
 }
 
 const (
@@ -37,6 +45,7 @@ const (
 	maxDeferredTTL      = 24 * time.Hour
 	defaultMaxPerSender = 64
 	defaultNonceWindow  = 64
+	defaultRecheck      = 256
 )
 
 // Deps.Ledger is optional. With it and a protocol implementing
@@ -55,6 +64,7 @@ type entry struct {
 	deferred bool
 	sender   string
 	since    time.Time // when the entry last became deferred
+	checked  uint64    // classification sequence; lower was checked earlier
 }
 type pool struct {
 	mu       sync.Mutex
@@ -70,6 +80,7 @@ type pool struct {
 	bytes    int
 	deferred int
 	senders  map[string]int
+	seq      uint64 // last classification sequence number
 }
 
 func NewMemory(cfg MemoryConfig, deps Deps) (core.Mempool, error) {
@@ -88,8 +99,11 @@ func NewMemory(cfg MemoryConfig, deps Deps) (core.Mempool, error) {
 	if cfg.NonceWindow == 0 {
 		cfg.NonceWindow = defaultNonceWindow
 	}
-	if cfg.MaxDeferred < 0 || cfg.MaxDeferred > cfg.MaxTransactions || cfg.MaxPerSender < 0 {
-		return nil, fmt.Errorf("mempool/memory: maxDeferred must be 1..maxTransactions and maxPerSender positive")
+	if cfg.RecheckBudget == 0 {
+		cfg.RecheckBudget = defaultRecheck
+	}
+	if cfg.MaxDeferred < 0 || cfg.MaxDeferred > cfg.MaxTransactions || cfg.MaxPerSender < 0 || cfg.RecheckBudget < 0 {
+		return nil, fmt.Errorf("mempool/memory: maxDeferred must be 1..maxTransactions, maxPerSender and recheckBudget positive")
 	}
 	ttl := defaultDeferredTTL
 	if cfg.DeferredTTL != "" {
@@ -245,6 +259,8 @@ func (p *pool) Add(ctx context.Context, t core.Transaction) error {
 	if e.deferred {
 		e.since = now
 	}
+	p.seq++
+	e.checked = p.seq
 	p.entries = append(p.entries, e)
 	p.ids[e.id] = true
 	p.bytes += len(e.data)
@@ -298,9 +314,11 @@ func (p *pool) expire(now time.Time) {
 	p.filter(func(e entry) bool { return !e.deferred || now.Sub(e.since) < p.ttl })
 }
 
-// refresh reclassifies entries checked against another head, evicting those
-// now permanently invalid. Checks run outside mu; results apply only to
-// entries still present and not reclassified meanwhile.
+// refresh reclassifies at most RecheckBudget entries checked against another
+// head, least recently checked first, evicting those now permanently invalid.
+// Checks run outside mu; results apply only to entries still present and not
+// reclassified meanwhile. Entries beyond the budget keep their previous
+// classification until a later call reaches them.
 func (p *pool) refresh(ctx context.Context) error {
 	p.maintain.Lock()
 	defer p.maintain.Unlock()
@@ -313,10 +331,14 @@ func (p *pool) refresh(ctx context.Context) error {
 	p.expire(p.now())
 	for _, e := range p.entries {
 		if e.head != head {
-			work = append(work, entry{id: e.id, data: e.data})
+			work = append(work, entry{id: e.id, data: e.data, checked: e.checked})
 		}
 	}
 	p.mu.Unlock()
+	if len(work) > p.cfg.RecheckBudget {
+		slices.SortStableFunc(work, func(a, b entry) int { return cmp.Compare(a.checked, b.checked) })
+		work = work[:p.cfg.RecheckBudget]
+	}
 	if len(work) == 0 {
 		return nil
 	}
@@ -359,6 +381,8 @@ func (p *pool) refresh(ctx context.Context) error {
 			e.since = now
 		}
 		e.head, e.deferred, e.sender = h.id, r.a.Deferred, r.a.Sender
+		p.seq++
+		e.checked = p.seq
 		p.account(*e, 1)
 	}
 	// Entries that turned deferred still respect the deferred bound.
@@ -367,6 +391,23 @@ func (p *pool) refresh(ctx context.Context) error {
 }
 
 func (p *pool) Candidates(ctx context.Context) ([]core.Transaction, error) {
+	return p.list(ctx, false)
+}
+
+// Executable lists entries whose latest classification is executable, for
+// propagation; deferred entries stay local.
+func (p *pool) Executable(ctx context.Context) ([]core.Transaction, error) {
+	return p.list(ctx, true)
+}
+
+// Stats reads counters only; it never reclassifies entries.
+func (p *pool) Stats() core.MempoolStats {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return core.MempoolStats{Transactions: len(p.entries), Deferred: p.deferred, Bytes: p.bytes}
+}
+
+func (p *pool) list(ctx context.Context, executable bool) ([]core.Transaction, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -378,7 +419,9 @@ func (p *pool) Candidates(ctx context.Context) ([]core.Transaction, error) {
 	p.mu.Lock()
 	var selected [][]byte
 	for _, e := range p.entries {
-		selected = append(selected, bytes.Clone(e.data))
+		if !executable || !e.deferred {
+			selected = append(selected, bytes.Clone(e.data))
+		}
 	}
 	p.mu.Unlock()
 	var out []core.Transaction
@@ -410,3 +453,8 @@ func (p *pool) Remove(ctx context.Context, ids []core.ID) error {
 	p.filter(func(e entry) bool { return !remove[e.id] })
 	return nil
 }
+
+var (
+	_ core.MempoolInspector  = (*pool)(nil)
+	_ core.ExecutableMempool = (*pool)(nil)
+)
