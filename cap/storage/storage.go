@@ -52,3 +52,10 @@ type Writer interface {
 type KeyPager interface {
 	KeysAfter(namespace string, after []byte, limit int) ([][]byte, error)
 }
+
+// StreamingReader is optional for large read-only exports. Unlike Scan, it
+// visits one owned entry at a time. Callbacks must not invoke this transaction
+// or retain it for asynchronous use. Implementations may hold a transaction lock.
+type StreamingReader interface {
+	StreamScan(string, []byte, func([]byte, []byte) error) error
+}

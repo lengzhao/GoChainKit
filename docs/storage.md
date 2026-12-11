@@ -119,3 +119,40 @@ go test ./tests/integration -run TestPersistentProductionGraph -v
 默认保留区块、分支图和执行记录，以支持分支策略和协议回查。只有协议和分支策略均实现 `chain.SideBranchPruning` 并明确保证所有跨区块引用均为父链接、将来不依赖最终性之前分叉且完全位于保留窗口之外的侧链时，才删除这类完整侧链的区块、分支和执行记录；仍被保留分支引用的祖先不会删除。规范交易与回执索引和共享正文归档始终保留，故不能限制正文归档占用的磁盘空间。引用正文模式仍要求本地归档和 materializer 可用。启动恢复允许明确标记的已裁剪状态缺失，但仍验证规范链头和分支；`VerifyAll` 要求所有历史状态及其父状态，裁剪后不能再完成全量审计，应在裁剪前运行或从完整备份执行。不要将没有最终性的工作量策略的确认深度当作最终性。
 
 内置 `powkv` 协议声明父链接是其唯一的跨区块引用；其默认工作量选链不声明最终性，因而不会执行裁剪。自定义最终性策略若也满足上述约束，可显式实现该能力。不可将确认深度冒充最终性。
+
+长期分支回收与修剪尚未实现。
+
+## 在线一致性备份与快照恢复
+
+运行中的 `*storage.KVStore` 提供 `ExportSnapshot(ctx, writer)`，在单个只读事务中逐条导出所有命名空间的同一时点视图。内置 Bolt 后端和存储观测包装支持 `storage.StreamingReader`，不改变原 `Scan` 的语义；不支持流式读取的后端明确报错。快照为 `GCKSNAP1` 版本头、存储格式 3、按命名空间/键排序的长度前缀记录与 SHA-256 尾部。单字段上限 64 MiB，超限明确失败；校验和检测损坏，不提供来源认证。旧的未发布 gob 原型不是兼容格式。
+
+在线运维入口为可选 `storage/admin` 插件，默认预设不启用。仅使用 Unix socket，不监听 TCP；授权依赖文件系统权限。先创建由节点用户管理的私有目录（0700），不要与不可信用户共享该用户身份。示例在节点配置中增加：
+
+```yaml
+backup-admin:
+  use: storage/admin
+  config: {socket: '/absolute/private-directory/admin.sock'}
+  deps: {ledger: ledger}
+```
+
+并把 `backup-admin` 同时添加到 `node/default` 的 `deps.resources` 和 `deps.workers` 列表（保留已有资源与 worker）。socket 权限为 0600，父目录必须没有组/其他用户权限；已有 socket/文件拒绝覆盖。正常关闭会移除 socket，崩溃留下的 socket 须确认旧进程已退出后人工移除。管理接口只提供 `GET /v1/snapshot`，单并发，超时 30 分钟；禁止将其代理到公网。Unix socket 需要操作系统支持。
+
+```sh
+# 原节点继续运行，无需直接打开或复制被其独占的 Bolt 文件。
+gochainkit-storage backup --socket /absolute/private-directory/admin.sock --out backup.snap
+# export 是 backup 的别名；输出目标必须不存在，文件权限 0600。
+
+# 配置提供原账本相同的 protocol、policy、archive/materializer 依赖；
+# 只构建账本子图，不打开配置中的原数据库，不启动网络或密钥服务。
+gochainkit-storage import --config presets/single.yaml --in backup.snap --db data/restored.db
+# restore 是 import 的别名。恢复目标必须不存在，不能替换运行中的库。
+
+# 将一份节点配置的 backend 路径改为 data/restored.db，再执行：
+gochainkit-storage verify --config restored-node.yaml
+```
+
+导出先写同目录临时文件、检查传输校验和并 Sync，成功后以不覆盖方式发布；导出错误、断连、取消均丢弃临时文件。API 调用方也必须在错误时丢弃输出。导入 API 为 `storage.RestoreSnapshot(ctx, reader, destination, deps)`，或未启动 KVStore 的同名方法：先写目标目录中的临时 Bolt 文件，检查帧边界、排序、校验和、版本与 EOF，再检查协议/创世/策略绑定并执行 `VerifyAll`，全部成功才以硬链接发布。已有目标包括符号链接均不覆盖，任何失败清理临时文件。需要同目录硬链接支持；不支持时返回错误，不降级为覆盖式替换。中途进程崩溃可能留下 `.gck-backup-*` / `.gck-restore-*.db`，不视为可用备份。该流程不宣称完成硬件掉电测试。
+
+传输阶段不缓存整个账本；内存受单条记录上限与约 4 MiB 导入批次约束（另加一个最大记录、数据库缓冲及命名空间列表）。恢复审计沿用现有 `Start` / `VerifyAll`，其内存与运行时间仍随账本规模增长。参考型协议仍需对应外部归档/物化器，快照不打包外部文件；应另行备份归档，保持其在导出时点的内容可用。
+
+备份持有长只读事务，Bolt 的旧页会保留，文件扩容重映射可能等待它结束，因此不保证写入零延迟。避免慢速介质/读者，留足磁盘空间，在业务可接受的窗口备份。恢复切换前停止节点、保留原文件、修改配置并校验新库；不会自动替换现有数据库。

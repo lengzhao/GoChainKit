@@ -4,11 +4,17 @@ import (
 	"bytes"
 	"context"
 	"errors"
+
+	"fmt"
+	"github.com/lengzhao/GoChainKit/assembly"
+	"github.com/lengzhao/GoChainKit/plugins/storage"
+	"github.com/lengzhao/GoChainKit/plugins/storage/admin"
 	"github.com/lengzhao/pluginkit/build"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestUsageErrors(t *testing.T) {
@@ -88,5 +94,122 @@ func TestMaintenanceStartsDependenciesAndStopsAfterCancel(t *testing.T) {
 	err := runMaintenance(ctx, result, func() error { cancel(); return nil })
 	if err != nil || strings.Join(events, ",") != "start:archive,start:ledger,stop:ledger,stop:archive" {
 		t.Fatalf("events %v, err %v", events, err)
+	}
+}
+
+func TestSnapshotCommandFailuresPreserveDestination(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "existing")
+	if err := os.WriteFile(path, []byte("original"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"backup", "--socket", filepath.Join(dir, "missing.sock"), "--out", path},
+		{"import", "--config", "missing.yaml", "--in", "missing.snap", "--db", path},
+	} {
+		err := run(context.Background(), args, &bytes.Buffer{})
+		var usage usageError
+		if err == nil || errors.As(err, &usage) {
+			t.Fatalf("command not implemented or no failure: %v", err)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != "original" {
+			t.Fatalf("changed destination: %q %v", data, err)
+		}
+	}
+}
+
+func TestLiveBackupImportRoundTrip(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	dir, err := os.MkdirTemp("/tmp", "gck-cli-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(dir, "node.yaml")
+	writeConfig := func(db string) {
+		t.Helper()
+		data := fmt.Sprintf("protocol:\n  use: protocol/kv\n  config: {chainID: dev, stateCommitment: state-tree/v1}\nbackend:\n  use: backend/bolt\n  config: {path: %q}\nledger:\n  use: storage/kv\n  deps: {protocol: protocol, backend: backend}\n", db)
+		if err := os.WriteFile(config, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeConfig(filepath.Join(dir, "source.db"))
+	f, err := os.Open(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := assembly.Decode(f)
+	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ledger, _, err := build.Build[*storage.KVStore](ctx, cfg.Plugins, "ledger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ledger.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer ledger.Stop(context.Background())
+	socket := filepath.Join(dir, "admin.sock")
+	server, err := admin.New(admin.Config{Socket: socket}, admin.Deps{Ledger: ledger})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- server.Run(ctx) }()
+	defer func() {
+		cancel()
+		stop, c := context.WithTimeout(context.Background(), time.Second)
+		defer c()
+		server.Stop(stop)
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}()
+	snap := filepath.Join(dir, "backup.snap")
+	dest := filepath.Join(dir, "restored.db")
+	if err := run(ctx, []string{"backup", "--socket", socket, "--out", snap}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	// Source is still open: restore must construct dependencies without opening it.
+	if err := run(ctx, []string{"import", "--config", config, "--in", snap, "--db", dest}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(dest)
+	if err := run(ctx, []string{"verify", "--config", config}, &bytes.Buffer{}); err != nil {
+		t.Fatal(err)
+	}
+	restored, _, err := build.Build[*storage.KVStore](ctx, func() map[string]any {
+		f, _ := os.Open(config)
+		defer f.Close()
+		c, e := assembly.Decode(f)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return c.Plugins
+	}(), "ledger")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer restored.Stop(context.Background())
+	var again bytes.Buffer
+	if err := restored.ExportSnapshot(ctx, &again); err != nil {
+		t.Fatal(err)
+	}
+	original, err := os.ReadFile(snap)
+	if err != nil || !bytes.Equal(original, again.Bytes()) {
+		t.Fatal("snapshot round trip changed ledger", err)
 	}
 }
