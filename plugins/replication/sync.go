@@ -7,6 +7,7 @@ import (
 	"fmt"
 	messagecap "github.com/lengzhao/GoChainKit/cap/message"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"
@@ -39,6 +40,9 @@ type SyncDeps struct {
 	Pool     core.Mempool                 `json:"pool"`
 	Network  networkcap.Network           `json:"network"`
 	Importer replicationcap.BlockImporter `json:"importer"`
+	// Observer optionally receives the local and best peer-claimed canonical
+	// heights after each sync round.
+	Observer observe.SyncObserver `json:"observer,omitempty"`
 }
 type chainSync struct {
 	SyncDeps
@@ -57,6 +61,9 @@ type chainSync struct {
 	chainHead core.ID
 	chainIDs  []core.ID
 	chainPos  map[core.ID]int
+	// Latest canonical height claimed by each peer, guarded by mu. Kept only
+	// with an Observer and pruned to connected peers every round.
+	peerHeights map[string]uint64
 }
 
 func init() { pluginkit.Register("sync/chain", NewSync) }
@@ -123,7 +130,8 @@ func (p *chainSync) Run(ctx context.Context) (returnErr error) {
 		case e := <-p.fatal:
 			return e
 		case <-tick.C:
-			for _, peer := range p.Network.Peers() {
+			peers := p.Network.Peers()
+			for _, peer := range peers {
 				cursor, e := p.syncPeer(ctx, peer, cursors[peer])
 				cursors[peer] = cursor
 				if e != nil {
@@ -134,8 +142,39 @@ func (p *chainSync) Run(ctx context.Context) (returnErr error) {
 					}
 				}
 			}
+			if p.Observer != nil {
+				p.reportSync(ctx, peers)
+			}
 		}
 	}
+}
+
+// reportSync publishes the local canonical height and the best height claimed
+// by a connected peer. A local read failure skips the report; the next round
+// surfaces it through the normal error path.
+func (p *chainSync) reportSync(ctx context.Context, peers []string) {
+	p.mu.Lock()
+	chain, e := p.canonicalIndex(ctx)
+	connected := make(map[string]bool, len(peers))
+	for _, peer := range peers {
+		connected[peer] = true
+	}
+	var best uint64
+	known := false
+	for peer, h := range p.peerHeights {
+		if !connected[peer] {
+			delete(p.peerHeights, peer)
+			continue
+		}
+		if !known || h > best {
+			best, known = h, true
+		}
+	}
+	p.mu.Unlock()
+	if e != nil || len(chain) == 0 {
+		return
+	}
+	p.Observer.SyncStatus(uint64(len(chain)-1), best, known)
 }
 
 // serve links request cancellation with service shutdown and rejects new work
@@ -172,6 +211,9 @@ type syncMessage struct {
 	Locator      [][]byte
 	Blocks       [][]byte
 	Transactions [][]byte
+	// Height is the responder's canonical height (genesis is 0). Optional and
+	// unauthenticated: older peers omit it, and it is used for monitoring only.
+	Height *uint64 `json:",omitempty"`
 }
 
 func (p *chainSync) message() syncMessage { return syncMessage{Descriptor: p.Rules.Protocol()} }
@@ -279,6 +321,10 @@ func (p *chainSync) handle(ctx context.Context, raw []byte) (out []byte, returnE
 		}
 	}
 	resp := p.message()
+	if len(chain) > 0 {
+		height := uint64(len(chain) - 1)
+		resp.Height = &height
+	}
 	for j := start; j < len(chain) && len(resp.Blocks) < 32; j++ {
 		b, e := p.Ledger.Block(ctx, chain[j])
 		if e != nil {
@@ -342,6 +388,12 @@ func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.Observer != nil && resp.Height != nil {
+		if p.peerHeights == nil {
+			p.peerHeights = map[string]uint64{}
+		}
+		p.peerHeights[peer] = *resp.Height
+	}
 	for _, v := range resp.Blocks {
 		b, e := p.Rules.DecodeBlock(v)
 		if e != nil {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
 	"time"
 )
@@ -16,6 +17,10 @@ type CoordinatorDeps struct {
 	Builder      core.BlockBuilder        `json:"builder"`
 	Executor     core.Executor            `json:"executor"`
 	Pool         core.Mempool             `json:"pool"`
+	// Observer optionally counts committed blocks as produced: the host only
+	// commits blocks agreed by its consensus engine, which for the built-in
+	// engines are local proposals.
+	Observer observe.ChainObserver `json:"observer,omitempty"`
 }
 
 // Coordinator serializes host operations with a cancellation-aware gate. Backends
@@ -182,6 +187,9 @@ func (c *Coordinator) Commit(ctx context.Context, b core.Block) error {
 	}
 	if err := c.deps.Ledger.Commit(ctx, result.Parent, copy, result); err != nil {
 		return err
+	}
+	if c.deps.Observer != nil {
+		c.deps.Observer.BlockCommitted(observe.SourceProduced)
 	}
 	// A durable commit is irreversible; finish local maintenance even when the
 	// request is canceled, with a separate bounded cleanup budget.

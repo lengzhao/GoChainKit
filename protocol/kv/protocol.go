@@ -305,3 +305,10 @@ func (p *protocol) ValidateCandidate(ctx context.Context, _ core.ChainStore, par
 	}
 	return nil
 }
+
+// BlockHeight reports the header height (genesis is 0) for monitoring and
+// height queries.
+func (p *protocol) BlockHeight(b core.Block) (uint64, error) {
+	v, e := UnwrapBlock(b)
+	return v.Header.Height, e
+}

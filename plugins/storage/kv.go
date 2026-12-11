@@ -9,6 +9,7 @@ import (
 	"fmt"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/storage/statetree"
@@ -37,6 +38,9 @@ type KVDeps struct {
 	Protocol     core.LedgerProtocol        `json:"protocol"`
 	Policy       chaincap.BranchPolicy      `json:"policy,omitempty"`
 	Backend      capstorage.Backend         `json:"backend"`
+	// Observer optionally counts backend read and commit failures. Without it
+	// the database handle is used unwrapped.
+	Observer observe.StorageObserver `json:"observer,omitempty"`
 }
 type TransactionRecord = core.ConfirmedTransaction
 type KVStore struct {
@@ -52,6 +56,7 @@ type KVStore struct {
 	startDone   chan struct{}
 	startCancel context.CancelFunc
 	beforeHead  func() error
+	observer    observe.StorageObserver
 	nodes       *nodeStore
 }
 
@@ -74,7 +79,7 @@ func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	if c.NodeCacheBytes == 0 {
 		c.NodeCacheBytes = DefaultNodeCacheBytes
 	}
-	s := &KVStore{policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol}
+	s := &KVStore{policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer}
 	s.nodes = newNodeStore(c.NodeCacheBytes, s.database)
 	return s, nil
 }
@@ -151,6 +156,9 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 	database, e = s.backend.Open(ctx)
 	if e != nil {
 		return e
+	}
+	if s.observer != nil {
+		database = observedDatabase{database, s.observer}
 	}
 	e = database.Update(ctx, func(tx capstorage.Writer) error {
 		if e := ctx.Err(); e != nil {

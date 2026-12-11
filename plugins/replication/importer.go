@@ -7,6 +7,7 @@ import (
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"
@@ -28,6 +29,10 @@ type ImportDeps struct {
 	Ledger       chaincap.BranchLedger `json:"ledger"`
 	Executor     core.Executor         `json:"executor"`
 	Pool         core.Mempool          `json:"pool"`
+	// Observer optionally receives stored, reorganized and rejected blocks.
+	// Imports carrying a caller-supplied execution result come from local
+	// producers (consensus engines) and count as produced; others as imported.
+	Observer observe.ChainObserver `json:"observer,omitempty"`
 }
 type ImportConfig struct{}
 type branchImporter struct {
@@ -76,7 +81,37 @@ func (p *branchImporter) precheckSeal(ctx context.Context, b core.Block) error {
 	}
 	return seals.ValidateSeal(ctx, supervisedChain{p.Ledger}, pb, b)
 }
-func (p *branchImporter) Import(ctx context.Context, b core.Block, r *core.ExecutionResult) (returnErr error) {
+func (p *branchImporter) Import(ctx context.Context, b core.Block, r *core.ExecutionResult) error {
+	stored := false
+	e := p.importBlock(ctx, b, r, &stored)
+	if e != nil && !stored && p.Observer != nil {
+		if reason, ok := rejectReason(e); ok {
+			p.Observer.BlockRejected(reason)
+		}
+	}
+	return e
+}
+
+// rejectReason coarsely classifies an import failure that stored nothing.
+// Local service faults and cancellation are not block rejections.
+func rejectReason(e error) (string, bool) {
+	var local *replicationcap.LocalServiceError
+	var committed *core.CommittedError
+	if errors.As(e, &local) || errors.As(e, &committed) || errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
+		return "", false
+	}
+	for _, c := range []struct {
+		err    error
+		reason string
+	}{{core.ErrNotFound, observe.RejectUnknownParent}, {core.ErrAlreadyCommitted, observe.RejectDuplicate}, {core.ErrConflict, observe.RejectConflict}} {
+		if onlyExpected(e, func(e error) bool { return e == c.err }) {
+			return c.reason, true
+		}
+	}
+	return observe.RejectInvalid, true
+}
+
+func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.ExecutionResult, stored *bool) (returnErr error) {
 	if e := p.precheckSeal(ctx, b); e != nil {
 		return e
 	}
@@ -138,6 +173,17 @@ func (p *branchImporter) Import(ctx context.Context, b core.Block, r *core.Execu
 			return e
 		}
 		return localService(e)
+	}
+	*stored = true
+	if p.Observer != nil {
+		source := observe.SourceImported
+		if r != nil {
+			source = observe.SourceProduced
+		}
+		p.Observer.BlockCommitted(source)
+		if n := len(change.Detached); n > 0 {
+			p.Observer.Reorg(n)
+		}
 	}
 	defer func() {
 		if returnErr != nil {

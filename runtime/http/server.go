@@ -56,7 +56,10 @@ type Server struct {
 	cancel                          context.CancelFunc
 }
 
-func New(c Config, handler std.Handler, policy Errors) (*Server, error) {
+// New builds a single-use server. Optional wrap functions decorate the complete
+// bounded handler, outermost last, so they observe the final status including
+// admission rejections (429, 503) and limit failures.
+func New(c Config, handler std.Handler, policy Errors, wrap ...func(std.Handler) std.Handler) (*Server, error) {
 	if handler == nil {
 		return nil, fmt.Errorf("HTTP handler required")
 	}
@@ -128,6 +131,11 @@ func New(c Config, handler std.Handler, policy Errors) (*Server, error) {
 		}
 	}
 	s.handler = s.bound(handler)
+	for _, w := range wrap {
+		if w != nil {
+			s.handler = w(s.handler)
+		}
+	}
 	server.Handler = s.handler
 	s.server = server
 	return s, nil

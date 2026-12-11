@@ -3,15 +3,18 @@ package ops
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	"github.com/lengzhao/GoChainKit/plugins/mempool"
 	"github.com/lengzhao/GoChainKit/plugins/storage"
+	"github.com/lengzhao/GoChainKit/runtime/metrics"
 )
 
 type ledger struct {
@@ -148,5 +151,54 @@ func TestMetricsReadPoolStatsWithoutCandidates(t *testing.T) {
 	body = get(r, "/metrics").Body.String()
 	if !strings.Contains(body, "gochainkit_mempool_transactions 2") || strings.Contains(body, "gochainkit_mempool_deferred_transactions") {
 		t.Fatalf("pool without stats must fall back to candidates:\n%s", body)
+	}
+}
+
+type fixedHeight struct{ p core.ProtocolDescriptor }
+
+func (h fixedHeight) Protocol() core.ProtocolDescriptor    { return h.p }
+func (fixedHeight) BlockHeight(core.Block) (uint64, error) { return 7, nil }
+
+type headOnly struct{ HeadReader }
+
+type exporter string
+
+func (e exporter) WriteMetrics(w io.Writer) error {
+	_, err := io.WriteString(w, string(e))
+	return err
+}
+
+func TestMetricsHeightAndExporter(t *testing.T) {
+	p := testprotocol.New("ops")
+	l, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	if e != nil {
+		t.Fatal(e)
+	}
+	reg := metrics.New()
+	reg.BlockCommitted(observe.SourceProduced)
+	r, e := New(Config{}, Deps{Ledger: ledger{l, false}, Height: fixedHeight{p.Protocol()}, Metrics: reg})
+	if e != nil {
+		t.Fatal(e)
+	}
+	body := get(r, "/metrics").Body.String()
+	for _, want := range []string{"gochainkit_chain_head_height 7", "gochainkit_blocks_produced_total 1", "# TYPE gochainkit_chain_reorg_depth histogram"} {
+		if !strings.Contains(body, want+"\n") {
+			t.Fatalf("missing %q in\n%s", want, body)
+		}
+	}
+	// Head unavailable: the height sample is omitted, not reported as 0.
+	r, e = New(Config{}, Deps{Ledger: ledger{l, true}, Height: fixedHeight{p.Protocol()}, Metrics: exporter("custom_metric 1\n")})
+	if e != nil {
+		t.Fatal(e)
+	}
+	body = get(r, "/metrics").Body.String()
+	if strings.Contains(body, "gochainkit_chain_head_height") || !strings.Contains(body, "custom_metric 1\n") {
+		t.Fatalf("unexpected body\n%s", body)
+	}
+	if _, e = New(Config{}, Deps{Ledger: headOnly{ledger{l, false}}, Height: fixedHeight{p.Protocol()}}); e == nil {
+		t.Fatal("height accepted a ledger that cannot read blocks")
+	}
+	if _, e = New(Config{}, Deps{Ledger: ledger{l, false}, Height: fixedHeight{core.ProtocolDescriptor{Name: "other", Version: "1", Network: "x"}}}); e == nil {
+		t.Fatal("height accepted an incompatible protocol")
 	}
 }
