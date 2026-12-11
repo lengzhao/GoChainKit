@@ -227,6 +227,29 @@ type Mempool interface {
 	Remove(context.Context, []ID) error
 }
 
+// Admission classifies one transaction against the canonical head state for
+// pool admission only; it never changes block validity. Deferred means not
+// executable on top of head alone (for example a missing nonce predecessor or
+// an unavailable input). Sender optionally groups entries for per-sender quotas
+// and is opaque to the pool; empty disables the quota for that entry. Gap is
+// the number of missing sequence predecessors for sequenced models, else zero.
+type Admission struct {
+	Deferred bool
+	Sender   string
+	Gap      uint64
+}
+
+// AdmissionChecker is an optional protocol capability for stateful admission.
+// head is the canonical head block, state its isolated snapshot, and history a
+// read view for contextual rules. Permanent invalidity at head returns an error
+// matching ErrInvalidTransaction; any other error is a local failure. The check
+// must not mutate state and should cost far less than block execution: it reads
+// what the transaction touches and computes no state commitment.
+type AdmissionChecker interface {
+	ProtocolBound
+	CheckAdmission(ctx context.Context, history ChainStore, head Block, state StateReader, t Transaction) (Admission, error)
+}
+
 type TransactionSelector interface {
 	ProtocolBound
 	Select(context.Context, []Transaction, int) ([]Transaction, error)

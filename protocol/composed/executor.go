@@ -24,41 +24,12 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 		return core.ExecutionResult{}, e
 	}
 	var transition model.Transition
-	contextual, useContext := p.engine.(model.ContextualEngine)
-	if requirement, ok := p.engine.(model.ContextRequirement); ok {
-		useContext = useContext && requirement.RequiresExecutionContext()
-	}
-	if useContext {
-		if history == nil {
-			return core.ExecutionResult{}, fmt.Errorf("contextual model requires executor history")
-		}
-		parent, err := history.Block(ctx, core.ID(string(v.Header.Parent)))
+	if contextual, useContext := p.contextual(); useContext {
+		execution, err := p.executionContextFor(ctx, history, v)
 		if err != nil {
 			return core.ExecutionResult{}, err
 		}
-		parentEnvelope, err := Unwrap(parent)
-		if err != nil {
-			return core.ExecutionResult{}, err
-		}
-		parentEnvelope.Proof = nil
-		stableParent, err := Wrap(parentEnvelope)
-		if err != nil {
-			return core.ExecutionResult{}, err
-		}
-		stableEnvelope := clone(v)
-		stableEnvelope.Proof = nil
-		stableEnvelope.Header.StateRoot = nil
-		stableEnvelope.Header.ReceiptsRoot = nil
-		stableEnvelope.Header.Consensus = nil
-		stableEnvelope.Header.Consensus, err = p.rule.Draft(ctx, parentEnvelope, stableEnvelope.Header)
-		if err != nil {
-			return core.ExecutionResult{}, err
-		}
-		stableCandidate, err := Wrap(stableEnvelope)
-		if err != nil {
-			return core.ExecutionResult{}, err
-		}
-		transition, e = contextual.ExecuteInContext(ctx, s, txs, executionContext{parent: stableParent, candidate: stableCandidate, history: executionHistory{chain: history, parent: parent.ID()}, protocol: p})
+		transition, e = contextual.ExecuteInContext(ctx, s, txs, execution)
 	} else {
 		transition, e = p.engine.Execute(ctx, s, txs)
 	}
@@ -126,6 +97,50 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 		r.Receipts = append(r.Receipts, core.Receipt{TransactionID: receipt.TransactionID, Data: bytes.Clone(receipt.Data)})
 	}
 	return r, nil
+}
+
+// contextual reports whether the engine executes with block context.
+func (p *Protocol) contextual() (model.ContextualEngine, bool) {
+	contextual, useContext := p.engine.(model.ContextualEngine)
+	if requirement, ok := p.engine.(model.ContextRequirement); ok {
+		useContext = useContext && requirement.RequiresExecutionContext()
+	}
+	return contextual, useContext
+}
+
+// executionContextFor builds the model-visible context of candidate v: its
+// parent and itself without auxiliary proofs, results or seal-dependent fields.
+func (p *Protocol) executionContextFor(ctx context.Context, history core.ChainStore, v Envelope) (executionContext, error) {
+	if history == nil {
+		return executionContext{}, fmt.Errorf("contextual model requires executor history")
+	}
+	parent, err := history.Block(ctx, core.ID(string(v.Header.Parent)))
+	if err != nil {
+		return executionContext{}, err
+	}
+	parentEnvelope, err := Unwrap(parent)
+	if err != nil {
+		return executionContext{}, err
+	}
+	parentEnvelope.Proof = nil
+	stableParent, err := Wrap(parentEnvelope)
+	if err != nil {
+		return executionContext{}, err
+	}
+	stableEnvelope := clone(v)
+	stableEnvelope.Proof = nil
+	stableEnvelope.Header.StateRoot = nil
+	stableEnvelope.Header.ReceiptsRoot = nil
+	stableEnvelope.Header.Consensus = nil
+	stableEnvelope.Header.Consensus, err = p.rule.Draft(ctx, parentEnvelope, stableEnvelope.Header)
+	if err != nil {
+		return executionContext{}, err
+	}
+	stableCandidate, err := Wrap(stableEnvelope)
+	if err != nil {
+		return executionContext{}, err
+	}
+	return executionContext{parent: stableParent, candidate: stableCandidate, history: executionHistory{chain: history, parent: parent.ID()}, protocol: p}, nil
 }
 
 // Executor supplies optional model history without introducing a protocol-ledger

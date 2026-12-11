@@ -104,3 +104,12 @@ type Provider interface {
 	core.ProtocolBound
 	ExecutionModel() Engine
 }
+
+// Admitter optionally classifies one transaction for pool admission against
+// head state, cheaper than execution. execution describes the next block on top
+// of head and is nil for engines that execute without context. Permanent
+// invalidity returns an error matching core.ErrInvalidTransaction. Composed
+// protocols trial-execute the single transaction when an engine lacks this.
+type Admitter interface {
+	CheckAdmission(ctx context.Context, state core.StateReader, t core.Transaction, execution ExecutionContext) (core.Admission, error)
+}
