@@ -53,6 +53,10 @@ type chainSync struct {
 	accepting    bool
 	runContext   context.Context
 	handlers     sync.WaitGroup
+	// Canonical index cache, guarded by mu; see canonicalIndex.
+	chainHead core.ID
+	chainIDs  []core.ID
+	chainPos  map[core.ID]int
 }
 
 func init() { pluginkit.Register("sync/chain", NewSync) }
@@ -171,29 +175,57 @@ type syncMessage struct {
 }
 
 func (p *chainSync) message() syncMessage { return syncMessage{Descriptor: p.Rules.Protocol()} }
-func (p *chainSync) canonical(ctx context.Context) ([]core.Block, error) {
-	id, e := p.Ledger.Head(ctx)
+
+// canonicalIndex returns the canonical chain IDs in ascending order (genesis
+// first) and keeps a cached index updated from the previous head: only blocks
+// above the last common ancestor are read, so serving a peer request no longer
+// walks and decodes the whole chain. Callers hold p.mu and must not retain or
+// modify the returned slice after releasing it. On error the cache is unchanged.
+func (p *chainSync) canonicalIndex(ctx context.Context) ([]core.ID, error) {
+	head, e := p.Ledger.Head(ctx)
 	if e != nil {
 		return nil, e
 	}
-	var out []core.Block
+	if p.chainIDs != nil && head == p.chainHead {
+		return p.chainIDs, nil
+	}
+	var path []core.ID // new canonical suffix, head first
 	seen := map[core.ID]bool{}
-	for id != "" {
+	keep := 0
+	for id := head; id != ""; {
+		if i, ok := p.chainPos[id]; ok {
+			keep = i + 1
+			break
+		}
 		if seen[id] {
 			return nil, fmt.Errorf("ancestry cycle")
 		}
 		seen[id] = true
+		if e = ctx.Err(); e != nil {
+			return nil, e
+		}
 		b, e := p.Ledger.Block(ctx, id)
 		if e != nil {
 			return nil, e
 		}
-		out = append(out, b)
-		id, e = p.Rules.Parent(b)
-		if e != nil {
+		path = append(path, id)
+		if id, e = p.Rules.Parent(b); e != nil {
 			return nil, e
 		}
 	}
-	return out, nil
+	if p.chainPos == nil {
+		p.chainPos = map[core.ID]int{}
+	}
+	for _, old := range p.chainIDs[keep:] {
+		delete(p.chainPos, old)
+	}
+	ids := p.chainIDs[:keep:keep] // never overwrite a slice handed out earlier
+	for j := len(path) - 1; j >= 0; j-- {
+		p.chainPos[path[j]] = len(ids)
+		ids = append(ids, path[j])
+	}
+	p.chainIDs, p.chainHead = ids, head
+	return ids, nil
 }
 func (p *chainSync) handle(ctx context.Context, raw []byte) (out []byte, returnErr error) {
 	defer func() {
@@ -229,29 +261,30 @@ func (p *chainSync) handle(ctx context.Context, raw []byte) (out []byte, returnE
 			return nil, e
 		}
 	}
-	chain, e := p.canonical(ctx)
+	chain, e := p.canonicalIndex(ctx)
 	if e != nil {
 		return nil, localService(e)
 	}
-	index := len(chain)
+	// start is the first ascending position to send: just above the highest
+	// shared locator, or above the requester's cursor when it is canonical here.
+	start := 0
 	for _, loc := range req.Locator {
-		for j, b := range chain {
-			if b.ID() == core.ID(loc) && j < index {
-				index = j
-			}
+		if i, ok := p.chainPos[core.ID(loc)]; ok && i+1 > start {
+			start = i + 1
 		}
 	}
 	if len(req.Cursor) > 0 {
-		for j, b := range chain {
-			if b.ID() == core.ID(req.Cursor) {
-				index = j
-				break
-			}
+		if i, ok := p.chainPos[core.ID(req.Cursor)]; ok {
+			start = i + 1
 		}
 	}
 	resp := p.message()
-	for j := index - 1; j >= 0 && len(resp.Blocks) < 32; j-- {
-		v, e := p.Rules.EncodeBlock(chain[j])
+	for j := start; j < len(chain) && len(resp.Blocks) < 32; j++ {
+		b, e := p.Ledger.Block(ctx, chain[j])
+		if e != nil {
+			return nil, localService(e)
+		}
+		v, e := p.Rules.EncodeBlock(b)
 		if e != nil {
 			return nil, localService(e)
 		}
@@ -262,7 +295,7 @@ func (p *chainSync) handle(ctx context.Context, raw []byte) (out []byte, returnE
 			break
 		}
 		resp.Blocks = append(resp.Blocks, v)
-		resp.Cursor = []byte(chain[j].ID())
+		resp.Cursor = []byte(chain[j])
 	}
 	resp.Transactions, e = p.pendingBytes(ctx, (11<<18)-encodedSize(resp.Blocks))
 	if e != nil {
@@ -272,15 +305,16 @@ func (p *chainSync) handle(ctx context.Context, raw []byte) (out []byte, returnE
 }
 func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([]byte, error) {
 	p.mu.Lock()
-	chain, e := p.canonical(ctx)
+	chain, e := p.canonicalIndex(ctx)
 	req := p.message()
 	req.Cursor = cursor
 	if e == nil {
+		// Exponentially spaced locators from the head, then genesis.
 		for j, step := 0, 1; j < len(chain); j, step = j+step, step*2 {
-			req.Locator = append(req.Locator, []byte(chain[j].ID()))
+			req.Locator = append(req.Locator, []byte(chain[len(chain)-1-j]))
 		}
 		if len(chain) > 0 {
-			req.Locator = append(req.Locator, []byte(chain[len(chain)-1].ID()))
+			req.Locator = append(req.Locator, []byte(chain[0]))
 		}
 		req.Transactions, e = p.pendingBytes(ctx, 2<<20)
 	}
