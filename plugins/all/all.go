@@ -25,6 +25,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/plugins/message"
 	_ "github.com/lengzhao/GoChainKit/plugins/network"
 	_ "github.com/lengzhao/GoChainKit/plugins/node"
+	_ "github.com/lengzhao/GoChainKit/plugins/observe"
 	_ "github.com/lengzhao/GoChainKit/plugins/protocol"
 	_ "github.com/lengzhao/GoChainKit/plugins/query"
 	_ "github.com/lengzhao/GoChainKit/plugins/replication"

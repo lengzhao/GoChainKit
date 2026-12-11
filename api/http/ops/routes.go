@@ -14,6 +14,7 @@ import (
 
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -32,17 +33,28 @@ type Config struct {
 	MinPeers int `json:"minPeers"`
 }
 
-// Deps: Ledger is required; Pool and Network are optional and their metrics are
-// omitted when absent.
+// HeightReader reads a block's height. Protocols with linear heights (kv,
+// powkv, composed) provide it; heights stay opaque to core.
+type HeightReader interface {
+	core.ProtocolBound
+	BlockHeight(core.Block) (uint64, error)
+}
+
+// Deps: Ledger is required; the rest are optional and their metrics are
+// omitted when absent. Height also requires the ledger to read blocks
+// (core.ChainStore). Metrics appends an event registry such as observe/metrics.
 type Deps struct {
 	Ledger  HeadReader         `json:"ledger"`
 	Pool    core.Mempool       `json:"pool,omitempty"`
 	Network networkcap.Network `json:"network,omitempty"`
+	Height  HeightReader       `json:"height,omitempty"`
+	Metrics observe.Exporter   `json:"metrics,omitempty"`
 }
 
 type Routes struct {
 	cfg     Config
 	d       Deps
+	blocks  core.ChainStore // set with Height
 	timeout time.Duration
 	started time.Time
 }
@@ -69,6 +81,21 @@ func New(c Config, d Deps) (*Routes, error) {
 	} else if err := core.RequireCompatible(d.Ledger.Protocol(), d.Network); err != nil {
 		return nil, err
 	}
+	var blocks core.ChainStore
+	if isNil(d.Height) {
+		d.Height = nil
+	} else {
+		if err := core.RequireCompatible(d.Ledger.Protocol(), d.Height); err != nil {
+			return nil, err
+		}
+		var ok bool
+		if blocks, ok = d.Ledger.(core.ChainStore); !ok {
+			return nil, fmt.Errorf("ops API height requires a ledger that reads blocks")
+		}
+	}
+	if isNil(d.Metrics) {
+		d.Metrics = nil
+	}
 	if c.MinPeers < 0 {
 		return nil, fmt.Errorf("ops API minPeers must not be negative")
 	}
@@ -82,7 +109,7 @@ func New(c Config, d Deps) (*Routes, error) {
 			return nil, fmt.Errorf("ops API probeTimeout must be a positive duration")
 		}
 	}
-	return &Routes{cfg: c, d: d, timeout: t, started: time.Now()}, nil
+	return &Routes{cfg: c, d: d, blocks: blocks, timeout: t, started: time.Now()}, nil
 }
 
 func (r *Routes) Protocol() core.ProtocolDescriptor { return r.d.Ledger.Protocol() }
@@ -161,6 +188,11 @@ func (r *Routes) metrics(w http.ResponseWriter, req *http.Request) {
 			g("gochainkit_mempool_transactions", "Transactions currently in the pool.", float64(len(txs)))
 		}
 	}
+	if r.d.Height != nil {
+		if h, ok := r.headHeight(req.Context()); ok {
+			g("gochainkit_chain_head_height", "Height of the committed canonical head.", float64(h))
+		}
+	}
 	if r.d.Network != nil {
 		g("gochainkit_network_peers", "Connected network peers.", float64(len(r.d.Network.Peers())))
 	}
@@ -169,8 +201,27 @@ func (r *Routes) metrics(w http.ResponseWriter, req *http.Request) {
 	g("gochainkit_go_goroutines", "Number of goroutines.", float64(runtime.NumGoroutine()))
 	g("gochainkit_go_heap_alloc_bytes", "Heap bytes allocated and in use.", float64(ms.HeapAlloc))
 	m("counter", "gochainkit_go_gc_cycles_total", "Completed GC cycles.", float64(ms.NumGC))
+	if r.d.Metrics != nil {
+		_ = r.d.Metrics.WriteMetrics(&b) // bytes.Buffer writes do not fail
+	}
 	g("gochainkit_scrape_duration_seconds", "Time spent collecting these metrics.", time.Since(begin).Seconds())
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(b.Bytes())
+}
+
+// headHeight reads the committed head block within the probe timeout.
+func (r *Routes) headHeight(ctx context.Context) (uint64, bool) {
+	ctx, cancel := context.WithTimeout(ctx, r.timeout)
+	defer cancel()
+	id, err := r.d.Ledger.Head(ctx)
+	if err != nil {
+		return 0, false
+	}
+	b, err := r.blocks.Block(ctx, id)
+	if err != nil {
+		return 0, false
+	}
+	h, err := r.d.Height.BlockHeight(b)
+	return h, err == nil
 }

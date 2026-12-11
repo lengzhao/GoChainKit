@@ -9,6 +9,7 @@ import (
 	"github.com/lengzhao/GoChainKit/api"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/cap/query"
 	"github.com/lengzhao/GoChainKit/core"
 	host "github.com/lengzhao/GoChainKit/runtime/http"
@@ -34,6 +35,9 @@ type Deps struct {
 	Query   *api.Service            `json:"query"`
 	Network networkcap.Network      `json:"network,omitempty"`
 	Modules []httpcap.RouteProvider `json:"modules,omitempty"`
+	// Observer optionally receives each request's route template, method,
+	// final status and latency.
+	Observer observe.HTTPObserver `json:"observer,omitempty"`
 }
 type Server struct {
 	cfg     Config
@@ -91,11 +95,17 @@ func New(c Config, d Deps) (out *Server, err error) {
 			mux.Handle(route.Pattern, route.Handler)
 		}
 	}
+	var handler http.Handler = mux
+	var wrap []func(http.Handler) http.Handler
+	if !nilValue(d.Observer) {
+		handler = recordRoute(mux)
+		wrap = append(wrap, observeRequests(d.Observer))
+	}
 	h, err := host.New(host.Config{
 		Listen: c.Listen, MaxRequestBytes: c.MaxRequestBytes, MaxResponseBytes: c.MaxResponseBytes, MaxConcurrent: c.MaxConcurrent,
 		ReadHeaderTimeout: c.ReadHeaderTimeout, ReadTimeout: c.ReadTimeout, WriteTimeout: c.WriteTimeout, IdleTimeout: c.IdleTimeout,
 		RequestTimeout: c.RequestTimeout, ShutdownTimeout: c.ShutdownTimeout,
-	}, mux, host.Errors{Status: writeError, Failure: WriteError, NormalizeMuxErrors: true})
+	}, handler, host.Errors{Status: writeError, Failure: WriteError, NormalizeMuxErrors: true}, wrap...)
 	if err != nil {
 		return nil, err
 	}

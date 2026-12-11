@@ -58,7 +58,7 @@ API 分为领域服务、HTTP 传输和可选模型路由。`core` 不增加外�
 
 ## 装配与资源限制
 
-`api/http` 的 Deps 为 `query`、可选 `network` 和可选 `modules` 路由列表。`cap/http.RouteProvider` 只贡献路由；服务器统一应用请求上下文、并发限制和响应预算。模型路由没有自己的监听端口。不同账本的模块或服务不能混装到同一个节点。
+`api/http` 的 Deps 为 `query`、可选 `network`、可选 `modules` 路由列表和可选 `observer`（`cap/observe.HTTPObserver`，按路由模板、方法、状态码记录请求，见 [运维探针与指标](operations.md)）。`cap/http.RouteProvider` 只贡献路由；服务器统一应用请求上下文、并发限制和响应预算。模型路由没有自己的监听端口。不同账本的模块或服务不能混装到同一个节点。
 
 API 同时配置为根节点的 `resources` 和 `workers`：前者管理监听的启动与关闭，后者监督服务故障。节点取消会撤销活动请求，关闭过程等待处理函数退出后才释放账本。扩展路由必须遵守请求取消，不得自行保留请求或 ResponseWriter 启动脱离生命周期的任务。
 

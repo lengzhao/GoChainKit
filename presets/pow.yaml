@@ -5,13 +5,16 @@ protocol:
 backend:
   use: backend/bolt
   config: {path: data/pow-chain.db}
+# Shared metrics registry: optional observer for ledger, pool, import, sync and API.
+metrics:
+  use: observe/metrics
 ledger:
   use: storage/kv
-  deps: {protocol: protocol, backend: backend}
+  deps: {protocol: protocol, backend: backend, observer: metrics}
 pool:
   use: mempool/memory
   config: {maxTransactions: 1000, maxBytes: 16777216}
-  deps: {protocol: protocol, ledger: ledger}
+  deps: {protocol: protocol, ledger: ledger, observer: metrics}
 base-protocol:
   use: protocol/kv
   config: {chainID: dev, stateCommitment: state-tree/v1}
@@ -40,12 +43,12 @@ network:
   deps: {protocol: protocol, identity: identity}
 importer:
   use: importer/branch
-  deps: {protocol: protocol, ledger: ledger, executor: executor, pool: pool}
+  deps: {protocol: protocol, ledger: ledger, executor: executor, pool: pool, observer: metrics}
 router: {use: message/router, deps: {network: network}}
 replication:
   use: sync/chain
   config: {interval: 500ms}
-  deps: {protocol: protocol, ledger: ledger, pool: pool, network: network, router: router, importer: importer}
+  deps: {protocol: protocol, ledger: ledger, pool: pool, network: network, router: router, importer: importer, observer: metrics}
 consensus:
   use: consensus/pow
   config: {interval: 1s}
@@ -53,10 +56,13 @@ consensus:
 api-query:
   use: api/query
   deps: {protocol: protocol, ledger: ledger, pool: pool}
+api-ops:
+  use: api/ops
+  deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics}
 api:
   use: api/http
   config: {listen: '127.0.0.1:8081'}
-  deps: {query: api-query, network: network}
+  deps: {query: api-query, network: network, modules: [api-ops], observer: metrics}
 node:
   use: node/default
   config: {shutdownTimeout: 5s}

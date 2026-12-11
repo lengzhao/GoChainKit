@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
 	"slices"
 	"sync"
@@ -55,6 +56,8 @@ const (
 type Deps struct {
 	Protocol core.TransactionProtocol `json:"protocol"`
 	Ledger   core.LedgerReader        `json:"ledger,omitempty"`
+	// Observer optionally counts admission rejections (full or invalid).
+	Observer observe.MempoolObserver `json:"observer,omitempty"`
 }
 type entry struct {
 	id   core.ID
@@ -74,6 +77,7 @@ type pool struct {
 	protocol core.TransactionProtocol
 	ledger   core.LedgerReader
 	checker  core.AdmissionChecker
+	observer observe.MempoolObserver
 	now      func() time.Time
 	entries  []entry // arrival order
 	ids      map[core.ID]bool
@@ -112,7 +116,7 @@ func NewMemory(cfg MemoryConfig, deps Deps) (core.Mempool, error) {
 			return nil, fmt.Errorf("mempool/memory: deferredTTL must be a duration in (0, 24h]")
 		}
 	}
-	p := &pool{cfg: cfg, ttl: ttl, protocol: deps.Protocol, now: time.Now, ids: make(map[core.ID]bool), senders: make(map[string]int)}
+	p := &pool{cfg: cfg, ttl: ttl, protocol: deps.Protocol, observer: deps.Observer, now: time.Now, ids: make(map[core.ID]bool), senders: make(map[string]int)}
 	if deps.Ledger != nil {
 		if deps.Ledger.LedgerID() == nil {
 			return nil, core.ErrLedgerMismatch
@@ -176,6 +180,17 @@ func invalidAtHead(err error) bool {
 }
 
 func (p *pool) Add(ctx context.Context, t core.Transaction) error {
+	err := p.add(ctx, t)
+	if err != nil && p.observer != nil {
+		if errors.Is(err, core.ErrFull) {
+			p.observer.MempoolRejected(observe.MempoolFull)
+		} else if errors.Is(err, core.ErrInvalidTransaction) {
+			p.observer.MempoolRejected(observe.MempoolInvalid)
+		}
+	}
+	return err
+}
+func (p *pool) add(ctx context.Context, t core.Transaction) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
