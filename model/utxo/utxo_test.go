@@ -37,7 +37,7 @@ func TestSpendDeletesInputPreservesChangeAndPaysFee(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(change.Deletes) != 1 {
+	if len(change.Deletes) != 2 {
 		t.Fatal("input not explicitly deleted")
 	}
 	next, err := core.ApplyStateChanges(ctx, state, change.Writes, change.Deletes)

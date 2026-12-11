@@ -177,9 +177,9 @@ func New(c Config) (*Engine, error) {
 	return &Engine{c.Network, append([]assetcap.Allocation(nil), c.Allocations...), id, c.CoinbaseMaturity}, nil
 }
 func (e *Engine) Protocol() core.ProtocolDescriptor {
-	version := "1"
+	version := "3/owner-index"
 	if e.maturity != 0 {
-		version = fmt.Sprintf("2/maturity/%d", e.maturity)
+		version = fmt.Sprintf("3/owner-index/maturity/%d", e.maturity)
 	}
 	return core.ProtocolDescriptor{Name: "utxo", Version: version, Network: e.network}
 }
@@ -221,7 +221,9 @@ func (e *Engine) Genesis(ctx context.Context) (map[string][]byte, error) {
 	}
 	out := map[string][]byte{}
 	for i, a := range e.allocations {
-		out[outputKey(Outpoint{e.genesisID, uint32(i)})] = encode(Output{a.Address, a.Amount})
+		k := outputKey(Outpoint{e.genesisID, uint32(i)})
+		out[k] = encode(Output{a.Address, a.Amount})
+		out[ownerKey(a.Address, k)] = []byte{1}
 	}
 	return out, nil
 }
@@ -341,6 +343,13 @@ func (e *Engine) execute(ctx context.Context, parent core.StateReader, txs []cor
 				return reject(core.TransactionRejected, "input amount overflow")
 			}
 			state.Delete(k)
+			ik := ownerKey(coin.To, k)
+			state.Delete(ik)
+			if _, created := out.Writes[ik]; created {
+				delete(out.Writes, ik)
+			} else {
+				deleted[ik] = true
+			}
 			spent[k] = true
 			// Outputs produced and consumed inside one execution need no persisted delete.
 			if _, created := out.Writes[k]; created {
@@ -366,6 +375,9 @@ func (e *Engine) execute(ctx context.Context, parent core.StateReader, txs []cor
 			encoded := encode(coin)
 			state.Set(k, encoded)
 			out.Writes[k] = bytes.Clone(encoded)
+			ik := ownerKey(coin.To, k)
+			state.Set(ik, []byte{1})
+			out.Writes[ik] = []byte{1}
 		}
 		if outputs > inputs {
 			return reject(core.TransactionRejected, "outputs exceed inputs")
@@ -413,7 +425,7 @@ func (e *Engine) CreditAtHeight(ctx context.Context, parent core.StateReader, mi
 	if height > ^uint64(0)-e.maturity {
 		return model.Transition{}, fmt.Errorf("coinbase maturity overflow")
 	}
-	writes := map[string][]byte{k: encode(Output{mint.To, mint.Amount}), marker: []byte{1}}
+	writes := map[string][]byte{k: encode(Output{mint.To, mint.Amount}), ownerKey(mint.To, k): []byte{1}, marker: []byte{1}}
 	if e.maturity != 0 {
 		writes[maturityKey(k)] = binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, height), height+e.maturity)
 	}

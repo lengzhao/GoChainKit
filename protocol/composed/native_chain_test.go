@@ -3,6 +3,7 @@ package composed_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"math/big"
 	"path/filepath"
@@ -16,10 +17,13 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/model/asset"
 	btc "github.com/lengzhao/GoChainKit/model/bitcoin"
 	"github.com/lengzhao/GoChainKit/model/evm"
+	"github.com/lengzhao/GoChainKit/model/utxo"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/rules/pow"
 )
@@ -33,6 +37,40 @@ type nativeFixture struct {
 func nativeFixtureFor(t *testing.T, kind string) nativeFixture {
 	t.Helper()
 	ctx := context.Background()
+	if kind == "utxo" {
+		key := ed25519.NewKeyFromSeed(make([]byte, 32))
+		owner := asset.AddressOf(key.Public().(ed25519.PublicKey))
+		recipient := assetcap.Address{2}
+		e, err := utxo.New(utxo.Config{Network: "native-utxo", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw := utxo.Transaction{Network: "native-utxo", Inputs: []utxo.Input{{Previous: e.GenesisOutpoints()[0]}}, Outputs: []utxo.Output{{To: recipient, Amount: 90}}}
+		if err := raw.Sign(key); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := utxo.Wrap(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return nativeFixture{e, tx, func(t *testing.T, s core.StateReader, applied bool) {
+			t.Helper()
+			a, err := e.Coins(ctx, s, owner, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			b, err := e.Coins(ctx, s, recipient, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if applied && (len(a) != 0 || len(b) != 1 || b[0].Amount != 90) {
+				t.Fatalf("applied: owner=%v recipient=%v", a, b)
+			}
+			if !applied && (len(a) != 1 || a[0].Amount != 100 || len(b) != 0) {
+				t.Fatalf("reverted: owner=%v recipient=%v", a, b)
+			}
+		}}
+	}
 	if kind == "bitcoin" {
 		key, _ := btcec.PrivKeyFromBytes(bytes.Repeat([]byte{1}, 32))
 		script, err := txscript.NewScriptBuilder().AddData(key.PubKey().SerializeCompressed()).AddOp(txscript.OP_CHECKSIG).Script()
@@ -144,7 +182,7 @@ func nativeFixtureFor(t *testing.T, kind string) nativeFixture {
 }
 
 func TestNativeChainsReorgNetworkAndRecovery(t *testing.T) {
-	for _, kind := range []string{"bitcoin", "evm", "evm-contract"} {
+	for _, kind := range []string{"utxo", "bitcoin", "evm", "evm-contract"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := context.Background()
 			f := nativeFixtureFor(t, kind)
