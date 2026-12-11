@@ -15,6 +15,7 @@ import (
 	"github.com/lengzhao/GoChainKit/plugins/storage"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
+	"math/big"
 	"testing"
 	"time"
 )
@@ -117,4 +118,46 @@ type powTestProtocol struct{ consensuscap.WorkProtocol }
 
 func (powTestProtocol) Protocol() core.ProtocolDescriptor {
 	return core.ProtocolDescriptor{Name: "test", Version: "1", Network: "test"}
+}
+
+type workLedger struct {
+	core.LedgerReader
+	head core.ID
+}
+
+func (l *workLedger) Head(context.Context) (core.ID, error) { return l.head, nil }
+func (l *workLedger) Block(_ context.Context, id core.ID) (core.Block, error) {
+	return workBlock(id), nil
+}
+
+type workBlock core.ID
+
+func (b workBlock) ID() core.ID { return core.ID(b) }
+
+type workProtocol struct{ consensuscap.WorkProtocol }
+
+func (workProtocol) Work(b core.Block) (*big.Int, error) {
+	if b.ID() == "genesis" {
+		return new(big.Int), nil
+	}
+	return new(big.Int).Lsh(big.NewInt(1), 70), nil
+}
+
+type workRecorder struct{ values []float64 }
+
+func (r *workRecorder) WorkDifficulty(v float64) { r.values = append(r.values, v) }
+
+func TestPoWReportsHeadWorkOncePerHead(t *testing.T) {
+	ledger := &workLedger{head: "genesis"}
+	rec := &workRecorder{}
+	p := &powConsensus{PoWDeps: PoWDeps{Protocol: workProtocol{}, Ledger: ledger, Observer: rec}}
+	var last core.ID
+	p.reportWork(context.Background(), &last)
+	ledger.head = "b1"
+	p.reportWork(context.Background(), &last)
+	p.reportWork(context.Background(), &last)
+	if len(rec.values) != 1 || rec.values[0] != 1<<70 {
+		t.Fatalf("reports %v", rec.values)
+	}
+	(&powConsensus{PoWDeps: PoWDeps{Protocol: workProtocol{}, Ledger: ledger}}).reportWork(context.Background(), new(core.ID))
 }

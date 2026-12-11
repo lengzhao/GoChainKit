@@ -26,6 +26,22 @@ jobs:
       - run: go vet ./...
       - name: test (race)
         run: go test -race -timeout 20m ./...
+  alert-rules:
+    # Validates the example alert rules and Alertmanager routing with pinned
+    # official images (keep in sync with PROMETHEUS_VERSION/ALERTMANAGER_VERSION
+    # in the Makefile).
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PROMETHEUS_IMAGE: prom/prometheus:v3.16.0
+      ALERTMANAGER_IMAGE: prom/alertmanager:v0.35.1
+    steps:
+      - uses: actions/checkout@v4
+      - name: promtool check rules / amtool check-config
+        run: >
+          make rules
+          PROMTOOL="docker run --rm -v $PWD:/w -w /w --entrypoint promtool $PROMETHEUS_IMAGE"
+          AMTOOL="docker run --rm -v $PWD:/w -w /w --entrypoint amtool $ALERTMANAGER_IMAGE"
   bench-smoke:
     # Compiles and runs a couple of benchmarks once so the baseline suite cannot rot.
     runs-on: ubuntu-latest

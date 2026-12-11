@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
@@ -21,6 +22,9 @@ type Rule interface {
 type Deps struct {
 	Rule   Rule           `json:"rule"`
 	Signer signcap.Signer `json:"signer"`
+	// Observer optionally receives the outcome of each slot assigned to this
+	// signer: signed, or missed when the slot ended without a signature.
+	Observer observe.AuthorityObserver `json:"observer,omitempty"`
 }
 type Config struct {
 	Clock func() time.Time `json:"-"`
@@ -34,6 +38,12 @@ type Sealer struct {
 	// The guard is process-local: a restart within the same slot is not covered.
 	mu     sync.Mutex
 	signed uint64
+	// tracked is the latest slot seen by Ready and assigned whether Ready
+	// found it to be this signer's turn. When Ready first sees a later slot,
+	// an assigned tracked slot that was not signed is reported as missed.
+	// Slots signed are reported by Seal, at most once each (see signed).
+	tracked  uint64
+	assigned bool
 }
 
 func New(c Config, d Deps) (*Sealer, error) {
@@ -52,6 +62,29 @@ func (s *Sealer) lastSigned() uint64 {
 	return s.signed
 }
 
+// advance closes the tracked slot once the clock reached a later one. Slots
+// between two Ready calls that were never observed are not judged.
+func (s *Sealer) advance(slot uint64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slot <= s.tracked {
+		return
+	}
+	if s.assigned && s.signed != s.tracked && s.deps.Observer != nil {
+		s.deps.Observer.AuthoritySlot(false)
+	}
+	s.tracked, s.assigned = slot, false
+}
+
+// assign records that the current slot belongs to this signer.
+func (s *Sealer) assign(slot uint64) {
+	s.mu.Lock()
+	if slot == s.tracked {
+		s.assigned = true
+	}
+	s.mu.Unlock()
+}
+
 // Ready is local scheduling only; historical rule validation never uses the clock.
 func (s *Sealer) Ready(ctx context.Context, parent core.Block) error {
 	p, e := composed.Unwrap(parent)
@@ -66,6 +99,7 @@ func (s *Sealer) Ready(ctx context.Context, parent core.Block) error {
 		}
 		return e
 	}
+	s.advance(slot)
 	old, e := s.deps.Rule.Slot(p.Header.Timestamp)
 	if e != nil {
 		return e
@@ -85,6 +119,7 @@ func (s *Sealer) Ready(ctx context.Context, parent core.Block) error {
 	if key.Algorithm != m.Key.Algorithm || !bytes.Equal(key.Bytes, m.Key.Bytes) {
 		return core.ErrNoProposal
 	}
+	s.assign(slot)
 	return nil
 }
 func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, error) {
@@ -142,5 +177,8 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 		return nil, e
 	}
 	s.signed = slot
+	if s.deps.Observer != nil {
+		s.deps.Observer.AuthoritySlot(true)
+	}
 	return composed.Wrap(v)
 }

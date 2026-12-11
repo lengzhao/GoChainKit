@@ -82,3 +82,34 @@ type SyncObserver interface {
 type Exporter interface {
 	WriteMetrics(io.Writer) error
 }
+
+// Optional consensus extensions. Engines and sealers accept these as their own
+// optional observer dependency, so the metrics registry never imports a
+// consensus package and consensus packages never import the registry.
+
+// AuthorityObserver receives slot outcomes from a local authority (PoA)
+// sealer. A slot is reported once, and only when it was assigned to the local
+// signer: signed is true when a block was signed for it and false when the slot
+// ended without one. Slots the sealer never observed (process stopped) are not
+// reported.
+type AuthorityObserver interface {
+	AuthoritySlot(signed bool)
+}
+
+// WorkObserver receives the proof-of-work difficulty of the committed head,
+// expressed as the expected number of hashes needed to seal it (its work).
+type WorkObserver interface {
+	WorkDifficulty(expectedHashes float64)
+}
+
+// DataFile is one local file holding node data. Name is a short, stable label
+// (the file's base name) and Path its absolute path.
+type DataFile struct {
+	Name, Path string
+}
+
+// DataFileProvider is an optional extension of storage backends that keep data
+// in local files; api/ops reports their size and filesystem free space.
+type DataFileProvider interface {
+	DataFiles() []DataFile
+}

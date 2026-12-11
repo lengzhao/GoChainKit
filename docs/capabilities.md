@@ -31,7 +31,7 @@
 | `cap/http` | 无账本 Transport、绑定链 owner 的 Server 与路由贡献能力 | `runtime/http` 共用传输运行器；链 API 保留协议/账本检查，模型路由按需装配 |
 | `cap/storage` | 命名空间 KV 事务、独立拥有的数据库句柄与后端打开器 | 通用账本消费，内存/Bolt 后端实现；不包含链规则 |
 | `cap/keystore` | 可选本地机密保存、独占创建与口令来源 | 内存/加密文件实现，libp2p 身份适配消费；不强制 Signer 导出私钥 |
-| `cap/observe` | 观测能力：出块/导入/重组/被拒块、存储错误、交易池拒绝、同步高度与 HTTP 请求的只写事件接口及指标导出 | 已接入 node/coordinator、importer/branch、sync/chain、storage/kv、mempool/memory、api/http（均为可选依赖）；`runtime/metrics` 实现、`observe/metrics` 注册，`api/ops` 输出；single、pow presets 已接线；资源指标与其余 presets 待补，见 [运维探针与指标](operations.md) |
+| `cap/observe` | 观测能力：出块/导入/重组/被拒块、存储错误、交易池拒绝、同步高度与 HTTP 请求的只写事件接口及指标导出；可选扩展 `AuthorityObserver`（PoA slot 签名/漏块）、`WorkObserver`（PoW 链头难度）、`DataFileProvider`（存储文件） | 已接入 node/coordinator、importer/branch、sync/chain、storage/kv、mempool/memory、api/http、consensus/pow、seal/authority、backend/bolt（均为可选依赖）；`runtime/metrics` 实现、`observe/metrics` 注册，`api/ops` 输出并附资源指标（`runtime/resource`：文件系统空间 linux/darwin，文件描述符 linux）；全部内置预设、devnet 模板与 authority-init 已接线，见 [运维探针与指标](operations.md) |
 
 不保留旧扩展接口的 core/model 路径、别名或转发函数；无消费者的旧 Message/Transport 定义已删除。模型实现仍位于 `model/account`、`model/utxo`；`model/asset` 仅保留地址派生、费用编码与安全加法等算法助手。状态应用直接使用 `core.ApplyStateChanges`，cap 不包含应用算法。交易编码、磁盘格式与链规则未因此改变。
 

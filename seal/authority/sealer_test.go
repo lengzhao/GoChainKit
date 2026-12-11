@@ -14,6 +14,7 @@ import (
 	suite "github.com/lengzhao/GoChainKit/signer/ed25519"
 	custody "github.com/lengzhao/GoChainKit/signer/keystore"
 	"github.com/lengzhao/GoChainKit/validator/static"
+	"slices"
 	"testing"
 	"time"
 )
@@ -137,5 +138,51 @@ func TestNoSecondSignatureInSameSlot(t *testing.T) {
 	sb, next := candidate(sibling, 104)
 	if _, e := sealer.Seal(ctx, sb, next); e != nil {
 		t.Fatal(e)
+	}
+}
+
+type slotRecorder struct{ outcomes []bool }
+
+func (r *slotRecorder) AuthoritySlot(signed bool) { r.outcomes = append(r.outcomes, signed) }
+
+// Each assigned slot is reported once: signed by Seal, missed when Ready first
+// sees a later slot. A reorg inside a signed slot is not a miss (GCK-13).
+func TestSlotOutcomesReported(t *testing.T) {
+	ctx := context.Background()
+	pub, key, _ := ed25519.GenerateKey(nil)
+	members, _ := static.New(static.Config{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: pub}}}})
+	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 1, EpochSlots: 10}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
+	store := keystore.NewMemory()
+	store.Create(ctx, "consensus", key)
+	signer, _ := custody.New(custody.Config{KeyID: "consensus"}, custody.Deps{Store: store})
+	rec := &slotRecorder{}
+	now := int64(103)
+	sealer, _ := New(Config{Clock: func() time.Time { return time.Unix(now, 0) }}, Deps{Rule: rule, Signer: signer, Observer: rec})
+	genesis := composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Timestamp: 100}}
+	gb, _ := composed.Wrap(genesis)
+	h := composed.Header{Version: 1, Binding: make([]byte, 32), Parent: []byte(genesis.ID()), Height: 1, Timestamp: 103, Producer: []byte("a"), StateRoot: make([]byte, 32), ReceiptsRoot: make([]byte, 32)}
+	h.Consensus, _ = rule.Draft(ctx, genesis, h)
+	candidate, _ := composed.Wrap(composed.Envelope{Header: h})
+	if e := sealer.Ready(ctx, gb); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := sealer.Seal(ctx, gb, candidate); e != nil {
+		t.Fatal(e)
+	}
+	// Reorg within the signed slot: refused, and not a miss.
+	sibling, _ := composed.Wrap(composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Parent: []byte(genesis.ID()), Height: 1, Timestamp: 101}})
+	if e := sealer.Ready(ctx, sibling); !errors.Is(e, core.ErrNoProposal) {
+		t.Fatal(e)
+	}
+	now = 104 // slot 4 assigned, never sealed
+	if e := sealer.Ready(ctx, sibling); e != nil {
+		t.Fatal(e)
+	}
+	now = 106 // slot 4 missed; slot 5 never observed
+	sealer.Ready(ctx, sibling)
+	now = 107 // slot 6 missed
+	sealer.Ready(ctx, sibling)
+	if want := []bool{true, false, false}; !slices.Equal(rec.outcomes, want) {
+		t.Fatalf("outcomes %v, want %v", rec.outcomes, want)
 	}
 }

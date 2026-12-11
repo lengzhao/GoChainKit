@@ -76,6 +76,14 @@ type Registry struct {
 	syncMu                  sync.Mutex
 	syncReported, syncKnown bool
 	syncLocal, syncBest     uint64
+
+	// Consensus extensions; rendered only after the first report so nodes
+	// running another engine do not export misleading zeros.
+	authorityMu                    sync.Mutex
+	authorityReported              bool
+	slotsSigned, slotsMissed, runs uint64
+	workReported                   atomic.Bool
+	work                           atomic.Uint64 // float64 bits
 }
 
 func New() *Registry {
@@ -155,6 +163,31 @@ func (r *Registry) SyncStatus(local, best uint64, known bool) {
 	r.syncMu.Lock()
 	r.syncReported, r.syncKnown, r.syncLocal, r.syncBest = true, known, local, best
 	r.syncMu.Unlock()
+}
+
+// AuthoritySlot implements observe.AuthorityObserver. A signed slot resets the
+// consecutive-missed run.
+func (r *Registry) AuthoritySlot(signed bool) {
+	r.authorityMu.Lock()
+	r.authorityReported = true
+	if signed {
+		r.slotsSigned++
+		r.runs = 0
+	} else {
+		r.slotsMissed++
+		r.runs++
+	}
+	r.authorityMu.Unlock()
+}
+
+// WorkDifficulty implements observe.WorkObserver; non-finite or negative
+// values are ignored.
+func (r *Registry) WorkDifficulty(expectedHashes float64) {
+	if math.IsNaN(expectedHashes) || math.IsInf(expectedHashes, 0) || expectedHashes < 0 {
+		return
+	}
+	r.work.Store(math.Float64bits(expectedHashes))
+	r.workReported.Store(true)
 }
 
 // Snapshot accessors for tests and embedding applications.
@@ -244,6 +277,22 @@ func (r *Registry) WriteMetrics(out io.Writer) error {
 		w.sample("gochainkit_sync_gap_blocks", "", float64(gap))
 	}
 
+	r.authorityMu.Lock()
+	authority, signed, missed, run := r.authorityReported, r.slotsSigned, r.slotsMissed, r.runs
+	r.authorityMu.Unlock()
+	if authority {
+		w.header("gochainkit_poa_slots_signed_total", "counter", "Slots assigned to the local authority for which it signed a block.")
+		w.sample("gochainkit_poa_slots_signed_total", "", float64(signed))
+		w.header("gochainkit_poa_slots_missed_total", "counter", "Slots assigned to the local authority that ended without its signature.")
+		w.sample("gochainkit_poa_slots_missed_total", "", float64(missed))
+		w.header("gochainkit_poa_consecutive_missed_slots", "gauge", "Assigned slots missed in a row since the last signed one.")
+		w.sample("gochainkit_poa_consecutive_missed_slots", "", float64(run))
+	}
+	if r.workReported.Load() {
+		w.header("gochainkit_pow_difficulty", "gauge", "Proof-of-work of the committed head: expected hashes to seal it.")
+		w.sample("gochainkit_pow_difficulty", "", math.Float64frombits(r.work.Load()))
+	}
+
 	r.httpMu.RLock()
 	keys := make([]httpKey, 0, len(r.httpRequests))
 	for k := range r.httpRequests {
@@ -277,10 +326,12 @@ func (r *Registry) WriteMetrics(out io.Writer) error {
 }
 
 var (
-	_ observe.ChainObserver   = (*Registry)(nil)
-	_ observe.StorageObserver = (*Registry)(nil)
-	_ observe.MempoolObserver = (*Registry)(nil)
-	_ observe.HTTPObserver    = (*Registry)(nil)
-	_ observe.SyncObserver    = (*Registry)(nil)
-	_ observe.Exporter        = (*Registry)(nil)
+	_ observe.ChainObserver     = (*Registry)(nil)
+	_ observe.StorageObserver   = (*Registry)(nil)
+	_ observe.MempoolObserver   = (*Registry)(nil)
+	_ observe.HTTPObserver      = (*Registry)(nil)
+	_ observe.SyncObserver      = (*Registry)(nil)
+	_ observe.Exporter          = (*Registry)(nil)
+	_ observe.AuthorityObserver = (*Registry)(nil)
+	_ observe.WorkObserver      = (*Registry)(nil)
 )

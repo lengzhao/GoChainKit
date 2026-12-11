@@ -89,3 +89,66 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "{{ $labels.instance }} {{ $labels.route }} p95 latency above 1s"
+
+  - name: gochainkit-resources
+    rules:
+      # Filesystem and file gauges need api/ops storage deps (backend/bolt);
+      # filesystem gauges are exported on linux and darwin only.
+      - alert: GoChainKitDiskSpaceLow
+        expr: gochainkit_storage_filesystem_avail_bytes / gochainkit_storage_filesystem_size_bytes < 0.10
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} filesystem holding {{ $labels.file }} has less than 10% free"
+      - alert: GoChainKitDiskSpaceCritical
+        expr: gochainkit_storage_filesystem_avail_bytes / gochainkit_storage_filesystem_size_bytes < 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} filesystem holding {{ $labels.file }} has less than 5% free"
+      - alert: GoChainKitDiskFillingUp
+        # Linear projection over 6h; ignores short bursts such as compaction.
+        expr: predict_linear(gochainkit_storage_filesystem_avail_bytes[6h], 24 * 3600) < 0
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} filesystem holding {{ $labels.file }} projected full within 24h"
+      - alert: GoChainKitDatabaseGrowthFast
+        # bbolt files never shrink in place, so growth is a monotone signal.
+        expr: delta(gochainkit_storage_file_size_bytes[1h]) > 1073741824
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} {{ $labels.file }} grew by more than 1GiB in 1h"
+      - alert: GoChainKitFileDescriptorsHigh
+        # linux only (/proc/self/fd).
+        expr: gochainkit_process_open_fds / gochainkit_process_max_fds > 0.8
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} uses more than 80% of its file descriptor limit"
+
+  - name: gochainkit-consensus
+    rules:
+      - alert: GoChainKitPoAMissedSlots
+        # Only the slots assigned to this node's signer are counted.
+        expr: gochainkit_poa_consecutive_missed_slots >= 3
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} missed {{ $value }} of its PoA slots in a row"
+      - alert: GoChainKitPoAMissRateHigh
+        expr: >
+          increase(gochainkit_poa_slots_missed_total[1h])
+          / (increase(gochainkit_poa_slots_missed_total[1h]) + increase(gochainkit_poa_slots_signed_total[1h])) > 0.2
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} missed more than 20% of its PoA slots in 1h"
+      - alert: GoChainKitPoWDifficultyDrop
+        # A sharp drop usually means a retarget after hash power left, or a
+        # node following a low-work fork.
+        expr: gochainkit_pow_difficulty < 0.5 * max_over_time(gochainkit_pow_difficulty[6h])
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} PoW difficulty fell below half of its 6h maximum"

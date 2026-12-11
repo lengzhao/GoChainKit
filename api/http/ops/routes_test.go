@@ -6,6 +6,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -200,5 +203,41 @@ func TestMetricsHeightAndExporter(t *testing.T) {
 	}
 	if _, e = New(Config{}, Deps{Ledger: ledger{l, false}, Height: fixedHeight{core.ProtocolDescriptor{Name: "other", Version: "1", Network: "x"}}}); e == nil {
 		t.Fatal("height accepted an incompatible protocol")
+	}
+}
+
+type files []observe.DataFile
+
+func (f files) DataFiles() []observe.DataFile { return f }
+
+func TestStorageAndProcessResources(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "chain.db")
+	if e := os.WriteFile(path, make([]byte, 1234), 0600); e != nil {
+		t.Fatal(e)
+	}
+	p := testprotocol.New("ops")
+	l, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	missing := files{{Name: "later.db", Path: filepath.Join(dir, "later.db")}}
+	r, e := New(Config{}, Deps{Ledger: ledger{l, false}, Storage: []observe.DataFileProvider{files{{Name: "chain.db", Path: path}}, missing}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	body := get(r, "/metrics").Body.String()
+	if !strings.Contains(body, `gochainkit_storage_file_size_bytes{file="chain.db"} 1234`) || strings.Contains(body, `gochainkit_storage_file_size_bytes{file="later.db"}`) {
+		t.Fatalf("file sizes\n%s", body)
+	}
+	fs := strings.Contains(body, `gochainkit_storage_filesystem_avail_bytes{file="chain.db"}`) && strings.Contains(body, `gochainkit_storage_filesystem_size_bytes{file="later.db"}`)
+	if fs != (runtime.GOOS == "linux" || runtime.GOOS == "darwin") {
+		t.Fatalf("filesystem metrics on %s\n%s", runtime.GOOS, body)
+	}
+	if strings.Contains(body, "gochainkit_process_open_fds ") != (runtime.GOOS == "linux") || strings.Contains(body, "gochainkit_process_max_fds ") != (runtime.GOOS == "linux") {
+		t.Fatalf("descriptor metrics on %s\n%s", runtime.GOOS, body)
+	}
+
+	for _, bad := range []observe.DataFileProvider{files{{Name: "", Path: path}}, files{{Name: "x", Path: "relative.db"}}, files{{Name: "a", Path: path}, {Name: "a", Path: path}}, nil} {
+		if _, e := New(Config{}, Deps{Ledger: ledger{l, false}, Storage: []observe.DataFileProvider{bad}}); e == nil {
+			t.Fatalf("accepted %v", bad)
+		}
 	}
 }

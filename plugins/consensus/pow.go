@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"
+	"math/big"
 	"sync"
 	"time"
 )
@@ -22,6 +24,8 @@ type PoWDeps struct {
 	Builder     core.BlockBuilder            `json:"builder"`
 	Importer    replicationcap.BlockImporter `json:"importer"`
 	Replication replicationcap.Replicator    `json:"replication"`
+	// Observer optionally receives the committed head's work (difficulty).
+	Observer observe.WorkObserver `json:"observer,omitempty"`
 }
 type powConsensus struct {
 	PoWDeps
@@ -93,7 +97,7 @@ func (p *powConsensus) Run(ctx context.Context, h core.ConsensusHost) (returnErr
 	}()
 	tick := time.NewTicker(p.interval)
 	defer tick.Stop()
-	var miningParent core.ID
+	var miningParent, reported core.ID
 	for {
 		select {
 		case <-ctx.Done():
@@ -110,6 +114,7 @@ func (p *powConsensus) Run(ctx context.Context, h core.ConsensusHost) (returnErr
 				return e
 			}
 		case <-tick.C:
+			p.reportWork(run, &reported)
 			if !p.mining {
 				continue
 			}
@@ -151,4 +156,27 @@ func (p *powConsensus) Run(ctx context.Context, h core.ConsensusHost) (returnErr
 			}(head)
 		}
 	}
+}
+
+// reportWork publishes the head's work when the head changed. Monitoring
+// failures are ignored; mining and replication surface real ledger faults.
+func (p *powConsensus) reportWork(ctx context.Context, last *core.ID) {
+	if p.Observer == nil {
+		return
+	}
+	head, e := p.Ledger.Head(ctx)
+	if e != nil || head == *last {
+		return
+	}
+	b, e := p.Ledger.Block(ctx, head)
+	if e != nil {
+		return
+	}
+	w, e := p.Protocol.Work(b)
+	if e != nil || w.Sign() <= 0 { // genesis carries no work
+		return
+	}
+	*last = head
+	f, _ := new(big.Float).SetInt(w).Float64()
+	p.Observer.WorkDifficulty(f)
 }

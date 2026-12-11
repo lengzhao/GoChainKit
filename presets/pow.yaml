@@ -52,13 +52,13 @@ replication:
 consensus:
   use: consensus/pow
   config: {interval: 1s}
-  deps: {protocol: protocol, ledger: ledger, builder: builder, importer: importer, replication: replication}
+  deps: {protocol: protocol, ledger: ledger, builder: builder, importer: importer, replication: replication, observer: metrics}
 api-query:
   use: api/query
   deps: {protocol: protocol, ledger: ledger, pool: pool}
 api-ops:
   use: api/ops
-  deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics}
+  deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics, storage: [backend]}
 api:
   use: api/http
   config: {listen: '127.0.0.1:8081'}

@@ -1,4 +1,4 @@
-package main
+package authority
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 func TestInitializeAndAssemble(t *testing.T) {
 	t.Setenv("GOCHAINKIT_KEYSTORE_PASSWORD", "test-password")
 	dir := filepath.Join(t.TempDir(), "nested", "authority")
-	path, e := initialize(context.Background(), dir, 1700000000)
+	path, e := Initialize(context.Background(), dir, 1700000000)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -30,7 +30,7 @@ func TestInitializeAndAssemble(t *testing.T) {
 	if _, e := build.RequireByID[launch.InvocationReceiver](result, "application entry", "main"); e != nil {
 		t.Fatal("generated configuration lacks an invocation-aware main", e)
 	}
-	if _, e = initialize(context.Background(), dir, 1700000000); e == nil {
+	if _, e = Initialize(context.Background(), dir, 1700000000); e == nil {
 		t.Fatal("overwrote existing setup")
 	}
 }

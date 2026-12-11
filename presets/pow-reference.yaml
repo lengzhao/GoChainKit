@@ -29,13 +29,17 @@ body-fetch:
 body-server:
   use: body/server
   deps: {protocol: protocol, source: archive, router: router}
+# Shared metrics registry: optional observer for ledger, pool, import, sync,
+# consensus and API; api-ops exports it with head height and resource gauges.
+metrics:
+  use: observe/metrics
 ledger:
   use: storage/kv
-  deps: {protocol: protocol, backend: backend, archive: archive, materializer: body-local}
+  deps: {protocol: protocol, backend: backend, archive: archive, materializer: body-local, observer: metrics}
 pool:
   use: mempool/memory
   config: {maxTransactions: 1000, maxBytes: 16777216}
-  deps: {protocol: protocol, ledger: ledger}
+  deps: {protocol: protocol, ledger: ledger, observer: metrics}
 executor:
   use: executor/composed
   deps: {protocol: protocol, history: ledger}
@@ -58,16 +62,16 @@ network:
   deps: {protocol: protocol, identity: identity}
 importer:
   use: importer/branch
-  deps: {protocol: protocol, ledger: ledger, executor: executor, pool: pool, materializer: body-fetch}
+  deps: {protocol: protocol, ledger: ledger, executor: executor, pool: pool, materializer: body-fetch, observer: metrics}
 router: {use: message/router, deps: {network: network}}
 replication:
   use: sync/chain
   config: {interval: 500ms}
-  deps: {protocol: protocol, ledger: ledger, pool: pool, network: network, router: router, importer: importer}
+  deps: {protocol: protocol, ledger: ledger, pool: pool, network: network, router: router, importer: importer, observer: metrics}
 consensus:
   use: consensus/pow
   config: {interval: 1s}
-  deps: {protocol: protocol, ledger: ledger, builder: builder, importer: importer, replication: replication}
+  deps: {protocol: protocol, ledger: ledger, builder: builder, importer: importer, replication: replication, observer: metrics}
 api-query:
   use: api/query
   deps: {protocol: protocol, ledger: ledger, pool: pool}
@@ -76,10 +80,13 @@ api-model:
   deps: {protocol: protocol, query: api-query}
 height-index: {use: query/height, deps: {protocol: protocol, ledger: ledger}}
 api-height: {use: api/height, deps: {protocol: protocol, index: height-index}}
+api-ops:
+  use: api/ops
+  deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics, storage: [backend, archive-backend]}
 api:
   use: api/http
   config: {listen: '127.0.0.1:8084'}
-  deps: {query: api-query, network: network, modules: [api-model, api-height]}
+  deps: {query: api-query, network: network, modules: [api-model, api-height, api-ops], observer: metrics}
 node:
   use: node/default
   config: {shutdownTimeout: 5s}
