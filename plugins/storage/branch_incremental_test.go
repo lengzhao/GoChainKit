@@ -36,8 +36,8 @@ func TestBranchImportTouchesOnlyRelevantRecords(t *testing.T) {
 	b, br := powChild(t, p, s, a.ID(), 2, "next")
 	var saved []byte
 	if err := s.db.Update(ctx, func(tx capstorage.Writer) error {
-		saved, _ = tx.Get("branches", []byte(side.ID()))
-		if err := tx.Put("branches", []byte(side.ID()), []byte("corrupt unrelated fork")); err != nil {
+		saved, _ = tx.Get("results", []byte(side.ID()))
+		if err := tx.Put("results", []byte(side.ID()), []byte("corrupt unrelated fork")); err != nil {
 			return err
 		}
 		return tx.Put("transactions", []byte("namespace-preserved"), []byte("77"))
@@ -59,7 +59,7 @@ func TestBranchImportTouchesOnlyRelevantRecords(t *testing.T) {
 		if e := tx.Delete("transactions", []byte("namespace-preserved")); e != nil {
 			return e
 		}
-		return tx.Put("branches", []byte(side.ID()), saved)
+		return tx.Put("results", []byte(side.ID()), saved)
 	}); err != nil {
 		t.Fatal(err)
 	}

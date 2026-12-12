@@ -12,14 +12,14 @@ import (
 )
 
 // MigrationReport summarizes a conversion to the current format. Blocks and
-// Nodes count converted states (format 2 only); Links counts derived branch
-// index records (format 4).
+// Nodes count converted states (format 2 only); Branches counts format-2/3/4
+// branch records checked and dropped; Links counts branch link records.
 type MigrationReport struct {
 	From                           string
 	Blocks, Branches, Nodes, Links int
 }
 
-// Migrate converts a format-2 or format-3 ledger database (src) into an empty
+// Migrate converts a format-2, 3 or 4 ledger database (src) into an empty
 // destination (dst) in the current format, dispatching on the source format.
 func Migrate(ctx context.Context, src, dst capstorage.Backend) (MigrationReport, error) {
 	in, err := src.Open(ctx)
@@ -43,19 +43,36 @@ func Migrate(ctx context.Context, src, dst capstorage.Backend) (MigrationReport,
 		return MigrateFormat2(ctx, src, dst)
 	case "3":
 		return MigrateFormat3(ctx, src, dst)
+	case "4":
+		return MigrateFormat4(ctx, src, dst)
 	case storageFormat:
 		return MigrationReport{From: storageFormat}, fmt.Errorf("source is already format %s", storageFormat)
 	}
 	return MigrationReport{}, fmt.Errorf("unsupported source format %q", format)
 }
 
-// MigrateFormat3 converts a format-3 ledger into an empty destination in
-// format 4: every record is copied byte for byte and, for branch ledgers, the
-// link and canonical height indexes are derived from the branch records and
-// head (buildBranchIndex). Run VerifyAll (gochainkit-storage verify) on the
+// MigrateFormat3 converts a format-3 ledger into an empty destination in the
+// current format: every record except the branch records is copied byte for
+// byte; for branch ledgers the link and canonical height indexes are derived
+// from the branch records and head (buildBranchIndex), and each branch record
+// is checked against the kept records before it is dropped
+// (checkDroppedBranches). Run VerifyAll (gochainkit-storage verify) on the
 // result for the full policy-level audit.
 func MigrateFormat3(ctx context.Context, src, dst capstorage.Backend) (MigrationReport, error) {
-	report := MigrationReport{From: "3"}
+	return migrateCopy(ctx, src, dst, "3")
+}
+
+// MigrateFormat4 converts a format-4 ledger into an empty destination in the
+// current format: every record except the branch records, including the link
+// and canonical height indexes, is copied byte for byte, and each branch
+// record is checked against the kept records before it is dropped. Run
+// VerifyAll on the result.
+func MigrateFormat4(ctx context.Context, src, dst capstorage.Backend) (MigrationReport, error) {
+	return migrateCopy(ctx, src, dst, "4")
+}
+
+func migrateCopy(ctx context.Context, src, dst capstorage.Backend, from string) (MigrationReport, error) {
+	report := MigrationReport{From: from}
 	in, err := src.Open(ctx)
 	if err != nil {
 		return report, err
@@ -72,8 +89,8 @@ func MigrateFormat3(ctx context.Context, src, dst capstorage.Backend) (Migration
 		if err != nil {
 			return fmt.Errorf("source is not a ledger database: %w", err)
 		}
-		if !bytes.Equal(format, []byte("3")) {
-			return fmt.Errorf("source format %q is not 3", format)
+		if !bytes.Equal(format, []byte(from)) {
+			return fmt.Errorf("source format %q is not %s", format, from)
 		}
 		namespaces, err = tx.Namespaces()
 		return err
@@ -84,11 +101,16 @@ func MigrateFormat3(ctx context.Context, src, dst capstorage.Backend) (Migration
 		return report, err
 	}
 	err = out.Update(ctx, func(w capstorage.Writer) error {
-		if err := in.View(ctx, func(r capstorage.Reader) error {
+		return in.View(ctx, func(r capstorage.Reader) error {
 			stream, _ := r.(capstorage.StreamingReader)
+			hasBranches := false
 			for _, ns := range namespaces {
-				if ns == linksNS || ns == canonicalNS {
+				if from == "3" && (ns == linksNS || ns == canonicalNS) {
 					return fmt.Errorf("format-3 source has a %s namespace", ns)
+				}
+				if ns == "branches" {
+					hasBranches = true
+					continue
 				}
 				if err := w.CreateNamespace(ns); err != nil {
 					return err
@@ -100,8 +122,8 @@ func MigrateFormat3(ctx context.Context, src, dst capstorage.Backend) (Migration
 					if ns == "meta" && string(k) == "format" {
 						return nil
 					}
-					if ns == "branches" {
-						report.Branches++
+					if ns == linksNS {
+						report.Links++
 					}
 					return w.Put(ns, k, v)
 				}
@@ -115,16 +137,30 @@ func MigrateFormat3(ctx context.Context, src, dst capstorage.Backend) (Migration
 					return e
 				}
 			}
-			return nil
-		}); err != nil {
-			return err
-		}
-		n, err := buildBranchIndex(ctx, w)
-		if err != nil {
-			return err
-		}
-		report.Links = n
-		return w.Put("meta", []byte("format"), []byte(storageFormat))
+			if hasBranches {
+				if from == "3" {
+					n, err := buildBranchIndex(ctx, r, w)
+					if err != nil {
+						return err
+					}
+					report.Links = n
+				} else {
+					for _, ns := range []string{linksNS, canonicalNS} {
+						if has, err := w.HasNamespace(ns); err != nil {
+							return err
+						} else if !has {
+							return fmt.Errorf("format-4 branch ledger has no %s namespace", ns)
+						}
+					}
+				}
+				n, err := checkDroppedBranches(ctx, r, w)
+				if err != nil {
+					return err
+				}
+				report.Branches = n
+			}
+			return w.Put("meta", []byte("format"), []byte(storageFormat))
+		})
 	})
 	return report, err
 }
@@ -140,10 +176,11 @@ func requireEmpty(ctx context.Context, out capstorage.Database) error {
 }
 
 // MigrateFormat2 converts a format-2 ledger database (src) into an empty
-// destination (dst) in format 4 (the format-3 state tree plus the format-4
-// branch index). It needs no protocol: block, index, root and
-// result records are copied byte for byte; each block's full state snapshot
-// becomes a state-tree root, and branch records drop their embedded state.
+// destination (dst) in the current format (the format-3 state tree, the
+// format-4 branch index, no format-5 branch records). It needs no protocol:
+// block, index, root and result records are copied byte for byte; each
+// block's full state snapshot becomes a state-tree root, and branch records
+// are checked against the kept records and dropped.
 //
 // Every converted state is checked before it is written: the tree must verify
 // and hold exactly the snapshot's entries. Protocol commitments ("roots") are
@@ -183,7 +220,7 @@ func MigrateFormat2(ctx context.Context, src, dst capstorage.Backend) (Migration
 	// 1. Copy every record except states and branches verbatim.
 	if err := out.Update(ctx, func(w capstorage.Writer) error {
 		for _, ns := range append(namespaces, "nodes", "stateRoots") {
-			if ns == "states" || ns == linksNS || ns == canonicalNS {
+			if ns == "states" || ns == "branches" || ns == linksNS || ns == canonicalNS {
 				continue
 			}
 			if has, err := w.HasNamespace(ns); err != nil {
@@ -264,8 +301,9 @@ func MigrateFormat2(ctx context.Context, src, dst capstorage.Backend) (Migration
 		report.Blocks++
 	}
 
-	// 3. Rewrite branch records without embedded state, derive the branch
-	// index, then mark the current format.
+	// 3. Derive the branch index from the source branch records, check each
+	// record against the converted records, then mark the current format.
+	// Branch records are not copied (format 5).
 	hasBranches := false
 	for _, ns := range namespaces {
 		hasBranches = hasBranches || ns == "branches"
@@ -273,28 +311,17 @@ func MigrateFormat2(ctx context.Context, src, dst capstorage.Backend) (Migration
 	return report, out.Update(ctx, func(w capstorage.Writer) error {
 		if hasBranches {
 			if err := in.View(ctx, func(r capstorage.Reader) error {
-				return r.Scan("branches", nil, func(k, _ []byte) error {
-					// gob matches fields by name: the legacy State field is skipped.
-					var n branchNode
-					if err := get(r, "branches", k, &n); err != nil {
-						return err
-					}
-					tree, ok := trees[core.ID(k)]
-					if !ok {
-						return fmt.Errorf("branch %x has no state snapshot", k)
-					}
-					n.Prepared.Tree = tree
-					report.Branches++
-					return put(w, "branches", k, n)
-				})
+				// gob matches fields by name: the legacy State field is skipped.
+				n, err := buildBranchIndex(ctx, r, w)
+				if err != nil {
+					return err
+				}
+				report.Links = n
+				report.Branches, err = checkDroppedBranches(ctx, r, w)
+				return err
 			}); err != nil {
 				return err
 			}
-			n, err := buildBranchIndex(ctx, w)
-			if err != nil {
-				return err
-			}
-			report.Links = n
 		}
 		return w.Put("meta", []byte("format"), []byte(storageFormat))
 	})

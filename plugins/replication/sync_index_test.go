@@ -1,0 +1,87 @@
+package replication
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"testing"
+
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/plugins/storage"
+)
+
+// readCounter counts block reads and keeps the ledger's chain.AncestorIndex.
+type readCounter struct {
+	*storage.MemoryStore
+	reads *int
+}
+
+func (l readCounter) Block(ctx context.Context, id core.ID) (core.Block, error) {
+	*l.reads++
+	return l.MemoryStore.Block(ctx, id)
+}
+
+// walkOnly hides chain.AncestorIndex, forcing the cached walk.
+type walkOnly struct{ SyncLedger }
+
+// GCK-18: with a ledger height index, sync serves the first page after start
+// by reading only the page's blocks (no chain walk), and its pages equal the
+// walk-based index before and after a reorganization.
+func TestSyncServesFromLedgerHeightIndex(t *testing.T) {
+	ctx := context.Background()
+	p, executor, source := powFixture(t, "sync-index")
+	main, alt := source(), source()
+	alt.distinct(p, "alt")
+	local, imp, _, _ := newLocal(t, p, executor, storage.SideBranchConfig{}, ImportConfig{})
+	mainBlocks := main.mine(40)
+	importAll(t, ctx, imp, mainBlocks)
+	reads := 0
+	indexed := &chainSync{SyncDeps: SyncDeps{Rules: p.(SyncProtocol), Ledger: readCounter{local, &reads}, Pool: powTestPool{}}}
+	page := func(s *chainSync, locator, cursor core.ID) syncMessage {
+		t.Helper()
+		req := syncMessage{Descriptor: p.Protocol(), Locator: [][]byte{[]byte(locator)}}
+		if cursor != "" {
+			req.Cursor = []byte(cursor)
+		}
+		raw, _ := json.Marshal(req)
+		out, e := s.handle(ctx, raw)
+		if e != nil {
+			t.Fatal(e)
+		}
+		var resp syncMessage
+		if e = json.Unmarshal(out, &resp); e != nil {
+			t.Fatal(e)
+		}
+		return resp
+	}
+	genesis, _ := local.AncestorAt(ctx, mainBlocks[0].ID(), 0)
+	resp := page(indexed, genesis, "")
+	if len(resp.Blocks) != 32 || resp.Height == nil || *resp.Height != 40 {
+		t.Fatalf("cold page: %d blocks, height %v", len(resp.Blocks), resp.Height)
+	}
+	if reads != len(resp.Blocks) {
+		t.Fatalf("cold page read %d blocks; want only the %d served", reads, len(resp.Blocks))
+	}
+	importAll(t, ctx, imp, alt.mine(45))
+	walk := &chainSync{SyncDeps: SyncDeps{Rules: p.(SyncProtocol), Ledger: walkOnly{local}, Pool: powTestPool{}}}
+	for _, c := range []struct {
+		name            string
+		locator, cursor core.ID
+	}{
+		{"genesis", genesis, ""},
+		{"stale main locator", mainBlocks[20].ID(), ""},
+		{"stale main cursor", genesis, mainBlocks[30].ID()},
+		{"unknown", "unknown", ""},
+	} {
+		a, b := page(indexed, c.locator, c.cursor), page(walk, c.locator, c.cursor)
+		if !reflect.DeepEqual(a, b) || *a.Height != 45 {
+			t.Fatalf("%s: indexed page differs from walk", c.name)
+		}
+	}
+	altHead, _ := alt.ledger.Head(ctx)
+	mid, _ := local.AncestorAt(ctx, altHead, 30)
+	a, b := page(indexed, mid, ""), page(walk, mid, "")
+	if !reflect.DeepEqual(a, b) || len(a.Blocks) != 15 || string(a.Cursor) != string(altHead) {
+		t.Fatalf("page above canonical locator: %d blocks", len(a.Blocks))
+	}
+}

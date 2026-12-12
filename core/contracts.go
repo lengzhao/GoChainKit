@@ -78,6 +78,21 @@ type BlockCodec interface {
 	DecodeBlock([]byte) (Block, error)
 	Transactions(Block) ([]Transaction, error)
 }
+
+// TrustedDecoder is an optional codec capability for re-reading records a
+// ledger fully validated before persisting them. The trusted decoders perform
+// every parsing, canonical-encoding, chain-binding and identity check of
+// DecodeBlock and DecodeTransaction, and skip only transaction signature
+// verification. They are sound only if the returned ID commits to every byte
+// a signature covers (for a block, through its transaction root), so a
+// corrupted or substituted record is still rejected by the caller's ID check.
+// Transactions of a trusted block, and EncodeTransaction of them, must not
+// re-verify signatures either. Only storage uses them, for its own records;
+// network, mempool and user input must use the verifying decoders.
+type TrustedDecoder interface {
+	DecodeTrustedBlock([]byte) (Block, error)
+	DecodeTrustedTransaction([]byte) (Transaction, error)
+}
 type BlockFactory interface {
 	Genesis(context.Context) (Block, map[string][]byte, error)
 	Draft(context.Context, Block, []Transaction) (Block, error)

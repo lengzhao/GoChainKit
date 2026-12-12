@@ -22,8 +22,10 @@ func diskSpec(mode string, state int) fixtureSpec {
 //	               results and the small per-block index buckets
 //	branches-dup   branches bytes / (blocks+transactions+receipts+results)
 //	               bytes: the share of the branch record that repeats data
-//	               already stored elsewhere (branch mode only)
-//	branches-share branches bytes / all bytes added
+//	               already stored elsewhere (storage formats before 5 only)
+//	branches-share branches bytes / all bytes added (formats before 5 only)
+//	index-share    branchLinks+canonical bytes / all bytes added: the branch
+//	               ledger's only per-block overhead in format 5 (branch mode)
 //
 // It is a measurement, not a timing: run with -benchtime=1x.
 func BenchmarkDiskGrowth(b *testing.B) {
@@ -61,6 +63,10 @@ func BenchmarkDiskGrowth(b *testing.B) {
 				b.ReportMetric(0, "ns/op") // a measurement, not a timing
 				b.ReportMetric(per(total), "B/block")
 				b.ReportMetric(per(afterFile-beforeFile), "file-B/block")
+				if _, ok := after["branchLinks"]; ok {
+					index := after["branchLinks"] - before["branchLinks"] + after["canonical"] - before["canonical"]
+					b.ReportMetric(float64(index)/float64(total), "index-share")
+				}
 				if d, ok := after["branches"]; ok {
 					dup := float64(d - before["branches"])
 					var rest int64

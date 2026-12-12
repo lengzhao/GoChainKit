@@ -85,7 +85,10 @@ func BenchmarkBranches(b *testing.B) {
 			}
 			b.ReportMetric(0, "ns/op") // a measurement, not a timing
 			b.ReportMetric(float64(total)/blocks, "B/side-block")
-			b.ReportMetric(float64(wb["branches"]-ob["branches"])/blocks, "branches-B/side-block")
+			if _, ok := wb["branches"]; ok { // storage formats before 5
+				b.ReportMetric(float64(wb["branches"]-ob["branches"])/blocks, "branches-B/side-block")
+			}
+			b.ReportMetric(float64(wb["branchLinks"]-ob["branchLinks"])/blocks, "branchLinks-B/side-block")
 			b.ReportMetric(float64(wb["nodes"]-ob["nodes"])/blocks, "nodes-B/side-block")
 			b.ReportMetric(float64(fileSizeOf(b, with.path)-fileSizeOf(b, without.path))/blocks, "file-B/side-block")
 		})

@@ -83,6 +83,11 @@ func startAPIGraph(t *testing.T, graph map[string]any) (string, *build.Result, f
 	var once sync.Once
 	stop := func() {
 		once.Do(func() {
+			// The transport may have dialed a connection it then left unused
+			// (a request was served by a freed one meanwhile). The server
+			// treats such a never-used connection as active for 5 s during
+			// Shutdown, which equals the node's shutdown timeout; close it.
+			apiClient.CloseIdleConnections()
 			cancel()
 			select {
 			case <-done:

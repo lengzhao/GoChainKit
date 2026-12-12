@@ -2,6 +2,7 @@ package chain
 
 import (
 	"context"
+	"errors"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -36,6 +37,29 @@ type BranchChange struct {
 type BranchLedger interface {
 	core.Ledger
 	Import(context.Context, core.ID, core.Block, core.ExecutionResult) (BranchChange, error)
+}
+
+// ErrNoHeightIndex is returned by an AncestorIndex whose ledger keeps no
+// canonical height index (a linear ledger); callers fall back to walking
+// parent links.
+var ErrNoHeightIndex = errors.New("ledger has no height index")
+
+// AncestorIndex is an optional BranchLedger capability answering ancestry by
+// ledger height: the distance from genesis in parent links (genesis is 0),
+// which may differ from a protocol's own height field by a constant offset.
+// Answers depend only on the given block, never on the current head; an
+// implementation backed by a canonical height index may use it only for the
+// part of the ancestry that is canonical in the same consistent read, so a
+// canonical anchor costs O(1) reads and a side anchor O(its distance to the
+// canonical chain).
+type AncestorIndex interface {
+	// LedgerHeight returns the ledger height of a stored block; ErrNotFound
+	// if the block is unknown.
+	LedgerHeight(ctx context.Context, id core.ID) (uint64, error)
+	// AncestorAt returns the ancestor of anchor at ledger height h (anchor
+	// itself at its own height); ErrNotFound if anchor is unknown or h is
+	// above it.
+	AncestorAt(ctx context.Context, anchor core.ID, h uint64) (core.ID, error)
 }
 
 // SideBranchPruning is a promise by the protocol and the branch policy that

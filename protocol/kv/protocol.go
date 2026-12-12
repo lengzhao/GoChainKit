@@ -9,6 +9,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/protocol/internal/scheme"
+	"github.com/lengzhao/GoChainKit/protocol/internal/trusted"
 	"math"
 )
 
@@ -46,6 +47,29 @@ func WrapTransaction(t Transaction) (core.Transaction, error) {
 	}
 	return &transaction{t.Clone(), core.ID(string(id[:]))}, nil
 }
+
+// wrapTrustedTransaction binds the ID without verifying the signature; see
+// core.TrustedDecoder for when that is sound.
+func wrapTrustedTransaction(t Transaction) (core.Transaction, error) {
+	id, e := t.ID()
+	if e != nil {
+		return nil, e
+	}
+	return &transaction{t.Clone(), core.ID(string(id[:]))}, nil
+}
+
+var _ core.TrustedDecoder = (*protocol)(nil)
+
+func init() {
+	trusted.KVTransaction = func(v any) (core.Transaction, error) {
+		t, ok := v.(Transaction)
+		if !ok {
+			return nil, fmt.Errorf("not a kv transaction value")
+		}
+		return wrapTrustedTransaction(t)
+	}
+}
+
 func UnwrapTransaction(t core.Transaction) (Transaction, error) {
 	v, ok := t.(*transaction)
 	if !ok || v == nil {
@@ -61,6 +85,22 @@ func WrapBlock(b Block) (core.Block, error) {
 	for _, t := range b.Transactions {
 		if e = t.Verify(b.Header.ChainID); e != nil {
 			return nil, e
+		}
+	}
+	return &block{b.Clone(), core.ID(string(id[:]))}, nil
+}
+
+// wrapTrustedBlock checks structure and binds the ID (which commits to every
+// transaction, signatures included, through the transaction root) without
+// verifying signatures; see core.TrustedDecoder.
+func wrapTrustedBlock(b Block) (core.Block, error) {
+	id, e := b.ID()
+	if e != nil {
+		return nil, e
+	}
+	for _, t := range b.Transactions {
+		if t.ChainID != b.Header.ChainID {
+			return nil, fmt.Errorf("wrong chain ID")
 		}
 	}
 	return &block{b.Clone(), core.ID(string(id[:]))}, nil
@@ -86,15 +126,43 @@ func (p *protocol) Protocol() core.ProtocolDescriptor {
 	return core.ProtocolDescriptor{Name: "kv", Version: fmt.Sprint(uint32(p.scheme)), Network: p.network}
 }
 
+// EncodeTransaction checks the chain binding only: every transaction value was
+// signature-checked when it was wrapped, or is a trusted read (TrustedDecoder).
 func (p *protocol) EncodeTransaction(t core.Transaction) ([]byte, error) {
 	v, e := UnwrapTransaction(t)
 	if e != nil {
 		return nil, e
 	}
-	if e = v.Verify(p.network); e != nil {
-		return nil, e
+	if v.ChainID != p.network {
+		return nil, fmt.Errorf("wrong chain ID")
 	}
 	return json.Marshal(v)
+}
+
+// DecodeTrustedTransaction implements core.TrustedDecoder: DecodeTransaction
+// without signature verification, for records this node already validated.
+func (p *protocol) DecodeTrustedTransaction(data []byte) (core.Transaction, error) {
+	var t Transaction
+	if e := jsoncodec.Strict(data, &t); e != nil {
+		return nil, e
+	}
+	if t.ChainID != p.network {
+		return nil, fmt.Errorf("wrong chain ID")
+	}
+	return wrapTrustedTransaction(t)
+}
+
+// DecodeTrustedBlock implements core.TrustedDecoder: DecodeBlock without
+// transaction signature verification, for blocks this node already validated.
+func (p *protocol) DecodeTrustedBlock(data []byte) (core.Block, error) {
+	var b Block
+	if e := jsoncodec.Strict(data, &b); e != nil {
+		return nil, e
+	}
+	if b.Header.ChainID != p.network {
+		return nil, fmt.Errorf("wrong chain")
+	}
+	return wrapTrustedBlock(b)
 }
 func (p *protocol) DecodeTransaction(data []byte) (core.Transaction, error) {
 	var t Transaction
@@ -141,9 +209,11 @@ func (p *protocol) Transactions(b core.Block) ([]core.Transaction, error) {
 	if e != nil {
 		return nil, e
 	}
+	// The block's transactions were verified when it was wrapped (or it is a
+	// trusted read), so they are not verified again.
 	out := make([]core.Transaction, len(v.Transactions))
 	for i, t := range v.Transactions {
-		out[i], e = WrapTransaction(t)
+		out[i], e = wrapTrustedTransaction(t)
 		if e != nil {
 			return nil, e
 		}

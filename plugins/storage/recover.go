@@ -232,18 +232,24 @@ func (s *KVStore) loadBranchIndex(ctx context.Context, genesis core.ID) (branchI
 // block decodes, where W is the reorg window and S the stored side blocks:
 //
 //   - structure of every link and the canonical height index (loadBranchIndex);
-//   - key sets: blocks, branches and roots hold exactly the linked blocks;
+//   - key sets: blocks and roots hold exactly the linked blocks, results all
+//     but genesis;
 //     every block has a state root or a valid pruned-state marker; the
 //     confirmed transaction and receipt indexes have exactly as many entries
 //     as the canonical blocks declare;
 //   - deep check of the genesis, the head and its W ancestors, and every side
-//     block: heavy record equals its link and the stored block, root and
-//     state root; parent link from the decoded block; score and finality
+//     block, each assembled from its stored records (loadBranch): result
+//     bound to the block, parent and root; record counts equal the link;
+//     parent link from the decoded block; score and finality
 //     re-derived from the parent's link; no transaction repeated on a side
 //     block's ancestry; the head preferred over the block; and each canonical
 //     window transaction and receipt present in the index.
 //
-// Full check (fullBranchCheck, VerifyAll): the deep check for every block,
+// The bounded check decodes blocks through the trusted path (no signature
+// verification; docs/storage.md, trusted reads).
+//
+// Full check (fullBranchCheck, VerifyAll): the deep check for every block
+// with full block decoding (every transaction signature verified again),
 // plus equality of the whole confirmed transaction and receipt indexes with
 // the canonical blocks' records.
 func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtocol, g preparedCommit, full bool) (map[core.ID]core.ID, error) {
@@ -251,11 +257,11 @@ func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtoco
 	if e != nil {
 		return nil, e
 	}
-	genesis, e := s.loadBranch(ctx, g.ID)
+	genesis, _, e := s.assembleBranch(ctx, g.ID, !full)
 	if e != nil {
 		return nil, fmt.Errorf("invalid branch genesis: %w", e)
 	}
-	if genesis.Parent != "" || genesis.Prepared.ID != g.ID {
+	if genesis.Parent != "" {
 		return nil, fmt.Errorf("invalid branch genesis")
 	}
 	if !bytes.Equal(genesis.Prepared.Block, g.Block) || genesis.Prepared.Tree != g.Tree || genesis.Prepared.Root != g.Root {
@@ -265,7 +271,7 @@ func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtoco
 	if e != nil {
 		return nil, e
 	}
-	if !bytes.Equal(genesis.Score, expectedGenesis.Score) || genesis.Finalized != expectedGenesis.Finalized || !x.links[g.ID].sameFields(genesis) {
+	if !bytes.Equal(genesis.Score, expectedGenesis.Score) || genesis.Finalized != expectedGenesis.Finalized || x.links[g.ID].Txs != 0 || x.links[g.ID].Receipts != 0 {
 		return nil, fmt.Errorf("branch genesis policy mismatch")
 	}
 	if e = s.checkRecordSets(ctx, x); e != nil {
@@ -293,6 +299,12 @@ func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtoco
 	for id, l := range x.links {
 		v.links[id] = l
 	}
+	// Side ancestors loaded for the repeated-transaction check are decoded
+	// like the blocks being checked: fully under the full check.
+	v.loadNode = func(id core.ID) (branchNode, error) {
+		n, _, e := s.assembleBranch(ctx, id, !full)
+		return n, e
+	}
 	v.canonical = func(h uint64) (core.ID, error) {
 		if h >= uint64(len(x.path)) {
 			return "", core.ErrNotFound
@@ -306,17 +318,19 @@ func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtoco
 		if e := ctx.Err(); e != nil {
 			return nil, e
 		}
+		n := genesis
 		if id != g.ID {
-			if e := s.checkBranchRecord(ctx, p, v, x, id); e != nil {
+			var b core.Block
+			if n, b, e = s.assembleBranch(ctx, id, !full); e != nil {
+				return nil, fmt.Errorf("branch %x: %w", []byte(id), e)
+			}
+			v.nodes[id] = n
+			if e := s.checkBranchRecord(ctx, p, v, x, id, n, b); e != nil {
 				return nil, fmt.Errorf("branch %x: %w", []byte(id), e)
 			}
 		}
 		if !x.canonical(id) {
 			continue
-		}
-		n, e := v.node(id)
-		if e != nil {
-			return nil, e
 		}
 		for tx, r := range n.Prepared.Transactions {
 			if _, exists := expectedTx[tx]; exists {
@@ -336,44 +350,17 @@ func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtoco
 	return x.sides(), nil
 }
 
-// checkBranchRecord deep-checks one non-genesis block against its link, the
-// stored records, the protocol and the policy.
-func (s *KVStore) checkBranchRecord(ctx context.Context, p chaincap.BranchProtocol, v *branchView, x branchIndex, id core.ID) error {
+// checkBranchRecord deep-checks one non-genesis block, assembled from its
+// stored records (n, decoded as b), against its link, the protocol and the
+// policy.
+func (s *KVStore) checkBranchRecord(ctx context.Context, p chaincap.BranchProtocol, v *branchView, x branchIndex, id core.ID, n branchNode, b core.Block) error {
 	l := x.links[id]
-	n, e := v.node(id)
-	if e != nil {
-		return e
-	}
-	if n.Prepared.ID != id {
-		return fmt.Errorf("branch records mismatch")
+	r := n.Prepared.Result
+	if r.BlockID != id || r.Parent != l.Parent || r.StateRoot != n.Prepared.Root {
+		return fmt.Errorf("branch result disagrees with stored block")
 	}
 	if !l.sameFields(n) {
 		return fmt.Errorf("branch link disagrees with record")
-	}
-	if e := s.view(ctx, func(tx capstorage.Reader) error {
-		var data []byte
-		var root core.Commitment
-		if e := get(tx, "blocks", []byte(id), &data); e != nil {
-			return e
-		}
-		if e := get(tx, "roots", []byte(id), &root); e != nil {
-			return e
-		}
-		var tree statetree.NodeID
-		stateErr := get(tx, "stateRoots", []byte(id), &tree)
-		if stateErr != nil && stateErr != core.ErrNotFound {
-			return stateErr
-		}
-		if !bytes.Equal(data, n.Prepared.Block) || (stateErr == nil && tree != n.Prepared.Tree) || root != n.Prepared.Root {
-			return fmt.Errorf("branch record disagrees with stored block")
-		}
-		return nil
-	}); e != nil {
-		return e
-	}
-	b, e := s.Block(ctx, id)
-	if e != nil {
-		return e
 	}
 	link, e := p.Parent(b)
 	if e != nil || link != l.Parent {
@@ -436,7 +423,7 @@ func (s *KVStore) checkRecordSets(ctx context.Context, x branchIndex) error {
 			})
 			return n, e
 		}
-		for _, ns := range []string{"blocks", "branches", "roots"} {
+		for _, ns := range []string{"blocks", "roots"} {
 			n, e := count(ns, true)
 			if e != nil {
 				return e
@@ -444,6 +431,17 @@ func (s *KVStore) checkRecordSets(ctx context.Context, x branchIndex) error {
 			if n != uint64(len(x.links)) {
 				return fmt.Errorf("branch graph %s count mismatch", ns)
 			}
+		}
+		// Every block but genesis has an execution result.
+		if n, e := count("results", true); e != nil {
+			return e
+		} else if n+1 != uint64(len(x.links)) {
+			return fmt.Errorf("branch graph results count mismatch")
+		}
+		if _, e := tx.Get("results", []byte(x.path[0])); e == nil {
+			return fmt.Errorf("branch genesis has a result")
+		} else if e != capstorage.ErrNotFound {
+			return e
 		}
 		states, e := count("stateRoots", true)
 		if e != nil {

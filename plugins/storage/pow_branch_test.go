@@ -141,12 +141,12 @@ func TestBranchRollbackAndCorruptSideRecovery(t *testing.T) {
 		t.Fatal(e)
 	}
 	if e := s.db.Update(ctx, func(tx capstorage.Writer) error {
-		var n branchNode
-		if e := get(tx, "branches", []byte(b.ID()), &n); e != nil {
+		l, e := getLink(tx, b.ID())
+		if e != nil {
 			return e
 		}
-		n.Score = []byte("999")
-		return put(tx, "branches", []byte(b.ID()), n)
+		l.Score = []byte("999")
+		return tx.Put(linksNS, []byte(b.ID()), encodeLink(l))
 	}); e != nil {
 		t.Fatal(e)
 	}

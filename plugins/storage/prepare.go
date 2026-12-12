@@ -28,8 +28,16 @@ type preparedCommit struct {
 	Receipts     map[core.ID]core.Receipt
 }
 
-func decodeStoredBlock(p core.LedgerProtocol, data []byte, id core.ID) (core.Block, error) {
-	b, e := p.DecodeBlock(bytes.Clone(data))
+// decodeStoredBlock decodes a block and checks its identity and canonical
+// encoding. With trusted it uses the protocol's core.TrustedDecoder when
+// offered, skipping signature verification: only for blocks this ledger
+// validated before storing them (see docs/storage.md, trusted reads).
+func decodeStoredBlock(p core.LedgerProtocol, data []byte, id core.ID, trusted bool) (core.Block, error) {
+	decode := p.DecodeBlock
+	if t, ok := p.(core.TrustedDecoder); ok && trusted {
+		decode = t.DecodeTrustedBlock
+	}
+	b, e := decode(bytes.Clone(data))
 	if e != nil {
 		return nil, e
 	}
@@ -45,8 +53,12 @@ func decodeStoredBlock(p core.LedgerProtocol, data []byte, id core.ID) (core.Blo
 	}
 	return b, nil
 }
-func decodeStoredTransaction(p core.LedgerProtocol, data []byte, id core.ID) (core.Transaction, error) {
-	t, e := p.DecodeTransaction(bytes.Clone(data))
+func decodeStoredTransaction(p core.LedgerProtocol, data []byte, id core.ID, trusted bool) (core.Transaction, error) {
+	decode := p.DecodeTransaction
+	if t, ok := p.(core.TrustedDecoder); ok && trusted {
+		decode = t.DecodeTrustedTransaction
+	}
+	t, e := decode(bytes.Clone(data))
 	if e != nil {
 		return nil, e
 	}
@@ -147,32 +159,9 @@ func prepareCommit(ctx context.Context, p core.LedgerProtocol, chain core.Ledger
 	if e != nil {
 		return bad(e)
 	}
-	out := preparedCommit{ID: b.ID(), Block: bytes.Clone(data), Tree: tree, nodes: newNodes, Root: root, Transactions: map[core.ID]storedTransaction{}, Receipts: map[core.ID]core.Receipt{}}
-	for i, t := range txs {
-		if t == nil || t.ID() == "" {
-			return bad(fmt.Errorf("invalid transaction"))
-		}
-		if _, exists := out.Transactions[t.ID()]; exists {
-			return bad(fmt.Errorf("duplicate transaction"))
-		}
-		encoded, e := p.EncodeTransaction(t)
-		if e != nil {
-			return bad(e)
-		}
-		if _, e = decodeStoredTransaction(p, encoded, t.ID()); e != nil {
-			return bad(e)
-		}
-		out.Transactions[t.ID()] = storedTransaction{bytes.Clone(encoded), b.ID(), uint64(i)}
-	}
-	for _, receipt := range r.Receipts {
-		if _, ok := out.Transactions[receipt.TransactionID]; !ok {
-			return bad(fmt.Errorf("receipt references absent transaction"))
-		}
-		if _, ok := out.Receipts[receipt.TransactionID]; ok {
-			return bad(fmt.Errorf("duplicate receipt"))
-		}
-		receipt.Data = bytes.Clone(receipt.Data)
-		out.Receipts[receipt.TransactionID] = receipt
+	out := preparedCommit{ID: b.ID(), Block: bytes.Clone(data), Tree: tree, nodes: newNodes, Root: root}
+	if out.Transactions, out.Receipts, e = blockRecords(p, b, txs, r.Receipts, true); e != nil {
+		return bad(e)
 	}
 	out.Result = core.ExecutionResult{Parent: r.Parent, BlockID: r.BlockID, StateRoot: r.StateRoot, Writes: copyState(r.Writes), Deletes: append([]string(nil), r.Deletes...)}
 	// Preserve protocol receipt ordering.
@@ -182,6 +171,44 @@ func prepareCommit(ctx context.Context, p core.LedgerProtocol, chain core.Ledger
 		out.Result.Receipts = append(out.Result.Receipts, receipt)
 	}
 	return out, nil
+}
+
+// blockRecords derives a block's confirmed-transaction and receipt records
+// from its transactions and execution receipts. Import (verify) and the
+// assembly of a stored branch record (loadBranch) share it, so a record
+// re-derived from stored bytes equals the one derived at import.
+func blockRecords(p core.LedgerProtocol, b core.Block, txs []core.Transaction, receipts []core.Receipt, verify bool) (map[core.ID]storedTransaction, map[core.ID]core.Receipt, error) {
+	out := make(map[core.ID]storedTransaction, len(txs))
+	for i, t := range txs {
+		if t == nil || t.ID() == "" {
+			return nil, nil, fmt.Errorf("invalid transaction")
+		}
+		if _, exists := out[t.ID()]; exists {
+			return nil, nil, fmt.Errorf("duplicate transaction")
+		}
+		encoded, e := p.EncodeTransaction(t)
+		if e != nil {
+			return nil, nil, e
+		}
+		if verify {
+			if _, e = decodeStoredTransaction(p, encoded, t.ID(), false); e != nil {
+				return nil, nil, e
+			}
+		}
+		out[t.ID()] = storedTransaction{bytes.Clone(encoded), b.ID(), uint64(i)}
+	}
+	rs := make(map[core.ID]core.Receipt, len(receipts))
+	for _, receipt := range receipts {
+		if _, ok := out[receipt.TransactionID]; !ok {
+			return nil, nil, fmt.Errorf("receipt references absent transaction")
+		}
+		if _, ok := rs[receipt.TransactionID]; ok {
+			return nil, nil, fmt.Errorf("duplicate receipt")
+		}
+		receipt.Data = bytes.Clone(receipt.Data)
+		rs[receipt.TransactionID] = receipt
+	}
+	return out, rs, nil
 }
 
 func copyState(s map[string][]byte) map[string][]byte {

@@ -166,8 +166,7 @@ func (s *KVStore) Prune(ctx context.Context, retain uint64) error {
 		if !ok {
 			return fmt.Errorf("backend does not support key pagination")
 		}
-		// The light link index carries parents and finality; heavy branch
-		// records are read only for states pruned by this call.
+		// The light link index carries parents and finality.
 		graph := map[core.ID]branchNode{}
 		if err := tx.Scan(linksNS, nil, func(k, v []byte) error {
 			if err := ctx.Err(); err != nil {
@@ -213,13 +212,6 @@ func (s *KVStore) Prune(ctx context.Context, retain uint64) error {
 			if rootErr != nil {
 				return rootErr
 			}
-			var n branchNode
-			if err := get(tx, "branches", []byte(id), &n); err != nil {
-				return err
-			}
-			if root != n.Prepared.Tree {
-				return fmt.Errorf("state root mismatch for %x", []byte(id))
-			}
 			if err = tx.Put("prunedStates", []byte(id), []byte{1}); err != nil {
 				return err
 			}
@@ -236,7 +228,7 @@ func (s *KVStore) Prune(ctx context.Context, retain uint64) error {
 				s.sidesDirty.Store(true)
 			}
 			for id := range removable {
-				for _, bucket := range []string{"prunedStates", "branches", linksNS, "blocks", "stateRoots", "roots", "results"} {
+				for _, bucket := range []string{"prunedStates", linksNS, "blocks", "stateRoots", "roots", "results"} {
 					if err := tx.Delete(bucket, []byte(id)); err != nil {
 						return err
 					}

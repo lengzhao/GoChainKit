@@ -87,12 +87,6 @@ func (s *KVStore) loadLink(ctx context.Context, id core.ID) (l branchLink, e err
 	return l, e
 }
 
-func (s *KVStore) loadBranch(ctx context.Context, id core.ID) (branchNode, error) {
-	var n branchNode
-	e := s.view(ctx, func(tx capstorage.Reader) error { return get(tx, "branches", []byte(id), &n) })
-	return n, e
-}
-
 // scanSides lists non-canonical blocks from the link and canonical height
 // indexes: O(blocks) over small records, no heavy record is decoded.
 func (s *KVStore) scanSides(ctx context.Context) (map[core.ID]core.ID, error) {
@@ -201,7 +195,7 @@ func (s *KVStore) sideFork(ctx context.Context, idx *sideIndex, head, parent cor
 	}
 	if cur == parent {
 		// Distinguish an unknown parent from a canonical one below the window.
-		if _, e := s.loadBranch(ctx, parent); e != nil {
+		if _, e := s.loadLink(ctx, parent); e != nil {
 			return nil, 0, nil, e
 		}
 	}
@@ -449,7 +443,7 @@ func evictSideRecords(tx capstorage.Writer, ids []core.ID) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	buckets := []string{"branches", linksNS, "blocks", "stateRoots", "roots", "results"}
+	buckets := []string{linksNS, "blocks", "stateRoots", "roots", "results"}
 	if has, e := tx.HasNamespace("prunedStates"); e != nil {
 		return e
 	} else if has {

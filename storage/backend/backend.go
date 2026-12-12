@@ -18,6 +18,7 @@ type rawTx interface {
 	scan(string, []byte, func([]byte, []byte) error) error
 	keysAfter(string, []byte, int) ([][]byte, error)
 	create(string) error
+	drop(string) error
 	put(string, []byte, []byte) error
 	delete(string, []byte) error
 }
@@ -99,6 +100,11 @@ func (w writer) CreateNamespace(n string) error {
 		return fmt.Errorf("empty namespace")
 	}
 	return w.call(func(t rawTx) error { return t.create(n) })
+}
+
+// DropNamespace implements cap/storage.NamespaceDropper.
+func (w writer) DropNamespace(n string) error {
+	return w.call(func(t rawTx) error { return t.drop(n) })
 }
 func (w writer) Put(n string, k, v []byte) error {
 	if len(k) == 0 {
@@ -258,6 +264,13 @@ func (t memoryTx) create(n string) error {
 		return fmt.Errorf("namespace exists")
 	}
 	t[n] = map[string][]byte{}
+	return nil
+}
+func (t memoryTx) drop(n string) error {
+	if _, ok := t[n]; !ok {
+		return capstorage.ErrNotFound
+	}
+	delete(t, n)
 	return nil
 }
 func (t memoryTx) put(n string, k, v []byte) error {

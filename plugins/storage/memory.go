@@ -73,6 +73,14 @@ func (s *MemoryStore) AdmitBranch(ctx context.Context, parent core.ID, b core.Bl
 func (s *MemoryStore) Prune(ctx context.Context, retain uint64) error {
 	return s.kv.Prune(ctx, retain)
 }
+
+// LedgerHeight and AncestorAt answer ancestry from the canonical height index.
+func (s *MemoryStore) LedgerHeight(ctx context.Context, id core.ID) (uint64, error) {
+	return s.kv.LedgerHeight(ctx, id)
+}
+func (s *MemoryStore) AncestorAt(ctx context.Context, anchor core.ID, h uint64) (core.ID, error) {
+	return s.kv.AncestorAt(ctx, anchor, h)
+}
 func (s *MemoryStore) Confirmation(ctx context.Context, id core.ID) (query.Confirmation, error) {
 	return s.kv.Confirmation(ctx, id)
 }
@@ -83,4 +91,5 @@ var (
 	_ chaincap.SideBranchAdmission = (*MemoryStore)(nil)
 	_ chaincap.SideBranchAdmission = (*KVStore)(nil)
 	_ query.ConfirmationReader     = (*MemoryStore)(nil)
+	_ chaincap.AncestorIndex       = (*MemoryStore)(nil)
 )

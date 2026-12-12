@@ -36,7 +36,7 @@ func (s *KVStore) Confirmation(ctx context.Context, id core.ID) (query.Confirmat
 	if err != nil {
 		return query.Confirmation{}, err
 	}
-	t, err := decodeStoredTransaction(s.p, record.Data, id)
+	t, err := decodeStoredTransaction(s.p, record.Data, id, true)
 	if err != nil {
 		return query.Confirmation{}, fmt.Errorf("decode confirmed transaction: %w", err)
 	}

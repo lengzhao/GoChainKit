@@ -82,8 +82,9 @@ func corruptBranch(t *testing.T, s *KVStore, id core.ID) []byte {
 	t.Helper()
 	var saved []byte
 	if err := s.db.Update(context.Background(), func(tx capstorage.Writer) error {
-		saved, _ = tx.Get("branches", []byte(id))
-		return tx.Put("branches", []byte(id), []byte("corrupt"))
+		// The result is read only when a block's assembled record is loaded.
+		saved, _ = tx.Get("results", []byte(id))
+		return tx.Put("results", []byte(id), []byte("corrupt"))
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -202,14 +203,15 @@ func TestBranchStartBoundedAndFullCheck(t *testing.T) {
 
 	var saved []byte
 	deep := ids[2]
+	// Format 5 keeps a block's score only in its link.
 	mutate(func(tx capstorage.Writer) error {
-		var n branchNode
-		if err := get(tx, "branches", []byte(deep), &n); err != nil {
+		l, err := getLink(tx, deep)
+		if err != nil {
 			return err
 		}
-		saved, _ = tx.Get("branches", []byte(deep))
-		n.Score = []byte{9, 9}
-		return put(tx, "branches", []byte(deep), n)
+		saved, _ = tx.Get(linksNS, []byte(deep))
+		l.Score = []byte{9, 9}
+		return tx.Put(linksNS, []byte(deep), encodeLink(l))
 	})
 	expectStart("deep record, bounded", cfg, true)
 	expectStart("deep record, full", full, false)
@@ -221,20 +223,44 @@ func TestBranchStartBoundedAndFullCheck(t *testing.T) {
 		t.Fatal("VerifyAll missed a corrupt deep branch record:", err)
 	}
 	s.Stop(ctx)
-	mutate(func(tx capstorage.Writer) error { return tx.Put("branches", []byte(deep), saved) })
+	mutate(func(tx capstorage.Writer) error { return tx.Put(linksNS, []byte(deep), saved) })
+	mutate(func(tx capstorage.Writer) error {
+		saved, _ = tx.Get("results", []byte(deep))
+		return tx.Put("results", []byte(deep), []byte("corrupt"))
+	})
+	expectStart("deep result, bounded", cfg, true)
+	expectStart("deep result, full", full, false)
+	mutate(func(tx capstorage.Writer) error { return tx.Put("results", []byte(deep), saved) })
 
 	for _, c := range []struct {
 		name string
 		fn   func(tx capstorage.Writer) error
 	}{
-		{"window record", func(tx capstorage.Writer) error {
-			var n branchNode
-			if err := get(tx, "branches", []byte(ids[8]), &n); err != nil {
+		{"window score", func(tx capstorage.Writer) error {
+			l, err := getLink(tx, ids[8])
+			if err != nil {
 				return err
 			}
-			n.Score = []byte{9, 9}
-			return put(tx, "branches", []byte(ids[8]), n)
+			l.Score = []byte{9, 9}
+			return tx.Put(linksNS, []byte(ids[8]), encodeLink(l))
 		}},
+		{"window result", func(tx capstorage.Writer) error {
+			var r core.ExecutionResult
+			if err := get(tx, "results", []byte(ids[8]), &r); err != nil {
+				return err
+			}
+			r.StateRoot = "forged"
+			return put(tx, "results", []byte(ids[8]), r)
+		}},
+		{"side block transaction count", func(tx capstorage.Writer) error {
+			l, err := getLink(tx, sideBlock.ID())
+			if err != nil {
+				return err
+			}
+			l.Txs++
+			return tx.Put(linksNS, []byte(sideBlock.ID()), encodeLink(l))
+		}},
+		{"missing result", func(tx capstorage.Writer) error { return tx.Delete("results", []byte(ids[1])) }},
 		{"deep link height", func(tx capstorage.Writer) error {
 			l, err := getLink(tx, ids[2])
 			if err != nil {
@@ -322,10 +348,47 @@ func restoreNamespaces(tx capstorage.Writer, want map[string]map[string][]byte) 
 	return nil
 }
 
-// toFormat3 copies a format-4 ledger as format 3: no branch index namespaces.
-func toFormat3(t *testing.T, s *KVStore, dst capstorage.Backend) {
+// legacyBranches rebuilds the format-3/4 "branches" records of a current
+// branch ledger from the records format 5 keeps (nil for a linear ledger).
+func legacyBranches(t *testing.T, s *KVStore) map[string][]byte {
 	t.Helper()
 	ctx := context.Background()
+	if s.policy == nil {
+		return nil
+	}
+	var ids []core.ID
+	if err := s.view(ctx, func(tx capstorage.Reader) error {
+		return tx.Scan(linksNS, nil, func(k, _ []byte) error { ids = append(ids, core.ID(k)); return nil })
+	}); err != nil {
+		t.Fatal(err)
+	}
+	out := map[string][]byte{}
+	for _, id := range ids {
+		n, err := s.loadBranch(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := encode(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out[string(id)] = data
+	}
+	return out
+}
+
+// toFormat3 copies a current ledger as format 3: branch records, no branch
+// index namespaces.
+func toFormat3(t *testing.T, s *KVStore, dst capstorage.Backend) { toLegacy(t, s, dst, "3") }
+
+// toFormat4 copies a current ledger as format 4: branch records beside the
+// branch index.
+func toFormat4(t *testing.T, s *KVStore, dst capstorage.Backend) { toLegacy(t, s, dst, "4") }
+
+func toLegacy(t *testing.T, s *KVStore, dst capstorage.Backend, format string) {
+	t.Helper()
+	ctx := context.Background()
+	branches := legacyBranches(t, s)
 	out, err := dst.Open(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -333,8 +396,12 @@ func toFormat3(t *testing.T, s *KVStore, dst capstorage.Backend) {
 	defer out.Close()
 	if err := out.Update(ctx, func(w capstorage.Writer) error {
 		return s.db.View(ctx, func(r capstorage.Reader) error {
-			for ns, entries := range dumpNamespaces(t, r) {
-				if ns == linksNS || ns == canonicalNS {
+			namespaces := dumpNamespaces(t, r)
+			if branches != nil {
+				namespaces["branches"] = branches
+			}
+			for ns, entries := range namespaces {
+				if format == "3" && (ns == linksNS || ns == canonicalNS) {
 					continue
 				}
 				if err := w.CreateNamespace(ns); err != nil {
@@ -346,7 +413,7 @@ func toFormat3(t *testing.T, s *KVStore, dst capstorage.Backend) {
 					}
 				}
 			}
-			return w.Put("meta", []byte("format"), []byte("3"))
+			return w.Put("meta", []byte("format"), []byte(format))
 		})
 	}); err != nil {
 		t.Fatal(err)

@@ -41,8 +41,17 @@ func firstBody(access []*bodyAccess) *bodyAccess {
 	}
 	return nil
 }
+
+// decodeAvailableBlock fully decodes and verifies a block (import, genesis,
+// fullBranchCheck); decodeLocalBlock is the trusted read of a stored block.
 func decodeAvailableBlock(ctx context.Context, p core.LedgerProtocol, data []byte, id core.ID, access ...*bodyAccess) (core.Block, error) {
-	b, e := decodeStoredBlock(p, data, id)
+	return decodeBlock(ctx, p, data, id, false, access...)
+}
+func decodeLocalBlock(ctx context.Context, p core.LedgerProtocol, data []byte, id core.ID, access ...*bodyAccess) (core.Block, error) {
+	return decodeBlock(ctx, p, data, id, true, access...)
+}
+func decodeBlock(ctx context.Context, p core.LedgerProtocol, data []byte, id core.ID, trusted bool, access ...*bodyAccess) (core.Block, error) {
+	b, e := decodeStoredBlock(p, data, id, trusted)
 	if e != nil {
 		return nil, e
 	}

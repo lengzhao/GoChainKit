@@ -35,25 +35,46 @@ ledger:
 - blocks：区块哈希到完整区块，包含有序交易。
 - nodes：状态树节点，键为节点 ID（sha256），值为规范编码；节点不可变，各版本共享未改动子树。编码规格见 `storage/statetree` 包注释。
 - stateRoots：区块哈希到该块状态树根节点 ID。
-- branches（分支账本）：分支父链接、分数、最终性与提交记录；只含状态树根，不含状态内容。
-- branchLinks（分支账本，格式 4）：区块哈希到轻量链接记录（版本字节，后接父块、高度、分数、最终性、交易数和回执数），由 branches 派生，约 40 字节/块。
-- canonical（分支账本，格式 4）：8 字节大端高度到规范块哈希，只覆盖当前规范链。
+- branchLinks（分支账本，格式 4 起）：区块哈希到轻量链接记录（版本字节，后接父块、高度、分数、最终性、交易数和回执数），约 40 字节/块。格式 5 起它是分支专有字段唯一的存放处。
+- canonical（分支账本，格式 4 起）：8 字节大端高度到规范块哈希，只覆盖当前规范链。
+- branches（格式 2–4 的分支账本，格式 5 已删除）：每块一条完整分支记录，内容是父链接、分数、最终性、区块、承诺、状态树根、执行结果，以及由区块和结果推导出的交易、回执记录，与其他桶完全重复。
 - transactions：不透明交易 ID 到确认交易记录，包含协议编码字节、区块 ID 和块内索引。
 - receipts：交易哈希到回执。
 - roots 与 results：协议状态承诺与执行结果，供恢复时检查绑定。
 
 交易索引通过可选的 `core.TransactionStore` 访问，返回 `core.ConfirmedTransaction`。它只覆盖已确认交易，待处理交易池不持久化。高度等字段由具体协议解析，不属于通用记录。
 
-区块和交易通过 Protocol 编码为字节，再写入存储封装，恢复时通过对应协议解码；不保存 Go 接口实例，也不依赖默认格式。状态与通用元数据采用 gob 封装，保留二进制键值。当前格式为 4（2026-12 GCK-17：分支账本增加 branchLinks 和 canonical 派生索引；格式 3 起用状态树替代每块完整快照）。线性账本在格式 4 中的布局与格式 3 相同，只是版本号不同。格式 2 和 3 的库打开时返回 `ErrNeedsMigration`，需先用 `gochainkit-storage migrate` 离线迁移；格式 1 或缺少必要创世绑定的库会被拒绝。
+区块和交易通过 Protocol 编码为字节，再写入存储封装，恢复时通过对应协议解码；不保存 Go 接口实例，也不依赖默认格式。状态与通用元数据采用 gob 封装，保留二进制键值。当前格式为 5（2026-12 GCK-18：删除分支账本的 branches 记录；GCK-17 的格式 4 增加 branchLinks 和 canonical 派生索引；格式 3 起用状态树替代每块完整快照）。线性账本在格式 5 中的布局与格式 3 相同，只是版本号不同。格式 2、3、4 的库打开时返回 `ErrNeedsMigration`，需先用 `gochainkit-storage migrate` 离线迁移；格式 1、缺少必要创世绑定的库，以及标为格式 5 但仍有 branches 命名空间的库都会被拒绝。
 
-branchLinks 和 canonical 与分支记录、链头在同一事务中写入：导入一个块时写入它的链接；链头切换时删除被分离块的高度，写入新接入块的高度。导入、侧链准入和选链只加载分叉点以上的分支记录，祖先判断借助 canonical 直接定位规范链上的块；重复交易检查的规范链部分改查已确认交易索引。这样单块开销与链高无关，只随侧链长度和重组深度增长。
+### 分支记录按引用组装（格式 5）
+
+格式 4 中，branches 占 branch 模式每块新增逻辑字节的约 44%，总量约为 linear 的 1.8 倍。逐字段核对后，它的每个字段在别处都有一份，侧块和规范块都一样：
+
+| branches 字段 | 格式 5 的存放处 |
+| --- | --- |
+| 父块、分数、最终性（以及交易数、回执数） | branchLinks |
+| 区块编码 | blocks（侧块导入时也写入） |
+| 协议状态承诺 / 状态树根 | roots / stateRoots（状态被裁剪后 stateRoots 不再保留） |
+| 执行结果（含按序回执） | results（创世没有） |
+| 交易记录（编码、所在块、块内序号）、回执映射 | 由区块和执行结果确定性推导，与导入时 `prepareCommit` 共用同一函数 `blockRecords` |
+
+因此格式 5 不再保存 branches。需要整条记录时（重组规划、侧块祖先上的重复交易检查、启动深度检查），`loadBranch` 在一个读事务里按块 ID 读取 branchLinks、blocks、roots、stateRoots、results，然后用受信解码（见下文）解出区块，推导交易和回执记录。侧块的交易、回执和结果原本就写在 blocks 和 results 中，不依赖 branches，也不依赖规范链索引。transactions 和 receipts 仍然只索引规范链，语义不变：重组时，被分离的块按组装出的交易 ID 删除索引条目，新接入块的组装记录写入索引。裁剪、侧块淘汰和 `Prune` 删除侧链时，删除对象相应减少 branches 这一项；`Prune` 删除状态前也不再与 branches 中的状态树根副本比对。
+
+branchLinks 和 canonical 与区块记录、链头在同一事务中写入：导入一个块时写入它的链接；链头切换时删除被分离块的高度，写入新接入块的高度。导入、侧链准入和选链只组装分叉点以上的分支记录，祖先判断借助 canonical 直接定位规范链上的块；重复交易检查的规范链部分改查已确认交易索引。这样单块开销与链高无关，只随侧链长度和重组深度增长。
+
+### 高度索引（`chain.AncestorIndex`）
+
+分支账本实现可选能力 `chain.AncestorIndex`：`LedgerHeight(id)` 返回块的账本高度（到创世的父链接数，创世为 0），`AncestorAt(anchor, h)` 返回 anchor 在高度 h 的祖先。实现在一个读事务内，从 anchor 沿 branchLinks 向上走，遇到“在本高度就是规范块”的块后直接读 canonical[h]。这个块以下的祖先链就是规范链，所以结果只由 anchor 决定，与当前链头无关；并发重组也不会让一次读取混入两条链。规范 anchor 需要 O(1) 次读取，侧块 anchor 需要 O(到规范链的距离) 次。线性账本没有该索引，返回 `chain.ErrNoHeightIndex`，调用方回退到原来的父链遍历。
+
+- `query/height`：先由 anchor 的协议高度和账本高度算出目标的账本高度，再调用 `AncestorAt`，只读取 anchor 和结果两个块，并核对结果的协议高度。`maxDepth`（默认 100,000）仍按 anchor 到目标的距离判定 `ErrFull`，所以错误语义与遍历一致。
+- `chain/sync/v1`：服务端以当前链头为 anchor 读取页内各高度的块，按 `LedgerHeight` 加 `AncestorAt` 判断请求方的 locator 和 cursor 是否在本链上，请求方的 locator 也这样生成。冷启动后第一页只读取页内的块，不再遍历和解码整条链。账本没有该能力时仍使用原来的内存缓存索引。
 
 ## 离线维护：迁移与全量审计
 
 节点必须先停止（Bolt 持有独占锁）。
 
 ```sh
-# format 2/3 → 4：写入 chain.db.migrating，成功后原文件改名为 chain.db.bak。
+# format 2/3/4 → 5：写入 chain.db.migrating，成功后原文件改名为 chain.db.bak。
 # 失败时原文件不动，残留输出留待检查。format 2 会逐块核对转换后的状态树
 # （树校验、条目与原快照逐项一致）。
 gochainkit-storage migrate --db data/chain.db
@@ -63,7 +84,7 @@ gochainkit-storage migrate --db data/chain.db
 gochainkit-storage verify --config presets/single.yaml   # --ledger 指定账本插件 ID，默认 ledger
 ```
 
-迁移不需要协议：区块、索引、承诺与执行结果逐字节复制，承诺因状态内容不变而保持有效。分支账本的 branchLinks 和 canonical 从 branches 和链头推导，推导时检查结构：只有一个创世、父块都存在、没有环。协议层面的核对由 `verify` 完成。确认 `verify` 通过后再删除 `.bak`。迁移在单个写事务中复制整库，需要与原库相当的额外磁盘空间。
+迁移不需要协议：区块、索引、承诺与执行结果逐字节复制，承诺因状态内容不变而保持有效。branches 不复制。格式 2/3 的分支账本，branchLinks 和 canonical 从 branches 和链头推导，推导时检查结构：只有一个创世、父块都存在、没有环；格式 4 原样复制这两个索引。丢弃每条 branches 记录前，先逐条核对它能被保留的记录复现（`checkDroppedBranches`）：区块字节、承诺、状态树根（两边都有时）、执行结果与记录一致，父块、分数、最终性和计数与链接一致，回执与执行结果一致，交易记录都指向本块且序号不重复。任何一项不一致，迁移都会失败，原文件不动。交易编码与区块是否一致需要协议才能判断，这一项和其他协议层面的核对都由 `verify` 完成。确认 `verify` 通过后再删除 `.bak`。迁移在单个写事务中复制整库，需要与原库相当的额外磁盘空间。
 
 ## 原子性与恢复
 
@@ -76,10 +97,28 @@ gochainkit-storage verify --config presets/single.yaml   # --ledger 指定账本
 1. 格式、协议描述符、创世 ID/承诺/编码、创世状态树根、桶结构；
 2. 链头区块、执行结果与父块绑定，以及链头状态：逐个核对状态树节点哈希，并由树重算协议状态承诺；
 3. 分支账本额外执行 `validateBranches`，分为全量的轻量检查和有界的深度检查：
-   - 全量轻量检查，O(块数)，只读键和链接记录，不解码区块：所有 branchLinks 的结构（唯一创世，每个父块存在且高度恰好低一，因此无环）；canonical 恰好等于链头祖先链；blocks、branches、roots 的键集合与链接一一对应；每块有状态根或合法的裁剪标记；transactions 和 receipts 的条目数等于规范链各块声明的数量。
-   - 有界深度检查：对创世、链头及其 W 个祖先（W 为 `sideBranches.maxForkDepth`，默认 64，停用时取 64），以及全部侧块，读取完整分支记录，核对它与链接、已存区块、状态根、承诺一致；由解码出的区块核对父链接；由父块链接重算策略分数和最终性；检查侧块祖先上没有重复交易；检查链头仍优于该块；并核对窗口内规范块的每笔交易和回执都在索引中且内容相同。
+   - 全量轻量检查，O(块数)，只读键和链接记录，不解码区块：所有 branchLinks 的结构（唯一创世，每个父块存在且高度恰好低一，因此无环）；canonical 恰好等于链头祖先链；blocks、roots 的键集合与链接一一对应，results 覆盖除创世外的所有块；每块有状态根或合法的裁剪标记；transactions 和 receipts 的条目数等于规范链各块声明的数量。
+   - 有界深度检查：对创世、链头及其 W 个祖先（W 为 `sideBranches.maxForkDepth`，默认 64，停用时取 64），以及全部侧块，按引用组装分支记录，核对执行结果绑定本块、父块和承诺，推导出的交易数和回执数等于链接记录；由解码出的区块核对父链接；由父块链接重算策略分数和最终性；检查侧块祖先上没有重复交易；检查链头仍优于该块；并核对窗口内规范块的每笔交易和回执都在索引中且内容相同。
 
-   安全边界：窗口以下的规范块，启动时只做结构检查，不重算分数，不比对完整记录。依据是这些记录都在导入时于同一写事务中完整校验过（父链接、分数与最终性推导、重复交易、索引变更），分支记录不可变；而重组深度受 `maxForkDepth` 限制，选链不会再读取窗口以下的规范记录。窗口以下记录在磁盘上被篡改或损坏，启动时不一定能发现（结构性损坏和索引条数不符除外），需要用离线全量审计 `gochainkit-storage verify`（`VerifyAll`）检查。`VerifyAll` 先对所有块执行深度检查，并要求确认交易和回执索引与规范链记录完全相等，再逐块重算状态。需要在启动时保留旧的全量强度，可设置 `storage/kv` 配置 `fullBranchCheck: true`，此时启动成本为 O(块数) 次区块解码和策略回调。停用 `maxForkDepth` 后，选链可能读取窗口以下的记录，此时建议开启 `fullBranchCheck`。
+   安全边界：窗口以下的规范块，启动时只做结构检查，不重算分数，不比对完整记录。依据是这些记录都在导入时于同一写事务中完整校验过（父链接、分数与最终性推导、重复交易、索引变更），区块记录不可变；而重组深度受 `maxForkDepth` 限制，选链不会再读取窗口以下的规范记录。窗口以下记录在磁盘上被篡改或损坏，启动时不一定能发现（结构性损坏和索引条数不符除外），需要用离线全量审计 `gochainkit-storage verify`（`VerifyAll`）检查。`VerifyAll` 先对所有块执行深度检查，并要求确认交易和回执索引与规范链记录完全相等，再逐块重算状态。需要在启动时保留旧的全量强度，可设置 `storage/kv` 配置 `fullBranchCheck: true`，此时启动成本为 O(块数) 次区块解码和策略回调。停用 `maxForkDepth` 后，选链可能读取窗口以下的记录，此时建议开启 `fullBranchCheck`。
+
+### 受信读取（不重验签名）
+
+区块在导入时已由 `prepareCommit` 完整校验：完整解码（逐笔验签）、`ValidateBlock`、交易编码往返，并在同一事务中落盘。之后再从本地存储读出时，只需证明读到的正是那个块。协议可实现可选能力 `core.TrustedDecoder`（`DecodeTrustedBlock` / `DecodeTrustedTransaction`）：它保留解析、规范编码、链绑定，以及由 ID 计算覆盖的全部检查，只跳过签名验证。存储在此之后照常核对 ID 与键一致，并核对重新编码后的字节与存储字节相同。参考协议 kv、powkv 已实现，composed 未实现，回退为完整解码。
+
+依据：kv/powkv 的交易 ID 是包含签名的完整交易编码的哈希，区块 ID 通过交易根覆盖所有交易 ID。因此存储字节被篡改或替换，包括签名字节，都会改变 ID 而被拒绝。只要字节与导入时相同，签名就是导入时验过的那些。可选的协议优化：kv/powkv 的 `Transactions(block)` 和 `EncodeTransaction` 不再对已包装的对象重复验签。交易对象只能通过验签的 `WrapTransaction`/`DecodeTransaction`，或者来自已验签或受信读出的区块才能构造；`EncodeTransaction` 仍检查链绑定。
+
+| 路径 | 解码方式 |
+| --- | --- |
+| `Block`、`Transaction`、`Confirmation` 等账本读取（查询、同步服务、策略和协议回调读取历史、`AncestorAt` 的调用方） | 受信 |
+| 导入规划：读链头和候选块比较、`BranchChange` 的分离/接入块、组装侧块和重组记录 | 受信（候选块刚在本次导入中完整校验） |
+| 侧链准入 `AdmitBranch`、`wouldSwitch`、`weakBranch` | 受信 |
+| 启动有界检查：链头、窗口 W、全部侧块 | 受信 |
+| 导入（`Import`/`Commit`，无论来自网络还是本地出块）中的 `prepareCommit` | 完整验签 |
+| `fullBranchCheck` 启动、`VerifyAll`（`verify`、快照恢复审计）逐块深度检查与重推导 | 完整验签 |
+| 网络收到的块与交易（同步、gossip、mempool） | 完整验签（不经过存储解码） |
+
+因此被跳过的只有“已落盘区块的签名在读出时是否仍然有效”这一项。磁盘损坏或篡改仍由 ID 检查发现；要对签名本身重新审计，使用 `verify` 或 `fullBranchCheck`。
 
 历史块状态不在启动时重放；读取时节点哈希不符会返回 `statetree.ErrCorrupt`。全量审计（逐块由父状态与执行结果重新推导并核对整棵状态树）由 `KVStore.VerifyAll` 提供，供离线命令 `gochainkit-storage verify` 使用。恢复使用私有读取实例，验证通过后才发布；并发 Stop 会取消并等待启动。不代表已经完成硬件掉电测试。
 
@@ -154,7 +193,7 @@ ledger:
 
 ## 在线一致性备份与快照恢复
 
-运行中的 `*storage.KVStore` 提供 `ExportSnapshot(ctx, writer)`，在单个只读事务中逐条导出所有命名空间的同一时点视图。内置 Bolt 后端和存储观测包装支持 `storage.StreamingReader`，不改变原 `Scan` 的语义；不支持流式读取的后端明确报错。快照为 `GCKSNAP1` 版本头、存储格式（当前为 4）、按命名空间/键排序的长度前缀记录与 SHA-256 尾部。帧格式未变，导出为格式 4。恢复同时接受格式 3 的快照：写入临时库后，在同一库内推导 branchLinks 和 canonical 并升级到格式 4，然后照常执行 `Start` 和 `VerifyAll`。其他格式明确拒绝。单字段上限 64 MiB，超限明确失败；校验和检测损坏，不提供来源认证。旧的未发布 gob 原型不是兼容格式。
+运行中的 `*storage.KVStore` 提供 `ExportSnapshot(ctx, writer)`，在单个只读事务中逐条导出所有命名空间的同一时点视图。内置 Bolt 后端和存储观测包装支持 `storage.StreamingReader`，不改变原 `Scan` 的语义；不支持流式读取的后端明确报错。快照为 `GCKSNAP1` 版本头、存储格式（当前为 5）、按命名空间/键排序的长度前缀记录与 SHA-256 尾部。帧格式未变，导出为格式 5。恢复同时接受格式 3 和 4 的快照：写入临时库后，格式 3 先在同一库内推导 branchLinks 和 canonical；两者都逐条核对 branches 记录能被保留的记录复现，然后删除 branches 命名空间（后端需支持 `cap/storage.NamespaceDropper`，内置 Bolt 和内存后端已支持），升级到格式 5，再照常执行 `Start` 和 `VerifyAll`（完整验签）。核对失败时恢复失败，不发布。其他格式明确拒绝。格式 5 的快照不能导入旧版本节点。单字段上限 64 MiB，超限明确失败；校验和检测损坏，不提供来源认证。旧的未发布 gob 原型不是兼容格式。
 
 在线运维入口为可选 `storage/admin` 插件，默认预设不启用。仅使用 Unix socket，不监听 TCP；授权依赖文件系统权限。先创建由节点用户管理的私有目录（0700），不要与不可信用户共享该用户身份。示例在节点配置中增加：
 
