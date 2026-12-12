@@ -126,6 +126,22 @@ groups:
         labels: {severity: warning}
         annotations:
           summary: "{{ $labels.instance }} uses more than 80% of its file descriptor limit"
+      # Admin listener (api/admin with observer: metrics). Reads are never
+      # audited; these fire when mutations (ban, unban, disconnect) are refused
+      # or about to be refused because the audit file is full or unwritable.
+      - alert: GoChainKitAdminAuditUnavailable
+        expr: increase(gochainkit_admin_requests_total{status="audit_unavailable"}[15m]) > 0
+        labels: {severity: critical}
+        annotations:
+          summary: "{{ $labels.instance }} refused admin mutations: audit file full or unwritable"
+      - alert: GoChainKitAdminAuditNearlyFull
+        # 80% of the default 64MiB auditMaxBytes; adjust when you change it.
+        # Without built-in rotation (auditKeep: 0) a full file refuses mutations.
+        expr: gochainkit_admin_audit_file_bytes > 0.8 * 67108864
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "{{ $labels.instance }} admin audit file is above 80% of 64MiB; rotate it"
 
   - name: gochainkit-consensus
     rules:

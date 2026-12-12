@@ -17,6 +17,7 @@
 | M-2 | 中 | UTXO 余额查询每次全量扫描输出集 | 已修复（GCK-11，协议版本 `3/owner-index`） |
 | M-3 | 中 | 有效侧链块无保存上限（低难度分叉、成员旧 slot 分叉） | 已修复 |
 | M-4 | 中 | PoA 签名器在同一 slot 内重组后会再签一个块（同 slot 双签），导致集成测试 `TestAuthorityThreeNodesHTTPForkAndObserverRecovery` 偶发失败 | 已修复 |
+| M-5 | 中 | 管理入口每次带令牌的访问都写审计，抓取与探针约 3 个月写满后监控失效 | 已修复（GCK-19） |
 | L-1 | 低 | `GET /v1/node` 公开 peer 与监听地址 | 已解决（GCK-7，地址与 peer 移到管理入口） |
 | L-2 | 低 | `/metrics` 每次抓取复制并解码整个交易池 | 已修复（交易池实现 `core.MempoolInspector` 时） |
 | L-3 | 低 | 高度查询与 PoW 难度校验按祖先遍历 | 高度查询已改用持久化索引（GCK-18）；PoW 回溯有界，接受风险 |
@@ -117,6 +118,14 @@
 - 描述：在 main 上以 `-race -count=60` 运行可以复现。原签名器只检查“当前 slot 大于父块 slot 且轮到本成员”，不记录自己已经签过哪些 slot。测试中三个断开的成员各自在 slot 1/2/3 出块。连接时时钟仍停在 slot 3，member-2 重组到 winner（slot 1 的块）后，又在 slot 3 以 winner 为父签出第二个高度 2 的块，即同 slot 双签。测试在这个块上等到三节点链头一致并取作 `target`，随后 member-0 在 slot 4 出了高度 3 的块，API 返回的 `at` 因此与 `target` 不一致。失败输出：`target` 为 `h=2 ts=genesis+3 prod=member-2`，`at` 为 `h=3 ts=genesis+4 prod=member-0`。
 - 触发条件：成员在本 slot 已出块，又在同一 slot 内因重组切换到另一个父块。时序决定测试是否失败。
 - 处理结论：已修复，是生产代码缺陷，没有只放宽测试。`Sealer` 用互斥锁记录已签名的最高 slot，`Seal` 拒绝为不高于它的 slot 再签名，`Ready` 也会提前返回 `ErrNoProposal`。每个签名器进程每个 slot 最多签一个块，重组后放弃本 slot 剩余时间，等下一个属于自己的 slot。限制：记录只在内存中，同一 slot 内重启不受保护；验证规则仍不拒绝双签，双签证据与惩罚不在本次范围。回归测试：`seal/authority/sealer_test.go` `TestNoSecondSignatureInSameSlot`。集成测试另断言 slot 4 的链头只能是 member-0 以 winner 为父的高度 2 块。`go test -race -count=100` 连续通过。
+
+### M-5 管理入口审计被抓取与探针写满（GCK-19）
+
+- 严重度：中
+- 位置：`api/http/admin.go`（GCK-7 引入，main ab1f54f）
+- 描述：每个带令牌的请求（包括 Prometheus 每次抓取 `/metrics` 和每次 `/healthz`、`/readyz` 探针）都写一行约 115 字节的审计并 fsync；审计达到 64 MiB 上限或不可写时，管理入口对所有请求返回 503。15s 抓取约 3 个月写满，此后在没有任何人为操作的情况下监控与探针全部失效。此外未授权尝试虽每秒限一行，持续一周左右也能写满，从而阻断封禁等变更操作。
+- 触发条件：长期正常运行（无需攻击者）；或能访问回环端口的本地进程持续发送无令牌请求。
+- 处理结论：已修复。请求按方法分为只读（GET/HEAD/OPTIONS）与变更（其他方法）：只读请求不写审计，只在内存计数并通过 `gochainkit_admin_requests_total{class,status}`（3×5 个固定序列）暴露，审计已满或不可写时仍可用；变更请求执行前写入并 fsync，失败即 503 且不执行。未授权记录只写到上限的 3/4，为变更保留空间。新增可选的按大小内置轮转（`auditMaxBytes`、`auditKeep`，默认 64 MiB、不轮转），开启后最旧记录会被删除，由运维在完整留存与无人值守之间选择。新增 `gochainkit_admin_audit_file_bytes` 与两条告警。残余：只读访问不再逐条留痕，只有计数；挂在管理入口上的模块若在 GET 上改变状态则不会被审计（约定：状态变更只用非只读方法）。回归测试：`api/http/admin_test.go` `TestAdminReadsDoNotGrowAudit`、`TestAdminFullAuditKeepsReadsAndRefusesMutations`、`TestAdminUnwritableAuditKeepsReadsAndRefusesMutations`、`TestAdminUnauthorizedRecordsCannotFillAudit`、`TestAdminAuditRotation`；演练 `scripts/production-drill.sh` 第 5、5c 步。
 
 ## 低危
 

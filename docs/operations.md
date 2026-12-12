@@ -70,7 +70,23 @@ admin:
 
 设置 `GOCHAINKIT_ADMIN_TOKEN` 后，使用 `Authorization: Bearer <令牌>` 访问管理监听。`GET /v1/admin/node` 返回协议、监听地址和 peer 列表；公共 `/v1/node` 不包含地址和 peer。`POST /v1/admin/peers/{peerID}/disconnect` 仅断开当前连接，`POST /v1/admin/peers/{peerID}/ban` 持久封禁并断开，`DELETE /v1/admin/peers/{peerID}/ban` 解封。封禁文件应位于私有、持久的目录，重启时加载；损坏或不可读时网络启动失败。封禁按经过认证的 libp2p peer ID 拦截出入站连接。未配置 `banFile` 时封禁操作失败。
 
-审计文件以 JSON 行追加，记录时间、方法、目标和结果，不记录令牌。每次管理访问及管理操作均记录；审计不可写或达到 64 MiB 上限时拒绝新操作。未授权请求最多每秒记录一次且不记录请求路径。保护审计文件和封禁文件的目录与备份，配置容量监控。每次带令牌的访问（含每次 Prometheus 抓取和探针）都记录一行，15s 抓取约 0.66 MiB/天，约 3 个月达到上限，达到后 `/metrics` 也返回 503。审计文件以追加方式打开，可用 copytruncate 方式在线轮转；改名方式轮转后需重启服务以打开新文件。管理服务是明文 HTTP，因此仅允许回环 IP；远程访问应通过受保护的隧道。`/healthz`、`/readyz` 和 `/metrics` 同样需要令牌。
+审计文件以 JSON 行追加并逐行 fsync，记录时间、方法、目标和结果，不记录令牌。带令牌的请求按方法分两类（GCK-19 起）：
+
+| 类别 | 方法 | 路由 | 审计 |
+| --- | --- | --- | --- |
+| 只读 `read` | GET、HEAD、OPTIONS | `/healthz`、`/readyz`、`/metrics`、`GET /v1/admin/node`，以及挂载模块的其他 GET 路由 | 不写审计文件，只在内存计数（`gochainkit_admin_requests_total{class="read"}`）；审计已满或不可写时照常服务 |
+| 变更 `mutation` | 其他所有方法 | `POST /v1/admin/peers/{id}/disconnect`、`POST /v1/admin/peers/{id}/ban`、`DELETE /v1/admin/peers/{id}/ban`，以及挂载模块的任何非只读路由 | 执行前写入 `access` 行；内置 peer 操作另写 `requested` 与 `success`/`failure` 行。任一行写入失败即返回 503 且不执行（fail closed） |
+
+按方法分类不需要维护路由表，新挂载模块的非只读路由默认进入审计；因此挂在管理入口上的模块只能在非只读方法上改变节点状态。未授权请求（401）最多每秒记录一次、不记录请求路径，并且只在审计文件低于上限 3/4 时写入，剩余 1/4 留给变更操作，失败的令牌尝试无法把文件写满、阻断变更操作。
+
+容量与轮转（`auditMaxBytes` 默认 64 MiB，最小 4 KiB；`auditKeep` 默认 0）：
+
+- 只读访问不再写审计，长期抓取与探针不会消耗容量。变更操作每次约 3 行、约 0.5 KiB，64 MiB 可容纳十万次以上操作。
+- `auditKeep: 0`（默认）：写满后变更操作返回 503，只读端点不受影响，需运维轮转。审计文件以追加方式打开，可用 copytruncate 方式在线轮转；改名方式轮转后需重启服务以打开新文件。
+- `auditKeep: N`（1..1000）：变更记录写不下时，节点把 `auditFile` 改名为 `auditFile.1`（原有 `.1`…`.N-1` 依次后移，最旧的 `.N` 删除），新建文件后继续写入。磁盘占用上限约 `(N+1) × auditMaxBytes`。代价是最旧的记录会被自动删除；需要完整留存时，保持 `auditKeep: 0` 并在外部归档，或在删除前把轮转出的文件收集到外部日志系统。未授权记录不会触发轮转。
+- 监控：`gochainkit_admin_audit_file_bytes` 报告当前审计文件大小，`gochainkit_admin_requests_total{status="audit_unavailable"}` 计数因审计被拒绝的变更（告警 `GoChainKitAdminAuditNearlyFull`、`GoChainKitAdminAuditUnavailable`）。
+
+保护审计文件和封禁文件的目录与备份。管理服务是明文 HTTP，因此仅允许回环 IP；远程访问应通过受保护的隧道。`/healthz`、`/readyz` 和 `/metrics` 同样需要令牌。
 
 ## 观测钩子
 
@@ -86,6 +102,7 @@ admin:
 | HTTP | `HTTPObserver.HTTPRequest(route, method, status, elapsed)` | `api/http`：外层包装 `runtime/http` 有界处理器，记录最终状态码（含 429/503 与响应超限）；路由取 ServeMux 匹配的模板 |
 | PoA（可选扩展） | `AuthorityObserver.AuthoritySlot(signed)` | `seal/authority`：签名成功时报 signed；`Ready` 首次看到更晚的 slot 时，若上一个被观察的 slot 轮到本节点且未签名，报 missed |
 | PoW（可选扩展） | `WorkObserver.WorkDifficulty(expectedHashes)` | `consensus/pow`：每个轮询周期链头变化时读取链头区块的 `Work`（创世无工作量，不报） |
+| 管理入口（可选扩展） | `AdminObserver.AdminRequest(class, status)`、`AdminAuditBytes(size)` | `api/admin`：`observer` 依赖实现该接口时（`observe/metrics` 实现），每个请求结束后按类别与结果计数；审计文件打开、写入或轮转后报告大小 |
 | 存储文件（可选扩展） | `DataFileProvider.DataFiles()` | `backend/bolt` 报告数据库文件；`api/ops` 抓取时读取文件大小与所在文件系统空间 |
 
 共识扩展接口在 `cap/observe` 中定义，由共识组件以自己的可选 `observer` 依赖接收；`runtime/metrics` 只实现接口，不引用任何共识包，共识包也不引用 metrics。
@@ -116,6 +133,8 @@ admin:
 | `gochainkit_sync_gap_blocks` | gauge | — | 上两者之差，最小为 0 |
 | `gochainkit_http_requests_total` | counter | `route`、`method`、`status` | 每个已完成请求 |
 | `gochainkit_http_request_duration_seconds` | histogram | `route`、`method`、`le` = 5ms…10s | 请求耗时 |
+| `gochainkit_admin_requests_total` | counter | `class` = read / mutation / unauthenticated；`status` = ok / denied / client_error / server_error / audit_unavailable | 管理入口请求（需 `api/admin` 的 `observer: metrics`；首次上报后出现，固定 15 个序列）。`audit_unavailable` 表示变更因审计已满或不可写被拒绝 |
+| `gochainkit_admin_audit_file_bytes` | gauge | — | 当前审计文件大小（管理入口启动后出现） |
 
 资源（抓取时读取；需 `storage` 依赖或对应平台）：
 
@@ -175,6 +194,8 @@ PoA 判定说明：
 | GoChainKitDiskFillingUp | 按 6h 趋势预测 24h 内写满，持续 30m | warning |
 | GoChainKitDatabaseGrowthFast | 存储文件 1h 内增长 > 1GiB | warning |
 | GoChainKitFileDescriptorsHigh | 文件描述符 > 软限制 80% 持续 10m（linux） | warning |
+| GoChainKitAdminAuditUnavailable | 15m 内有变更操作因审计已满或不可写被拒绝 | critical |
+| GoChainKitAdminAuditNearlyFull | 审计文件 > 64 MiB 的 80% 持续 10m（改了 `auditMaxBytes` 时同步调整阈值） | warning |
 | GoChainKitPoAMissedSlots | 连续漏掉本节点 slot ≥ 3，持续 1m | critical |
 | GoChainKitPoAMissRateHigh | 1h 内本节点 slot 漏块率 > 20%，持续 15m | warning |
 | GoChainKitPoWDifficultyDrop | 难度低于 6h 内最大值的一半，持续 15m | warning |

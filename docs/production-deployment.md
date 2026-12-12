@@ -82,7 +82,8 @@ node:
 | 公共 API 预算 | `api/http` | 请求 2 MiB+1 KiB，响应 8 MiB，并发 64，请求超时 10s | 按内存调小 `maxResponseBytes × maxConcurrent`（L-4） |
 | 管理入口 | `api/admin.enabled` | `false` | 启用，仅回环 IP（非回环拒绝启动） |
 | 管理令牌 | `api/admin.tokenEnv` | 无，启用时必填 | 指向非空环境变量，至少 32 字节随机值；不写入配置 |
-| 审计 | `api/admin.auditFile` | 无，启用时必填 | 私有持久目录；上限 64 MiB，满了以后管理入口全部返回 503，须轮转（见 §5） |
+| 审计 | `api/admin.auditFile` | 无，启用时必填 | 私有持久目录；只记录变更操作（断连、封禁、解封等非只读方法）和限速的未授权尝试，探针和抓取不写入 |
+| 审计容量 | `api/admin.auditMaxBytes` / `auditKeep` | 64 MiB / 0（不轮转） | 写满后只拒绝变更操作（503），探针、指标、节点状态照常；需要无人值守时设 `auditKeep`（如 5），否则外部 copytruncate 轮转（见 §5） |
 | 运维端点 | `api/ops`（挂在 `admin.modules`） | 不启用 | `/healthz`、`/readyz`、`/metrics` 都要令牌；`probeTimeout` 2s，`minPeers` 0（多节点网络建议设为 ≥1） |
 | 封禁持久化 | `network/libp2p.banFile` | 空（封禁操作失败） | 私有持久目录；文件损坏时网络启动失败（fail closed） |
 | 入站流 | `network/libp2p.maxInboundPerPeer` | 4（1..32，全局 32） | 默认 |
@@ -148,10 +149,11 @@ alerting:
     - static_configs: [{targets: ['127.0.0.1:9093']}]
 ```
 
-- 告警规则：复制 [deploy/prometheus/gochainkit-alerts.yaml](../deploy/prometheus/gochainkit-alerts.yaml)（20 条：抓取失败、未就绪、无 peer、链头停滞、同步落后、深重组、无效块、存储错误、交易池饱和、HTTP 5xx 与延迟、磁盘空间与增长、文件描述符、PoA 漏块、PoW 难度骤降）。阈值按秒级出块设定，按链调整。
+- 告警规则：复制 [deploy/prometheus/gochainkit-alerts.yaml](../deploy/prometheus/gochainkit-alerts.yaml)（22 条：抓取失败、未就绪、无 peer、链头停滞、同步落后、深重组、无效块、存储错误、交易池饱和、HTTP 5xx 与延迟、磁盘空间与增长、文件描述符、管理审计不可用与将满、PoA 漏块、PoW 难度骤降）。阈值按秒级出块设定，按链调整。
 - Alertmanager：参考 [deploy/prometheus/alertmanager.example.yaml](../deploy/prometheus/alertmanager.example.yaml)，按 `severity` 路由（critical 呼叫值班，warning 发到聊天），把示例 webhook 换成实际的接收端。
 - 校验：`make rules`（有 promtool/amtool 时执行，CI 用固定版本镜像执行）。
-- 审计文件容量：每次带令牌的访问（包括每次抓取和探针）都会追加一行约 115 字节并 fsync。15s 抓取一天约 0.66 MiB，64 MiB 上限大约 3 个月用满，探针更频繁时更快。用满后管理入口全部返回 503，表现为 `GoChainKitTargetDown`。审计文件以追加方式打开，可以用 copytruncate 方式在线轮转（复制后截断，演练验证过节点继续写入）；改名方式轮转需要重启节点。
+- 审计文件容量（GCK-19 起）：只读请求（GET/HEAD/OPTIONS：`/healthz`、`/readyz`、`/metrics`、`/v1/admin/node`）不写审计，只计入 `gochainkit_admin_requests_total{class="read"}`，长期抓取不再消耗审计容量；审计写满或不可写时它们照常返回 200（演练验证过）。变更操作（断连、封禁、解封等其他方法）执行前写入并 fsync，写不进去就返回 503 且不执行，计入 `status="audit_unavailable"` 并触发 `GoChainKitAdminAuditUnavailable`。未授权尝试每秒最多一行，且只写到上限的 3/4，不能挤占变更操作的空间。
+- 审计轮转：默认 `auditKeep: 0`，不自动删除任何记录，`GoChainKitAdminAuditNearlyFull` 告警后用 copytruncate 方式在线轮转（复制后截断，演练验证过节点继续写入；改名方式轮转需要重启节点）。设 `auditKeep: N` 后节点在写满时自行改名为 `.1`…`.N` 并删除最旧的一份，无需人工干预，但最旧记录会被删除：要求完整留存时，把轮转出的文件收集到外部归档。
 - 指标与限制的完整列表见 [运维探针与指标](operations.md)。
 
 ## 6. 备份与恢复
@@ -282,7 +284,7 @@ curl -fsS -X POST   -H "$H" http://127.0.0.1:9190/v1/admin/peers/<PeerID>/ban   
 curl -fsS -X DELETE -H "$H" http://127.0.0.1:9190/v1/admin/peers/<PeerID>/ban          # 解封
 ```
 
-- 封禁按认证后的 PeerID 拦截出入站连接，写入 `banFile`，重启后仍有效（演练验证过）；每次操作都写入审计。
+- 封禁按认证后的 PeerID 拦截出入站连接，写入 `banFile`，重启后仍有效（演练验证过）；每次操作都先写入审计，审计写不进去时操作返回 503 且不执行（`GET /v1/admin/node` 等只读查询不受影响）。
 - 攻击者可以生成大量新 PeerID，封禁不能完全挡住；入站流按 peer 限制、侧块按 peer 配额、交易池按发送方限额是兜底。持续攻击时在防火墙层按 IP 限制。
 - 公共 API 的洪泛（429 `capacity`、`GoChainKitHTTPServerErrors`）在反向代理层限流。
 
@@ -298,7 +300,7 @@ curl -fsS -X DELETE -H "$H" http://127.0.0.1:9190/v1/admin/peers/<PeerID>/ban   
 | 数据库被占用 | 另一个进程（旧节点、`verify`、`prune`）还持有 Bolt 锁，先停掉它 |
 | admin socket 已存在 | 上次异常退出留下的 socket：确认旧进程已退出后手工删除 |
 | 审计文件、封禁文件不可读或损坏 | 检查权限和内容；封禁文件是 PeerID 的 JSON 数组 |
-| 管理入口配置错误 | `listen` 必须是回环 IP；`tokenEnv` 指向的变量必须非空；`auditFile` 必填 |
+| 管理入口配置错误 | `listen` 必须是回环 IP；`tokenEnv` 指向的变量必须非空；`auditFile` 必填；`auditMaxBytes` 为 0（默认）或 ≥ 4096；`auditKeep` 在 0..1000 |
 
 启动只深度检查链头附近 `maxForkDepth` 个块和全部侧块，窗口以下的规范块只做结构检查。怀疑历史数据损坏时用 `verify`，或临时开启 `fullBranchCheck: true` 启动一次（启动时间随块数增长）。
 
@@ -323,7 +325,7 @@ curl -fsS -X DELETE -H "$H" http://127.0.0.1:9190/v1/admin/peers/<PeerID>/ban   
 - 交易池：Deferred 份额可被持续洪泛轮换，挤出诚实的 Deferred 交易；新密钥可绕过按发送方限额；可执行交易之间不按费率淘汰或替换（RBF、持久交易池未实现）；交易池不持久，重启后未确认交易需要客户端重播。
 - 侧链：不作 `SideBranchPruning` 承诺的自定义协议在侧块满了以后只拒绝；被淘汰侧块的状态节点要等手动 `prune` 回收；同分换头只靠 peer 配额限流；分叉超过 `maxForkDepth` 后不会自动重组，需人工恢复。
 - PoA：已签 slot 只记录在内存中，同一 slot 内重启或同一密钥多实例可能双签；验证规则不拒绝双签，没有双签证据和惩罚；没有 BFT 最终性，裁剪不会删除历史状态。
-- 管理入口：明文 HTTP，只能回环访问，远程访问需要受保护的隧道；令牌是单一共享令牌，没有分权；审计上限 64 MiB，满了以后拒绝所有管理访问。
+- 管理入口：明文 HTTP，只能回环访问，远程访问需要受保护的隧道；令牌是单一共享令牌，没有分权；审计写满（默认 64 MiB、不轮转）或不可写时拒绝所有变更操作，只读的探针、指标和节点状态不受影响；开启 `auditKeep` 后最旧的审计记录会被自动删除；只读访问不留审计记录，只有计数。
 - 网络：大量伪造 PeerID 可以分摊占用入站槽位；同步高度是对端未认证的声明，只用于监控。
 - 口令只能来自环境变量，没有强度校验（L-6）；钱包信任所连节点返回的币额和网络名（L-7）。
 - HTTP 响应在内存中缓冲，总量约 `maxResponseBytes × maxConcurrent`（L-4）。
@@ -341,4 +343,4 @@ GCK_DRILL_KEEP=1 scripts/production-drill.sh    # 保留目录以便检查
 # 可选：GCK_DRILL_DIR=<空目录>  GCK_DRILL_ADMIN_PORT=19190  GCK_DRILL_BLOCKS=5
 ```
 
-步骤：构建二进制 → `authority-init` 生成单成员 PoA 配置 → 套用 §2.2 的覆盖 → 启动 → 校验无令牌返回 401、带令牌访问 `/healthz`、`/readyz`、`/metrics`，公共 API 上没有这些路径 → 封禁一个 PeerID 并检查 `banFile`、截断审计文件后节点继续写入 → 出块后在线 `backup` → 停机，`verify` 原库 → `import` 到新路径并 `verify`，取得快照链头 → 切换到恢复的库并启动，检查链头高度不低于快照链头、能读到快照链头块、继续出块，封禁在重启后仍在，再解封 → 停机 `prune --retain 128` → 用测试辅助函数 `TestDrillWriteLegacyFormat`（`plugins/storage/drill_test.go`）写出原库的格式 4 副本，确认未迁移时被拒绝，`migrate` 后 `verify`，迁移后链头与源库相同。任何一步不符合预期，脚本即以非零码退出并保留目录。
+步骤：构建二进制 → `authority-init` 生成单成员 PoA 配置 → 套用 §2.2 的覆盖 → 启动 → 校验无令牌返回 401、带令牌访问 `/healthz`、`/readyz`、`/metrics`，公共 API 上没有这些路径 → 20 次只读访问后审计文件大小不变且 `gochainkit_admin_requests_total{class="read"}` 计数 → 封禁一个 PeerID 并检查 `banFile` 与审计中的 ban 记录、截断审计文件后变更操作继续写入 → 把审计文件填到 64 MiB，确认 `/healthz`、`/readyz`、`/metrics`、`/v1/admin/node` 仍返回 200、解封返回 503 且封禁仍在，再截断恢复 → 出块后在线 `backup` → 停机，`verify` 原库 → `import` 到新路径并 `verify`，取得快照链头 → 切换到恢复的库并启动，检查链头高度不低于快照链头、能读到快照链头块、继续出块，封禁在重启后仍在，再解封 → 停机 `prune --retain 128` → 用测试辅助函数 `TestDrillWriteLegacyFormat`（`plugins/storage/drill_test.go`）写出原库的格式 4 副本，确认未迁移时被拒绝，`migrate` 后 `verify`，迁移后链头与源库相同。任何一步不符合预期，脚本即以非零码退出并保留目录。

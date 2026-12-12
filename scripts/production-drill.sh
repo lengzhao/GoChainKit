@@ -177,21 +177,46 @@ done
 echo "public API does not serve /healthz /readyz /metrics (404)"
 admin_get /metrics | grep -E '^gochainkit_(up|ready|chain_head_height|ledger_head_readable|storage_file_size_bytes|storage_filesystem_avail_bytes)[ {]'
 admin_get /v1/admin/node >/dev/null
-grep -q '"authorized"' "$NODE/admin-audit.log" || fail "audit log has no authorized access"
-echo "audit entries: $(grep -c '' "$NODE/admin-audit.log")"
+# Reads (probes, scrapes, node status) are counted, never audited.
+before=$(wc -c <"$NODE/admin-audit.log" | tr -d " ")
+for _ in 1 2 3 4 5; do admin_get /metrics >/dev/null; admin_get /healthz >/dev/null; admin_get /readyz >/dev/null; admin_get /v1/admin/node >/dev/null; done
+after=$(wc -c <"$NODE/admin-audit.log" | tr -d " ")
+[ "$before" = "$after" ] || fail "read-only admin access grew the audit log ($before -> $after bytes)"
+reads=$(metric 'gochainkit_admin_requests_total{class="read",status="ok"}')
+[ "${reads:-0}" -ge 20 ] || fail "admin read requests not counted (got '${reads}')"
+echo "20 reads: audit log unchanged at $after bytes; gochainkit_admin_requests_total{class=\"read\",status=\"ok\"} $reads"
 
-step "5b. Peer ban persists in banFile; audit log rotation by truncation"
+step "5b. Peer ban persists in banFile and is audited; audit log rotation by truncation"
 BANNED=QmNnooDu7bfjPFoTZYxMNLWUQJyrVwtbZg5gBMjTezGAJN # any valid peer ID
 curl -fsS -X POST -H "Authorization: Bearer $GOCHAINKIT_ADMIN_TOKEN" "$ADMIN/v1/admin/peers/$BANNED/ban"
 grep -q "$BANNED" "$NODE/peer-bans.json" || fail "ban not written to banFile"
 echo "banFile: $(cat "$NODE/peer-bans.json")"
+grep -q "\"action\":\"ban\".*\"result\":\"success\".*$BANNED" "$NODE/admin-audit.log" || fail "audit log has no successful ban"
+echo "audit entries: $(grep -c '' "$NODE/admin-audit.log")"
 # copytruncate-style rotation: the audit file is opened O_APPEND, so the
 # running node keeps writing to the truncated file without a restart.
 cp "$NODE/admin-audit.log" "$WORK/admin-audit.log.1"
 : >"$NODE/admin-audit.log"
-admin_get /healthz >/dev/null
-[ "$(grep -c '' "$NODE/admin-audit.log")" = 1 ] || fail "audit log not written after truncation"
-echo "audit log truncated in place; node keeps auditing: $(cat "$NODE/admin-audit.log")"
+curl -fsS -X POST -H "Authorization: Bearer $GOCHAINKIT_ADMIN_TOKEN" "$ADMIN/v1/admin/peers/$BANNED/disconnect" >/dev/null 2>&1 || true
+[ "$(grep -c '' "$NODE/admin-audit.log")" -ge 2 ] || fail "audit log not written after truncation"
+echo "audit log truncated in place; node keeps auditing:"
+cat "$NODE/admin-audit.log"
+
+step "5c. Full audit log: monitoring keeps working, mutations are refused"
+cp "$NODE/admin-audit.log" "$WORK/admin-audit.log.2"
+# Fill the active file to the 64MiB default auditMaxBytes (sparse file).
+truncate -s 67108864 "$NODE/admin-audit.log" 2>/dev/null || dd if=/dev/zero of="$NODE/admin-audit.log" bs=1 count=0 seek=67108864 2>/dev/null
+for path in /healthz /readyz /metrics /v1/admin/node; do
+	code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GOCHAINKIT_ADMIN_TOKEN" "$ADMIN$path")
+	[ "$code" = 200 ] || fail "$path returned $code with a full audit log"
+done
+code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $GOCHAINKIT_ADMIN_TOKEN" "$ADMIN/v1/admin/peers/$BANNED/ban")
+[ "$code" = 503 ] || fail "unban returned $code with a full audit log, want 503"
+grep -q "$BANNED" "$NODE/peer-bans.json" || fail "unban ran without an audit record"
+refused=$(metric 'gochainkit_admin_requests_total{class="mutation",status="audit_unavailable"}')
+[ "${refused:-0}" -ge 1 ] || fail "refused mutation not counted"
+echo "full audit log: probes and scrapes 200, unban 503 (audit_unavailable=$refused)"
+: >"$NODE/admin-audit.log" # operator rotates; mutations resume
 
 step "6. Wait for $BLOCKS blocks, then take an online backup"
 wait_height "$BLOCKS"

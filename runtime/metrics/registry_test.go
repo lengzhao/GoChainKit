@@ -181,3 +181,25 @@ func TestRegistryConsensusExtensions(t *testing.T) {
 	r.WorkDifficulty(256)
 	requireLines(t, scrape(t, r), "gochainkit_poa_consecutive_missed_slots 0", "gochainkit_poa_slots_signed_total 2", "gochainkit_pow_difficulty 256")
 }
+
+func TestRegistryAdminRequests(t *testing.T) {
+	r := New()
+	if body := scrape(t, r); strings.Contains(body, "gochainkit_admin_") {
+		t.Fatalf("admin metrics before any report\n%s", body)
+	}
+	r.AdminRequest(observe.AdminRead, observe.AdminOK)
+	r.AdminRequest(observe.AdminRead, observe.AdminOK)
+	r.AdminRequest(observe.AdminMutation, observe.AdminAuditUnavailable)
+	r.AdminRequest("attacker", observe.AdminOK) // unknown labels are dropped
+	r.AdminAuditBytes(1234)
+	body := scrape(t, r)
+	checkFormat(t, body)
+	requireLines(t, body,
+		`gochainkit_admin_requests_total{class="read",status="ok"} 2`,
+		`gochainkit_admin_requests_total{class="mutation",status="audit_unavailable"} 1`,
+		`gochainkit_admin_requests_total{class="unauthenticated",status="denied"} 0`,
+		"gochainkit_admin_audit_file_bytes 1234")
+	if n := strings.Count(body, "gochainkit_admin_requests_total{"); n != 15 {
+		t.Fatalf("admin series = %d, want 3 classes x 5 outcomes", n)
+	}
+}

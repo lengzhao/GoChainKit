@@ -75,6 +75,33 @@ type HTTPObserver interface {
 	HTTPRequest(route, method string, status int, elapsed time.Duration)
 }
 
+// Admin listener request classes. Read requests (GET, HEAD, OPTIONS) are
+// counted only; mutations (every other method) are written to the audit file
+// before they run; unauthenticated requests failed the bearer-token check.
+const (
+	AdminRead            = "read"
+	AdminMutation        = "mutation"
+	AdminUnauthenticated = "unauthenticated"
+)
+
+// Admin listener request outcomes.
+const (
+	AdminOK               = "ok"                // status below 400
+	AdminDenied           = "denied"            // 401, missing or wrong token
+	AdminClientError      = "client_error"      // other 4xx
+	AdminServerError      = "server_error"      // 5xx not caused by the audit file
+	AdminAuditUnavailable = "audit_unavailable" // refused: audit file full or unwritable
+)
+
+// AdminObserver receives admin listener outcomes. class is an Admin{Read,
+// Mutation,Unauthenticated} value and status one of the outcomes above.
+// AdminAuditBytes reports the active audit file size after it is opened and
+// after every write or rotation.
+type AdminObserver interface {
+	AdminRequest(class, status string)
+	AdminAuditBytes(size int64)
+}
+
 // SyncObserver receives the sync position after each round: local is the
 // canonical height as seen by sync and best the highest height claimed by a
 // currently connected peer. known is false when no peer reported a height.

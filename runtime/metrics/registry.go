@@ -30,6 +30,8 @@ var (
 	rejectLabels = []string{observe.RejectInvalid, observe.RejectUnknownParent, observe.RejectDuplicate, observe.RejectConflict, observe.RejectForkDepth, observe.RejectWeakBranch, observe.RejectSideLimit, observe.RejectPeerQuota}
 	storeLabels  = []string{observe.StorageRead, observe.StorageCommit}
 	poolLabels   = []string{observe.MempoolFull, observe.MempoolInvalid}
+	adminClasses = []string{observe.AdminRead, observe.AdminMutation, observe.AdminUnauthenticated}
+	adminStatus  = []string{observe.AdminOK, observe.AdminDenied, observe.AdminClientError, observe.AdminServerError, observe.AdminAuditUnavailable}
 	httpMethods  = map[string]bool{"GET": true, "HEAD": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "OPTIONS": true}
 )
 
@@ -84,6 +86,13 @@ type Registry struct {
 	slotsSigned, slotsMissed, runs uint64
 	workReported                   atomic.Bool
 	work                           atomic.Uint64 // float64 bits
+
+	// Admin listener; rendered only after the first report so nodes without
+	// an admin endpoint export nothing. Indexed [class*len(adminStatus)+status].
+	adminReported   atomic.Bool
+	admin           []atomic.Uint64
+	adminAuditKnown atomic.Bool
+	adminAuditSize  atomic.Int64
 }
 
 func New() *Registry {
@@ -92,6 +101,7 @@ func New() *Registry {
 		rejected:     make([]atomic.Uint64, len(rejectLabels)),
 		storage:      make([]atomic.Uint64, len(storeLabels)),
 		pool:         make([]atomic.Uint64, len(poolLabels)),
+		admin:        make([]atomic.Uint64, len(adminClasses)*len(adminStatus)),
 		httpRequests: map[httpKey]*atomic.Uint64{},
 		httpLatency:  map[routeKey]*histogram{},
 	}
@@ -188,6 +198,22 @@ func (r *Registry) WorkDifficulty(expectedHashes float64) {
 	}
 	r.work.Store(math.Float64bits(expectedHashes))
 	r.workReported.Store(true)
+}
+
+// AdminRequest implements observe.AdminObserver; unknown labels are ignored.
+func (r *Registry) AdminRequest(class, status string) {
+	c, s := slices.Index(adminClasses, class), slices.Index(adminStatus, status)
+	if c < 0 || s < 0 {
+		return
+	}
+	r.admin[c*len(adminStatus)+s].Add(1)
+	r.adminReported.Store(true)
+}
+
+// AdminAuditBytes implements observe.AdminObserver.
+func (r *Registry) AdminAuditBytes(size int64) {
+	r.adminAuditSize.Store(size)
+	r.adminAuditKnown.Store(true)
 }
 
 // Snapshot accessors for tests and embedding applications.
@@ -293,6 +319,19 @@ func (r *Registry) WriteMetrics(out io.Writer) error {
 		w.sample("gochainkit_pow_difficulty", "", math.Float64frombits(r.work.Load()))
 	}
 
+	if r.adminReported.Load() {
+		w.header("gochainkit_admin_requests_total", "counter", "Admin listener requests by class (read, mutation, unauthenticated) and outcome.")
+		for c, cl := range adminClasses {
+			for i, st := range adminStatus {
+				w.sample("gochainkit_admin_requests_total", labels("class", cl, "status", st), float64(r.admin[c*len(adminStatus)+i].Load()))
+			}
+		}
+	}
+	if r.adminAuditKnown.Load() {
+		w.header("gochainkit_admin_audit_file_bytes", "gauge", "Size of the active admin audit file.")
+		w.sample("gochainkit_admin_audit_file_bytes", "", float64(r.adminAuditSize.Load()))
+	}
+
 	r.httpMu.RLock()
 	keys := make([]httpKey, 0, len(r.httpRequests))
 	for k := range r.httpRequests {
@@ -334,4 +373,5 @@ var (
 	_ observe.Exporter          = (*Registry)(nil)
 	_ observe.AuthorityObserver = (*Registry)(nil)
 	_ observe.WorkObserver      = (*Registry)(nil)
+	_ observe.AdminObserver     = (*Registry)(nil)
 )
