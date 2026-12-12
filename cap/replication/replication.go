@@ -31,3 +31,17 @@ type LocalServiceError struct{ Cause error }
 
 func (e *LocalServiceError) Error() string { return "local chain service failed: " + e.Cause.Error() }
 func (e *LocalServiceError) Unwrap() error { return e.Cause }
+
+type peerKey struct{}
+
+// WithPeer marks blocks imported under ctx as delivered by an authenticated
+// network peer, so importers can apply per-peer admission quotas.
+func WithPeer(ctx context.Context, peer string) context.Context {
+	return context.WithValue(ctx, peerKey{}, peer)
+}
+
+// PeerFrom returns the delivering peer recorded by WithPeer, if any.
+func PeerFrom(ctx context.Context) (string, bool) {
+	peer, ok := ctx.Value(peerKey{}).(string)
+	return peer, ok && peer != ""
+}

@@ -2,6 +2,7 @@ package replication
 
 import (
 	"context"
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -73,7 +74,16 @@ func expectedExecutionError(e error) bool {
 }
 func expectedCommitError(e error) bool {
 	return onlyExpected(e, func(e error) bool {
-		return e == core.ErrConflict || e == core.ErrAlreadyCommitted || e == context.Canceled || e == context.DeadlineExceeded
+		_, side := e.(*chaincap.SideBranchError)
+		return side || e == core.ErrConflict || e == core.ErrAlreadyCommitted || e == context.Canceled || e == context.DeadlineExceeded
+	})
+}
+
+// expectedAdmissionError accepts side-branch refusals and an unknown parent.
+func expectedAdmissionError(e error) bool {
+	return onlyExpected(e, func(e error) bool {
+		_, side := e.(*chaincap.SideBranchError)
+		return side || e == core.ErrNotFound || e == context.Canceled || e == context.DeadlineExceeded
 	})
 }
 func onlyExpected(e error, leaf func(error) bool) bool {

@@ -399,7 +399,7 @@ func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([
 		if e != nil {
 			return cursor, e
 		}
-		if e = p.Importer.Import(ctx, b, nil); e != nil && !onlyExpected(e, func(e error) bool { return e == core.ErrAlreadyCommitted }) {
+		if e = p.Importer.Import(replicationcap.WithPeer(ctx, peer), b, nil); e != nil && !onlyExpected(e, func(e error) bool { return e == core.ErrAlreadyCommitted }) {
 			return cursor, e
 		}
 		cursor = []byte(b.ID())
