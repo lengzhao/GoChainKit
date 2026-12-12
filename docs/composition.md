@@ -12,7 +12,7 @@ Header承诺交易、状态、回执及不可变Consensus字节；块ID为该Hea
 
 ## 规则级PoW
 
-`rules/pow`提供规范compact target编码和合法性校验、SHA256d验算、从已验证祖先推导预期目标、周期调难、四倍上下限、目标上限、MTP和未来时间偏移校验，以及真实累计工作量选择。同工作量保留当前主链，后续区块可打破平局。
+`protocol/composed/pow`提供规范compact target编码和合法性校验、SHA256d验算、从已验证祖先推导预期目标、周期调难、四倍上下限、目标上限、MTP和未来时间偏移校验，以及真实累计工作量选择。同工作量保留当前主链，后续区块可打破平局。
 
 默认调难周期2016、间隔600秒、MTP窗口11、未来偏移7200秒；默认开发目标0x207fffff仅用于快速验证。开发环境可缩短周期和间隔。规则身份包含全部语义参数；组合创世绑定规则身份、选链身份、模型描述与真实创世状态、网络和创世时间。生产者收款地址是节点本地参数，不改变链身份。
 
@@ -33,13 +33,13 @@ InitialReward大于零或currency为true会启用资产适配；currency=true可
 
 ## 运行能力组合
 
-两种模型使用相同的 `importer/branch`、`sync/chain` 和 `consensus/pow` 组合。导入器只依赖分支协议、账本、执行器和交易池；同步只依赖只读账本、交易池、网络及导入能力；PoW 调度器注入构块、封印、导入和同步能力。导入与同步不依赖工作量接口，不把选链或经济规则写死在网络层。
+两种模型使用相同的 `replication/importer`、`replication/sync` 和 `consensus/pow` 组合。导入器只依赖分支协议、账本、执行器和交易池；同步只依赖只读账本、交易池、网络及导入能力；PoW 调度器注入构块、封印、导入和同步能力。导入与同步不依赖工作量接口，不把选链或经济规则写死在网络层。
 
 ```text
 model + rule + choice -> protocol -> executor + builder
-protocol + ledger + executor + pool -> importer/branch
-protocol + ledger(read-only) + pool + network + importer -> sync/chain
+protocol + ledger + executor + pool -> replication/importer
+protocol + ledger(read-only) + pool + network + importer -> replication/sync
 protocol + ledger(read-only) + builder + importer + sync -> consensus/pow
 ```
 
-每个子插件通过显式 Deps 装配，账本 owner 必须一致；Network 的 Handler 仅由 sync/chain 持有。同步间隔配置在 `replication.config.interval`，挖矿间隔仍在 `consensus.config.interval`，两者独立。完整示例见三个 PoW preset。
+每个子插件通过显式 Deps 装配，账本 owner 必须一致；Network 的 Handler 仅由 replication/sync 持有。同步间隔配置在 `replication.config.interval`，挖矿间隔仍在 `consensus.config.interval`，两者独立。完整示例见三个 PoW preset。

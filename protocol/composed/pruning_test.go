@@ -3,9 +3,9 @@ package composed_test
 import (
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/choice/authority"
-	"github.com/lengzhao/GoChainKit/rules/poa"
-	"github.com/lengzhao/GoChainKit/rules/pow"
+	authority "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	poa "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 )
 
 // Built-in rules and choices read only the parent chain, so composed protocols

@@ -1,12 +1,12 @@
 # 节点运行与配置
 
-命令行入口为 cmd/gochainkit，默认读取 presets/single.yaml。宿主仅调用 `app.Main(startup.Profile())`；`startup/gochainkit` 插件解析 `--config`、`--run-for` 与帮助参数，加载插件图并调用 PluginKit 的 `launch.RunMain`。信号与进程退出归 PluginKit 宿主管理。
+命令行入口为 cmd/gochainkit，默认读取 presets/single.yaml。宿主仅调用 `app.Main(startup.Profile())`；`node/startup` 插件解析 `--config`、`--run-for` 与帮助参数，加载插件图并调用 PluginKit 的 `launch.RunMain`。信号与进程退出归 PluginKit 宿主管理。
 
 新版配置直接使用 PluginKit 实例图，默认根实例为 `main`。应用入口也是普通插件：
 
 ```yaml
 main:
-  use: app/gochainkit
+  use: node/application
   deps: {node: node, apis: [api], networks: [network]}
 ```
 

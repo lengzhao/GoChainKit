@@ -14,8 +14,8 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/params"
-	adapter "github.com/lengzhao/GoChainKit/adapter/ethereum"
 	"github.com/lengzhao/GoChainKit/core"
+	adapter "github.com/lengzhao/GoChainKit/model/evm/adapter"
 )
 
 // Account is a genesis allocation or a query result. Storage allocations use

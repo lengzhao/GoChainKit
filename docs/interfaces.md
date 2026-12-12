@@ -87,7 +87,7 @@ ProtocolDescriptor 用于拒绝显然不匹配的依赖组合，不替代协议�
 
 配置项见 [区块生产](block-production.md#交易池准入)。
 
-`cap/observe` 定义只写的观测接口（`ChainObserver`、`StorageObserver`、`MempoolObserver`、`SyncObserver`、`HTTPObserver`）与 `Exporter`，以及可选扩展 `AuthorityObserver`（由 `seal/authority` 上报 slot 结果）、`WorkObserver`（由 `consensus/pow` 上报链头难度）和 `DataFileProvider`（由 `backend/bolt` 报告数据文件，`api/ops` 读取大小与文件系统空间）。共识扩展让指标实现不依赖共识包。消费方以可选依赖 `observer` 接收，结果确定后调用；实现必须并发安全、不阻塞、不回调上报组件，标签取值只来自包内常量等有界集合。观测不影响链行为；未装配时组件持有 nil 接口。详见 [运维探针与指标](operations.md)。
+`cap/observe` 定义只写的观测接口（`ChainObserver`、`StorageObserver`、`MempoolObserver`、`SyncObserver`、`HTTPObserver`）与 `Exporter`，以及可选扩展 `AuthorityObserver`（由 `protocol/composed/poa/sealer` 上报 slot 结果）、`WorkObserver`（由 `consensus/pow` 上报链头难度）和 `DataFileProvider`（由 `storage/backend/bolt` 报告数据文件，`api/http/ops` 读取大小与文件系统空间）。共识扩展让指标实现不依赖共识包。消费方以可选依赖 `observer` 接收，结果确定后调用；实现必须并发安全、不阻塞、不回调上报组件，标签取值只来自包内常量等有界集合。观测不影响链行为；未装配时组件持有 nil 接口。详见 [运维探针与指标](operations.md)。
 
 ExecutionResult 中的 Parent 是执行基线，不是要求具体区块只能有一个父引用。自定义协议可以保存额外引用并在 ValidateBlock 中检查。
 
@@ -137,7 +137,7 @@ TransactionError 必须指明当前候选中的交易 ID 和 Rejected/Deferred�
 
 ## 可选工作量与分支能力
 
-BranchProtocol 是可选单父分支能力，与通用Protocol的任意引用格式分离；BranchPolicy独立提供不透明Score、Prefer选链和Finalized最终性，并绑定策略配置身份。WorkProtocol提供Parent、Work和BlockSealer，旧工作量规则自动适配为策略。BranchLedger.Import保存已验证的分支并返回主链切换中的Attached/Detached，存储独立阻止跨最终确认点的重组。可选的 `chain.AncestorIndex`（`LedgerHeight`、`AncestorAt`）按账本高度（创世为 0）回答祖先查询；答案只由 anchor 决定，与当前链头无关；没有高度索引的账本返回 `chain.ErrNoHeightIndex`。`query/height` 和 `chain/sync/v1` 有该能力时使用它，否则回退到遍历父链。通用 Protocol 与 Block 不因此要求 PoW 字段，原单节点 KV 组合继续可用。Network 仅提供有界通信与生命周期能力，不暴露 libp2p 的 host/peer 类型。
+BranchProtocol 是可选单父分支能力，与通用Protocol的任意引用格式分离；BranchPolicy独立提供不透明Score、Prefer选链和Finalized最终性，并绑定策略配置身份。WorkProtocol提供Parent、Work和BlockSealer，旧工作量规则自动适配为策略。BranchLedger.Import保存已验证的分支并返回主链切换中的Attached/Detached，存储独立阻止跨最终确认点的重组。可选的 `chain.AncestorIndex`（`LedgerHeight`、`AncestorAt`）按账本高度（创世为 0）回答祖先查询；答案只由 anchor 决定，与当前链头无关；没有高度索引的账本返回 `chain.ErrNoHeightIndex`。`api/height` 和 `chain/sync/v1` 有该能力时使用它，否则回退到遍历父链。通用 Protocol 与 Block 不因此要求 PoW 字段，原单节点 KV 组合继续可用。Network 仅提供有界通信与生命周期能力，不暴露 libp2p 的 host/peer 类型。
 
 ## 执行定稿与共识封印
 
@@ -155,7 +155,7 @@ composed 的执行统一通过 `composed.NewExecutor(protocol, history)` 创建�
 严格 JSON 解码 mechanics 复用 `internal/jsoncodec`；每种协议继续决定大小上限、是否要求规范字节及签名和交易语义。KV 保留原有严格解码策略，不能因公共助手而改变历史编码接受规则。
 
 
-`cap/replication.BlockImporter` 是验证、执行、分支提交及提交后交易池维护的独立能力，`cap/replication.Replicator` 是链追赶与交易传播的独立运行能力。两者都绑定协议和账本 owner。`importer/branch` 与 `sync/chain` 通过依赖图装配；PoW 调度器只依赖构块、封印和这些运行能力。同步插件拥有唯一网络消息 handler，不要求工作量证明能力。
+`cap/replication.BlockImporter` 是验证、执行、分支提交及提交后交易池维护的独立能力，`cap/replication.Replicator` 是链追赶与交易传播的独立运行能力。两者都绑定协议和账本 owner。`replication/importer` 与 `replication/sync` 通过依赖图装配；PoW 调度器只依赖构块、封印和这些运行能力。同步插件拥有唯一网络消息 handler，不要求工作量证明能力。
 
 Memory/Bolt 共享包内导入准备逻辑，后端分别持有原子提交和 CAS。正常导入只加载执行父块与规范链头的相关祖先，规范链交易和回执索引根据 Detached/Attached 增量更新；启动恢复仍全量核对。深链祖先遍历和全状态快照成本仍存在，不能据此承诺常数复杂度。
 

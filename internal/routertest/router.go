@@ -4,7 +4,7 @@ package routertest
 import (
 	"context"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
-	"github.com/lengzhao/GoChainKit/message/router"
+	router "github.com/lengzhao/GoChainKit/network/router"
 	"testing"
 )
 

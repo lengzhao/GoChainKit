@@ -12,12 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	metrics "github.com/lengzhao/GoChainKit/api/metrics"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/testprotocol"
-	"github.com/lengzhao/GoChainKit/plugins/mempool"
-	"github.com/lengzhao/GoChainKit/plugins/storage"
-	"github.com/lengzhao/GoChainKit/runtime/metrics"
+	mempool "github.com/lengzhao/GoChainKit/mempool"
+	storage "github.com/lengzhao/GoChainKit/storage"
 )
 
 type ledger struct {

@@ -1,31 +1,31 @@
 # 区块 状态与交易持久化
 
-`storage/kv` 通过事务后端保存区块、按内容寻址的状态树（每块一个根）、已确认交易索引、回执和链头；提交成功后才清理内存交易池。`backend/bolt` 使用 bbolt，`backend/memory` 提供同一后端契约的内存实现。选链、协议验证、记录编码和恢复规则属于账本，不属于数据库后端。
+`storage/kv` 通过事务后端保存区块、按内容寻址的状态树（每块一个根）、已确认交易索引、回执和链头；提交成功后才清理内存交易池。`storage/backend/bolt` 使用 bbolt，`storage/backend/memory` 提供同一后端契约的内存实现。选链、协议验证、记录编码和恢复规则属于账本，不属于数据库后端。
 
 ## 装配与生命周期
 
-账本 Deps 注入 Protocol 和 Backend，可选 BranchPolicy；路径属于 backend/bolt 的 Config。构造函数不打开文件，账本 Start 调用后端 Open，恢复校验通过后发布数据库；Stop 关闭它拥有的句柄。每次 Open 返回独立拥有的句柄，不能把打开器当作共享的数据库实例，也不需要把后端另列为根节点资源。Bolt 文件权限为 0600，新建父目录权限为 0700，同一路径被占用时有限等待后返回错误。
+账本 Deps 注入 Protocol 和 Backend，可选 BranchPolicy；路径属于 storage/backend/bolt 的 Config。构造函数不打开文件，账本 Start 调用后端 Open，恢复校验通过后发布数据库；Stop 关闭它拥有的句柄。每次 Open 返回独立拥有的句柄，不能把打开器当作共享的数据库实例，也不需要把后端另列为根节点资源。Bolt 文件权限为 0600，新建父目录权限为 0700，同一路径被占用时有限等待后返回错误。
 
 `cap/storage` 只定义命名空间 KV 事务能力，不依赖区块、交易、签名、链头或共识。只读事务不暴露写操作，写回调失败或提交前取消会回滚；事务及命名空间句柄仅在回调期间有效。返回字节由调用方拥有，扫描按字节序确定排列。不得在事务回调内递归开启同一数据库事务或把句柄交给后台任务。
 
-`storage/memory` 是构造时即打开的 `storage/kv + backend/memory`，与 KV 账本共用提交、分支导入与恢复校验的同一实现（2026-12 起，此前为独立实现，维护两份分支与提交逻辑）。它不暴露 Start/Stop，运行器把它视为始终可用的账本，数据随进程释放。需要显式生命周期或验证后端替换时，直接装配 `storage/kv` 与 `backend/memory`。
+`storage/memory` 是构造时即打开的 `storage/kv + storage/backend/memory`，与 KV 账本共用提交、分支导入与恢复校验的同一实现（2026-12 起，此前为独立实现，维护两份分支与提交逻辑）。它不暴露 Start/Stop，运行器把它视为始终可用的账本，数据随进程释放。需要显式生命周期或验证后端替换时，直接装配 `storage/kv` 与 `storage/backend/memory`。
 
 ## 代码结构
 
-`plugins/storage` 按职责分文件：`prepare.go` 提交前准备与校验；`kv.go` 生命周期、读取与线性提交；`branch.go` 分支候选与导入事务；`graph.go` 无 IO 的分支图算法（祖先路径、重组路径与索引增量、最终性保持），有独立表格测试；`recover.go` 打开数据库后的恢复校验；`policy.go` 选链策略解析，未显式注入且协议为 WorkProtocol 时使用 `choice/work`（`cumulative-work/v1`）。
+`storage` 按职责分文件：`prepare.go` 提交前准备与校验；`kv.go` 生命周期、读取与线性提交；`branch.go` 分支候选与导入事务；`graph.go` 无 IO 的分支图算法（祖先路径、重组路径与索引增量、最终性保持），有独立表格测试；`recover.go` 打开数据库后的恢复校验；`policy.go` 选链策略解析，未显式注入且协议为 WorkProtocol 时使用 `protocol/work`（`cumulative-work/v1`）。
 
 链读取、状态快照与提交三个依赖必须引用同一个 storage 实例。测试 `TestPersistentProductionGraph` 提供真实 PluginKit 装配示例。
 
 ```yaml
 backend:
-  use: backend/bolt
+  use: storage/backend/bolt
   config: {path: data/chain.db}
 ledger:
   use: storage/kv
   deps: {protocol: protocol, backend: backend}
 ```
 
-换为 `backend/memory` 不需要修改账本实现；数据只保留在本次 Open 的句柄中，关闭后不持久化。
+换为 `storage/backend/memory` 不需要修改账本实现；数据只保留在本次 Open 的句柄中，关闭后不持久化。
 
 独立节点 CLI 通过 node/default 管理账本生命周期，默认配置见 presets/single.yaml；集成测试另行验证存储与恢复边界。
 
@@ -66,7 +66,7 @@ branchLinks 和 canonical 与区块记录、链头在同一事务中写入：导
 
 分支账本实现可选能力 `chain.AncestorIndex`：`LedgerHeight(id)` 返回块的账本高度（到创世的父链接数，创世为 0），`AncestorAt(anchor, h)` 返回 anchor 在高度 h 的祖先。实现在一个读事务内，从 anchor 沿 branchLinks 向上走，遇到“在本高度就是规范块”的块后直接读 canonical[h]。这个块以下的祖先链就是规范链，所以结果只由 anchor 决定，与当前链头无关；并发重组也不会让一次读取混入两条链。规范 anchor 需要 O(1) 次读取，侧块 anchor 需要 O(到规范链的距离) 次。线性账本没有该索引，返回 `chain.ErrNoHeightIndex`，调用方回退到原来的父链遍历。
 
-- `query/height`：先由 anchor 的协议高度和账本高度算出目标的账本高度，再调用 `AncestorAt`，只读取 anchor 和结果两个块，并核对结果的协议高度。`maxDepth`（默认 100,000）仍按 anchor 到目标的距离判定 `ErrFull`，所以错误语义与遍历一致。
+- `api/height`：先由 anchor 的协议高度和账本高度算出目标的账本高度，再调用 `AncestorAt`，只读取 anchor 和结果两个块，并核对结果的协议高度。`maxDepth`（默认 100,000）仍按 anchor 到目标的距离判定 `ErrFull`，所以错误语义与遍历一致。
 - `chain/sync/v1`：服务端以当前链头为 anchor 读取页内各高度的块，按 `LedgerHeight` 加 `AncestorAt` 判断请求方的 locator 和 cursor 是否在本链上，请求方的 locator 也这样生成。冷启动后第一页只读取页内的块，不再遍历和解码整条链。账本没有该能力时仍使用原来的内存缓存索引。
 
 ## 离线维护：迁移与全量审计
@@ -130,7 +130,7 @@ gochainkit-storage verify --config presets/single.yaml   # --ledger 指定账本
 ## 验证入口
 
 ```sh
-go test ./plugins/storage -v
+go test ./storage -v
 go test ./tests/integration -run TestPersistentProductionGraph -v
 ```
 
@@ -169,7 +169,7 @@ go test ./tests/integration -run TestPersistentProductionGraph -v
 
 默认保留区块、分支图和执行记录，以支持分支策略和协议回查。只有协议和分支策略均实现 `chain.SideBranchPruning` 并明确保证所有跨区块引用均为父链接、将来不依赖最终性之前分叉且完全位于保留窗口之外的侧链时，才删除这类完整侧链的区块、分支和执行记录；仍被保留分支引用的祖先不会删除。规范交易与回执索引和共享正文归档始终保留，故不能限制正文归档占用的磁盘空间。引用正文模式仍要求本地归档和 materializer 可用。启动恢复允许明确标记的已裁剪状态缺失，但仍验证规范链头和分支；`VerifyAll` 要求所有历史状态及其父状态，裁剪后不能再完成全量审计，应在裁剪前运行或从完整备份执行。不要将没有最终性的工作量策略的确认深度当作最终性。
 
-内置 `powkv` 协议声明父链接是其唯一的跨区块引用；`composed` 协议在其 Rule 与 Choice 都声明时才声明，内置 `rules/pow`、`rules/poa`、`choice/authority` 与累计工作量选链 `choice/work` 都只读父链，均已声明。这些选链都不声明最终性，因而 `Prune` 不会删除侧链；侧链回收由下文的侧链准入淘汰完成。自定义最终性策略若也满足上述约束，可显式实现该能力。不可将确认深度冒充最终性。
+内置 `powkv` 协议声明父链接是其唯一的跨区块引用；`composed` 协议在其 Rule 与 Choice 都声明时才声明，内置 `protocol/composed/pow`、`protocol/composed/poa/rules`、`protocol/composed/poa/choice` 与累计工作量选链 `protocol/work` 都只读父链，均已声明。这些选链都不声明最终性，因而 `Prune` 不会删除侧链；侧链回收由下文的侧链准入淘汰完成。自定义最终性策略若也满足上述约束，可显式实现该能力。不可将确认深度冒充最终性。
 
 ### 侧链准入
 
@@ -186,13 +186,13 @@ ledger:
 | --- | --- | --- |
 | `maxForkDepth` | 64 | 分叉点比链头低超过该块数就拒绝（`fork_depth`），即使该分支更重也拒绝，等于本地最大重组深度。应不大于 `prune --retain`：窗口外的状态可能已被裁剪，本来也无法从那里执行 |
 | `maxBlocks` | 1024 | 已保存的非规范块总数上限。满了以后先淘汰死分支，否则拒绝（`side_limit`） |
-| `minWorkPercent` | 25 | 只对实现 `Work` 的协议生效：侧分支自分叉点起的累计工作量低于主链同高度区间工作量的该百分比，就拒绝（`weak_branch`）。依据是 `rules/pow` 每次调整难度最多 4 倍 |
+| `minWorkPercent` | 25 | 只对实现 `Work` 的协议生效：侧分支自分叉点起的累计工作量低于主链同高度区间工作量的该百分比，就拒绝（`weak_branch`）。依据是 `protocol/composed/pow` 每次调整难度最多 4 倍 |
 
 取 0 使用默认值，取负数停用该项（不安全，只用于测试或受控环境）；`maxForkDepth` 停用后，弱分支检查和淘汰也一并停用，因为二者依赖分叉点；`minWorkPercent` 不得超过 100。
 
 - 延伸当前链头的块不受限制。选链策略会切换过去的块（`Prefer` 为真）不受工作量检查和总量上限限制，但仍受深度限制；切换后被分离的旧主链块成为侧块，所以侧块数量可以暂时超过 `maxBlocks`，每次最多超出一次重组的深度。
 - 死分支指分叉点已落到「链头加 `maxForkDepth` 个祖先」窗口之外的整棵侧链子树：准入规则不会再延伸它，它也不可能再成为主链。只有协议和策略都实现 `chain.SideBranchPruning` 时才会淘汰，在导入新侧块的同一事务中删除所有死分支的区块、分支和执行记录；不淘汰主链块和窗口内的分支。被淘汰块独有的状态树节点由下次 `Prune`（或 `gochainkit-storage prune`）的清扫回收，共享正文归档不删除。不满足该承诺的协议在满了以后只拒绝，不删除，死分支一直占用容量，需要运维人员调大上限，或改用声明了承诺的协议。
-- `importer/branch` 在补齐正文和执行交易之前调用账本的 `chain.SideBranchAdmission.AdmitBranch` 预检；账本在 `Import` 中按同样规则、在同一提交事务内再检查一次，所以共识引擎本地出块也遵守。侧块索引（侧块到父块的映射）在启动时由链接索引和 canonical 推导，提交结果未知或 `Prune` 删除侧链后会重新扫描链接索引重建（O(块数) 的小记录，不解码分支记录），重启后行为一致。链头窗口直接按高度从 canonical 读取。
+- `replication/importer` 在补齐正文和执行交易之前调用账本的 `chain.SideBranchAdmission.AdmitBranch` 预检；账本在 `Import` 中按同样规则、在同一提交事务内再检查一次，所以共识引擎本地出块也遵守。侧块索引（侧块到父块的映射）在启动时由链接索引和 canonical 推导，提交结果未知或 `Prune` 删除侧链后会重新扫描链接索引重建（O(块数) 的小记录，不解码分支记录），重启后行为一致。链头窗口直接按高度从 canonical 读取。
 
 ## 在线一致性备份与快照恢复
 

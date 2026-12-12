@@ -19,7 +19,7 @@ import (
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/runtime/resource"
+	resource "github.com/lengzhao/GoChainKit/node/resource"
 )
 
 // HeadReader is the cheap committed-head probe. It must not take a state snapshot.
@@ -46,9 +46,9 @@ type HeightReader interface {
 
 // Deps: Ledger is required; the rest are optional and their metrics are
 // omitted when absent. Height also requires the ledger to read blocks
-// (core.ChainStore). Metrics appends an event registry such as observe/metrics.
+// (core.ChainStore). Metrics appends an event registry such as api/metrics.
 // Storage lists backends whose local files (observe.DataFileProvider, e.g.
-// backend/bolt) are reported by size and filesystem free space.
+// storage/backend/bolt) are reported by size and filesystem free space.
 type Deps struct {
 	Ledger  HeadReader                 `json:"ledger"`
 	Pool    core.Mempool               `json:"pool,omitempty"`

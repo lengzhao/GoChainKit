@@ -15,30 +15,30 @@ import (
 	"github.com/lengzhao/GoChainKit/api"
 	apihttp "github.com/lengzhao/GoChainKit/api/http"
 	accountapi "github.com/lengzhao/GoChainKit/api/http/account"
+	builder "github.com/lengzhao/GoChainKit/builder"
+	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
-	choice "github.com/lengzhao/GoChainKit/choice/authority"
+	consensus "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	"github.com/lengzhao/GoChainKit/keystore"
+	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	custody "github.com/lengzhao/GoChainKit/keystore/signer"
+	pool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/asset"
+	network "github.com/lengzhao/GoChainKit/network"
 	runtime "github.com/lengzhao/GoChainKit/node"
-	"github.com/lengzhao/GoChainKit/plugins/builder"
-	"github.com/lengzhao/GoChainKit/plugins/consensus"
-	pool "github.com/lengzhao/GoChainKit/plugins/mempool"
-	"github.com/lengzhao/GoChainKit/plugins/network"
-	"github.com/lengzhao/GoChainKit/plugins/replication"
-	"github.com/lengzhao/GoChainKit/plugins/selector"
-	store "github.com/lengzhao/GoChainKit/plugins/storage"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"github.com/lengzhao/GoChainKit/rules/poa"
-	seal "github.com/lengzhao/GoChainKit/seal/authority"
-	suite "github.com/lengzhao/GoChainKit/signer/ed25519"
-	custody "github.com/lengzhao/GoChainKit/signer/keystore"
-	"github.com/lengzhao/GoChainKit/validator/static"
+	choice "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	poa "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	seal "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	static "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	replication "github.com/lengzhao/GoChainKit/replication"
+	store "github.com/lengzhao/GoChainKit/storage"
 )
 
 const authorityGenesis int64 = 1000000000
@@ -102,7 +102,7 @@ func startAuthorityNode(t *testing.T, path string, producer int, clock func() ti
 	for i, k := range keys {
 		members[i] = valcap.Member{ID: core.ID(fmt.Sprintf("member-%d", i)), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: k[32:]}}
 	}
-	roster, e := static.New(static.Config{Members: members})
+	roster, e := static.NewMembers(static.MembersConfig{Members: members})
 	must(e)
 	rule, e := poa.New(poa.Config{GenesisTime: authorityGenesis, SlotSeconds: 1, EpochSlots: 10}, poa.Deps{Members: roster, Verifier: &suite.Verifier{}})
 	must(e)
@@ -138,7 +138,7 @@ func startAuthorityNode(t *testing.T, path string, producer int, clock func() ti
 		must(secret.Create(ctx, "authority", keys[producer]))
 		signer, e := custody.New(custody.Config{KeyID: "authority"}, custody.Deps{Store: secret})
 		must(e)
-		signing, e = seal.New(seal.Config{Clock: clock}, seal.Deps{Rule: rule, Signer: signer})
+		signing, e = seal.NewSealer(seal.SealerConfig{Clock: clock}, seal.SealerDeps{Rule: rule, Signer: signer})
 		must(e)
 	}
 	c, e := consensus.NewAuthority(consensus.AuthorityConfig{Interval: "5ms"}, consensus.AuthorityDeps{Protocol: p, Ledger: s, Builder: b, Importer: imp, Replication: rep, Producer: signing})

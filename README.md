@@ -11,7 +11,7 @@
 - 格式无关的交易、区块、ID 和状态承诺接口，以及可注入的协议编解码、构造与验证能力。
 - 默认 KV 协议的签名、ID 和状态根算法，隔离在 protocol/kv。
 - 不透明收据载荷与通用确认交易记录，不强制默认区块头或账户模型。
-- 有界内存交易池及 PluginKit 注册，支持去重和复制隔离；selector/fifo 子插件负责预算选取。
+- 有界内存交易池及 PluginKit 注册，支持去重和复制隔离；builder/selector/fifo 子插件负责预算选取。
 - 构块插件、单节点定时共识和提交协调器。
 - 最小键值执行器、内存状态/区块/回执存储，支持链头推进。
 - 真实插件图装配与出块集成测试。
@@ -87,7 +87,7 @@ go run ./cmd/gochainkit --config presets/single.yaml
 go run ./cmd/gochainkit --config presets/single.yaml --run-for 5s
 ```
 
-默认配置使用 PluginKit v0.2.1 的普通 `main` 插件入口：`app/gochainkit` 运行节点并打印监听地址，`node/default` 负责账本与资源的启动、回滚、关闭和任务监督。二进制通过 `app.Main` 启动，命令行解析也由启动插件提供。重复启动命令会打开原账本并继续出块。客户端提交已经签名的协议交易；受理不代表确认。自定义程序可自行选择插件包，不必导入全部内置实现。详见 [节点运行](docs/node-runtime.md) 和 [外部 API](docs/api.md)。
+默认配置使用 PluginKit v0.2.1 的普通 `main` 插件入口：`node/application` 运行节点并打印监听地址，`node/default` 负责账本与资源的启动、回滚、关闭和任务监督。二进制通过 `app.Main` 启动，命令行解析也由启动插件提供。重复启动命令会打开原账本并继续出块。客户端提交已经签名的协议交易；受理不代表确认。自定义程序可自行选择插件包，不必导入全部内置实现。详见 [节点运行](docs/node-runtime.md) 和 [外部 API](docs/api.md)。
 
 ## PoW 开发网络
 
@@ -98,3 +98,5 @@ go run ./cmd/gochainkit --config presets/pow.yaml
 启动后打印可用于种子连接的完整节点地址。为其他节点复制配置，使用独立数据目录、密钥保存目录和监听端口，并将该地址加入 network 的 seeds。设置共识配置 mining: false 可只同步不挖矿。详见 [网络操作与验证边界](docs/network-consensus.md)。
 
 PoW 预设使用加密身份，运行前须通过环境提供 `GOCHAINKIT_KEYSTORE_PASSWORD`；口令不写入 YAML。旧明文 identityPath 不会自动迁移，保留原 PeerID 的导入方式见 [密钥保存](docs/key-management.md)。single 配置不需要口令。
+
+领域包布局、kind 与 network 配置迁移见 [GCK-22 迁移说明](docs/package-layout.md)。

@@ -142,7 +142,7 @@ type DataFile struct {
 }
 
 // DataFileProvider is an optional extension of storage backends that keep data
-// in local files; api/ops reports their size and filesystem free space.
+// in local files; api/http/ops reports their size and filesystem free space.
 type DataFileProvider interface {
 	DataFiles() []DataFile
 }

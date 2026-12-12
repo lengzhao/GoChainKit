@@ -10,9 +10,9 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	"github.com/lengzhao/GoChainKit/internal/testprotocol"
-	"github.com/lengzhao/GoChainKit/plugins/mempool"
-	"github.com/lengzhao/GoChainKit/plugins/storage"
+	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
+	storage "github.com/lengzhao/GoChainKit/storage"
 	"path/filepath"
 	"testing"
 )

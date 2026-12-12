@@ -3,12 +3,12 @@ package node
 import (
 	"context"
 	"errors"
+	builder "github.com/lengzhao/GoChainKit/builder"
+	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/testprotocol"
-	"github.com/lengzhao/GoChainKit/plugins/builder"
-	pool "github.com/lengzhao/GoChainKit/plugins/mempool"
-	"github.com/lengzhao/GoChainKit/plugins/selector"
-	store "github.com/lengzhao/GoChainKit/plugins/storage"
+	pool "github.com/lengzhao/GoChainKit/mempool"
+	store "github.com/lengzhao/GoChainKit/storage"
 	"testing"
 )
 

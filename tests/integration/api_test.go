@@ -8,10 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	_ "github.com/lengzhao/GoChainKit/adapter/bitcoin"
-	_ "github.com/lengzhao/GoChainKit/adapter/ethereum"
 	_ "github.com/lengzhao/GoChainKit/api"
-	_ "github.com/lengzhao/GoChainKit/api/http"
+	_ "github.com/lengzhao/GoChainKit/api/height"
 	apihttp "github.com/lengzhao/GoChainKit/api/http"
 	_ "github.com/lengzhao/GoChainKit/api/http/account"
 	_ "github.com/lengzhao/GoChainKit/api/http/bitcoin"
@@ -19,50 +17,49 @@ import (
 	_ "github.com/lengzhao/GoChainKit/api/http/height"
 	_ "github.com/lengzhao/GoChainKit/api/http/ops"
 	_ "github.com/lengzhao/GoChainKit/api/http/utxo"
-	_ "github.com/lengzhao/GoChainKit/archive/transactions"
-	"github.com/lengzhao/GoChainKit/assembly"
-	_ "github.com/lengzhao/GoChainKit/body/materializer"
-	_ "github.com/lengzhao/GoChainKit/body/remote"
+	_ "github.com/lengzhao/GoChainKit/api/metrics"
+	_ "github.com/lengzhao/GoChainKit/api/transactions"
+	_ "github.com/lengzhao/GoChainKit/builder"
+	_ "github.com/lengzhao/GoChainKit/builder/selector"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
-	_ "github.com/lengzhao/GoChainKit/choice/authority"
+	modelcap "github.com/lengzhao/GoChainKit/cap/model"
+	_ "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
-	_ "github.com/lengzhao/GoChainKit/identity/libp2p"
 	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	_ "github.com/lengzhao/GoChainKit/keystore"
-	_ "github.com/lengzhao/GoChainKit/message/router"
+	_ "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	_ "github.com/lengzhao/GoChainKit/keystore/secret"
+	_ "github.com/lengzhao/GoChainKit/keystore/signer"
+	_ "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/model/account"
-	_ "github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/node/assembly"
+
 	"github.com/lengzhao/GoChainKit/model/asset"
 	_ "github.com/lengzhao/GoChainKit/model/bitcoin"
+	_ "github.com/lengzhao/GoChainKit/model/bitcoin/adapter"
 	_ "github.com/lengzhao/GoChainKit/model/evm"
+	_ "github.com/lengzhao/GoChainKit/model/evm/adapter"
 	"github.com/lengzhao/GoChainKit/model/utxo"
-	_ "github.com/lengzhao/GoChainKit/model/utxo"
+
+	_ "github.com/lengzhao/GoChainKit/network"
+	_ "github.com/lengzhao/GoChainKit/network/identity"
+	_ "github.com/lengzhao/GoChainKit/network/router"
 	_ "github.com/lengzhao/GoChainKit/node"
-	_ "github.com/lengzhao/GoChainKit/plugins/application"
-	_ "github.com/lengzhao/GoChainKit/plugins/builder"
-	_ "github.com/lengzhao/GoChainKit/plugins/consensus"
-	_ "github.com/lengzhao/GoChainKit/plugins/mempool"
-	_ "github.com/lengzhao/GoChainKit/plugins/network"
-	_ "github.com/lengzhao/GoChainKit/plugins/replication"
-	_ "github.com/lengzhao/GoChainKit/plugins/secret"
-	_ "github.com/lengzhao/GoChainKit/plugins/selector"
-	_ "github.com/lengzhao/GoChainKit/plugins/storage"
-	_ "github.com/lengzhao/GoChainKit/plugins/storage/admin"
+	_ "github.com/lengzhao/GoChainKit/node/application"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed"
+	_ "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	_ "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	_ "github.com/lengzhao/GoChainKit/protocol/kv"
 	_ "github.com/lengzhao/GoChainKit/protocol/powkv"
-	_ "github.com/lengzhao/GoChainKit/query/height"
-	_ "github.com/lengzhao/GoChainKit/rules/poa"
-	_ "github.com/lengzhao/GoChainKit/rules/pow"
-	_ "github.com/lengzhao/GoChainKit/runtime/metrics"
-	_ "github.com/lengzhao/GoChainKit/seal/authority"
-	_ "github.com/lengzhao/GoChainKit/service/transactions"
-	_ "github.com/lengzhao/GoChainKit/signer/ed25519"
-	_ "github.com/lengzhao/GoChainKit/signer/keystore"
-	_ "github.com/lengzhao/GoChainKit/state/journal"
+	_ "github.com/lengzhao/GoChainKit/replication"
+	_ "github.com/lengzhao/GoChainKit/replication/body"
+	_ "github.com/lengzhao/GoChainKit/replication/materializer"
+	_ "github.com/lengzhao/GoChainKit/storage"
+	_ "github.com/lengzhao/GoChainKit/storage/admin"
+	_ "github.com/lengzhao/GoChainKit/storage/archive"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
-	_ "github.com/lengzhao/GoChainKit/validator/static"
+	_ "github.com/lengzhao/GoChainKit/storage/journal"
 	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/pluginkit/config"
 	"io"
@@ -270,7 +267,7 @@ func TestAPIModelTransfersAndSnapshots(t *testing.T) {
 			plugin("api")["config"] = map[string]any{"listen": "127.0.0.1:0"}
 			plugin("consensus")["config"] = map[string]any{"interval": "20ms"}
 			network := "composed-" + name
-			plugin("model")["config"] = map[string]any{"Network": network, "Allocations": []assetcap.Allocation{{Address: sender, Amount: supply}}}
+			plugin("model")["config"] = map[string]any{"Allocations": []assetcap.Allocation{{Address: sender, Amount: supply}}}
 			plugin("rule")["config"] = map[string]any{"retargetInterval": 2016, "targetSpacing": 10, "initialReward": 50}
 			url, result, stop := startAPIGraph(t, graph)
 			p, e := build.RequireByID[core.Protocol](result, "protocol", "protocol")
@@ -291,10 +288,7 @@ func TestAPIModelTransfersAndSnapshots(t *testing.T) {
 				}
 				tx, e = account.Wrap(raw)
 			} else {
-				engine, e := build.RequireByID[*utxo.Engine](result, "model", "model")
-				if e != nil {
-					t.Fatal(e)
-				}
+				engine := p.(modelcap.Provider).ExecutionModel().(*utxo.Engine)
 				oldPoint = engine.GenesisOutpoints()[0]
 				raw := utxo.Transaction{Network: network, Inputs: []utxo.Input{{Previous: oldPoint}}, Outputs: []utxo.Output{{To: recipient, Amount: 25}, {To: sender, Amount: supply - 25}}}
 				if e = raw.Sign(key); e != nil {

@@ -5,5 +5,5 @@ import (
 )
 
 func init() {
-	pluginkit.Register("api/utxo", New)
+	pluginkit.Register("api/http/utxo", New)
 }

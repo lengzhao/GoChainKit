@@ -5,5 +5,5 @@ import (
 )
 
 func init() {
-	pluginkit.Register("api/evm", New)
+	pluginkit.Register("api/http/evm", New)
 }

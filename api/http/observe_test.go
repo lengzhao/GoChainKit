@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/runtime/metrics"
+	metrics "github.com/lengzhao/GoChainKit/api/metrics"
 )
 
 func TestRequestMetricsUseRouteTemplates(t *testing.T) {

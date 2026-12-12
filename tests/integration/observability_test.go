@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/assembly"
-	"github.com/lengzhao/GoChainKit/devnet"
-	"github.com/lengzhao/GoChainKit/devnet/authority"
-	"github.com/lengzhao/GoChainKit/plugins/network"
+	network "github.com/lengzhao/GoChainKit/network"
+	"github.com/lengzhao/GoChainKit/node/assembly"
+	"github.com/lengzhao/GoChainKit/node/devnet"
+	"github.com/lengzhao/GoChainKit/node/devnet/authority"
 	"github.com/lengzhao/pluginkit/build"
 	"gopkg.in/yaml.v3"
 )
@@ -60,7 +60,7 @@ func scrapeMetrics(t *testing.T, url string) string {
 func startObservedGraph(t *testing.T, graph map[string]any) (string, string, *build.Result) {
 	t.Helper()
 	t.Setenv("GCK_INTEGRATION_ADMIN_TOKEN", "integration-admin-token")
-	graph["admin"] = map[string]any{"use": "api/admin", "config": map[string]any{"enabled": true, "listen": "127.0.0.1:0", "tokenEnv": "GCK_INTEGRATION_ADMIN_TOKEN", "auditFile": filepath.Join(t.TempDir(), "audit.log")}, "deps": map[string]any{"query": "api-query", "modules": []string{"api-ops"}, "observer": "metrics"}}
+	graph["admin"] = map[string]any{"use": "api/http/admin", "config": map[string]any{"enabled": true, "listen": "127.0.0.1:0", "tokenEnv": "GCK_INTEGRATION_ADMIN_TOKEN", "auditFile": filepath.Join(t.TempDir(), "audit.log")}, "deps": map[string]any{"query": "api-query", "modules": []string{"api-ops"}, "observer": "metrics"}}
 	deps := graph["node"].(map[string]any)["deps"].(map[string]any)
 	appendName := func(key string) {
 		switch old := deps[key].(type) {

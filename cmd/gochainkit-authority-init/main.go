@@ -5,7 +5,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
-	"github.com/lengzhao/GoChainKit/devnet/authority"
+	"github.com/lengzhao/GoChainKit/node/devnet/authority"
 	"os"
 	"time"
 )

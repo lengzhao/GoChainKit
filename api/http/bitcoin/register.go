@@ -5,5 +5,5 @@ import (
 )
 
 func init() {
-	pluginkit.Register("api/native-bitcoin", New)
+	pluginkit.Register("api/http/bitcoin", New)
 }

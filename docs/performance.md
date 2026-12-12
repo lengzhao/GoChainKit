@@ -63,7 +63,7 @@ GCK_BENCH_DISK_STATE=10000 GCK_BENCH_WRITES=1,10,100,1000 GCK_BENCH_BLOCKS=50 go
 三处改动，设计和边界见 [存储](storage.md)：
 
 1. 存储格式 5 删除 branches。它的每个字段都在 branchLinks、blocks、roots、stateRoots、results 中有一份，或者可以从区块和执行结果确定性推导，需要时按块 ID 组装（`loadBranch`）。`migrate` 支持 2/3/4→5，丢弃每条记录前逐条核对；格式 3/4 的快照导入后升级到格式 5。
-2. 新增 `chain.AncestorIndex`，在一个读事务内用 canonical 索引回答“anchor 在高度 h 的祖先”。`query/height` 和 `chain/sync/v1` 改用它，不再从链头遍历历史；结果仍只由 anchor 或请求时的链头决定。
+2. 新增 `chain.AncestorIndex`，在一个读事务内用 canonical 索引回答“anchor 在高度 h 的祖先”。`api/height` 和 `chain/sync/v1` 改用它，不再从链头遍历历史；结果仍只由 anchor 或请求时的链头决定。
 3. 新增 `core.TrustedDecoder`。账本读取已落盘的区块和交易时只做结构、规范编码和 ID 校验，不重验签名。kv/powkv 的 `Transactions`、`EncodeTransaction` 也不再对已验签对象重复验签。导入、`fullBranchCheck` 和 `VerifyAll` 仍完整验签。
 
 同机（macOS arm64、Apple M4）同参数：改动前为 main `7e5a376`，改动后为本分支。日志见 [改动前](benchmarks/2026-12-12-m4-gck18-before.txt) 和 [改动后](benchmarks/2026-12-12-m4-gck18-after.txt)。参数为：磁盘增长 10,000 键初始状态、每块 1/10/100/1,000 次写入、50 块；高度实验每块 10 笔交易、约 1,000 个循环键；重启和侧链实验使用 `GCK_BENCH_HEIGHTS=1000,10000 GCK_BENCH_STATES=1000,10000 GCK_BENCH_SIDES=0,10,100`；其余为默认 benchtime。

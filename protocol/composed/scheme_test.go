@@ -9,9 +9,9 @@ import (
 
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/testprotocol"
-	"github.com/lengzhao/GoChainKit/plugins/storage"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	pow "github.com/lengzhao/GoChainKit/rules/pow"
+	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
+	storage "github.com/lengzhao/GoChainKit/storage"
 	"github.com/lengzhao/GoChainKit/storage/statetree"
 )
 

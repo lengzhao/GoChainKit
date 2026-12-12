@@ -5,5 +5,5 @@ import (
 )
 
 func init() {
-	pluginkit.Register("api/account", New)
+	pluginkit.Register("api/http/account", New)
 }

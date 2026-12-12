@@ -6,5 +6,5 @@ import (
 
 func init() {
 	pluginkit.Register("protocol/kv", New)
-	pluginkit.Register("executor/kv", NewKV)
+	pluginkit.Register("protocol/kv/executor", NewKV)
 }

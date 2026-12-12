@@ -8,9 +8,9 @@ import (
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/api"
-	"github.com/lengzhao/GoChainKit/plugins/mempool"
-	"github.com/lengzhao/GoChainKit/plugins/storage"
+	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
+	storage "github.com/lengzhao/GoChainKit/storage"
 )
 
 // TestHTTPFloodOfDeferredTransactions submits far more never-executable

@@ -3,17 +3,17 @@ package integration
 import (
 	"context"
 	"crypto/ed25519"
+	_ "github.com/lengzhao/GoChainKit/builder"
+	_ "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/testprotocol"
+	_ "github.com/lengzhao/GoChainKit/mempool"
 	_ "github.com/lengzhao/GoChainKit/node"
-	_ "github.com/lengzhao/GoChainKit/plugins/builder"
-	_ "github.com/lengzhao/GoChainKit/plugins/mempool"
-	_ "github.com/lengzhao/GoChainKit/plugins/selector"
-	_ "github.com/lengzhao/GoChainKit/plugins/storage"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
-	_ "github.com/lengzhao/GoChainKit/protocol/kv"
+
 	_ "github.com/lengzhao/GoChainKit/protocol/powkv"
+	_ "github.com/lengzhao/GoChainKit/storage"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
 	"github.com/lengzhao/pluginkit"
 	"github.com/lengzhao/pluginkit/build"
@@ -32,18 +32,18 @@ func init() {
 }
 func productionGraph(store config.PluginUse, custom bool) map[string]any {
 	protocol := config.PluginUse{Use: "protocol/kv", Config: map[string]any{"chainID": "dev"}}
-	executor := config.PluginUse{Use: "executor/kv", Deps: map[string]any{"protocol": "protocol"}}
+	executor := config.PluginUse{Use: "protocol/kv/executor", Deps: map[string]any{"protocol": "protocol"}}
 	if custom {
 		protocol = config.PluginUse{Use: "protocol/integration-flex"}
 		executor = config.PluginUse{Use: "executor/integration-flex", Deps: map[string]any{"protocol": "protocol"}}
 	}
-	backend := config.PluginUse{Use: "backend/bolt", Config: store.Config}
+	backend := config.PluginUse{Use: "storage/backend/bolt", Config: store.Config}
 	store.Config = nil
 	store.Deps = map[string]any{"protocol": "protocol"}
 	if store.Use == "storage/kv" {
 		store.Deps["backend"] = "backend"
 	}
-	return map[string]any{"backend": backend, "protocol": protocol, "store": store, "pool": config.PluginUse{Use: "mempool/memory", Config: map[string]any{"maxTransactions": 10, "maxBytes": 16384}, Deps: map[string]any{"protocol": "protocol", "ledger": "store"}}, "executor": executor, "selector": config.PluginUse{Use: "selector/fifo", Deps: map[string]any{"protocol": "protocol"}}, "builder": config.PluginUse{Use: "builder/basic", Config: map[string]any{"maxTransactionBytes": 16384}, Deps: map[string]any{"protocol": "protocol", "pool": "pool", "ledger": "store", "selector": "selector", "executor": "executor"}}, "host": config.PluginUse{Use: "node/coordinator", Deps: map[string]any{"protocol": "protocol", "builder": "builder", "ledger": "store", "executor": "executor", "pool": "pool"}}}
+	return map[string]any{"backend": backend, "protocol": protocol, "store": store, "pool": config.PluginUse{Use: "mempool/memory", Config: map[string]any{"maxTransactions": 10, "maxBytes": 16384}, Deps: map[string]any{"protocol": "protocol", "ledger": "store"}}, "executor": executor, "selector": config.PluginUse{Use: "builder/selector/fifo", Deps: map[string]any{"protocol": "protocol"}}, "builder": config.PluginUse{Use: "builder/basic", Config: map[string]any{"maxTransactionBytes": 16384}, Deps: map[string]any{"protocol": "protocol", "pool": "pool", "ledger": "store", "selector": "selector", "executor": "executor"}}, "host": config.PluginUse{Use: "node/coordinator", Deps: map[string]any{"protocol": "protocol", "builder": "builder", "ledger": "store", "executor": "executor", "pool": "pool"}}}
 }
 func defaultTransaction(t *testing.T, nonce uint64) core.Transaction {
 	t.Helper()

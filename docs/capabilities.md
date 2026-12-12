@@ -18,7 +18,7 @@
 | `cap/chain` | 分支存储：父块关系、选链/最终性策略、原子分支导入结果；可选 `AncestorIndex`（持久化高度索引）、`SideBranchAdmission`（侧链准入预检）、`SideBranchPruning`（侧链可删除承诺） | 已接入内存与 Bolt 存储、协议适配与导入器；分支账本实现高度索引与侧链准入，powkv 与内置 composed 规则/选链声明可删除承诺 |
 | `cap/consensus` | 提案校验、无上下文封印与工作量能力 | 已接入 builder、composed、powkv 与 PoW；PoA 封印因需真实父块，使用领域内的父块参数契约 |
 | `cap/network` | libp2p、同步与 CLI：有界请求、身份连接及唯一 handler | 已接入现有网络插件与消费方 |
-| `cap/replication` | 导入、同步与监督：区块导入、传播运行器、本地故障标记 | 已接入 importer/branch、sync/chain、PoW 与 PoA |
+| `cap/replication` | 导入、同步与监督：区块导入、传播运行器、本地故障标记 | 已接入 replication/importer、replication/sync、PoW 与 PoA |
 | `cap/asset` | 可选资产模型与经济规则：Currency、Escrow 及其值类型 | 已接入账户、UTXO、composed；32 字节地址仅约束此资产族 |
 | `cap/model` | composed Executor、模型插件：交易执行、变更与确定性执行上下文；可选 Provider 向专属查询适配器暴露实际模型；可选 Admitter 供交易池按链头状态预检 | 已接入现有账户、UTXO、composed 及可选模型查询；Admitter 已由账户、UTXO、EVM 实现，Bitcoin 走 composed 单笔试执行；唯一规范定义 |
 | `cap/validator` | 规则与调度：绑定父块的有序成员集合 | 静态成员已接入 PoA；动态状态成员尚未实现 |
@@ -27,11 +27,11 @@
 | `cap/state` | 合约调用适配：最小 Reader、Journal 工厂、隔离状态与 LIFO 检查点 | 已提供有界 Journal 和借用快照适配；不包含 Host、事件或持久提交 |
 | `cap/contract` | 合约模型：Runtime、CodeProvider、离线 Compiler、最小 Host | 契约草案，无 VM 实现 |
 | `cap/message` | 同步/投票等消息插件：复用一个 Network handler | 已提供有界 Router，sync 与正文服务通过版本化路由共用 Network |
-| `cap/query` | API 领域服务：交易受理结果、同一视图的交易/回执/链头读取、可选历史高度索引 | 受理与确认查询已接入领域服务、内存及 Bolt；可选 query/height 适配器及 api/height 路由：分支账本使用持久化 canonical 高度索引（`chain.AncestorIndex`），线性账本回退为祖先遍历 |
-| `cap/http` | 无账本 Transport、绑定链 owner 的 Server 与路由贡献能力 | `runtime/http` 共用传输运行器；链 API 保留协议/账本检查，模型路由按需装配 |
+| `cap/query` | API 领域服务：交易受理结果、同一视图的交易/回执/链头读取、可选历史高度索引 | 受理与确认查询已接入领域服务、内存及 Bolt；可选 api/height 适配器及 api/http/height 路由：分支账本使用持久化 canonical 高度索引（`chain.AncestorIndex`），线性账本回退为祖先遍历 |
+| `cap/http` | 无账本 Transport、绑定链 owner 的 Server 与路由贡献能力 | `api/transport` 共用传输运行器；链 API 保留协议/账本检查，模型路由按需装配 |
 | `cap/storage` | 命名空间 KV 事务、独立拥有的数据库句柄与后端打开器；可选 `KeyPager`（裁剪分页）、`StreamingReader`（在线快照）、`NamespaceDropper`（迁移/快照升级删除命名空间） | 通用账本消费，内存/Bolt 后端实现（Bolt 支持全部可选能力）；不包含链规则 |
 | `cap/keystore` | 可选本地机密保存、独占创建与口令来源 | 内存/加密文件实现，libp2p 身份适配消费；不强制 Signer 导出私钥 |
-| `cap/observe` | 观测能力：出块/导入/重组/被拒块、存储错误、交易池拒绝、同步高度与 HTTP 请求的只写事件接口及指标导出；可选扩展 `AuthorityObserver`（PoA slot 签名/漏块）、`WorkObserver`（PoW 链头难度）、`DataFileProvider`（存储文件） | 已接入 node/coordinator、importer/branch、sync/chain、storage/kv、mempool/memory、api/http、consensus/pow、seal/authority、backend/bolt（均为可选依赖）；`runtime/metrics` 实现、`observe/metrics` 注册，`api/ops` 输出并附资源指标（`runtime/resource`：文件系统空间 linux/darwin，文件描述符 linux）；全部内置预设、devnet 模板与 authority-init 已接线，见 [运维探针与指标](operations.md) |
+| `cap/observe` | 观测能力：出块/导入/重组/被拒块、存储错误、交易池拒绝、同步高度与 HTTP 请求的只写事件接口及指标导出；可选扩展 `AuthorityObserver`（PoA slot 签名/漏块）、`WorkObserver`（PoW 链头难度）、`DataFileProvider`（存储文件） | 已接入 node/coordinator、replication/importer、replication/sync、storage/kv、mempool/memory、api/http、consensus/pow、protocol/composed/poa/sealer、storage/backend/bolt（均为可选依赖）；`api/metrics` 实现、`api/metrics` 注册，`api/http/ops` 输出并附资源指标（`node/resource`：文件系统空间 linux/darwin，文件描述符 linux）；全部内置预设、devnet 模板与 authority-init 已接线，见 [运维探针与指标](operations.md) |
 
 不保留旧扩展接口的 core/model 路径、别名或转发函数；无消费者的旧 Message/Transport 定义已删除。模型实现仍位于 `model/account`、`model/utxo`；`model/asset` 仅保留地址派生、费用编码与安全加法等算法助手。状态应用直接使用 `core.ApplyStateChanges`，cap 不包含应用算法。交易编码、磁盘格式与链规则未因此改变。
 
@@ -55,4 +55,4 @@ Runtime 身份包含产物格式、指令语义和计费版本；代码内容寻
 
 当前 cap 中尚无具体实现的新接口是可评审设计入口，不代表功能可用。后续用真实消费方验证后可以删减或调整；只有已有替换需要才进一步拆接口。不得通过添加空实现伪造支持。
 
-基础查询 API、静态成员 PoA、Journal、消息 Router、引用体装配及正文请求已接入；锚定高度查询通过可选适配器提供。运维能力（`api/admin` 管理入口、`api/ops` 探针与指标、`storage/admin` 在线快照、`gochainkit-storage` 迁移/审计/裁剪/备份恢复）见 [生产部署手册](production-deployment.md)。配置、预算与恢复边界见 [第一阶段说明](reference-bodies.md)。后续推进事件与状态一体回滚 Host、独立确定性 Runtime；动态成员、多分片证明与跨链执行仍是后续独立能力。
+基础查询 API、静态成员 PoA、Journal、消息 Router、引用体装配及正文请求已接入；锚定高度查询通过可选适配器提供。运维能力（`api/http/admin` 管理入口、`api/http/ops` 探针与指标、`storage/admin` 在线快照、`gochainkit-storage` 迁移/审计/裁剪/备份恢复）见 [生产部署手册](production-deployment.md)。配置、预算与恢复边界见 [第一阶段说明](reference-bodies.md)。后续推进事件与状态一体回滚 Host、独立确定性 Runtime；动态成员、多分片证明与跨链执行仍是后续独立能力。

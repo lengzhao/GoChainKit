@@ -77,7 +77,7 @@ Put 冻结并验证规范编码/ID，幂等保存相同内容；相同 ID 对应
 
 ## 接口四 消息复用
 
-实现已有 MessageRouter，由它独占 Network.Handle。sync/chain、正文请求服务和未来投票服务分别注册版本化路由，不获取整个 Node/Core。注册冲突原子失败，注销/停机撤销并等待处理中的请求；字节数、并发与时间都有预算。
+实现已有 MessageRouter，由它独占 Network.Handle。replication/sync、正文请求服务和未来投票服务分别注册版本化路由，不获取整个 Node/Core。注册冲突原子失败，注销/停机撤销并等待处理中的请求；字节数、并发与时间都有预算。
 
 对端认证只沿用网络已有能力，Router 不凭空产生发送者身份。未来投票若需签名或身份，使用已验证的消息证明/专属认证能力，不把网络地址等同验证者资格。
 
@@ -168,15 +168,15 @@ intrinsic gas 计算可留在 GOVM 交易族内部策略，运行指令计量属
 | signer/ed25519 | 域分离签名 | 密钥材料提供者或明确 keystore 适配 |
 | verifier/ed25519 | 独立验签 | 无私钥依赖 |
 | validators/static | 冻结创世成员集 | 无账本依赖 |
-| rules/poa | 轮值与证明规则 | Members、Verifier、轮值策略 |
+| protocol/composed/poa/rules | 轮值与证明规则 | Members、Verifier、轮值策略 |
 | consensus/authority | 出块调度与封印协调 | Ledger 只读视图、Builder、Signer/Sealer、Importer、Replication |
-| choice/authority | 分叉排序 | 已绑定的分数/比较策略，无私钥 |
-| message/router | 网络消息复用 | Network |
-| archive/transactions | 持久正文可用性 | Backend、协议交易 codec/validator |
-| body/local | 本地补齐 | References、Archive |
-| body/fetch | 远端受限补齐 | References、Archive、远端 Source |
-| body/server | 正文请求服务 | Router、Archive、Codec |
-| state/journal | 执行 overlay 与回滚 | 基线通过每次调用传入 |
+| protocol/composed/poa/choice | 分叉排序 | 已绑定的分数/比较策略，无私钥 |
+| network/router | 网络消息复用 | Network |
+| storage/archive | 持久正文可用性 | Backend、协议交易 codec/validator |
+| replication/materializer/local | 本地补齐 | References、Archive |
+| replication/materializer/fetch | 远端受限补齐 | References、Archive、远端 Source |
+| replication/body/server | 正文请求服务 | Router、Archive、Codec |
+| storage/journal | 执行 overlay 与回滚 | 基线通过每次调用传入 |
 | contract/code | 内容寻址代码存取 | 当前调用 Reader/Journal |
 | contract/host | 隔离上下文及事件 | Journal 工厂、执行上下文 |
 | contract/processor | 部署/调用编排 | Code、HostFactory、Runtime 列表、部署策略 |

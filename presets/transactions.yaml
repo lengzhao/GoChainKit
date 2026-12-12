@@ -1,13 +1,13 @@
 btc:
-  use: transactions/bitcoin
+  use: model/bitcoin/adapter
   config: {maxTransactionBytes: 4000000}
 eth:
-  use: transactions/ethereum
+  use: model/evm/adapter
   config: {chainID: "1337", maxTransactionBytes: 1048576}
 tools:
-  use: service/transactions
+  use: api/transactions
   config: {listen: "127.0.0.1:8090", maxRequestBytes: 12582912, maxConcurrent: 8}
   deps: {bitcoin: btc, ethereum: eth}
 main:
-  use: app/gochainkit
+  use: node/application
   deps: {node: tools, apis: [tools]}

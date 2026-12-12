@@ -49,7 +49,7 @@ network:
     maxInboundPerPeer: 4
   deps: {protocol: protocol, identity: identity}
 admin:
-  use: api/admin
+  use: api/http/admin
   config: {enabled: true, listen: '127.0.0.1:9190', tokenEnv: GOCHAINKIT_ADMIN_TOKEN, auditFile: /srv/gck/node/admin-audit.log}
   deps: {query: api-query, network: network, modules: [api-ops], observer: metrics}
 backup-admin:
@@ -72,7 +72,7 @@ node:
 - `admin` 和 `backup-admin` 必须同时出现在 `node/default` 的 `resources` 和 `workers` 中。
 - 管理端口不要用 9090，那是 Prometheus 的默认端口，而 Prometheus 通常就在同一台主机上。
 - `run/` 目录须为 0700，socket 路径须为绝对路径；Unix socket 路径长度有限（macOS 约 104 字节，Linux 108 字节）。
-- 公共 API（`api/http`）保持 `127.0.0.1`，需要对外服务时放在带限流和 TLS 的反向代理之后。`api/ops` 只能挂在管理入口上，挂到公共 API 会启动失败。
+- 公共 API（`api/http`）保持 `127.0.0.1`，需要对外服务时放在带限流和 TLS 的反向代理之后。`api/http/ops` 只能挂在管理入口上，挂到公共 API 会启动失败。
 
 ### 2.3 安全默认值清单
 
@@ -80,30 +80,30 @@ node:
 | --- | --- | --- | --- |
 | 公共 API 监听 | `api/http.listen` | `127.0.0.1:8080`（authority-init 为 `127.0.0.1:0`） | 保持回环，经反向代理对外；`/v1/node` 只返回协议身份 |
 | 公共 API 预算 | `api/http` | 请求 2 MiB+1 KiB，响应 8 MiB，并发 64，请求超时 10s | 按内存调小 `maxResponseBytes × maxConcurrent`（L-4） |
-| 管理入口 | `api/admin.enabled` | `false` | 启用，仅回环 IP（非回环拒绝启动） |
-| 管理令牌 | `api/admin.tokenEnv` | 无，启用时必填 | 指向非空环境变量，至少 32 字节随机值；不写入配置 |
-| 审计 | `api/admin.auditFile` | 无，启用时必填 | 私有持久目录；只记录变更操作（断连、封禁、解封等非只读方法）和限速的未授权尝试，探针和抓取不写入 |
-| 审计容量 | `api/admin.auditMaxBytes` / `auditKeep` | 64 MiB / 0（不轮转） | 写满后只拒绝变更操作（503），探针、指标、节点状态照常；需要无人值守时设 `auditKeep`（如 5），否则外部 copytruncate 轮转（见 §5） |
-| 运维端点 | `api/ops`（挂在 `admin.modules`） | 不启用 | `/healthz`、`/readyz`、`/metrics` 都要令牌；`probeTimeout` 2s，`minPeers` 0（多节点网络建议设为 ≥1） |
+| 管理入口 | `api/http/admin.enabled` | `false` | 启用，仅回环 IP（非回环拒绝启动） |
+| 管理令牌 | `api/http/admin.tokenEnv` | 无，启用时必填 | 指向非空环境变量，至少 32 字节随机值；不写入配置 |
+| 审计 | `api/http/admin.auditFile` | 无，启用时必填 | 私有持久目录；只记录变更操作（断连、封禁、解封等非只读方法）和限速的未授权尝试，探针和抓取不写入 |
+| 审计容量 | `api/http/admin.auditMaxBytes` / `auditKeep` | 64 MiB / 0（不轮转） | 写满后只拒绝变更操作（503），探针、指标、节点状态照常；需要无人值守时设 `auditKeep`（如 5），否则外部 copytruncate 轮转（见 §5） |
+| 运维端点 | `api/http/ops`（挂在 `admin.modules`） | 不启用 | `/healthz`、`/readyz`、`/metrics` 都要令牌；`probeTimeout` 2s，`minPeers` 0（多节点网络建议设为 ≥1） |
 | 封禁持久化 | `network/libp2p.banFile` | 空（封禁操作失败） | 私有持久目录；文件损坏时网络启动失败（fail closed） |
 | 入站流 | `network/libp2p.maxInboundPerPeer` | 4（1..32，全局 32） | 默认 |
 | 网络消息 | `network/libp2p.maxMessageBytes` / `timeout` | 4 MiB / 5s | 默认 |
 | 在线备份 | `storage/admin.socket` | 不启用 | 启用；父目录 0700，socket 0600，只有 `GET /v1/snapshot` |
 | 最大分叉深度 | `storage/kv.sideBranches.maxForkDepth` | 64 | 默认；应不大于 `prune --retain`；负数停用（不安全） |
 | 侧块上限 | `sideBranches.maxBlocks` / `minWorkPercent` | 1024 / 25 | 默认 |
-| 侧块按 peer 配额 | `importer/branch.peerSideBlocks` / `peerSideWindow` | 256 / `1m` | 默认 |
+| 侧块按 peer 配额 | `replication/importer.peerSideBlocks` / `peerSideWindow` | 256 / `1m` | 默认 |
 | 启动校验 | `storage/kv.fullBranchCheck` | `false` | 默认；停用 `maxForkDepth` 时改为 `true` |
 | 状态节点缓存 | `storage/kv.nodeCacheBytes` | 64 MiB | 按内存调整，负数关闭 |
 | 交易池 | `mempool/memory` | `maxDeferred` = maxTransactions/4，`deferredTTL` 10m（≤24h），`maxPerSender` 64，`nonceWindow` 64，`recheckBudget` 256 | 必须配置 `ledger` 依赖，否则退化为无状态准入（H-5 风险仍在） |
 | 构块重试 | `builder/basic.maxSkips` | 32（≤4096） | 默认 |
-| PoA 时钟 | `rules/poa.futureDrift` | `max(15, 2×slotSeconds)` 秒 | 默认；保持 NTP |
+| PoA 时钟 | `protocol/composed/poa/rules.futureDrift` | `max(15, 2×slotSeconds)` 秒 | 默认；保持 NTP |
 | 停机超时 | `node/default.shutdownTimeout` | 生成配置为 5s | 默认 |
 
 `maxTransactions` 和 `maxBytes` 没有默认值，生成的配置写的是 1000 和 16 MiB。`maxForkDepth`、`fullBranchCheck`、交易池参数都是本地策略，不属于链规则，修改它们不影响协议绑定。
 
 ## 3. 密钥与口令
 
-- 口令只能通过环境变量提供：`secret/env` 读取 `GOCHAINKIT_KEYSTORE_PASSWORD`（变量名可在 `key-secret` 中更改）。管理令牌由 `api/admin.tokenEnv` 指定的变量提供，演练使用 `GOCHAINKIT_ADMIN_TOKEN`。
+- 口令只能通过环境变量提供：`keystore/secret/env` 读取 `GOCHAINKIT_KEYSTORE_PASSWORD`（变量名可在 `key-secret` 中更改）。管理令牌由 `api/http/admin.tokenEnv` 指定的变量提供，演练使用 `GOCHAINKIT_ADMIN_TOKEN`。
 - 用 systemd `EnvironmentFile=`（0600，属主 root 或节点用户）或密钥管理系统注入这两个变量，不要写进配置、命令行参数或镜像。环境变量对同用户进程可见（安全审查 L-6）；需要 KMS 时可以另写一个 `SecretSource` 插件。
 - 加密密钥目录（`keystore/encrypted-file`，scrypt + AES-256-GCM，目录 0700、文件 0600）包含共识密钥和 P2P 身份。目录和口令分开备份；丢失其中之一就无法恢复该身份。改变口令不会重新加密已有密钥。
 - 不要在两台主机上同时运行同一个共识密钥：签名器只在进程内存中记录已签 slot（GCK-13），两个实例或同一 slot 内重启都可能双签。
@@ -343,4 +343,4 @@ GCK_DRILL_KEEP=1 scripts/production-drill.sh    # 保留目录以便检查
 # 可选：GCK_DRILL_DIR=<空目录>  GCK_DRILL_ADMIN_PORT=19190  GCK_DRILL_BLOCKS=5
 ```
 
-步骤：构建二进制 → `authority-init` 生成单成员 PoA 配置 → 套用 §2.2 的覆盖 → 启动 → 校验无令牌返回 401、带令牌访问 `/healthz`、`/readyz`、`/metrics`，公共 API 上没有这些路径 → 20 次只读访问后审计文件大小不变且 `gochainkit_admin_requests_total{class="read"}` 计数 → 封禁一个 PeerID 并检查 `banFile` 与审计中的 ban 记录、截断审计文件后变更操作继续写入 → 把审计文件填到 64 MiB，确认 `/healthz`、`/readyz`、`/metrics`、`/v1/admin/node` 仍返回 200、解封返回 503 且封禁仍在，再截断恢复 → 出块后在线 `backup` → 停机，`verify` 原库 → `import` 到新路径并 `verify`，取得快照链头 → 切换到恢复的库并启动，检查链头高度不低于快照链头、能读到快照链头块、继续出块，封禁在重启后仍在，再解封 → 停机 `prune --retain 128` → 用测试辅助函数 `TestDrillWriteLegacyFormat`（`plugins/storage/drill_test.go`）写出原库的格式 4 副本，确认未迁移时被拒绝，`migrate` 后 `verify`，迁移后链头与源库相同。任何一步不符合预期，脚本即以非零码退出并保留目录。
+步骤：构建二进制 → `authority-init` 生成单成员 PoA 配置 → 套用 §2.2 的覆盖 → 启动 → 校验无令牌返回 401、带令牌访问 `/healthz`、`/readyz`、`/metrics`，公共 API 上没有这些路径 → 20 次只读访问后审计文件大小不变且 `gochainkit_admin_requests_total{class="read"}` 计数 → 封禁一个 PeerID 并检查 `banFile` 与审计中的 ban 记录、截断审计文件后变更操作继续写入 → 把审计文件填到 64 MiB，确认 `/healthz`、`/readyz`、`/metrics`、`/v1/admin/node` 仍返回 200、解封返回 503 且封禁仍在，再截断恢复 → 出块后在线 `backup` → 停机，`verify` 原库 → `import` 到新路径并 `verify`，取得快照链头 → 切换到恢复的库并启动，检查链头高度不低于快照链头、能读到快照链头块、继续出块，封禁在重启后仍在，再解封 → 停机 `prune --retain 128` → 用测试辅助函数 `TestDrillWriteLegacyFormat`（`storage/drill_test.go`）写出原库的格式 4 副本，确认未迁移时被拒绝，`migrate` 后 `verify`，迁移后链头与源库相同。任何一步不符合预期，脚本即以非零码退出并保留目录。

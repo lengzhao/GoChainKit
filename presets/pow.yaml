@@ -3,11 +3,11 @@ protocol:
   use: protocol/powkv
   config: {chainID: dev, stateCommitment: state-tree/v1}
 backend:
-  use: backend/bolt
+  use: storage/backend/bolt
   config: {path: data/pow-chain.db}
 # Shared metrics registry: optional observer for ledger, pool, import, sync and API.
 metrics:
-  use: observe/metrics
+  use: api/metrics
 ledger:
   use: storage/kv
   deps: {protocol: protocol, backend: backend, observer: metrics}
@@ -19,13 +19,13 @@ base-protocol:
   use: protocol/kv
   config: {chainID: dev, stateCommitment: state-tree/v1}
 base-executor:
-  use: executor/kv
+  use: protocol/kv/executor
   deps: {protocol: base-protocol}
 executor:
-  use: executor/powkv
+  use: protocol/powkv/executor
   deps: {protocol: protocol, inner: base-executor}
 selector:
-  use: selector/fifo
+  use: builder/selector/fifo
   deps: {protocol: protocol}
 builder:
   use: builder/basic
@@ -34,19 +34,19 @@ builder:
 host:
   use: node/coordinator
   deps: {protocol: protocol, ledger: ledger, builder: builder, executor: executor, pool: pool}
-key-secret: {use: secret/env, config: {environment: GOCHAINKIT_KEYSTORE_PASSWORD}}
+key-secret: {use: keystore/secret/env, config: {environment: GOCHAINKIT_KEYSTORE_PASSWORD}}
 keys: {use: keystore/encrypted-file, config: {directory: data/pow-keys}, deps: {secret: key-secret}}
-identity: {use: identity/libp2p, config: {keyID: p2p}, deps: {store: keys}}
+identity: {use: network/identity, config: {keyID: p2p}, deps: {store: keys}}
 network:
   use: network/libp2p
   config: {listen: [/ip4/127.0.0.1/tcp/19001], seeds: []}
   deps: {protocol: protocol, identity: identity}
 importer:
-  use: importer/branch
+  use: replication/importer
   deps: {protocol: protocol, ledger: ledger, executor: executor, pool: pool, observer: metrics}
-router: {use: message/router, deps: {network: network}}
+router: {use: network/router, deps: {network: network}}
 replication:
-  use: sync/chain
+  use: replication/sync
   config: {interval: 500ms}
   deps: {protocol: protocol, ledger: ledger, pool: pool, network: network, router: router, importer: importer, observer: metrics}
 consensus:
@@ -57,7 +57,7 @@ api-query:
   use: api/query
   deps: {protocol: protocol, ledger: ledger, pool: pool}
 api-ops:
-  use: api/ops
+  use: api/http/ops
   deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics, storage: [backend]}
 api:
   use: api/http
@@ -68,5 +68,5 @@ node:
   config: {shutdownTimeout: 5s}
   deps: {ledger: ledger, host: host, consensus: consensus, resources: [network, router, api], workers: [api]}
 main:
-  use: app/gochainkit
+  use: node/application
   deps: {node: node, apis: [api], networks: [network]}

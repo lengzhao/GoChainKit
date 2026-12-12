@@ -7,9 +7,9 @@ import (
 	"errors"
 
 	"fmt"
-	"github.com/lengzhao/GoChainKit/assembly"
-	"github.com/lengzhao/GoChainKit/plugins/storage"
-	"github.com/lengzhao/GoChainKit/plugins/storage/admin"
+	"github.com/lengzhao/GoChainKit/node/assembly"
+	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/storage/admin"
 	"github.com/lengzhao/pluginkit/build"
 	"os"
 	"path/filepath"
@@ -134,7 +134,7 @@ func TestLiveBackupImportRoundTrip(t *testing.T) {
 	config := filepath.Join(dir, "node.yaml")
 	writeConfig := func(db string) {
 		t.Helper()
-		data := fmt.Sprintf("protocol:\n  use: protocol/kv\n  config: {chainID: dev, stateCommitment: state-tree/v1}\nbackend:\n  use: backend/bolt\n  config: {path: %q}\nledger:\n  use: storage/kv\n  deps: {protocol: protocol, backend: backend}\n", db)
+		data := fmt.Sprintf("protocol:\n  use: protocol/kv\n  config: {chainID: dev, stateCommitment: state-tree/v1}\nbackend:\n  use: storage/backend/bolt\n  config: {path: %q}\nledger:\n  use: storage/kv\n  deps: {protocol: protocol, backend: backend}\n", db)
 		if err := os.WriteFile(config, []byte(data), 0600); err != nil {
 			t.Fatal(err)
 		}

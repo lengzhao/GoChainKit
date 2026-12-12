@@ -17,7 +17,7 @@
 
 ## Task 1 Journal 与窄读取适配
 
-创建 cap/state.Reader、Factory，Journal 嵌入 Reader；实现 state/journal 的执行局部 overlay、显式删除、LIFO checkpoint、Revert/Release、Changes 与插件 state/journal。基线借用不关闭，core.StateReader 适配只转换纯 ErrNotFound，保留其他故障树。写入、返回值、检查点快照均隔离；非 LIFO、失效及外来 token 不改状态。配置合理资源预算，取消及预算失败不留下半次修改。
+创建 cap/state.Reader、Factory，Journal 嵌入 Reader；实现 storage/journal 的执行局部 overlay、显式删除、LIFO checkpoint、Revert/Release、Changes 与插件 storage/journal。基线借用不关闭，core.StateReader 适配只转换纯 ErrNotFound，保留其他故障树。写入、返回值、检查点快照均隔离；非 LIFO、失效及外来 token 不改状态。配置合理资源预算，取消及预算失败不留下半次修改。
 
 先测：缺失/空值/nil、覆盖/删除/恢复、嵌套 Release 后外层回滚、Changes 所有权、外来/过期 token、基线故障及混合错误、取消、预算、真实存储快照适配。再实现并执行相关包 race/vet，完成双审。
 
@@ -31,7 +31,7 @@
 
 ## Task 3 PoA 规则与独立调度
 
-实现 rules/poa（只读规则）、choice/authority（独立分叉排序）、authority sealer（持有 Signer）、consensus/authority（监督出块与同步）。必要的封印协议适配可在 composed 增加可选 wrapper，不给所有协议加签名方法；验块不读取本地私钥。
+实现 protocol/composed/poa/rules（只读规则）、protocol/composed/poa/choice（独立分叉排序）、authority sealer（持有 Signer）、consensus/authority（监督出块与同步）。必要的封印协议适配可在 composed 增加可选 wrapper，不给所有协议加签名方法；验块不读取本地私钥。
 
 slot/epoch/间隔/成员绑定进语义 ID 与创世，候选生产者及 slot 由规则校验；Draft 只由给定父块和头确定，禁止读取时钟或 Signer 改写共识数据。缺席允许后续合法 slot，空交易块仍需签名。签名绑定执行定稿后的完整头、链实例和用途；证明不改变既有 Block.ID 规则。Choice 不假装提供 BFT 最终性，等分有明确稳定比较规则。
 

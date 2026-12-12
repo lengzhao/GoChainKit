@@ -5,5 +5,5 @@ import (
 )
 
 func init() {
-	pluginkit.Register("api/height", New)
+	pluginkit.Register("api/http/height", New)
 }

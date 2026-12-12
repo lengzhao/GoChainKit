@@ -11,7 +11,7 @@
 - 加密文件实现负责认证加密、受限文件访问与完整独占发布；不理解区块链交易或 libp2p 协议。
 - libp2p 身份适配器负责生成、校验和取得该网络所需的私钥编码，通过 Store 持久化。
 - network/libp2p 只接收身份能力、构造网络连接；不直接管理密钥文件。
-- signer/ed25519-keystore 只消费指定 keyID，使用时读取并校验标准私钥材料；不隐式创建或替换共识密钥。验签插件只消费公钥，不依赖 Store。
+- keystore/signer 只消费指定 keyID，使用时读取并校验标准私钥材料；不隐式创建或替换共识密钥。验签插件只消费公钥，不依赖 Store。
 
 构造函数不读取环境、不打开文件、不生成密钥。只有实际读取或创建时调用 SecretSource；缺少机密来源、错误口令或损坏记录必须失败，不能重新生成身份覆盖错误。
 
@@ -31,18 +31,18 @@
 
 ## 现有数据边界
 
-含网络的内置预设（pow、pow-account、pow-utxo、pow-reference、native-bitcoin、native-evm）和 devnet 模板采用以下依赖链，保存目录分别为 `data/pow-keys`、`data/pow-account-keys`、`data/pow-utxo-keys`、`data/pow-reference-keys`、`data/native-bitcoin-keys`、`data/native-evm-keys`（devnet 由 `gochainkit-devnet init` 改写为各节点的数据卷目录）。`gochainkit-authority-init` 生成的配置使用同样的 `secret/env` 和 `keystore/encrypted-file`，目录为 `<directory>/keys`：初始化时创建共识密钥 `consensus`（由 `signer/ed25519-keystore` 使用），P2P 身份 `p2p` 在首次启动时创建；初始化本身也需要 `GOCHAINKIT_KEYSTORE_PASSWORD`。
+含网络的内置预设（pow、pow-account、pow-utxo、pow-reference、native-bitcoin、native-evm）和 devnet 模板采用以下依赖链，保存目录分别为 `data/pow-keys`、`data/pow-account-keys`、`data/pow-utxo-keys`、`data/pow-reference-keys`、`data/native-bitcoin-keys`、`data/native-evm-keys`（devnet 由 `gochainkit-devnet init` 改写为各节点的数据卷目录）。`gochainkit-authority-init` 生成的配置使用同样的 `keystore/secret/env` 和 `keystore/encrypted-file`，目录为 `<directory>/keys`：初始化时创建共识密钥 `consensus`（由 `keystore/signer` 使用），P2P 身份 `p2p` 在首次启动时创建；初始化本身也需要 `GOCHAINKIT_KEYSTORE_PASSWORD`。
 
 ```yaml
 key-secret:
-  use: secret/env
+  use: keystore/secret/env
   config: {environment: GOCHAINKIT_KEYSTORE_PASSWORD}
 keys:
   use: keystore/encrypted-file
   config: {directory: data/pow-keys}
   deps: {secret: key-secret}
 identity:
-  use: identity/libp2p
+  use: network/identity
   config: {keyID: p2p}
   deps: {store: keys}
 network:

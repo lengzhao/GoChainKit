@@ -82,7 +82,7 @@ node:
     workers: [api]
 ```
 
-有 P2P 网络时，可给 `api` 添加 `network: network` 依赖，并保留 `resources: [network, api]`。省略 API 插件的配置仍可运行。`modules` 中不能放管理专用路由（`api/ops`），否则启动失败；它们只能挂在 `api/admin` 上。
+有 P2P 网络时，可给 `api` 添加 `network: network` 依赖，并保留 `resources: [network, api]`。省略 API 插件的配置仍可运行。`modules` 中不能放管理专用路由（`api/http/ops`），否则启动失败；它们只能挂在 `api/http/admin` 上。
 
 默认监听 `127.0.0.1:8080`，CLI 打印实际 API 地址。测试或多实例可配置 `127.0.0.1:0` 由系统分配端口。
 
@@ -106,17 +106,17 @@ node:
 
 - `GET /v1/accounts/{address}`：账户余额与序号。
 - `GET /v1/utxos/{transaction}/{index}`：指定输出；不存在或已花费返回 404。
-- `GET /v1/addresses/{address}/utxos?at=&limit=&offset=`（`api/utxo`）：按所有者分页列出 UTXO 与余额，`limit` 1–256（默认 128）；使用状态中的所有者索引，只扫描该地址的输出。响应字段见 [三节点 Docker 网络](docker-devnet.md#查询-api)。
+- `GET /v1/addresses/{address}/utxos?at=&limit=&offset=`（`api/http/utxo`）：按所有者分页列出 UTXO 与余额，`limit` 1–256（默认 128）；使用状态中的所有者索引，只扫描该地址的输出。响应字段见 [三节点 Docker 网络](docker-devnet.md#查询-api)。
 
 两者支持 `?at=<十六进制区块 ID>`，响应包含实际查询锚点。地址长度和输出引用格式由具体模型适配器校验，不变成通用 API 的限制。
 
 账户响应为 `{at,address,balance,nonce}`，不存在的地址返回零余额和零序号。UTXO 响应为 `{at,transactionId,index,owner,amount}`；花费前的历史输出仍可通过旧区块锚点读取。金额、序号和输出位置均使用十进制字符串。
 
-`api/account` 与 `api/utxo` 的 Deps 均为 `protocol`、`query`。`cap/model.Provider` 仅向模型专属适配器暴露实际执行引擎；通用 HTTP 与核心执行接口不要求这项能力。例如在账户配置图中新增：
+`api/http/account` 与 `api/http/utxo` 的 Deps 均为 `protocol`、`query`。`cap/model.Provider` 仅向模型专属适配器暴露实际执行引擎；通用 HTTP 与核心执行接口不要求这项能力。例如在账户配置图中新增：
 
 ```yaml
 api-model:
-  use: api/account
+  use: api/http/account
   deps: {protocol: protocol, query: api-query}
 # api 的 deps 加上 modules: [api-model]
 ```
@@ -132,4 +132,4 @@ curl http://127.0.0.1:8080/v1/node
 
 提交时在客户端按所选协议签名并编码交易，再将编码字节转成 Base64 放入 `data`。API 不生成钱包、不接收私钥，也不把普通 JSON 业务对象自动转换成协议交易。
 
-通用 API 不提供钱包签名、合约调用（EVM 链的 `POST /v1/evm/call` 是只读调用）、订阅或历史账户索引。管理接口（`/healthz`、`/readyz`、`/metrics`、`/v1/admin/...`）在独立的 `api/admin` 管理入口上，见 [运维探针与指标](operations.md) 和 [生产部署手册](production-deployment.md)。
+通用 API 不提供钱包签名、合约调用（EVM 链的 `POST /v1/evm/call` 是只读调用）、订阅或历史账户索引。管理接口（`/healthz`、`/readyz`、`/metrics`、`/v1/admin/...`）在独立的 `api/http/admin` 管理入口上，见 [运维探针与指标](operations.md) 和 [生产部署手册](production-deployment.md)。

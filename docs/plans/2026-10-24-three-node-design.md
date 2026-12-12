@@ -4,7 +4,7 @@ Approved scope: independent development chain, retaining GoChainKit's plugin arc
 
 ## Architecture
 
-Reuse model/utxo, protocol/composed-pow, rules/pow, branch ledger/importer, sync/chain and Bolt. Consensus currency issuance remains deterministic system coinbase outputs derived from chain binding, parent, height and producer; users cannot submit mint transactions. Reward plus fees is computed by replay, committed by state root, and subject to configurable maturity. No preallocation in the Docker network.
+Reuse model/utxo, protocol/composed-pow, protocol/composed/pow, branch ledger/importer, replication/sync and Bolt. Consensus currency issuance remains deterministic system coinbase outputs derived from chain binding, parent, height and producer; users cannot submit mint transactions. Reward plus fees is computed by replay, committed by state root, and subject to configurable maturity. No preallocation in the Docker network.
 
 Add an optional contextual currency credit capability with an explicit height argument, keeping generic executors and other models independent of UTXO semantics. Maturity is bound into the UTXO model descriptor. Reward metadata and UTXOs live in the same branch snapshot and atomic ledger transaction, so reorgs and reopen restore both. Spend validation uses candidate height, not local time. Escrow cannot bypass maturity.
 

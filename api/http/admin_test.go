@@ -2,8 +2,8 @@ package http
 
 import (
 	"context"
+	metrics "github.com/lengzhao/GoChainKit/api/metrics"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
-	"github.com/lengzhao/GoChainKit/runtime/metrics"
 	"net/http"
 	"net/http/httptest"
 	"os"
