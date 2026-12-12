@@ -122,23 +122,23 @@ func branchPolicyFields(ctx context.Context, policy chaincap.BranchPolicy, chain
 }
 func planBranch(ctx context.Context, p chaincap.BranchProtocol, policy chaincap.BranchPolicy, chain core.ChainStore, v *branchView, old, id core.ID, access ...*bodyAccess) (branchPlan, error) {
 	out := branchPlan{Head: old}
-	on, e := v.node(old)
+	ol, e := v.link(old)
 	if e != nil {
 		return out, e
 	}
-	nn, e := v.node(id)
+	nl, e := v.link(id)
 	if e != nil {
 		return out, e
 	}
-	oldBlock, e := decodeAvailableBlock(ctx, p, on.Prepared.Block, old, access...)
+	oldBlock, e := v.block(ctx, p, old, access...)
 	if e != nil {
 		return out, e
 	}
-	newBlock, e := decodeAvailableBlock(ctx, p, nn.Prepared.Block, id, access...)
+	newBlock, e := v.block(ctx, p, id, access...)
 	if e != nil {
 		return out, e
 	}
-	prefer, e := policy.Prefer(ctx, readOnlyHistory{chain}, oldBlock, newBlock, bytes.Clone(on.Score), bytes.Clone(nn.Score))
+	prefer, e := policy.Prefer(ctx, readOnlyHistory{chain}, oldBlock, newBlock, bytes.Clone(ol.Score), bytes.Clone(nl.Score))
 	if e != nil || !prefer {
 		return out, e
 	}
@@ -154,11 +154,7 @@ func branchChange(ctx context.Context, p chaincap.BranchProtocol, v *branchView,
 		dst *[]core.Block
 	}{{plan.Detached, &out.Detached}, {plan.Attached, &out.Attached}} {
 		for _, id := range list.ids {
-			n, e := v.node(id)
-			if e != nil {
-				return out, e
-			}
-			b, e := decodeAvailableBlock(ctx, p, n.Prepared.Block, id, access...)
+			b, e := v.block(ctx, p, id, access...)
 			if e != nil {
 				return out, e
 			}
@@ -268,9 +264,6 @@ func (s *KVStore) commitBranch(ctx context.Context, tx capstorage.Writer, expect
 	}
 	if head != expected {
 		return core.ErrConflict
-	}
-	if e := put(tx, "branches", []byte(id), n); e != nil {
-		return e
 	}
 	if e := putIndex(tx, id, link, plan, plan.Head != expected); e != nil {
 		return e

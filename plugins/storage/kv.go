@@ -20,15 +20,18 @@ import (
 
 var buckets = []string{"meta", "blocks", "stateRoots", "nodes", "transactions", "receipts", "roots", "results"}
 
-// ErrNeedsMigration rejects a format 2 or 3 database; it must be converted
+// ErrNeedsMigration rejects a format 2, 3 or 4 database; it must be converted
 // offline before this version can open it.
-var ErrNeedsMigration = errors.New("storage format 2 or 3 requires migration to format 4: run gochainkit-storage migrate")
+var ErrNeedsMigration = errors.New("storage format 2, 3 or 4 requires migration to format 5: run gochainkit-storage migrate")
 
 // storageFormat 3 stores state as a content-addressed tree (nodes) with one
 // root per block (stateRoots) instead of a full snapshot per block. Format 4
 // adds the branch ledger's derived link and canonical height indexes
-// (links.go); linear ledgers are laid out as in format 3.
-const storageFormat = "4"
+// (links.go). Format 5 drops the branch ledger's "branches" records, which
+// duplicated the block, root, state root and result records and the link
+// fields: a branch record is assembled from those by block ID (loadBranch).
+// Linear ledgers are laid out as in format 3.
+const storageFormat = "5"
 
 type KVConfig struct {
 	// NodeCacheBytes bounds the state-tree node cache; 0 selects
@@ -203,7 +206,7 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 			if e != nil {
 				return e
 			}
-			if bytes.Equal(format, []byte("2")) || bytes.Equal(format, []byte("3")) {
+			if bytes.Equal(format, []byte("2")) || bytes.Equal(format, []byte("3")) || bytes.Equal(format, []byte("4")) {
 				return ErrNeedsMigration
 			}
 			if !bytes.Equal(format, []byte(storageFormat)) {
@@ -243,18 +246,21 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 			if genesisID != g.ID || genesisRoot != g.Root || !bytes.Equal(genesisBytes, g.Block) {
 				return fmt.Errorf("database genesis mismatch")
 			}
-			if has, e := tx.HasNamespace("branches"); e != nil {
+			if has, e := tx.HasNamespace(linksNS); e != nil {
 				return e
 			} else if isWork != has {
 				return fmt.Errorf("database branch capability mismatch")
 			}
+			if has, e := tx.HasNamespace("branches"); e != nil {
+				return e
+			} else if has {
+				return fmt.Errorf("unexpected format-4 branch records")
+			}
 			if isWork {
-				for _, ns := range []string{linksNS, canonicalNS} {
-					if has, e := tx.HasNamespace(ns); e != nil {
-						return e
-					} else if !has {
-						return fmt.Errorf("missing branch index")
-					}
+				if has, e := tx.HasNamespace(canonicalNS); e != nil {
+					return e
+				} else if !has {
+					return fmt.Errorf("missing branch index")
 				}
 			}
 			for _, b := range buckets {
@@ -278,12 +284,6 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 		}
 		if isWork {
 			if e := tx.Put("meta", []byte("branchPolicy"), []byte(s.policy.PolicyID())); e != nil {
-				return e
-			}
-			if e := tx.CreateNamespace("branches"); e != nil {
-				return e
-			}
-			if e := put(tx, "branches", []byte(g.ID), genesisBranch); e != nil {
 				return e
 			}
 			for _, ns := range []string{linksNS, canonicalNS} {
@@ -369,7 +369,7 @@ func (s *KVStore) Block(ctx context.Context, id core.ID) (core.Block, error) {
 	if e != nil {
 		return nil, e
 	}
-	return decodeAvailableBlock(ctx, s.p, data, id, s.body)
+	return decodeLocalBlock(ctx, s.p, data, id, s.body)
 }
 func (s *KVStore) Receipt(ctx context.Context, id core.ID) (core.Receipt, error) {
 	var r core.Receipt
@@ -382,7 +382,7 @@ func (s *KVStore) Transaction(ctx context.Context, id core.ID) (TransactionRecor
 	if e != nil {
 		return TransactionRecord{}, e
 	}
-	t, e := decodeStoredTransaction(s.p, r.Data, id)
+	t, e := decodeStoredTransaction(s.p, r.Data, id, true)
 	return TransactionRecord{Transaction: t, BlockID: r.BlockID, Index: r.Index}, e
 }
 

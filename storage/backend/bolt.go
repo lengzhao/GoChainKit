@@ -152,6 +152,13 @@ func (t boltTx) keysAfter(n string, after []byte, limit int) ([][]byte, error) {
 }
 
 func (t boltTx) create(n string) error { _, e := t.t.CreateBucket([]byte(n)); return e }
+func (t boltTx) drop(n string) error {
+	e := t.t.DeleteBucket([]byte(n))
+	if errors.Is(e, bolt.ErrBucketNotFound) {
+		return capstorage.ErrNotFound
+	}
+	return e
+}
 func (t boltTx) put(n string, k, v []byte) error {
 	b := t.t.Bucket([]byte(n))
 	if b == nil {

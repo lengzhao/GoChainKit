@@ -47,6 +47,12 @@ type Writer interface {
 	Delete(string, []byte) error
 }
 
+// NamespaceDropper is an optional Writer capability that removes a namespace
+// and all its entries; ErrNotFound if it does not exist.
+type NamespaceDropper interface {
+	DropNamespace(string) error
+}
+
 // KeyPager is an optional bounded key-only traversal capability. KeysAfter
 // returns up to limit owned keys strictly greater than after, in byte order.
 type KeyPager interface {

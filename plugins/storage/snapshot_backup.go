@@ -150,10 +150,11 @@ func RestoreSnapshot(ctx context.Context, input io.Reader, path string, deps KVD
 	if err != nil {
 		return err
 	}
-	format := headerFormat
-	// Format-3 snapshots (taken before the branch index) are restored and
-	// upgraded in place to the current format before the audit.
-	if string(format) != storageFormat && string(format) != "3" {
+	// Format-3 and format-4 snapshots are restored and upgraded in place to
+	// the current format before the audit (snapshotUpgrade).
+	switch string(headerFormat) {
+	case storageFormat, "3", "4":
+	default:
 		return errors.New("unsupported snapshot storage format")
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".gck-restore-*.db")
@@ -282,7 +283,7 @@ func RestoreSnapshot(ctx context.Context, input io.Reader, path string, deps KVD
 	}
 	if err == nil && string(headerFormat) != storageFormat {
 		err = db.Update(ctx, func(w capstorage.Writer) error {
-			if _, err := buildBranchIndex(ctx, w); err != nil {
+			if err := snapshotUpgrade(ctx, w, string(headerFormat)); err != nil {
 				return fmt.Errorf("upgrade format-%s snapshot: %w", headerFormat, err)
 			}
 			return w.Put("meta", []byte("format"), []byte(storageFormat))
@@ -309,6 +310,27 @@ func RestoreSnapshot(ctx context.Context, input io.Reader, path string, deps KVD
 		return fmt.Errorf("publish snapshot: %w", err)
 	}
 	return nil
+}
+
+// snapshotUpgrade converts a restored format-3 or format-4 database to the
+// current format in place: format 3 derives the branch index (format 4), and
+// both check and drop the branch records (format 5). Linear ledgers have
+// neither and only change the format marker.
+func snapshotUpgrade(ctx context.Context, w capstorage.Writer, from string) error {
+	if from == "3" {
+		for _, ns := range []string{linksNS, canonicalNS} {
+			if has, err := w.HasNamespace(ns); err != nil {
+				return err
+			} else if has {
+				return fmt.Errorf("format-3 snapshot has a %s namespace", ns)
+			}
+		}
+		if _, err := buildBranchIndex(ctx, w, w); err != nil {
+			return err
+		}
+	}
+	_, err := dropBranchRecords(ctx, w)
+	return err
 }
 
 // RestoreSnapshot uses the same protocol, policy and body dependencies as this

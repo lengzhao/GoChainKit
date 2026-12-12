@@ -28,7 +28,7 @@ type legacyBranch struct {
 	Prepared  legacyPrepared
 }
 
-// downgrade rewrites a format-3 ledger as the format-2 layout: full state per
+// downgrade rewrites a current ledger as the format-2 layout: full state per
 // block in "states", state embedded in branch records, no tree namespaces.
 func downgrade(t *testing.T, s *KVStore, dst capstorage.Backend) {
 	t.Helper()
@@ -66,17 +66,24 @@ func downgrade(t *testing.T, s *KVStore, dst capstorage.Backend) {
 					return err
 				}
 				if err := r.Scan(ns, nil, func(k, v []byte) error {
-					if ns != "branches" {
-						return w.Put(ns, k, v)
-					}
+					return w.Put(ns, k, v)
+				}); err != nil {
+					return err
+				}
+			}
+			if branches := legacyBranches(t, s); branches != nil {
+				if err := w.CreateNamespace("branches"); err != nil {
+					return err
+				}
+				for k, v := range branches {
 					var n legacyBranch
-					if err := get(r, ns, k, &n); err != nil {
+					if err := decodeGob(v, &n); err != nil {
 						return err
 					}
 					n.Prepared.State = states[core.ID(k)]
-					return put(w, ns, k, n)
-				}); err != nil {
-					return err
+					if err := put(w, "branches", []byte(k), n); err != nil {
+						return err
+					}
 				}
 			}
 			if err := w.CreateNamespace("states"); err != nil {

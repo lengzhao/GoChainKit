@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -17,9 +18,10 @@ import (
 //	             finality, and the block's confirmed-index entry counts
 //	canonical    8-byte big-endian height -> canonical block ID
 //
-// Both are maintained in the same transaction as the branch record and head
-// they describe. The heavy "branches" record (block, result, transactions,
-// receipts) is unchanged and only loaded for blocks an operation touches.
+// Both are maintained in the same transaction as the block records and head
+// they describe. Format 5 stores no separate branch record: the link holds the
+// only branch-specific fields, and the rest of a block's branch record is
+// assembled by ID from blocks, roots, stateRoots and results (loadBranch).
 const (
 	linksNS     = "branchLinks"
 	canonicalNS = "canonical"
@@ -128,10 +130,12 @@ func getCanonical(tx capstorage.Reader, h uint64) (core.ID, error) {
 // parent links. Records are cached for the view's lifetime; branch records are
 // immutable once published, so a view needs no lock across policy callbacks.
 type branchView struct {
-	links     map[core.ID]branchLink
-	nodes     map[core.ID]branchNode
-	loadLink  func(core.ID) (branchLink, error)
-	loadNode  func(core.ID) (branchNode, error)
+	links    map[core.ID]branchLink
+	nodes    map[core.ID]branchNode
+	loadLink func(core.ID) (branchLink, error)
+	loadNode func(core.ID) (branchNode, error)
+	// loadBlock reads stored block bytes without assembling a record.
+	loadBlock func(core.ID) ([]byte, error)
 	canonical func(uint64) (core.ID, error)
 	// indexed returns the canonical block confirming tx, if any.
 	indexed func(core.ID) (core.ID, bool, error)
@@ -165,6 +169,27 @@ func (v *branchView) node(id core.ID) (branchNode, error) {
 	}
 	v.nodes[id] = n
 	return n, nil
+}
+
+// block decodes the block id through the trusted path: a candidate was just
+// fully validated by prepareCommit, and a stored block when it was imported.
+func (v *branchView) block(ctx context.Context, p core.LedgerProtocol, id core.ID, access ...*bodyAccess) (core.Block, error) {
+	var data []byte
+	if n, ok := v.nodes[id]; ok {
+		data = n.Prepared.Block
+	} else if v.loadBlock != nil {
+		var e error
+		if data, e = v.loadBlock(id); e != nil {
+			return nil, e
+		}
+	} else {
+		n, e := v.node(id)
+		if e != nil {
+			return nil, e
+		}
+		data = n.Prepared.Block
+	}
+	return decodeLocalBlock(ctx, p, data, id, access...)
 }
 
 // add publishes a candidate in the view before it is stored.
@@ -373,6 +398,10 @@ func (s *KVStore) storedView(ctx context.Context) *branchView {
 		nodes:    map[core.ID]branchNode{},
 		loadLink: func(id core.ID) (branchLink, error) { return s.loadLink(ctx, id) },
 		loadNode: func(id core.ID) (branchNode, error) { return s.loadBranch(ctx, id) },
+		loadBlock: func(id core.ID) (data []byte, e error) {
+			e = s.view(ctx, func(tx capstorage.Reader) error { return get(tx, "blocks", []byte(id), &data) })
+			return data, e
+		},
 		canonical: func(h uint64) (id core.ID, e error) {
 			e = s.view(ctx, func(tx capstorage.Reader) error { id, e = getCanonical(tx, h); return e })
 			return id, e
@@ -410,20 +439,21 @@ func putIndex(tx capstorage.Writer, id core.ID, l branchLink, plan branchPlan, s
 	return nil
 }
 
-// buildBranchIndex derives branchLinks and canonical from the branch records
-// and head of a format-3 database inside w. It checks structure only (one
-// genesis, parents present, no cycles); policy fields are copied and audited
-// by Start and VerifyAll. Used by migration and format-3 snapshot restore.
-func buildBranchIndex(ctx context.Context, w capstorage.Writer) (int, error) {
-	if has, e := w.HasNamespace("branches"); e != nil || !has {
+// buildBranchIndex derives branchLinks and canonical in w from the branch
+// records and head of a format-2 or format-3 database read through r (r and w
+// may be the same transaction). It checks structure only (one genesis,
+// parents present, no cycles); policy fields are copied and audited by Start
+// and VerifyAll. Used by migration and format-3 snapshot restore.
+func buildBranchIndex(ctx context.Context, r capstorage.Reader, w capstorage.Writer) (int, error) {
+	if has, e := r.HasNamespace("branches"); e != nil || !has {
 		return 0, e
 	}
 	// Keep only the light fields so memory is O(blocks), not O(history bytes).
 	graph := map[core.ID]branchNode{}
 	counts := map[core.ID][2]uint64{}
-	if e := eachKey(ctx, w, "branches", func(k []byte) error {
+	if e := eachKey(ctx, r, "branches", func(k []byte) error {
 		var n branchNode
-		if e := get(w, "branches", k, &n); e != nil {
+		if e := get(r, "branches", k, &n); e != nil {
 			return e
 		}
 		graph[core.ID(k)] = branchNode{Parent: n.Parent, Score: n.Score, Finalized: n.Finalized}
@@ -433,7 +463,7 @@ func buildBranchIndex(ctx context.Context, w capstorage.Writer) (int, error) {
 		return 0, e
 	}
 	var head core.ID
-	if e := get(w, "meta", []byte("head"), &head); e != nil {
+	if e := get(r, "meta", []byte("head"), &head); e != nil {
 		return 0, e
 	}
 	v := mapView(graph)
@@ -488,3 +518,36 @@ func eachKey(ctx context.Context, tx capstorage.Reader, ns string, fn func([]byt
 		return fn(k)
 	})
 }
+
+// LedgerHeight implements chain.AncestorIndex from the link index.
+func (s *KVStore) LedgerHeight(ctx context.Context, id core.ID) (uint64, error) {
+	if s.policy == nil {
+		return 0, chaincap.ErrNoHeightIndex
+	}
+	l, e := s.loadLink(ctx, id)
+	return l.Height, e
+}
+
+// AncestorAt implements chain.AncestorIndex. It walks links from anchor until
+// it reaches a block that is canonical at its height and then reads the
+// canonical height index, all in one read transaction, so a concurrent reorg
+// cannot mix two chains: the answer is anchor's ancestor whatever the head.
+func (s *KVStore) AncestorAt(ctx context.Context, anchor core.ID, h uint64) (core.ID, error) {
+	if s.policy == nil {
+		return "", chaincap.ErrNoHeightIndex
+	}
+	var out core.ID
+	e := s.view(ctx, func(tx capstorage.Reader) error {
+		v := &branchView{
+			links:     map[core.ID]branchLink{},
+			loadLink:  func(id core.ID) (branchLink, error) { return getLink(tx, id) },
+			canonical: func(h uint64) (core.ID, error) { return getCanonical(tx, h) },
+		}
+		var e error
+		out, e = v.ancestorAt(anchor, h)
+		return e
+	})
+	return out, e
+}
+
+var _ chaincap.AncestorIndex = (*KVStore)(nil)
