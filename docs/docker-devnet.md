@@ -27,6 +27,21 @@ GOCHAINKIT_PORT1=28081 GOCHAINKIT_PORT2=28082 GOCHAINKIT_PORT3=28083 \
 
 重复启动会校验原配置和身份并继续使用旧链；配置被修改、口令错误、部分初始化或缺失密钥时会明确失败，不覆盖已有材料。检查问题后可使用新的 Compose project 名创建另一套网络。每个项目有四个独立卷：共享配置与三个节点数据卷。正常停止使用 `docker compose down`，数据卷保留；不要对需要保留的链使用删除卷选项。
 
+开发网络没有启用管理入口、`/metrics` 和在线备份；需要时参考 [生产部署手册](production-deployment.md) 修改生成的节点配置。
+
+### 旧数据卷
+
+- 存储格式：当前为格式 5。用旧镜像创建的数据卷（格式 2/3/4）启动时会因需要迁移而失败。先停止该节点，再在镜像中执行迁移和审计（镜像包含 `gochainkit-storage`），例如：
+
+  ```sh
+  docker compose stop node1
+  docker compose run --rm --no-deps node1 gochainkit-storage migrate --db /data/node1/chain.db
+  docker compose run --rm --no-deps node1 gochainkit-storage verify --config /network/node1.yaml
+  docker compose start node1
+  ```
+
+- 协议版本：UTXO 模型升级为 `3/owner-index`（GCK-11）后，创世和状态承诺都变了，GCK-11 之前创建的开发网络无法迁移，请用新的 Compose project 名（或删除旧卷后）重新初始化。
+
 ## 钱包与转账
 
 钱包仅在本地解密和签名，HTTP API 不接收私钥。金额均为最小整数单位，`100000000` 单位相当于本开发链的 1 个币。
@@ -89,7 +104,7 @@ GET /v1/addresses/{地址}/utxos?at={区块ID}&limit=128&offset=128
 
 返回 `at`、`height`、`spendable`、`immature`、`coins` 和 `nextOffset`。高度/金额/输出索引使用十进制字符串，避免 JavaScript 精度损失。总余额覆盖该快照的全部 UTXO，`coins` 只返回当前页，`limit` 为 1–256，`nextOffset=0` 表示结束。后续页必须传回首次返回的 `at`；内置钱包自动处理。`spendable` 按 `height+1` 计算，表示下一块可花费的金额，不含交易池内未确认转账。链头响应的 `data` 是 Base64 编码的协议区块。
 
-当前按地址查询会扫描完整快照，适合开发数据量；没有地址索引、裁剪、SPV 或公共 RPC 鉴权。
+按地址查询使用状态中的 UTXO 所有者索引（2026-12 GCK-11 起），只扫描该地址的输出。没有 SPV，公共 API 没有鉴权；裁剪只能停机用 `gochainkit-storage prune` 手动执行。
 
 ## 自动验收
 

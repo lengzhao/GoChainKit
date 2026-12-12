@@ -1,6 +1,6 @@
 # GoChainKit TODO
 
-更新日期：2026-12-07。依据本地源码、插件注册与运行接线整理；本次 `make ci`（gofmt、build、vet、`go test -race ./...`）通过。测试通过仅代表现有功能通过验证，不代表下列能力已实现或已达到生产要求。
+更新日期：2026-12-12（GCK-9 收口）。依据本地源码、插件注册与运行接线整理；本次 `make ci`（gofmt、build、vet、`go test -race ./...`、告警规则校验）通过，生产部署演练 `scripts/production-drill.sh` 跑通。测试通过仅代表现有功能通过验证，不代表下列能力已实现或已达到生产要求。
 
 本文为当前待办入口。`docs/plans/` 保留历史设计和实施记录；其中的旧状态不覆盖本文及实际源码。以下插件名是职责建议，实施时按真实替换需求确定注册边界，不要求每项独立成插件。
 
@@ -52,33 +52,43 @@
 
 优先级 P1（长期部署目标下）；可独立于合约推进。
 
-- [ ] **性能基线**：建立状态规模、链高度、分支数量、吞吐、延迟、磁盘增长及恢复耗时基准，据测量确定优化目标。
+2026-12-12 收口结论（GCK-9）：本阶段各项已完成，部署、监控、备份恢复、升级迁移与故障处置步骤见 [生产部署手册](docs/production-deployment.md)，并由 `scripts/production-drill.sh` 实际演练。下列各项中的“遗留”“残余风险”是明确接受或留待按需扩展的限制，不阻塞单节点或小规模 PoA/PoW 部署；汇总见手册「已知限制与残余风险」。
+
+- [x] **性能基线**：建立状态规模、链高度、分支数量、吞吐、延迟、磁盘增长及恢复耗时基准，据测量确定优化目标。
   - 2026-12-06 已有 `tests/bench`：出块（memory/bolt × 状态规模）与参考状态承诺基准，CI 冒烟运行。尚缺链高度、分支数量、磁盘增长与恢复耗时基准。
-  - 2026-12-12 GCK-17：修复 branch 账本（pow、PoA）出块、导入和重启随链高线性退化。存储格式升到 4，增加 branchLinks 和 canonical 派生索引，导入只加载分叉点以上的记录；启动改为 O(块数) 轻量结构检查，加上对重组窗口和侧块的深度检查，全量检查由 `verify` 或 `fullBranchCheck` 执行；`migrate` 支持 2/3→4，恢复格式 3 快照时自动升级。前后对比见 [性能基线](docs/performance.md)。遗留：读块时重复验签（GCK-18）；高度查询和冷同步仍从链头遍历，可改用 canonical 索引。
+  - 2026-12-12 GCK-17：修复 branch 账本（pow、PoA）出块、导入和重启随链高线性退化。存储格式升到 4，增加 branchLinks 和 canonical 派生索引，导入只加载分叉点以上的记录；启动改为 O(块数) 轻量结构检查，加上对重组窗口和侧块的深度检查，全量检查由 `verify` 或 `fullBranchCheck` 执行；`migrate` 支持 2/3→4，恢复格式 3 快照时自动升级。前后对比见 [性能基线](docs/performance.md)。遗留的读块重复验签、高度查询与冷同步遍历已由 GCK-18 解决。
+  - 2026-12-11 GCK-3：`tests/bench` 补齐链高度、分支数量、磁盘增长与重启恢复基准（`make bench`，CI 跑 `make bench-smoke`），结果见 [性能基线](docs/performance.md)。
   - 2026-12-12 GCK-18：存储格式升到 5，删除与其他桶重复的 branches 记录，改为按块 ID 引用组装；branch 每块逻辑增量下降 42–44%，与 linear 只差约 113 B/块的派生索引。`migrate` 支持 2/3/4→5，丢弃记录前逐条核对；格式 3/4 快照导入后升级。新增 `chain.AncestorIndex`，`query/height` 和 `chain/sync/v1` 冷启动改用 canonical 索引：查创世在 1k/10k 下约 44 µs，冷同步首页约 3.5 ms，与链高无关。新增 `core.TrustedDecoder`，读已落盘区块不再重验签名（导入、`fullBranchCheck`、`VerifyAll` 仍完整验签）。前后对比见 [性能基线](docs/performance.md)。遗留：composed 协议未实现受信解码；transactions 索引的交易字节仍与 blocks 重复（linear 和 branch 都是这样）。
 - [x] **增量状态与状态承诺**：替代每块完整快照及全量状态根扫描的扩展瓶颈。
   - 状态树按块保存根并共享不可变节点，分支记录引用树根，不再内嵌完整状态；format 2→3 迁移会转换旧快照和分支记录。
   - `state-tree/v1` 增量承诺已版本化并绑定创世，内置配置和生成器已默认采用。
   - 验收：执行、侧链、重组与重开结果一致；新承诺算法如改变链规则，显式版本化并绑定创世。
-- [ ] **历史/侧链裁剪与归档策略**：明确保留窗口、最终性前提和正文可用性约束。
+- [x] **历史/侧链裁剪与归档策略**：明确保留窗口、最终性前提和正文可用性约束。
   - 验收：不破坏允许范围内的重组、查询与恢复；不能直接删除仍有引用的数据。
-- [ ] **备份、恢复与迁移工具**：一致性备份、快照导入导出、版本检查、恢复校验及迁移失败处理。
-  - 已有 `gochainkit-storage migrate`（format 2/3→4，校验后替换、保留 .bak）与 `verify`（离线全量审计，分支账本含全量分支检查）。尚缺在线一致性备份、快照导入导出。
+  - 2026-12-11 GCK-5：`KVStore.Prune` 与 `gochainkit-storage prune --config --retain N`（停机、手动）：只裁剪同时早于保留窗口和最终性指针的状态，清扫不可达状态树节点；完整侧链只在协议与策略都实现 `chain.SideBranchPruning` 时删除。GCK-12 的侧块淘汰在导入时删除死分支。结论：内置 PoW/PoA 选链不声明最终性，因此不裁剪历史状态，只回收被淘汰侧块的节点；规范交易/回执索引与正文归档始终保留，不能限制归档占用。见 [存储·手动状态裁剪](docs/storage.md#手动状态裁剪)。
+- [x] **备份、恢复与迁移工具**：一致性备份、快照导入导出、版本检查、恢复校验及迁移失败处理。
+  - 2026-12-11 GCK-6：`storage/admin`（仅 Unix socket，文件系统权限授权）提供在线一致性快照；`gochainkit-storage backup`/`import`（别名 `export`/`restore`）：校验和、格式与协议/创世/策略绑定、`VerifyAll` 全部通过后才以硬链接发布，从不覆盖。
+  - 2026-12-12 GCK-17/18：`migrate` 支持格式 2/3/4→5（校验后替换、保留 `.bak`，失败时原文件不动），格式 3/4 快照导入时自动升级；GCK-9 起 `verify` 输出链头 ID 与高度，便于切换前核对。
+  - 2026-12-12 GCK-9：演练脚本跑通在线备份 → 导入 → 审计 → 切换启动、格式 4 → 5 迁移。遗留：快照不含密钥、配置与外部正文归档；无来源认证；恢复审计耗时随账本规模增长。
 - [x] **观测能力**：链头/同步差距、peer、交易池、出块、重组、存储错误及资源使用指标；健康/就绪状态与告警接线。
   - 2026-12-06 已有 `api/ops`：`/healthz`、`/readyz`（链头可读、可选 minPeers）、`/metrics`（进程、链头可读、交易池、peer）。尚缺链高度/同步差距、出块/重组计数、存储错误与 HTTP 请求指标（需 core 外事件钩子）及告警接线。
   - 2026-12-11 GCK-2：`cap/observe` 事件钩子（core 外、可选依赖）+ `observe/metrics` 登记表，新增链头高度、同步差距（同步响应带可选对端高度）、出块/导入/被拒块、重组次数与深度、存储读/提交错误、交易池拒绝、HTTP 请求计数与耗时；single、pow presets 已接线；告警示例 `deploy/prometheus/gochainkit-alerts.yaml`。尚缺磁盘/文件句柄等资源指标、其余 presets 接线、共识专属指标（如 PoA 漏块）与 Alertmanager 路由示例。
   - 2026-12-11 GCK-16 收尾：全部内置预设、devnet 模板与 authority-init 生成配置接入 `api-ops` + `observe/metrics`（表驱动集成测试逐一装配并抓取）；资源指标（bbolt 文件大小、所在文件系统可用/总空间 linux+darwin、文件描述符 linux）；共识指标经 `cap/observe` 可选扩展（PoA 本节点 slot 签名/漏块/连续漏块，PoW 链头难度）；新增磁盘、数据库增长、句柄、PoA 漏块、PoW 难度骤降告警；Alertmanager 按 severity 路由示例；`make rules` 与 CI `alert-rules` 用固定版本 promtool/amtool 校验。已知限制见 [运维探针与指标](docs/operations.md#已知限制)（其他平台省略资源指标、停机期间 slot 不判定、`/metrics` 鉴权依赖独立管理入口）。
-- [ ] **独立管理入口**：生产启停、peer 断开/封禁等能力；明确鉴权、权限和审计，不与公共查询默认混用。
-  - 2026-12-06 已具备底层原语：Network Handler 携带认证发送方、`Network.Disconnect`、Router 按 peer 限流与 `Broadcast`。封禁名单、持久化与管理入口仍待实现。
-- [ ] **自动化验证**：持续集成接入单元/集成测试、race、vet；增加长期运行、资源耗尽、网络分区和异常退出验证。
-  - 2026-12-06 CI 已接入（`.github/workflows/ci.yml`，本地 `make ci`）：gofmt、build、vet、race 全量测试、基准冒烟。2026-12-11 增加告警规则与 Alertmanager 配置校验（`make rules`，CI 用固定版本官方镜像）。尚缺长期运行、资源耗尽、网络分区和异常退出验证。
+- [x] **独立管理入口**：生产启停、peer 断开/封禁等能力；明确鉴权、权限和审计，不与公共查询默认混用。
+  - 2026-12-06 已具备底层原语：Network Handler 携带认证发送方、`Network.Disconnect`、Router 按 peer 限流与 `Broadcast`。
+  - 2026-12-11 GCK-7：`api/admin` 默认关闭，只监听回环 IP，Bearer 令牌（`tokenEnv`）鉴权，JSON 行审计（64 MiB 上限）；`GET /v1/admin/node`、peer 断开、持久封禁/解封（`network/libp2p.banFile`，出入站拦截，重启加载）；`api/ops` 只能挂在管理入口，公共 `/v1/node` 不再返回地址和 peer。结论：启停交给进程管理器（systemd 等），不提供远程启停；单一共享令牌，不分权限；审计满后拒绝管理访问，需要轮转（见手册）。
+- [x] **自动化验证**：持续集成接入单元/集成测试、race、vet；增加长期运行、资源耗尽、网络分区和异常退出验证。
+  - 2026-12-06 CI 已接入（`.github/workflows/ci.yml`，本地 `make ci`）：gofmt、build、vet、race 全量测试、基准冒烟。2026-12-11 增加告警规则与 Alertmanager 配置校验（`make rules`，CI 用固定版本官方镜像）。
+  - 2026-12-11 GCK-8：CI 中加入分区重连与分页追赶、进程被杀后重启、Bolt 写入中途被杀、`EFBIG` 写入失败恢复、交易池与路由洪泛测试；周期性存储/节点 soak 与 tmpfs 上的真实 `ENOSPC` 测试手动执行，见 [故障验证](docs/testing/fault-validation.md)。遗留：soak 不在 CI 中；未做硬件掉电测试。
+- [x] **生产部署手册与演练**（GCK-9）：[生产部署手册](docs/production-deployment.md) 覆盖配置与安全默认值、密钥、启动检查、监控、备份恢复、裁剪、升级迁移、故障处置与残余风险；`scripts/production-drill.sh` 按手册在临时目录完成部署与恢复演练。
 
-- [ ] **安全审查遗留项**（见 [生产就绪度与安全审查](docs/security-review.md)，2026-12-11）：H-1～H-5、M-1、M-3、L-5 已修复。
+- [x] **安全审查遗留项**（见 [生产就绪度与安全审查](docs/security-review.md)，2026-12-11）：H-1～H-5、M-1～M-4、L-2、L-5 已修复，L-1 已解决，其余低危项接受风险。
   - 2026-12-11 H-5 已修复：`core.AdmissionChecker`/`cap/model.Admitter` 链头预检，`mempool/memory` 可选 `ledger` 依赖、Deferred 上限与 TTL、池满只淘汰 Deferred、按发送方限额与 nonce 窗口，HTTP 与同步共用。
   - 2026-12-11 GCK-14：同步只转发可执行条目（`core.ExecutableMempool`），`/metrics` 只读计数（`core.MempoolInspector`，L-2 一并修复），链头重检按 `recheckBudget` 分批，EVM 预检补固有 gas。费率淘汰/替换归入下方“持久交易池与替换策略”。
-  - M-2 UTXO 按所有者索引，替代每次查询全量扫描输出集。
+  - 2026-12-11 M-2 已修复（GCK-11）：UTXO 所有者索引进入共识状态，按地址查询只扫描该所有者的前缀。协议版本变为 `3/owner-index`，创世与状态承诺随之改变，旧 UTXO 链需要新链或协调迁移，没有自动工具。
   - 2026-12-12 M-3 已修复（GCK-12）：账本侧链准入 `sideBranches`（最大分叉深度 64、PoW 最小工作量 25%、侧块上限 1024，满了以后淘汰死分支，需要 SideBranchPruning 承诺），导入器执行前预检，按 peer 配额 256 个/分钟。遗留：不作承诺的自定义协议满了以后只拒绝；被淘汰侧块的状态节点要等手动 prune 回收。
-  - M-4 修复 PoA 三节点集成测试的链头稳定性竞争。
+  - 2026-12-11 M-4 已修复（GCK-13）：签名器每个 slot 最多签一次。遗留：记录只在内存中，同一 slot 内重启或同一密钥多实例仍可能双签；验证规则不拒绝双签。
+  - 低危：L-1 已由 GCK-7 解决（公共 `/v1/node` 只返回协议身份）；L-3 的高度查询已由 GCK-18 改用持久化高度索引，PoW 调难回溯有界、接受风险；L-4、L-6、L-7、L-8 接受风险，见 [安全审查](docs/security-review.md)。
 
 ## 按需扩展：确定目标后排期
 

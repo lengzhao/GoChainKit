@@ -14,7 +14,7 @@ cap/chain.BranchLedger.Import 保存验证后的任意已知父块分支，选�
 
 ## libp2p 传输配置
 
-network/libp2p 支持 listen、seeds、maxMessageBytes、timeout 和 maxInboundPerPeer（单个 peer 同时占用的入站流上限，默认 4，取值 1..32；全局入站流上限为 32），通过 Deps 注入 Libp2pIdentity；网络本身不读写密钥文件。身份适配器使用 Store 持久化密钥，默认开发图采用加密文件与环境口令来源。未配置身份依赖会在构造时失败，不再隐式生成临时身份。listen 与 seeds 使用 libp2p multiaddr，种子地址须包含对方 peer ID。详见 [密钥保存](key-management.md)。
+network/libp2p 支持 listen、seeds、maxMessageBytes、timeout、maxInboundPerPeer（单个 peer 同时占用的入站流上限，默认 4，取值 1..32；全局入站流上限为 32）和 banFile（持久封禁名单，见下文），通过 Deps 注入 Libp2pIdentity；网络本身不读写密钥文件。身份适配器使用 Store 持久化密钥，默认开发图采用加密文件与环境口令来源。未配置身份依赖会在构造时失败，不再隐式生成临时身份。listen 与 seeds 使用 libp2p multiaddr，种子地址须包含对方 peer ID。详见 [密钥保存](key-management.md)。
 
 请求协议在进入业务处理前比较协议描述符及规范创世区块的 SHA-256 指纹。不同链即使协议名称相同也不能互通。节点地址和错误消息不会代替链协议验算。
 
@@ -34,7 +34,7 @@ go run ./cmd/gochainkit --config presets/pow.yaml
 
 consensus/pow 的 interval 控制挖矿尝试间隔，mining 默认为 true，设 false 即只监督同步服务。同步轮询由独立 sync/chain 插件的 interval 配置控制；旧 consensus.config.syncInterval 已移除。停机可使用中断信号或 CLI 的 --run-for。关闭多个矿工后用 mining: false 重启同一批数据，连接到更重链可继续追赶；同权分支需要后续工作量打破平局。
 
-同步采用分页的主链区块和本地验证，不将其他节点的链头声明直接当作可信状态。接收块在父块快照上重执行、验证工作量后再导入；同步游标与二进制 ID 在传输中保持字节形式。资源与消息限制属于开发默认值，大规模部署仍需压力测试与可观测性完善。
+同步采用分页的主链区块和本地验证，不将其他节点的链头声明直接当作可信状态。接收块在父块快照上重执行、验证工作量后再导入；同步游标与二进制 ID 在传输中保持字节形式。资源与消息限制是保守的默认值；指标、告警与部署步骤见 [运维探针与指标](operations.md) 和 [生产部署手册](production-deployment.md)，大规模网络仍需按实际负载压测。
 
 
 ## 同步、导入与共识装配
@@ -43,11 +43,11 @@ consensus/pow 的 interval 控制挖矿尝试间隔，mining 默认为 true，�
 
 导入器同时执行侧链准入（见 [存储·侧链准入](storage.md#侧链准入)）：执行前先调用账本的 `AdmitBranch`，按分叉深度、PoW 工作量比例和侧块总量拒绝；另外按来源 peer 配额限流。`sync/chain` 用 `replication.WithPeer` 在上下文中标注拉取对象，这个对象是 Router 请求的已认证 PeerID。`importer/branch` 的 `peerSideBlocks`（默认 256）限制单个 peer 在每个 `peerSideWindow`（默认 `1m`）内导致保存的侧块数：未成为主链的块计 1，切换主链时按被分离的块数计，这样同分换头的刷块（例如权威成员反复重签自己的 slot）也受限。配额用完后，该 peer 再发来不延伸链头的块就拒绝（`peer_quota`），窗口结束后恢复；跟踪的 peer 数最多 4096 个。本地出块不带 peer，不受配额限制。`peerSideBlocks` 取负数停用配额。拒绝原因计入 `gochainkit_blocks_rejected_total`。
 
-`sync/chain` 通过 `SyncDeps` 接收分支协议、只读账本视图、交易池、网络和导入器，负责主链分页追赶及交易传播。服务端缓存主链 ID 索引，链头变化时只从共同祖先增量更新，单次请求只读取返回页内的区块。它通过显式注入的 MessageRouter 注册 `chain/sync/v1`；停止时注销路由、拒绝新请求、取消并等待已进入的处理器，再上报故障。Router 是同一 Network Handler 的唯一所有者，正文服务等其他消费者注册独立路由。见 [路由与引用正文](reference-bodies.md)。
+`sync/chain` 通过 `SyncDeps` 接收分支协议、只读账本视图、交易池、网络和导入器，负责主链分页追赶及交易传播。账本实现 `chain.AncestorIndex`（分支账本，格式 4 起）时，服务端直接按持久化 canonical 高度索引定位，冷启动第一页也只读取页内的块；否则缓存主链 ID 索引，链头变化时只从共同祖先增量更新。两种方式单次请求都只读取返回页内的区块。它通过显式注入的 MessageRouter 注册 `chain/sync/v1`；停止时注销路由、拒绝新请求、取消并等待已进入的处理器，再上报故障。Router 是同一 Network Handler 的唯一所有者，正文服务等其他消费者注册独立路由。见 [路由与引用正文](reference-bodies.md)。
 
 ### 发送方身份、断开与广播
 
-Network Handler 签名为 `func(ctx, from, payload)`，`from` 是传输层认证的对端身份（libp2p 为 PeerID，取自加密连接而非载荷），与 `Peers()`、`Request` 使用相同编码。Router 把 `from` 原样交给路由处理器，并按发送方限制并发：`maxPerPeer`（默认 `max(1, maxConcurrent/4)`，不得超过 `maxConcurrent`），单个 peer 无法占满全部入站槽位；传输层另按 `maxInboundPerPeer` 限制，慢速或空闲流也无法占满传输层槽位。`Network.Disconnect(peer)` 关闭当前连接，不等于封禁，对端或种子重连仍可再次连接；封禁名单与持久化属于后续运维能力。
+Network Handler 签名为 `func(ctx, from, payload)`，`from` 是传输层认证的对端身份（libp2p 为 PeerID，取自加密连接而非载荷），与 `Peers()`、`Request` 使用相同编码。Router 把 `from` 原样交给路由处理器，并按发送方限制并发：`maxPerPeer`（默认 `max(1, maxConcurrent/4)`，不得超过 `maxConcurrent`），单个 peer 无法占满全部入站槽位；传输层另按 `maxInboundPerPeer` 限制，慢速或空闲流也无法占满传输层槽位。`Network.Disconnect(peer)` 关闭当前连接，不等于封禁，对端或种子重连仍可再次连接。持久封禁由 `network/libp2p` 的 `banFile` 提供（2026-12 GCK-7）：名单为 PeerID 的 JSON 数组（最多 10000 个，文件不超过 1 MiB），按认证后的 PeerID 拦截出入站连接，启动时加载，文件损坏或不可读时网络启动失败；未配置 `banFile` 时封禁操作失败。封禁、解封与断开通过令牌鉴权的管理入口操作，见 [运维探针与指标](operations.md#管理操作和审计)。
 
 `MessageRouter.Broadcast(ctx, route, data)` 对当前全部 peer 尽力扇出，逐个复用 `Request` 的字节、超时和出站并发预算；单个 peer 失败只计入 `BroadcastResult.Failed`，返回错误仅表示参数非法、已停止或取消。响应被丢弃，因此需要应答语义的场景仍应使用 `Request`。它是基于请求的扇出，不是 gossip/pubsub；大规模网络的多跳传播需另行实现。
 

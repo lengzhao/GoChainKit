@@ -21,7 +21,7 @@ API 分为领域服务、HTTP 传输和可选模型路由。`core` 不增加外�
 | `GET /v1/blocks/{id}` | 返回指定区块的原协议编码 |
 | `GET /v1/transactions/{id}` | 返回 `pending` 或 `confirmed` 及原协议编码；未知返回 404 |
 | `GET /v1/receipts/{id}` | 返回回执、包含区块与观察链头；无回执或未确认返回 404 |
-| `GET /v1/node` | 返回协议身份与可选网络连接信息 |
+| `GET /v1/node` | 返回协议身份（监听地址与 peer 只在管理入口 `GET /v1/admin/node` 提供） |
 
 提交体为严格 JSON，拒绝未知字段和额外 JSON 值：
 
@@ -33,7 +33,7 @@ API 分为领域服务、HTTP 传输和可选模型路由。`core` 不增加外�
 
 链头响应为 `{id,data,stateRoot}`，区块为 `{id,data}`。交易响应包含 `{id,data,status,index}`，已确认时另含 `blockId` 和 `head`；`index` 是块内位置字符串，pending 时不表示确认位置。回执响应为 `{id,data,blockId,index,head}`。提交响应为 `{id,status,blockId,head}`，尚未确认时后两项为空字符串。
 
-`GET /v1/node` 返回 `protocol:{name,version,network}`；注入网络能力时另有 `network:{addresses,peers}`。它不暴露节点私钥或本地数据路径。
+`GET /v1/node` 只返回 `protocol:{name,version,network}`，不暴露监听地址、peer、节点私钥或本地数据路径（2026-12 GCK-7 起；此前注入网络能力时另有 `network:{addresses,peers}`）。地址与 peer 列表由令牌鉴权的管理入口 `GET /v1/admin/node` 返回，见 [运维探针与指标](operations.md#管理操作和审计)。
 
 错误响应采用统一结构：
 
@@ -58,7 +58,7 @@ API 分为领域服务、HTTP 传输和可选模型路由。`core` 不增加外�
 
 ## 装配与资源限制
 
-`api/http` 的 Deps 为 `query`、可选 `network`、可选 `modules` 路由列表和可选 `observer`（`cap/observe.HTTPObserver`，按路由模板、方法、状态码记录请求，见 [运维探针与指标](operations.md)）。`cap/http.RouteProvider` 只贡献路由；服务器统一应用请求上下文、并发限制和响应预算。模型路由没有自己的监听端口。不同账本的模块或服务不能混装到同一个节点。
+`api/http` 的 Deps 为 `query`、可选 `network`（只做协议兼容检查，不再输出到 `/v1/node`）、可选 `modules` 路由列表和可选 `observer`（`cap/observe.HTTPObserver`，按路由模板、方法、状态码记录请求，见 [运维探针与指标](operations.md)）。`cap/http.RouteProvider` 只贡献路由；服务器统一应用请求上下文、并发限制和响应预算。模型路由没有自己的监听端口。不同账本的模块或服务不能混装到同一个节点。
 
 API 同时配置为根节点的 `resources` 和 `workers`：前者管理监听的启动与关闭，后者监督服务故障。节点取消会撤销活动请求，关闭过程等待处理函数退出后才释放账本。扩展路由必须遵守请求取消，不得自行保留请求或 ResponseWriter 启动脱离生命周期的任务。
 
@@ -82,7 +82,7 @@ node:
     workers: [api]
 ```
 
-有 P2P 网络时，可给 `api` 添加 `network: network` 依赖，并保留 `resources: [network, api]`。省略 API 插件的配置仍可运行。
+有 P2P 网络时，可给 `api` 添加 `network: network` 依赖，并保留 `resources: [network, api]`。省略 API 插件的配置仍可运行。`modules` 中不能放管理专用路由（`api/ops`），否则启动失败；它们只能挂在 `api/admin` 上。
 
 默认监听 `127.0.0.1:8080`，CLI 打印实际 API 地址。测试或多实例可配置 `127.0.0.1:0` 由系统分配端口。
 
@@ -106,6 +106,7 @@ node:
 
 - `GET /v1/accounts/{address}`：账户余额与序号。
 - `GET /v1/utxos/{transaction}/{index}`：指定输出；不存在或已花费返回 404。
+- `GET /v1/addresses/{address}/utxos?at=&limit=&offset=`（`api/utxo`）：按所有者分页列出 UTXO 与余额，`limit` 1–256（默认 128）；使用状态中的所有者索引，只扫描该地址的输出。响应字段见 [三节点 Docker 网络](docker-devnet.md#查询-api)。
 
 两者支持 `?at=<十六进制区块 ID>`，响应包含实际查询锚点。地址长度和输出引用格式由具体模型适配器校验，不变成通用 API 的限制。
 
@@ -120,7 +121,7 @@ api-model:
 # api 的 deps 加上 modules: [api-model]
 ```
 
-内置四个启动配置分别使用 HTTP 端口：single 8080、pow 8081、pow-account 8082、pow-utxo 8083。复制配置启动多个节点时，同时调整 P2P/API 监听端口及数据库、身份路径。
+内置启动配置分别使用 HTTP 端口：single 8080、pow 8081、pow-account 8082、pow-utxo 8083、pow-reference 8084、native-bitcoin 8091、native-evm 8092；authority-init 生成的配置为 `127.0.0.1:0`（启动时打印实际地址）。复制配置启动多个节点时，同时调整 P2P/API 监听端口及数据库、身份路径。
 
 启动后可直接读取链头与节点信息：
 
@@ -131,4 +132,4 @@ curl http://127.0.0.1:8080/v1/node
 
 提交时在客户端按所选协议签名并编码交易，再将编码字节转成 Base64 放入 `data`。API 不生成钱包、不接收私钥，也不把普通 JSON 业务对象自动转换成协议交易。
 
-本轮不提供钱包签名、管理接口、合约调用、订阅、按所有者枚举 UTXO 或历史账户索引。
+通用 API 不提供钱包签名、合约调用（EVM 链的 `POST /v1/evm/call` 是只读调用）、订阅或历史账户索引。管理接口（`/healthz`、`/readyz`、`/metrics`、`/v1/admin/...`）在独立的 `api/admin` 管理入口上，见 [运维探针与指标](operations.md) 和 [生产部署手册](production-deployment.md)。

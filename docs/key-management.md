@@ -2,7 +2,7 @@
 
 密钥保存、签名和链规则分层。`cap/keystore` 面向需要本地保存、可导出机密的消费者；`cap/signer` 面向签名消费者，不要求实现导出私钥。远程或硬件签名设备可以直接提供 Signer，无需实现本地 Store。
 
-已实现最小保存能力、libp2p 身份消费及独立的 Ed25519 共识签名适配；具体套件和插件见 [GOVM 基础能力](govm-foundation.md)。不包含钱包、交易构造、HD 派生、自动轮换或 HTTP 密钥管理入口。
+已实现最小保存能力、libp2p 身份消费及独立的 Ed25519 共识签名适配；具体套件和插件见 [GOVM 基础能力](govm-foundation.md)。本层不包含交易构造、HD 派生、自动轮换或 HTTP 密钥管理入口；基础 UTXO 钱包是独立命令 `gochainkit-wallet`，复用同一加密文件格式。
 
 ## 组合边界
 
@@ -31,7 +31,7 @@
 
 ## 现有数据边界
 
-三个 PoW 预设采用以下依赖链，目录分别为 data/pow-keys、data/pow-account-keys、data/pow-utxo-keys：
+含网络的内置预设（pow、pow-account、pow-utxo、pow-reference、native-bitcoin、native-evm）和 devnet 模板采用以下依赖链，保存目录分别为 `data/pow-keys`、`data/pow-account-keys`、`data/pow-utxo-keys`、`data/pow-reference-keys`、`data/native-bitcoin-keys`、`data/native-evm-keys`（devnet 由 `gochainkit-devnet init` 改写为各节点的数据卷目录）。`gochainkit-authority-init` 生成的配置使用同样的 `secret/env` 和 `keystore/encrypted-file`，目录为 `<directory>/keys`：初始化时创建共识密钥 `consensus`（由 `signer/ed25519-keystore` 使用），P2P 身份 `p2p` 在首次启动时创建；初始化本身也需要 `GOCHAINKIT_KEYSTORE_PASSWORD`。
 
 ```yaml
 key-secret:
@@ -53,7 +53,7 @@ network:
 
 运行前通过运行环境提供 GOCHAINKIT_KEYSTORE_PASSWORD。缺失口令只在实际使用时失败；不含网络的 single 配置不要求口令。既有保存目录权限也必须仅允许所有者访问，不会自动收紧用户目录权限。`keystore/memory` 仅用于临时开发与测试，退出后不保留身份。
 
-账本后端抽象保持磁盘格式 2；机密保存变更与链规则无关。旧版 network 的明文 identityPath 文件不会自动转成加密记录或被覆盖。已有网络身份需要显式导入后再切换配置；没有导入时，新保存位置生成的是新 PeerID，原种子地址不能据此视作同一身份。本轮不提供隐式迁移。
+机密保存与链规则、账本磁盘格式无关。生产环境中口令的注入方式、备份要求与共识密钥的使用限制见 [生产部署手册](production-deployment.md#3-密钥与口令)。旧版 network 的明文 identityPath 文件不会自动转成加密记录或被覆盖。已有网络身份需要显式导入后再切换配置；没有导入时，新保存位置生成的是新 PeerID，原种子地址不能据此视作同一身份。本轮不提供隐式迁移。
 
 导入由应用程序完成：读取旧文件的 libp2p 私钥编码，验证编码后调用新 Store.Create(ctx, "p2p", material)。目录、口令来源与运行配置保持一致，导入成功后启动节点核对 PeerID。Create 不覆盖已有记录；不要为了导入先删除未知的现有密钥。
 

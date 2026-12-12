@@ -25,7 +25,8 @@
 - 版本化 Ed25519 签名/验签、静态成员、PoA 轮值规则、独立封印与选链插件；观察节点无需共识私钥。
 - 有界执行局部 Journal、嵌套 LIFO 回滚和窄快照适配，为独立 Runtime 提供 KV 隔离基础。
 - 消息 Router、独立交易正文归档、composed 可选引用体与本地/远端补齐，覆盖分支恢复。
-- 可选锚定高度查询及 HTTP 路由，支持历史和侧链头。
+- 可选锚定高度查询及 HTTP 路由，支持历史和侧链头；分支账本使用持久化 canonical 高度索引。
+- 运维：独立的令牌鉴权管理入口（健康/就绪探针、Prometheus 指标、peer 断开与持久封禁、审计）、告警规则与 Alertmanager 示例；在线一致性快照备份与校验恢复、离线迁移、全量审计与手动裁剪；侧链准入与交易池状态化准入。见 [生产部署手册](docs/production-deployment.md)。
 
 ## 开发
 
@@ -67,14 +68,16 @@ API 默认位于本机 8081–8083，钱包命令为 `gochainkit-wallet`。启�
 - [GOVM 能力接口与插件组合草案](docs/plans/2026-10-20-govm-cap-design.md)
 - [GOVM 基础插件与 PoA 运行](docs/govm-foundation.md)
 - [生产就绪度与安全审查](docs/security-review.md)
-
-后续按需求扩展外部访问能力与持久化压力验证。
+- [生产部署手册](docs/production-deployment.md)（演练脚本 `scripts/production-drill.sh`）
+- [运维探针与指标](docs/operations.md)
+- [故障验证](docs/testing/fault-validation.md)
+- [三节点 Docker 网络](docs/docker-devnet.md)
 
 状态以共享子树的不可变状态树存储，历史版本只增不删。状态根方案由协议配置 `stateCommitment` 决定：内置预设、devnet 与 authority-init 生成的配置使用 `state-tree/v1`（增量计算，每块开销与状态规模无关）；未配置时为 `flat/v1`（全量计算，兼容此前的链）。方案属于链规则，见 [状态承诺方案](docs/interfaces.md#状态承诺方案)。
 
 > 2026-12 起预设默认 `state-tree/v1`，创世随之改变：此前用预设生成的本地开发数据（如 `data/chain.db`）会因协议/创世不匹配被拒绝，需要删除后重新生成，或在配置中显式写回 `stateCommitment: flat/v1` 继续使用。永久无效交易会从池中驱逐，暂不可执行交易保留并跳过；链头冲突会重试，内部执行与存储错误仍向运行器报告。
 
-协议化接口与旧固定格式 API 不兼容。Bolt 使用格式 3（状态树），并核对协议与创世绑定；格式 2 数据库需先用 `gochainkit-storage migrate --db <文件>` 迁移，再用 `gochainkit-storage verify --config <节点配置>` 全量审计，见 [持久化存储](docs/storage.md)；格式 1 会被拒绝。
+协议化接口与旧固定格式 API 不兼容。Bolt 使用格式 5（状态树，分支账本带链接与高度索引），并核对协议与创世绑定；格式 2、3、4 的数据库需先停机用 `gochainkit-storage migrate --db <文件>` 迁移，再用 `gochainkit-storage verify --config <节点配置>` 全量审计，见 [持久化存储](docs/storage.md) 和 [生产部署手册](docs/production-deployment.md#8-升级与迁移)；格式 1 会被拒绝。UTXO 模型协议版本为 `3/owner-index`（所有者索引属于共识状态），此前的 UTXO 链需要新链或协调迁移，不能用 `migrate` 转换。
 
 ## 启动开发链
 
