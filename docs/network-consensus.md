@@ -41,6 +41,8 @@ consensus/pow 的 interval 控制挖矿尝试间隔，mining 默认为 true，�
 
 `importer/branch` 通过 `ImportDeps` 接收分支协议、账本、执行器和交易池，负责一次完整的验块、执行、原子导入及重组后的交易池维护。协议实现可选能力 `cap/consensus.SealValidator`（composed 已实现）时，导入器在补齐正文与执行交易之前先用区块头校验工作量、权威签名与时间戳上限，封印无效的远端块不会触发正文拉取或执行。保存未切为主链的有效分支时，也会回收其中尚未在当前主链确认的交易，避免独立矿工只能通过追上源链才看到已从源节点交易池移除的交易；不因此改变选链或同分保持当前链头的规则。已提交后的维护失败保留 `CommittedError`，清理使用独立限时上下文，正常停机不会取消已成功提交后的必要清理。
 
+导入器同时执行侧链准入（见 [存储·侧链准入](storage.md#侧链准入)）：执行前先调用账本的 `AdmitBranch`，按分叉深度、PoW 工作量比例和侧块总量拒绝；另外按来源 peer 配额限流。`sync/chain` 用 `replication.WithPeer` 在上下文中标注拉取对象，这个对象是 Router 请求的已认证 PeerID。`importer/branch` 的 `peerSideBlocks`（默认 256）限制单个 peer 在每个 `peerSideWindow`（默认 `1m`）内导致保存的侧块数：未成为主链的块计 1，切换主链时按被分离的块数计，这样同分换头的刷块（例如权威成员反复重签自己的 slot）也受限。配额用完后，该 peer 再发来不延伸链头的块就拒绝（`peer_quota`），窗口结束后恢复；跟踪的 peer 数最多 4096 个。本地出块不带 peer，不受配额限制。`peerSideBlocks` 取负数停用配额。拒绝原因计入 `gochainkit_blocks_rejected_total`。
+
 `sync/chain` 通过 `SyncDeps` 接收分支协议、只读账本视图、交易池、网络和导入器，负责主链分页追赶及交易传播。服务端缓存主链 ID 索引，链头变化时只从共同祖先增量更新，单次请求只读取返回页内的区块。它通过显式注入的 MessageRouter 注册 `chain/sync/v1`；停止时注销路由、拒绝新请求、取消并等待已进入的处理器，再上报故障。Router 是同一 Network Handler 的唯一所有者，正文服务等其他消费者注册独立路由。见 [路由与引用正文](reference-bodies.md)。
 
 ### 发送方身份、断开与广播
