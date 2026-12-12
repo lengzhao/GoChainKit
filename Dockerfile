@@ -9,7 +9,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=secret,id=go_ca \
     else go mod download; fi
 COPY . .
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
-    go build -trimpath -o /out/ ./cmd/gochainkit ./cmd/gochainkit-wallet ./cmd/gochainkit-devnet
+    go build -trimpath -o /out/ ./cmd/gochainkit ./cmd/gochainkit-wallet ./cmd/gochainkit-devnet ./cmd/gochainkit-storage
 
 FROM alpine:3.23
 RUN addgroup -g 10001 chain && adduser -D -u 10001 -G chain chain \
