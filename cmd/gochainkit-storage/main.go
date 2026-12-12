@@ -3,6 +3,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"flag"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"os"
 
 	"github.com/lengzhao/GoChainKit/assembly"
+	"github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
 	_ "github.com/lengzhao/GoChainKit/plugins/all"
 	"github.com/lengzhao/GoChainKit/plugins/storage"
@@ -146,6 +148,12 @@ type auditable interface {
 	Start(context.Context) error
 	Stop(context.Context) error
 	VerifyAll(context.Context) error
+	Head(context.Context) (core.ID, error)
+}
+
+// heightReader is implemented by branch ledgers (chain.AncestorIndex).
+type heightReader interface {
+	LedgerHeight(context.Context, core.ID) (uint64, error)
 }
 
 // verify builds only the ledger subgraph (protocol, backend, optional policy)
@@ -163,10 +171,30 @@ func verify(ctx context.Context, path, ledgerID string, out io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("building ledger %q: %w", ledgerID, err)
 	}
-	if err := runMaintenance(ctx, result, func() error { return ledger.VerifyAll(ctx) }); err != nil {
+	// The head is reported so operators can compare ledgers before switching
+	// (for example a restored snapshot against the original).
+	var head string
+	if err := runMaintenance(ctx, result, func() error {
+		if err := ledger.VerifyAll(ctx); err != nil {
+			return err
+		}
+		id, err := ledger.Head(ctx)
+		if err != nil {
+			return err
+		}
+		head = "head " + hex.EncodeToString([]byte(id))
+		if h, ok := ledger.(heightReader); ok {
+			if height, err := h.LedgerHeight(ctx, id); err == nil {
+				head += fmt.Sprintf(" height %d", height)
+			} else if !errors.Is(err, chain.ErrNoHeightIndex) {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
 		return fmt.Errorf("verification failed: %w", err)
 	}
-	_, err = fmt.Fprintln(out, "ledger verified: every stored block re-derived and its state tree checked")
+	_, err = fmt.Fprintf(out, "ledger verified: every stored block re-derived and its state tree checked\n%s\n", head)
 	return err
 }
 

@@ -1,6 +1,6 @@
 # 运维探针与指标
 
-插件 `api/ops` 为独立的 `api/admin` 管理入口贡献三条只读路由。管理入口默认关闭，启用后只监听指定的回环 IP，所有请求须携带 Bearer 令牌。公共 `api/http` 拒绝装配此插件。
+插件 `api/ops` 为独立的 `api/admin` 管理入口贡献三条只读路由。管理入口默认关闭，启用后只监听指定的回环 IP，所有请求须携带 Bearer 令牌。公共 `api/http` 拒绝装配此插件。完整的生产配置、Prometheus 抓取示例和故障处置见 [生产部署手册](production-deployment.md)。
 
 | 路由 | 含义 |
 | --- | --- |
@@ -40,18 +40,19 @@ api-ops:
   deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics, storage: [backend]}
 admin:
   use: api/admin
-  config: {enabled: true, listen: '127.0.0.1:9090', tokenEnv: GOCHAINKIT_ADMIN_TOKEN, auditFile: data/admin-audit.log}
+  config: {enabled: true, listen: '127.0.0.1:9190', tokenEnv: GOCHAINKIT_ADMIN_TOKEN, auditFile: data/admin-audit.log}
   deps: {query: api-query, network: network, modules: [api-ops], observer: metrics}
 # 在 node/default 的 resources 和 workers 中均加入 admin。
 # 为 network/libp2p 设置 config.banFile: data/peer-bans.json 才能封禁。
 # tokenEnv 指向一个事先设置的非空环境变量，建议使用至少 32 字节随机令牌；勿把令牌写入配置文件。
+# 端口避开 9090（Prometheus 默认端口，通常与节点在同一主机）。
 ```
 
 所有 `observer`、`metrics`、`height`、`pool`、`network`、`storage` 依赖都是可选的：缺省时组件持有 nil 接口，每个事件点只多一次 nil 判断，相应指标省略而不是输出 0。`ledger` 必须与 `api-query` 使用同一账本，否则启动失败；`height` 必须与账本协议兼容，且账本须能按 ID 读区块；`storage` 列出实现 `observe.DataFileProvider` 的后端（`backend/bolt`），文件名（标签 `file`）在同一节点内不得重复。
 
 ### 内置配置覆盖
 
-内置预设、devnet 模板和 authority 配置保留 `observe/metrics` 与 `api/ops` 的定义，但默认不启用管理监听。需要探针时按上例显式添加管理服务；集成测试为每个配置启用管理服务后抓取指标。
+内置预设、devnet 模板和 authority 配置保留 `observe/metrics` 与 `api/ops` 的定义，但没有装配 `api/admin`，因此默认没有探针和指标端点。需要时按上例添加管理服务；集成测试为每个配置启用管理服务后抓取指标，`scripts/production-drill.sh` 对 authority-init 生成的配置做同样的改动并实际抓取。
 
 | 配置 | 协议 / 共识 | 链高度 | 出块来源 | 共识指标 | 存储文件 |
 | --- | --- | --- | --- | --- | --- |
@@ -69,7 +70,7 @@ admin:
 
 设置 `GOCHAINKIT_ADMIN_TOKEN` 后，使用 `Authorization: Bearer <令牌>` 访问管理监听。`GET /v1/admin/node` 返回协议、监听地址和 peer 列表；公共 `/v1/node` 不包含地址和 peer。`POST /v1/admin/peers/{peerID}/disconnect` 仅断开当前连接，`POST /v1/admin/peers/{peerID}/ban` 持久封禁并断开，`DELETE /v1/admin/peers/{peerID}/ban` 解封。封禁文件应位于私有、持久的目录，重启时加载；损坏或不可读时网络启动失败。封禁按经过认证的 libp2p peer ID 拦截出入站连接。未配置 `banFile` 时封禁操作失败。
 
-审计文件以 JSON 行追加，记录时间、方法、目标和结果，不记录令牌。每次管理访问及管理操作均记录；审计不可写或达到 64 MiB 上限时拒绝新操作。未授权请求最多每秒记录一次且不记录请求路径。保护审计文件和封禁文件的目录与备份，配置容量监控；轮转后重启服务以打开新文件。管理服务是明文 HTTP，因此仅允许回环 IP；远程访问应通过受保护的隧道。`/healthz`、`/readyz` 和 `/metrics` 同样需要令牌。
+审计文件以 JSON 行追加，记录时间、方法、目标和结果，不记录令牌。每次管理访问及管理操作均记录；审计不可写或达到 64 MiB 上限时拒绝新操作。未授权请求最多每秒记录一次且不记录请求路径。保护审计文件和封禁文件的目录与备份，配置容量监控。每次带令牌的访问（含每次 Prometheus 抓取和探针）都记录一行，15s 抓取约 0.66 MiB/天，约 3 个月达到上限，达到后 `/metrics` 也返回 503。审计文件以追加方式打开，可用 copytruncate 方式在线轮转；改名方式轮转后需重启服务以打开新文件。管理服务是明文 HTTP，因此仅允许回环 IP；远程访问应通过受保护的隧道。`/healthz`、`/readyz` 和 `/metrics` 同样需要令牌。
 
 ## 观测钩子
 

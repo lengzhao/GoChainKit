@@ -14,12 +14,12 @@
 | H-4 | 高 | 构块对 Deferred/Rejected 候选逐个重试，O(n²) | 已修复 |
 | H-5 | 高 | 交易池可被永久 Deferred 交易填满并经同步扩散 | 已修复（需配置 ledger 依赖；费率淘汰为后续任务） |
 | M-1 | 中 | libp2p 入站流无按 peer 限制，帧缓冲按声明长度预分配 | 已修复 |
-| M-2 | 中 | UTXO 余额查询每次全量扫描输出集 | 后续任务 |
+| M-2 | 中 | UTXO 余额查询每次全量扫描输出集 | 已修复（GCK-11，协议版本 `3/owner-index`） |
 | M-3 | 中 | 有效侧链块无保存上限（低难度分叉、成员旧 slot 分叉） | 已修复 |
 | M-4 | 中 | PoA 签名器在同一 slot 内重组后会再签一个块（同 slot 双签），导致集成测试 `TestAuthorityThreeNodesHTTPForkAndObserverRecovery` 偶发失败 | 已修复 |
-| L-1 | 低 | `GET /v1/node` 公开 peer 与监听地址 | 接受风险 |
+| L-1 | 低 | `GET /v1/node` 公开 peer 与监听地址 | 已解决（GCK-7，地址与 peer 移到管理入口） |
 | L-2 | 低 | `/metrics` 每次抓取复制并解码整个交易池 | 已修复（交易池实现 `core.MempoolInspector` 时） |
-| L-3 | 低 | 高度查询与 PoW 难度校验按祖先遍历 | 接受风险 |
+| L-3 | 低 | 高度查询与 PoW 难度校验按祖先遍历 | 高度查询已改用持久化索引（GCK-18）；PoW 回溯有界，接受风险 |
 | L-4 | 低 | HTTP 响应在内存中缓冲 | 接受风险 |
 | L-5 | 低 | PoW `futureDrift` 无上界，时钟加法可溢出 | 已修复 |
 | L-6 | 低 | 口令仅来自环境变量，无强度校验；compose 带开发默认口令 | 接受风险 |
@@ -84,7 +84,7 @@
 - 位置：`plugins/network/libp2p.go:350`（main，`receive`）；`:294`（main，`read` 按声明长度 `make`）
 - 描述：传输层共有 32 个入站槽，在读取请求之前分配，Router 的 `maxPerPeer` 要到读取完成后才生效。单个 peer 打开 32 个流且不发送数据，就能占满全部槽位，持续整个超时时间（默认 5 s），之后可以重复。帧长度头只要声明约 8 MiB，就会立即分配对应缓冲。
 - 触发条件：任一可连接的 libp2p 对端，无需通过协议握手。
-- 处理结论：已修复。新增 `network/libp2p.maxInboundPerPeer`（默认 4，取值 1..32），在占用全局槽位之前检查。帧缓冲随实际收到的字节增长。回归测试：`plugins/network/libp2p_test.go` `TestInboundStreamsBoundedPerPeer`。大量伪造 PeerID 仍可分摊占用槽位，需要连接管理与封禁名单，已归入 TODO 的“独立管理入口”。
+- 处理结论：已修复。新增 `network/libp2p.maxInboundPerPeer`（默认 4，取值 1..32），在占用全局槽位之前检查。帧缓冲随实际收到的字节增长。回归测试：`plugins/network/libp2p_test.go` `TestInboundStreamsBoundedPerPeer`。大量伪造 PeerID 仍可分摊占用槽位，需要连接管理与封禁名单，已归入 TODO 的“独立管理入口”（GCK-7 已提供按 PeerID 的持久封禁；伪造大量新 PeerID 仍是残余风险）。
 
 ### M-2 UTXO 余额查询全量扫描
 
@@ -93,6 +93,7 @@
 - 描述：`GET /v1/addresses/{address}/utxos` 每次扫描整个输出前缀，再按所有者过滤，代价为 O(UTXO 集)，与 `limit/offset` 无关。请求会检查取消，因此受 `requestTimeout`（10 s）与 `maxConcurrent`（64）约束，但单个客户端即可让节点 CPU 与存储读取持续饱和。
 - 触发条件：未认证 HTTP 客户端并发请求。
 - 处理结论：后续任务。需要按所有者建立索引；索引是否进入状态承诺属于协议决策，也可作为本地派生索引，需要单独设计。在此之前，生产部署应把查询 API 放在带限流的反向代理之后。
+- 2026-12-11 更新（GCK-11）：已修复。所有者索引进入共识状态（`model/utxo/owner/` 前缀），与输出在同一状态转换中更新，查询只扫描该所有者的输出（见 `model/utxo/README.md`）。UTXO 模型协议版本变为 `3/owner-index`，创世与状态承诺改变；旧 UTXO 链需要新链身份或协调迁移，没有自动迁移。公共查询 API 仍建议放在带限流的反向代理之后。
 
 ### M-3 有效侧链块无保存上限
 
@@ -125,6 +126,7 @@
 - 位置：`api/http/server.go:226-232`
 - 描述：未认证请求可以拿到本节点 multiaddr 与全部 peer ID，便于攻击者定位网络。
 - 处理结论：接受风险。默认监听 127.0.0.1，开发网络需要该信息。对外暴露 API 前，应通过配置移除 `network` 依赖或在代理层屏蔽该路由；管理与公开查询的分离已列入 TODO。
+- 2026-12-11 更新（GCK-7）：已解决。公共 `GET /v1/node` 只返回协议身份；监听地址与 peer 列表改由令牌鉴权的管理入口 `GET /v1/admin/node` 提供。
 
 ### L-2 `/metrics` 每次复制交易池
 
@@ -139,6 +141,7 @@
 - 位置：`query/height`（`AtHeight` 按锚点遍历，见 `docs/reference-bodies.md`）；`rules/pow/rules.go:185-209`（每块最多回溯 `retargetInterval` 个祖先）
 - 描述：高度查询为 O(锚点高度)，PoW 每块验证最多读取 2016 个祖先（默认值）。
 - 处理结论：接受风险。前者受 HTTP 超时与并发约束，文档已说明它不是持久化高度索引；后者有界，并已由 H-2 前移到执行之前。持久化高度索引已列入 TODO 的性能项。
+- 2026-12-12 更新（GCK-18）：分支账本实现 `chain.AncestorIndex`，`query/height` 与同步冷启动改用持久化 canonical 高度索引，与链高无关；线性账本仍按祖先遍历。PoW 调难回溯仍为有界遍历，接受风险。
 
 ### L-4 HTTP 响应全量缓冲
 

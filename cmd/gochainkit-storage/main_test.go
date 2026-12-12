@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"errors"
 
 	"fmt"
@@ -185,8 +186,18 @@ func TestLiveBackupImportRoundTrip(t *testing.T) {
 		t.Fatal(err)
 	}
 	writeConfig(dest)
-	if err := run(ctx, []string{"verify", "--config", config}, &bytes.Buffer{}); err != nil {
+	var verified bytes.Buffer
+	if err := run(ctx, []string{"verify", "--config", config}, &verified); err != nil {
 		t.Fatal(err)
+	}
+	// verify reports the restored head so operators can compare it with the
+	// source before switching; a linear ledger has no height index.
+	head, err := ledger.Head(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "\nhead " + hex.EncodeToString([]byte(head)) + "\n"; !strings.HasSuffix(verified.String(), want) {
+		t.Fatalf("verify output %q, want suffix %q", verified.String(), want)
 	}
 	restored, _, err := build.Build[*storage.KVStore](ctx, func() map[string]any {
 		f, _ := os.Open(config)

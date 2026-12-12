@@ -82,7 +82,10 @@ gochainkit-storage migrate --db data/chain.db
 # 全量审计：只按配置构建账本子图（协议、后端、选链策略），不触及网络与密钥；
 # 逐块由父状态与执行结果重新推导，并核对整棵状态树与协议承诺。
 gochainkit-storage verify --config presets/single.yaml   # --ledger 指定账本插件 ID，默认 ledger
+# 通过后输出链头：head <区块ID十六进制> height <高度>（线性账本没有高度索引，只输出 head）
 ```
+
+升级时的完整顺序（先备份，再停机、迁移、审计、启动）与回退方式见 [生产部署手册](production-deployment.md#8-升级与迁移)。
 
 迁移不需要协议：区块、索引、承诺与执行结果逐字节复制，承诺因状态内容不变而保持有效。branches 不复制。格式 2/3 的分支账本，branchLinks 和 canonical 从 branches 和链头推导，推导时检查结构：只有一个创世、父块都存在、没有环；格式 4 原样复制这两个索引。丢弃每条 branches 记录前，先逐条核对它能被保留的记录复现（`checkDroppedBranches`）：区块字节、承诺、状态树根（两边都有时）、执行结果与记录一致，父块、分数、最终性和计数与链接一致，回执与执行结果一致，交易记录都指向本块且序号不重复。任何一项不一致，迁移都会失败，原文件不动。交易编码与区块是否一致需要协议才能判断，这一项和其他协议层面的核对都由 `verify` 完成。确认 `verify` 通过后再删除 `.bak`。迁移在单个写事务中复制整库，需要与原库相当的额外磁盘空间。
 
@@ -142,7 +145,7 @@ go test ./tests/integration -run TestPersistentProductionGraph -v
 
 ## 当前边界
 
-状态以不可变状态树存储，每块只写入变更路径上的节点；读取快照为 O(1) 打开、按需加载。参考协议的状态承诺仍全量计算（阶段 B 以增量承诺替代）。默认保留所有历史；可按下文的最终性和保留窗口手动裁剪。设计见 [增量状态存储设计](plans/2026-12-07-state-storage-design.md)。
+状态以不可变状态树存储，每块只写入变更路径上的节点；读取快照为 O(1) 打开、按需加载。协议状态承诺 `state-tree/v1`（内置预设与生成器默认）增量计算；未配置 `stateCommitment` 时为 `flat/v1`，仍全量计算。默认保留所有历史；可按下文的最终性和保留窗口手动裁剪。设计见 [增量状态存储设计](plans/2026-12-07-state-storage-design.md)。
 
 事务行为参考 [bbolt 官方说明](https://github.com/etcd-io/bbolt#transactions)。进程退出测试验证软件提交边界，不模拟硬件故障或所有文件系统异常。
 
@@ -150,7 +153,7 @@ go test ./tests/integration -run TestPersistentProductionGraph -v
 
 存储依赖可选的 `BranchPolicy`，协议只需实现单父分支能力 `BranchProtocol`，不要求 `WorkProtocol`。策略通过 `Score` 生成不透明分数，通过 `Prefer` 决定是否切换，通过 `Finalized` 声明已确认祖先；存储保存每个分支的执行结果、快照、分数和最终性，并原子切换主链及确认交易、回执索引。新分支不能越过当前最终确认点；分支自身最终性也不能回退。切链时不仅要求新分支包含旧确认点，新分支自身记录的最终性也必须相同或更新；缺少同等确认的侧链可以保存，不能成为主链，避免两次切换遗忘原确认点。相同分数如何处理由策略定义。旧 `WorkProtocol` 未显式配置策略时自动使用累计工作量适配器，同工作量仍保留原链头。
 
-策略回调只得到只读历史视图，在存储锁和事务外执行；候选区块通过参数传入，尚未存入历史。创世回调的历史只包含创世块，不传 nil。回调必须确定性执行且尊重取消；存储仍使用链头CAS和事务保证写入原子性。`PolicyID` 必须绑定规则版本及全部影响选链/最终性的配置。Bolt重开会核对策略身份，重新计算所有分支的分数、最终性和索引（不重放各块状态），再发布可用数据库。
+策略回调只得到只读历史视图，在存储锁和事务外执行；候选区块通过参数传入，尚未存入历史。创世回调的历史只包含创世块，不传 nil。回调必须确定性执行且尊重取消；存储仍使用链头CAS和事务保证写入原子性。`PolicyID` 必须绑定规则版本及全部影响选链/最终性的配置。Bolt重开会核对策略身份，并按上文「原子性与恢复」的分层校验重算链头窗口与全部侧块的分数、最终性和索引（`fullBranchCheck: true` 时为全部块；不重放各块状态），再发布可用数据库。
 
 本次分支记录格式由累计工作量字符串改为不透明分数，增加策略身份绑定；之前未记录策略身份的PoW数据库会明确拒绝打开，不自动迁移或覆盖。普通线性KV数据库继续兼容。
 
@@ -216,9 +219,11 @@ gochainkit-storage backup --socket /absolute/private-directory/admin.sock --out 
 gochainkit-storage import --config presets/single.yaml --in backup.snap --db data/restored.db
 # restore 是 import 的别名。恢复目标必须不存在，不能替换运行中的库。
 
-# 将一份节点配置的 backend 路径改为 data/restored.db，再执行：
+# 将一份节点配置的 backend 路径改为 data/restored.db，再执行（输出链头 ID 与高度，用于切换前核对）：
 gochainkit-storage verify --config restored-node.yaml
 ```
+
+停机切换、检查与故障处置步骤见 [生产部署手册](production-deployment.md#6-备份与恢复)，并由 `scripts/production-drill.sh` 演练。
 
 导出先写同目录临时文件、检查传输校验和并 Sync，成功后以不覆盖方式发布；导出错误、断连、取消均丢弃临时文件。API 调用方也必须在错误时丢弃输出。导入 API 为 `storage.RestoreSnapshot(ctx, reader, destination, deps)`，或未启动 KVStore 的同名方法：先写目标目录中的临时 Bolt 文件，检查帧边界、排序、校验和、版本与 EOF，再检查协议/创世/策略绑定并执行 `VerifyAll`，全部成功才以硬链接发布。已有目标包括符号链接均不覆盖，任何失败清理临时文件。需要同目录硬链接支持；不支持时返回错误，不降级为覆盖式替换。中途进程崩溃可能留下 `.gck-backup-*` / `.gck-restore-*.db`，不视为可用备份。该流程不宣称完成硬件掉电测试。
 
