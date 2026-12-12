@@ -276,3 +276,19 @@ func (t memoryTx) delete(n string, k []byte) error {
 	delete(b, string(k))
 	return nil
 }
+
+// StreamScan avoids Scan's namespace-sized copy. It is read-only: mutation or
+// recursive transaction access from the callback is prohibited.
+func (r reader) StreamScan(n string, p []byte, fn func([]byte, []byte) error) error {
+	if fn == nil {
+		return fmt.Errorf("scan callback required")
+	}
+	return r.call(func(t rawTx) error {
+		return t.scan(n, p, func(k, v []byte) error {
+			if err := r.s.ctx.Err(); err != nil {
+				return err
+			}
+			return fn(k, v)
+		})
+	})
+}

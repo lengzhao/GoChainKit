@@ -36,6 +36,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/plugins/signer"
 	_ "github.com/lengzhao/GoChainKit/plugins/state/journal"
 	_ "github.com/lengzhao/GoChainKit/plugins/storage"
+	_ "github.com/lengzhao/GoChainKit/plugins/storage/admin"
 	_ "github.com/lengzhao/GoChainKit/plugins/transactions/bitcoin"
 	_ "github.com/lengzhao/GoChainKit/plugins/transactions/ethereum"
 	_ "github.com/lengzhao/GoChainKit/plugins/validator"

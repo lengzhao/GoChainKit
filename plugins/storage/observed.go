@@ -3,6 +3,7 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
@@ -108,4 +109,15 @@ func (o observedWriter) Delete(n string, k []byte) error {
 	e := o.w.Delete(n, k)
 	o.d.report(observe.StorageCommit, e, nil)
 	return e
+}
+
+func (o observedReader) StreamScan(n string, p []byte, fn func([]byte, []byte) error) error {
+	r, ok := o.r.(capstorage.StreamingReader)
+	if !ok {
+		return fmt.Errorf("backend does not support streaming snapshots")
+	}
+	var inner error
+	err := r.StreamScan(n, p, func(k, v []byte) error { inner = fn(k, v); return inner })
+	o.d.report(observe.StorageRead, err, inner)
+	return err
 }

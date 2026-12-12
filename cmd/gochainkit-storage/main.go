@@ -1,5 +1,4 @@
-// gochainkit-storage runs offline ledger maintenance: format migration and the
-// full integrity audit. The node must be stopped; Bolt holds an exclusive lock.
+// gochainkit-storage runs ledger maintenance and local online snapshot export.
 package main
 
 import (
@@ -19,6 +18,10 @@ import (
 )
 
 const usage = `Usage:
+  gochainkit-storage backup --socket /private/path/admin.sock --out FILE
+      Export a running node snapshot (alias: export); never overwrite FILE.
+  gochainkit-storage import --config NODE.yaml --in FILE --db NEW_PATH [--ledger ledger]
+      Restore and fully audit a snapshot (alias: restore) into a new database.
   gochainkit-storage migrate --db PATH
       Convert a format-2 Bolt ledger to format 3 in place. The result is
       written to PATH.migrating and verified, then PATH is kept as PATH.bak.
@@ -50,6 +53,23 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	switch args[0] {
+	case "backup", "export":
+		socket := flags.String("socket", "", "private node admin socket")
+		path := flags.String("out", "", "new snapshot path")
+		if err := flags.Parse(args[1:]); err != nil || *socket == "" || *path == "" || flags.NArg() != 0 {
+			return usageError{errors.New("backup requires --socket and --out")}
+		}
+		return backup(ctx, *socket, *path, out)
+	case "import", "restore":
+		config := flags.String("config", "", "node configuration")
+		ledger := flags.String("ledger", "ledger", "ledger plugin id")
+		input := flags.String("in", "", "snapshot file")
+		dest := flags.String("db", "", "new database path")
+		if err := flags.Parse(args[1:]); err != nil || *config == "" || *input == "" || *dest == "" || flags.NArg() != 0 {
+			return usageError{errors.New("import requires --config, --in and --db")}
+		}
+		return restore(ctx, *config, *ledger, *input, *dest, out)
+
 	case "migrate":
 		db := flags.String("db", "", "Bolt ledger file")
 		if err := flags.Parse(args[1:]); err != nil || *db == "" || flags.NArg() != 0 {
