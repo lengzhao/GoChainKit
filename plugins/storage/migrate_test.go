@@ -59,7 +59,7 @@ func downgrade(t *testing.T, s *KVStore, dst capstorage.Backend) {
 				return err
 			}
 			for _, ns := range names {
-				if ns == "nodes" || ns == "stateRoots" {
+				if ns == "nodes" || ns == "stateRoots" || ns == linksNS || ns == canonicalNS {
 					continue
 				}
 				if err := w.CreateNamespace(ns); err != nil {
@@ -134,7 +134,7 @@ func TestMigrateFormat2BranchLedger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if report.Blocks != 4 || report.Branches != 4 || report.Nodes == 0 {
+	if report.Blocks != 4 || report.Branches != 4 || report.Nodes == 0 || report.Links != 4 {
 		t.Fatalf("%+v", report)
 	}
 	m, err := NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, migratedPath), Protocol: p})

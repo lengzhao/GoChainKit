@@ -23,8 +23,8 @@ const usage = `Usage:
   gochainkit-storage import --config NODE.yaml --in FILE --db NEW_PATH [--ledger ledger]
       Restore and fully audit a snapshot (alias: restore) into a new database.
   gochainkit-storage migrate --db PATH
-      Convert a format-2 Bolt ledger to format 3 in place. The result is
-      written to PATH.migrating and verified, then PATH is kept as PATH.bak.
+      Convert a format-2 or format-3 Bolt ledger to format 4 in place. The
+      result is written to PATH.migrating, then PATH is kept as PATH.bak.
   gochainkit-storage verify --config NODE.yaml [--ledger ledger]
       Open the ledger described by the node configuration and re-derive every
       stored block (state tree, commitment, records). It does not modify an
@@ -127,7 +127,7 @@ func migrate(ctx context.Context, path string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	report, err := storage.MigrateFormat2(ctx, src, dst)
+	report, err := storage.Migrate(ctx, src, dst)
 	if err != nil {
 		return fmt.Errorf("migration failed (source untouched, partial output in %s): %w", tmp, err)
 	}
@@ -137,8 +137,8 @@ func migrate(ctx context.Context, path string, out io.Writer) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return fmt.Errorf("%w (original is at %s)", err, bak)
 	}
-	_, err = fmt.Fprintf(out, "migrated %s to format 3: %d blocks, %d branch records, %d tree nodes\noriginal kept at %s; run `gochainkit-storage verify --config <node.yaml>` before deleting it\n",
-		path, report.Blocks, report.Branches, report.Nodes, bak)
+	_, err = fmt.Fprintf(out, "migrated %s from format %s to format 4: %d converted states, %d branch records, %d tree nodes, %d branch links\noriginal kept at %s; run `gochainkit-storage verify --config <node.yaml>` before deleting it\n",
+		path, report.From, report.Blocks, report.Branches, report.Nodes, report.Links, bak)
 	return err
 }
 

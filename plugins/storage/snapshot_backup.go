@@ -146,11 +146,14 @@ func RestoreSnapshot(ctx context.Context, input io.Reader, path string, deps KVD
 	if string(magic) != snapshotMagic {
 		return errors.New("invalid snapshot header or version")
 	}
-	format, err := field()
+	headerFormat, err := field()
 	if err != nil {
 		return err
 	}
-	if string(format) != storageFormat {
+	format := headerFormat
+	// Format-3 snapshots (taken before the branch index) are restored and
+	// upgraded in place to the current format before the audit.
+	if string(format) != storageFormat && string(format) != "3" {
 		return errors.New("unsupported snapshot storage format")
 	}
 	f, err := os.CreateTemp(filepath.Dir(path), ".gck-restore-*.db")
@@ -271,10 +274,18 @@ func RestoreSnapshot(ctx context.Context, input io.Reader, path string, deps KVD
 			if e != nil {
 				return fmt.Errorf("snapshot missing ledger metadata: %w", e)
 			}
-			if string(format) != storageFormat {
+			if !bytes.Equal(format, headerFormat) {
 				return errors.New("snapshot ledger format mismatch")
 			}
 			return nil
+		})
+	}
+	if err == nil && string(headerFormat) != storageFormat {
+		err = db.Update(ctx, func(w capstorage.Writer) error {
+			if _, err := buildBranchIndex(ctx, w); err != nil {
+				return fmt.Errorf("upgrade format-%s snapshot: %w", headerFormat, err)
+			}
+			return w.Put("meta", []byte("format"), []byte(storageFormat))
 		})
 	}
 	if err := errors.Join(err, db.Close()); err != nil {

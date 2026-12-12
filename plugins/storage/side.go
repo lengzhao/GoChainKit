@@ -82,29 +82,38 @@ type sideIndex struct {
 
 func sideReject(reason string) error { return &chaincap.SideBranchError{Reason: reason} }
 
-// buildSideIndex derives non-canonical blocks from a full branch graph.
-func buildSideIndex(graph map[core.ID]branchNode, head core.ID) (map[core.ID]core.ID, error) {
-	path, e := branchPath(graph, head)
-	if e != nil {
-		return nil, e
-	}
-	canonical := make(map[core.ID]bool, len(path))
-	for _, id := range path {
-		canonical[id] = true
-	}
-	out := map[core.ID]core.ID{}
-	for id, n := range graph {
-		if !canonical[id] {
-			out[id] = n.Parent
-		}
-	}
-	return out, nil
+func (s *KVStore) loadLink(ctx context.Context, id core.ID) (l branchLink, e error) {
+	e = s.view(ctx, func(tx capstorage.Reader) error { l, e = getLink(tx, id); return e })
+	return l, e
 }
 
 func (s *KVStore) loadBranch(ctx context.Context, id core.ID) (branchNode, error) {
 	var n branchNode
 	e := s.view(ctx, func(tx capstorage.Reader) error { return get(tx, "branches", []byte(id), &n) })
 	return n, e
+}
+
+// scanSides lists non-canonical blocks from the link and canonical height
+// indexes: O(blocks) over small records, no heavy record is decoded.
+func (s *KVStore) scanSides(ctx context.Context) (map[core.ID]core.ID, error) {
+	out := map[core.ID]core.ID{}
+	e := s.view(ctx, func(tx capstorage.Reader) error {
+		return tx.Scan(linksNS, nil, func(k, v []byte) error {
+			l, e := decodeLink(v)
+			if e != nil {
+				return e
+			}
+			c, e := getCanonical(tx, l.Height)
+			if e != nil && e != core.ErrNotFound {
+				return e
+			}
+			if c != core.ID(k) {
+				out[core.ID(k)] = l.Parent
+			}
+			return nil
+		})
+	})
+	return out, e
 }
 
 // sideState returns the current index, rebuilding it when stale. Caller holds sideMu.
@@ -115,11 +124,7 @@ func (s *KVStore) sideState(ctx context.Context) (*sideIndex, error) {
 	if s.sides.parents != nil && !s.sides.stale {
 		return &s.sides, nil
 	}
-	graph, head, e := s.branchGraph(ctx)
-	if e != nil {
-		return nil, e
-	}
-	parents, e := buildSideIndex(graph, head)
+	parents, e := s.scanSides(ctx)
 	if e != nil {
 		return nil, e
 	}
@@ -132,7 +137,7 @@ func (s *KVStore) canonicalWindow(ctx context.Context, idx *sideIndex, head core
 	if idx.windowHead == head && idx.window != nil {
 		return idx.window, nil
 	}
-	n, e := s.loadBranch(ctx, head)
+	n, e := s.loadLink(ctx, head)
 	if e != nil {
 		return nil, e
 	}
@@ -140,17 +145,21 @@ func (s *KVStore) canonicalWindow(ctx context.Context, idx *sideIndex, head core
 	if idx.window != nil && n.Parent == idx.windowHead && n.Parent != "" {
 		window = append([]core.ID{head}, idx.window...)
 	} else {
+		// The head's ancestors are canonical: read them by height.
 		window = []core.ID{head}
-		for cur := n.Parent; cur != "" && len(window) <= s.side.depth; {
-			if e := ctx.Err(); e != nil {
-				return nil, e
+		e = s.view(ctx, func(tx capstorage.Reader) error {
+			for h := n.Height; h > 0 && len(window) <= s.side.depth; {
+				h--
+				id, e := getCanonical(tx, h)
+				if e != nil {
+					return e
+				}
+				window = append(window, id)
 			}
-			window = append(window, cur)
-			p, e := s.loadBranch(ctx, cur)
-			if e != nil {
-				return nil, e
-			}
-			cur = p.Parent
+			return nil
+		})
+		if e != nil {
+			return nil, e
 		}
 	}
 	if len(window) > s.side.depth+1 {
@@ -349,11 +358,11 @@ func (s *KVStore) AdmitBranch(ctx context.Context, parent core.ID, b core.Block)
 
 // wouldSwitch estimates, without execution, whether the policy prefers b over head.
 func (s *KVStore) wouldSwitch(ctx context.Context, head, parent core.ID, b core.Block) (bool, error) {
-	pn, e := s.loadBranch(ctx, parent)
+	pn, e := s.loadLink(ctx, parent)
 	if e != nil {
 		return false, e
 	}
-	hn, e := s.loadBranch(ctx, head)
+	hn, e := s.loadLink(ctx, head)
 	if e != nil {
 		return false, e
 	}
@@ -440,7 +449,7 @@ func evictSideRecords(tx capstorage.Writer, ids []core.ID) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	buckets := []string{"branches", "blocks", "stateRoots", "roots", "results"}
+	buckets := []string{"branches", linksNS, "blocks", "stateRoots", "roots", "results"}
 	if has, e := tx.HasNamespace("prunedStates"); e != nil {
 		return e
 	} else if has {
