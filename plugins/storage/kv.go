@@ -20,13 +20,15 @@ import (
 
 var buckets = []string{"meta", "blocks", "stateRoots", "nodes", "transactions", "receipts", "roots", "results"}
 
-// ErrNeedsMigration rejects a format 2 database; it must be converted offline
-// before this version can open it.
-var ErrNeedsMigration = errors.New("storage format 2 requires migration to format 3: run gochainkit-storage migrate")
+// ErrNeedsMigration rejects a format 2 or 3 database; it must be converted
+// offline before this version can open it.
+var ErrNeedsMigration = errors.New("storage format 2 or 3 requires migration to format 4: run gochainkit-storage migrate")
 
 // storageFormat 3 stores state as a content-addressed tree (nodes) with one
-// root per block (stateRoots) instead of a full snapshot per block.
-const storageFormat = "3"
+// root per block (stateRoots) instead of a full snapshot per block. Format 4
+// adds the branch ledger's derived link and canonical height indexes
+// (links.go); linear ledgers are laid out as in format 3.
+const storageFormat = "4"
 
 type KVConfig struct {
 	// NodeCacheBytes bounds the state-tree node cache; 0 selects
@@ -34,6 +36,11 @@ type KVConfig struct {
 	NodeCacheBytes int `json:"nodeCacheBytes,omitempty"`
 	// SideBranches bounds stored non-canonical blocks of branch ledgers.
 	SideBranches SideBranchConfig `json:"sideBranches,omitempty"`
+	// FullBranchCheck makes Start of a branch ledger re-derive every stored
+	// branch record and the whole confirmed-transaction index, as VerifyAll
+	// does, instead of the bounded check (see recover.go). Start then costs
+	// O(blocks) block decodes and policy callbacks.
+	FullBranchCheck bool `json:"fullBranchCheck,omitempty"`
 }
 type KVDeps struct {
 	Archive      bodycap.TransactionArchive `json:"archive,omitempty"`
@@ -64,8 +71,11 @@ type KVStore struct {
 	beforeHead  func() error
 	observer    observe.StorageObserver
 	nodes       *nodeStore
-	side        sideLimits
-	evictSides  bool
+	fullCheck   bool
+	// genesis is the prepared genesis bound at Start, for VerifyAll.
+	genesis    preparedCommit
+	side       sideLimits
+	evictSides bool
 	// sideMu serializes branch imports and admission with the side index.
 	sideMu sync.Mutex
 	sides  sideIndex
@@ -100,7 +110,7 @@ func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	protocolSafety, protocolOK := d.Protocol.(chaincap.SideBranchPruning)
 	policySafety, policyOK := policy.(chaincap.SideBranchPruning)
 	evict := protocolOK && policyOK && protocolSafety.AllowsSideBranchPruning() && policySafety.AllowsSideBranchPruning()
-	s := &KVStore{pins: make(map[statetree.NodeID]int), policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer, side: side, evictSides: evict}
+	s := &KVStore{pins: make(map[statetree.NodeID]int), policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer, side: side, evictSides: evict, fullCheck: c.FullBranchCheck}
 	s.nodes = newNodeStore(c.NodeCacheBytes, s.database)
 	return s, nil
 }
@@ -125,8 +135,9 @@ func get(tx capstorage.Reader, b string, k []byte, v any) error {
 	if e != nil {
 		return e
 	}
-	return gob.NewDecoder(bytes.NewReader(data)).Decode(v)
+	return decodeGob(data, v)
 }
+func decodeGob(data []byte, v any) error { return gob.NewDecoder(bytes.NewReader(data)).Decode(v) }
 func (s *KVStore) Start(ctx context.Context) (err error) {
 	s.mu.Lock()
 	if s.stopped {
@@ -192,7 +203,7 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 			if e != nil {
 				return e
 			}
-			if bytes.Equal(format, []byte("2")) {
+			if bytes.Equal(format, []byte("2")) || bytes.Equal(format, []byte("3")) {
 				return ErrNeedsMigration
 			}
 			if !bytes.Equal(format, []byte(storageFormat)) {
@@ -237,6 +248,15 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 			} else if isWork != has {
 				return fmt.Errorf("database branch capability mismatch")
 			}
+			if isWork {
+				for _, ns := range []string{linksNS, canonicalNS} {
+					if has, e := tx.HasNamespace(ns); e != nil {
+						return e
+					} else if !has {
+						return fmt.Errorf("missing branch index")
+					}
+				}
+			}
 			for _, b := range buckets {
 				if has, e := tx.HasNamespace(b); e != nil {
 					return e
@@ -266,6 +286,17 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 			if e := put(tx, "branches", []byte(g.ID), genesisBranch); e != nil {
 				return e
 			}
+			for _, ns := range []string{linksNS, canonicalNS} {
+				if e := tx.CreateNamespace(ns); e != nil {
+					return e
+				}
+			}
+			if e := tx.Put(linksNS, []byte(g.ID), encodeLink(linkOf(genesisBranch, 0))); e != nil {
+				return e
+			}
+			if e := tx.Put(canonicalNS, heightKey(0), []byte(g.ID)); e != nil {
+				return e
+			}
 		}
 		if e := tx.Put("meta", []byte("format"), []byte(storageFormat)); e != nil {
 			return e
@@ -288,6 +319,7 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 	if e != nil {
 		return e
 	}
+	s.genesis = g
 	return s.verifyOpened(ctx, database, g, wp)
 }
 func (s *KVStore) Stop(ctx context.Context) error {

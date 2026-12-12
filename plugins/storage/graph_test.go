@@ -47,7 +47,7 @@ func TestBranchPath(t *testing.T) {
 }
 
 func TestReorgPlan(t *testing.T) {
-	plan, err := reorgPlan(forkGraph(), "c", "y")
+	plan, err := reorgPlan(mapView(forkGraph()), "c", "y")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +69,7 @@ func TestReorgPlan(t *testing.T) {
 	// Extending the head detaches nothing.
 	ext := forkGraph()
 	ext["d"] = node("c", "", "t7")
-	plan, err = reorgPlan(ext, "c", "d")
+	plan, err = reorgPlan(mapView(ext), "c", "d")
 	if err != nil || len(plan.Detached) != 0 || !reflect.DeepEqual(plan.Attached, []core.ID{"d"}) || len(plan.Removed) != 0 {
 		t.Fatalf("%+v %v", plan, err)
 	}
@@ -77,7 +77,7 @@ func TestReorgPlan(t *testing.T) {
 	bad := forkGraph()
 	bad["h"] = node("", "")
 	bad["z"] = node("h", "")
-	if _, err := reorgPlan(bad, "c", "z"); err == nil {
+	if _, err := reorgPlan(mapView(bad), "c", "z"); err == nil {
 		t.Fatal("disconnected graph accepted")
 	}
 }
@@ -99,7 +99,7 @@ func TestKeepsFinality(t *testing.T) {
 			old, cand := g["c"], g["y"]
 			old.Finalized, cand.Finalized = c.oldFinal, c.newFinal
 			g["c"], g["y"] = old, cand
-			got, err := keepsFinality(g, "c", "y")
+			got, err := keepsFinality(mapView(g), "c", "y")
 			if err != nil || got != c.want {
 				t.Fatal(got, err)
 			}
