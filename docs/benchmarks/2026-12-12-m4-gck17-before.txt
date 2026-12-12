@@ -1,0 +1,37 @@
+# GCK-17 before (main @ a71ec2b), Apple M4, 2026-12-12
+## before_10k (benchtime=5x)
+cpu: Apple M4
+BenchmarkChainHeight/branch/height=10000/produce-10         	       5	 267865833 ns/op	570911393 B/op	 5942976 allocs/op
+BenchmarkChainHeight/branch/height=10000/import-10          	       5	 265051225 ns/op	570298563 B/op	 5935877 allocs/op
+ok  	github.com/lengzhao/GoChainKit/tests/bench	1742.478s
+## before_height
+cpu: Apple M4
+BenchmarkChainHeight/linear/height=1000/produce-10         	      63	  17234831 ns/op	 2119675 B/op	   13776 allocs/op
+BenchmarkChainHeight/branch/height=1000/produce-10         	      25	  47490562 ns/op	61045432 B/op	  618267 allocs/op
+BenchmarkChainHeight/branch/height=1000/import-10          	      27	  42280883 ns/op	60472123 B/op	  611684 allocs/op
+BenchmarkChainHeight/linear/height=3000/produce-10         	      62	  18056271 ns/op	 2734241 B/op	   14131 allocs/op
+BenchmarkChainHeight/branch/height=3000/produce-10         	      12	 104492618 ns/op	173835433 B/op	 1800846 allocs/op
+BenchmarkChainHeight/branch/height=3000/import-10          	      12	  94175691 ns/op	173240753 B/op	 1796233 allocs/op
+ok  	github.com/lengzhao/GoChainKit/tests/bench	341.391s
+## before_restart
+cpu: Apple M4
+BenchmarkRestart/linear/height=1000-10         	      87	  14502619 ns/op	  33603584 file-bytes	 1982863 B/op	   38711 allocs/op
+BenchmarkRestart/branch/height=1000-10         	       1	1289501916 ns/op	  50380800 file-bytes	598418544 B/op	 5970331 allocs/op
+BenchmarkRestart/linear/height=3000-10         	      85	  14923375 ns/op	  67207168 file-bytes	 2132147 B/op	   43604 allocs/op
+BenchmarkRestart/branch/height=3000-10         	       1	5215805959 ns/op	 117719040 file-bytes	2649507192 B/op	18086366 allocs/op
+ok  	github.com/lengzhao/GoChainKit/tests/bench	300.555s
+## before_branches
+cpu: Apple M4
+BenchmarkBranches/base=1000/sides=0/import-side-10         	      26	  41834609 ns/op	58893068 B/op	  604467 allocs/op
+BenchmarkBranches/base=1000/sides=0/reorg-10               	      21	  54140930 ns/op	         4.000 detached/op	64803071 B/op	  627816 allocs/op
+BenchmarkBranches/base=1000/sides=10/import-side-10        	      27	  43042961 ns/op	60036820 B/op	  612425 allocs/op
+BenchmarkBranches/base=1000/sides=10/reorg-10              	      21	  54930893 ns/op	         4.000 detached/op	65892790 B/op	  633599 allocs/op
+BenchmarkBranches/base=1000/sides=10/storage-10            	1000000000	     55454 B/side-block	     20091 branches-B/side-block	     34406 file-B/side-block	     19185 nodes-B/side-block	       0 B/op	       0 allocs/op
+BenchmarkBranches/base=1000/sides=100/import-side-10       	      25	  44659408 ns/op	69364930 B/op	  662028 allocs/op
+BenchmarkBranches/base=1000/sides=100/reorg-10             	      20	  57225181 ns/op	         4.000 detached/op	75321970 B/op	  682829 allocs/op
+BenchmarkBranches/base=1000/sides=100/storage-10           	1000000000	     44092 B/side-block	     20093 branches-B/side-block	     57289 file-B/side-block	      7820 nodes-B/side-block	       0 B/op	       0 allocs/op
+ok  	github.com/lengzhao/GoChainKit/tests/bench	162.860s
+## before_restart10k
+cpu: Apple M4
+BenchmarkRestart/branch/height=10000-10         	       3	37426529820 ns/op	 369967104 file-bytes	19907948773 B/op	60662130 allocs/op
+ok  	github.com/lengzhao/GoChainKit/tests/bench	1624.585s
