@@ -101,7 +101,7 @@ Bolt 格式 5 保存协议身份与创世绑定。打开时拒绝身份、创世
 
 ## 默认协议
 
-原固定类型已移到 protocol/kv，签名、SHA-256、默认区块头和序号规则只存在于默认协议及其执行器。protocol/kv 提供私有不可变包装和显式 Wrap/Unwrap 函数；plugins/protocol 负责 PluginKit 注册。
+原固定类型已移到 protocol/kv，签名、SHA-256、默认区块头和序号规则只存在于默认协议及其执行器。protocol/kv 提供私有不可变包装和显式 Wrap/Unwrap 函数；协议与执行器的 PluginKit 注册均位于各自实现包。
 
 配置图中的 protocol/kv 实例由交易池、执行器、构块器、存储与协调器共同引用。通用组件在构造时检查依赖描述符；KV 专属执行器拒绝其他协议。
 
@@ -148,7 +148,7 @@ BranchProtocol 是可选单父分支能力，与通用Protocol的任意引用格
 
 ## 实现分层与可复用运行能力
 
-KV 执行语义由 `protocol/kv.NewExecutor` 提供，`plugins/executor` 仅适配注册。`protocol/powkv.NewExecutor` 显式接收内层 KV 执行器并验证其协议身份，不再引用插件层或隐式创建依赖。旧 KV/powkv 格式保持不变。
+KV 执行语义由 `protocol/kv.NewExecutor` 提供，对应的配置适配与注册也在 `protocol/kv` 内。`protocol/powkv.NewExecutor` 显式接收内层 KV 执行器并验证其协议身份，不再引用插件层或隐式创建依赖。旧 KV/powkv 格式保持不变。
 
 composed 的执行统一通过 `composed.NewExecutor(protocol, history)` 创建；Protocol 本身不再实现 Executor，也不公开 Base 具体类型桥接。模型上下文、奖励应用和执行结果整理归入独立 Executor，普通模型和上下文模型使用同一入口。
 

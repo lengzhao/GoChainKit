@@ -5,8 +5,7 @@ import (
 	"errors"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/plugins/consensus"
-	"github.com/lengzhao/GoChainKit/plugins/executor"
-	"github.com/lengzhao/GoChainKit/protocol/kv"
+	kv "github.com/lengzhao/GoChainKit/protocol/kv"
 	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/pluginkit/config"
 	"testing"
@@ -69,7 +68,7 @@ func TestSingleNodeProduction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	value, err := snapshot.Get(ctx, executor.ValueKey(raw.Sender(), raw.Key))
+	value, err := snapshot.Get(ctx, kv.ValueKey(raw.Sender(), raw.Key))
 	_ = snapshot.Close()
 	if err != nil || string(value) != "world" {
 		t.Fatal("state missing", err)

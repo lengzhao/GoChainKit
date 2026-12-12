@@ -73,9 +73,9 @@ ETH sender 拒绝未签名、无重放保护和错误 chain ID 的交易。签�
 
 ## 按需编译与公共实现
 
-自定义二进制可分别导入 `plugins/model/bitcoin`、`plugins/model/evm`、`plugins/transactions/bitcoin`、`plugins/transactions/ethereum`、`plugins/api/bitcoin`、`plugins/api/evm`；每个包只注册自身实现。BTC 的窄模型、工具适配器和状态 API 不引入 Ethereum/EVM 包。`plugins/all` 仍用于包含所有内置能力的二进制。
+自定义二进制在 `cmd/*/main.go` 显式导入 `model/bitcoin`、`model/evm`、`adapter/bitcoin`、`adapter/ethereum`、`api/http/bitcoin`、`api/http/evm` 等所需实现；每个包注册自身能力。BTC 的窄模型、工具适配器和状态 API 不引入 Ethereum/EVM 包。完整列表见 `cmd/gochainkit/main.go`。
 
-旧的 `plugins/model`、`plugins/transactions`、`plugins/api/native` 保留兼容聚合入口；旧 `api/http/native` 保留薄别名和构造包装。插件 Kind、配置字段和 HTTP 路由不变。组合工具服务本身同时支持 BTC/ETH，其注册入口为 `plugins/service/transactions`。
+薄注册包及 `plugins/all`、`plugins/model`、`plugins/transactions`、`plugins/api/native` 聚合入口已删除。Kind、配置字段和 HTTP 路由不变。组合工具服务的实现与注册均位于 `service/transactions`。`api/http/native` 的构造包装本次保留。
 
 链 HTTP 与组合工具服务共用 `runtime/http` 的监听、请求预算、并发、超时和关闭实现。公共运行器只依赖 Handler 和错误渲染策略，账本/协议一致性检查仍由链 API 装配负责。运行器地址统一为 HTTP URL；工具服务的兼容 facade 保留原 `host:port` 地址表示。
 

@@ -17,9 +17,11 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/lengzhao/GoChainKit/adapter/bitcoin"
+	_ "github.com/lengzhao/GoChainKit/adapter/bitcoin"
 	"github.com/lengzhao/GoChainKit/adapter/ethereum"
+	_ "github.com/lengzhao/GoChainKit/adapter/ethereum"
 	"github.com/lengzhao/GoChainKit/assembly"
-	_ "github.com/lengzhao/GoChainKit/plugins/transactions"
+	_ "github.com/lengzhao/GoChainKit/service/transactions"
 	service "github.com/lengzhao/GoChainKit/service/transactions"
 )
 
@@ -152,17 +154,15 @@ func TestExpiredRequest(t *testing.T) {
 }
 
 func TestPluginAssemblyAndLifecycle(t *testing.T) {
-	cfg := `root: tools
-plugins:
-  btc:
-    use: transactions/bitcoin
-  eth:
-    use: transactions/ethereum
-    config: {chainID: "1337"}
-  tools:
-    use: service/transactions
-    config: {listen: "127.0.0.1:0"}
-    deps: {bitcoin: btc, ethereum: eth}
+	cfg := `btc:
+  use: transactions/bitcoin
+eth:
+  use: transactions/ethereum
+  config: {chainID: "1337"}
+main:
+  use: service/transactions
+  config: {listen: "127.0.0.1:0"}
+  deps: {bitcoin: btc, ethereum: eth}
 `
 	root, _, err := assembly.Load(context.Background(), strings.NewReader(cfg))
 	if err != nil {

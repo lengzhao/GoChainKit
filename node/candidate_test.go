@@ -6,7 +6,6 @@ import (
 	"errors"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/plugins/builder"
-	"github.com/lengzhao/GoChainKit/plugins/executor"
 	pool "github.com/lengzhao/GoChainKit/plugins/mempool"
 	"github.com/lengzhao/GoChainKit/plugins/selector"
 	store "github.com/lengzhao/GoChainKit/plugins/storage"
@@ -27,7 +26,7 @@ func TestKVStaleNonceCandidateConflictsBeforeExecution(t *testing.T) {
 	if err := m.Add(ctx, w); err != nil {
 		t.Fatal(err)
 	}
-	e, _ := executor.NewKV(executor.KVConfig{}, executor.Deps{Protocol: p})
+	e, _ := kv.NewKV(kv.KVConfig{}, kv.Deps{Protocol: p})
 	sel, _ := selector.NewFIFO(selector.FIFOConfig{}, selector.Deps{Protocol: p})
 	b, err := builder.NewBasic(builder.BasicConfig{MaxTransactionBytes: 4096}, builder.Deps{Protocol: p, Ledger: ledger, Pool: m, Executor: e, Selector: sel})
 	if err != nil {
