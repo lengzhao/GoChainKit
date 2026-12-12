@@ -53,3 +53,7 @@ func (p Policy) Prefer(ctx context.Context, _ core.ChainStore, _, _ core.Block, 
 func (p Policy) Finalized(ctx context.Context, _ core.ChainStore, _ core.Block) (core.ID, error) {
 	return "", ctx.Err()
 }
+
+// AllowsSideBranchPruning declares that cumulative-work choice never reads
+// history (cap/chain.SideBranchPruning).
+func (Policy) AllowsSideBranchPruning() bool { return true }

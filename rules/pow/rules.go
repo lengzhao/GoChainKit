@@ -294,3 +294,8 @@ func (r *Rules) Finalized(ctx context.Context, _ core.ChainStore, _ composed.Env
 
 var _ composed.WorkRule = (*Rules)(nil)
 var _ composed.Choice = (*Rules)(nil)
+
+// AllowsSideBranchPruning declares that difficulty validation reads only the
+// block's own parent chain, and scores never consult history
+// (cap/chain.SideBranchPruning).
+func (r *Rules) AllowsSideBranchPruning() bool { return true }

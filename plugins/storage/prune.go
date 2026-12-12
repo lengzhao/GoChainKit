@@ -181,14 +181,13 @@ func (s *KVStore) Prune(ctx context.Context, retain uint64) error {
 		if err != nil {
 			return err
 		}
-		if len(candidates) == 0 {
-			return nil
-		}
+		// Without candidates no state is pruned, but the node sweep below still
+		// reclaims nodes only evicted side blocks referenced.
 		has, err := tx.HasNamespace("prunedStates")
 		if err != nil {
 			return err
 		}
-		if !has {
+		if !has && len(candidates) > 0 {
 			if err = tx.CreateNamespace("prunedStates"); err != nil {
 				return err
 			}
@@ -223,6 +222,9 @@ func (s *KVStore) Prune(ctx context.Context, retain uint64) error {
 			removable, err := removableSideBranches(ctx, graph, head, candidates)
 			if err != nil {
 				return err
+			}
+			if len(removable) > 0 {
+				s.sidesDirty.Store(true)
 			}
 			for id := range removable {
 				for _, bucket := range []string{"prunedStates", "branches", "blocks", "stateRoots", "roots", "results"} {

@@ -78,7 +78,13 @@ func (s *KVStore) verifyOpened(ctx context.Context, database capstorage.Database
 		}
 	}
 	if e == nil && s.policy != nil {
-		e = reader.validateBranches(ctx, wp, g)
+		var sides map[core.ID]core.ID
+		sides, e = reader.validateBranches(ctx, wp, g)
+		if e == nil {
+			s.sideMu.Lock()
+			s.sides = sideIndex{parents: sides}
+			s.sideMu.Unlock()
+		}
 	}
 	return e
 }
@@ -129,12 +135,20 @@ func (s *KVStore) branchGraph(ctx context.Context) (map[core.ID]branchNode, core
 	return graph, head, e
 }
 
-// validateBranches revalidates every stored fork before publishing the database.
-func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtocol, g preparedCommit) error {
+// validateBranches revalidates every stored fork before publishing the
+// database and returns the side index (non-canonical block to parent).
+func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtocol, g preparedCommit) (map[core.ID]core.ID, error) {
 	graph, head, e := s.branchGraph(ctx)
 	if e != nil {
-		return e
+		return nil, e
 	}
+	if e = s.checkBranchGraph(ctx, p, g, graph, head); e != nil {
+		return nil, e
+	}
+	return buildSideIndex(graph, head)
+}
+
+func (s *KVStore) checkBranchGraph(ctx context.Context, p chaincap.BranchProtocol, g preparedCommit, graph map[core.ID]branchNode, head core.ID) error {
 	genesis, ok := graph[g.ID]
 	if !ok || genesis.Parent != "" || genesis.Prepared.ID != g.ID {
 		return fmt.Errorf("invalid branch genesis")

@@ -27,7 +27,7 @@ const MaxHTTPSeries = 512
 var (
 	reorgBuckets = []float64{1, 2, 3, 5, 10, 20, 50, 100}
 	httpBuckets  = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
-	rejectLabels = []string{observe.RejectInvalid, observe.RejectUnknownParent, observe.RejectDuplicate, observe.RejectConflict}
+	rejectLabels = []string{observe.RejectInvalid, observe.RejectUnknownParent, observe.RejectDuplicate, observe.RejectConflict, observe.RejectForkDepth, observe.RejectWeakBranch, observe.RejectSideLimit, observe.RejectPeerQuota}
 	storeLabels  = []string{observe.StorageRead, observe.StorageCommit}
 	poolLabels   = []string{observe.MempoolFull, observe.MempoolInvalid}
 	httpMethods  = map[string]bool{"GET": true, "HEAD": true, "POST": true, "PUT": true, "PATCH": true, "DELETE": true, "OPTIONS": true}

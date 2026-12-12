@@ -225,3 +225,7 @@ func (r *Rules) Authority(ctx context.Context, parent core.Block, timestamp int6
 	}
 	return s.Members[(slot-1)%uint64(len(s.Members))], encode(slot, slot/r.cfg.EpochSlots, s.ID), nil
 }
+
+// AllowsSideBranchPruning declares that authority validation reads only the
+// parent envelope and never other historical blocks (cap/chain.SideBranchPruning).
+func (r *Rules) AllowsSideBranchPruning() bool { return true }

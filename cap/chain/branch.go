@@ -2,6 +2,7 @@ package chain
 
 import (
 	"context"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -44,5 +45,32 @@ type BranchLedger interface {
 // transaction and receipt records to other block records are Parent links;
 // protocols with uncle, proof, or other cross-branch references must not opt in.
 // Storage removes such branches only if both components make this promise.
-// It never authorizes deletion from a shared transaction archive.
+// It never authorizes deletion from a shared transaction archive. The same
+// promise covers branches that side-branch admission can no longer extend
+// because they forked deeper than its reorg window; storage evicts those only
+// under this promise.
 type SideBranchPruning interface{ AllowsSideBranchPruning() bool }
+
+// SideBranchAdmission is an optional BranchLedger capability bounding stored
+// non-canonical blocks. AdmitBranch checks, before any body fetch or execution,
+// whether a block whose parent is parent would be admitted at the current head.
+// It performs no writes. Import re-applies the same rules atomically, so the
+// pre-check is an optimization, never the only enforcement. Admission is local
+// storage policy: it never changes block validity or the BranchPolicy.
+type SideBranchAdmission interface {
+	AdmitBranch(ctx context.Context, parent core.ID, b core.Block) error
+}
+
+// Side-branch rejection reasons; the set is closed so metric labels stay bounded.
+const (
+	SideForkDepth  = observe.RejectForkDepth
+	SideWeakBranch = observe.RejectWeakBranch
+	SideLimit      = observe.RejectSideLimit
+	SidePeerQuota  = observe.RejectPeerQuota
+)
+
+// SideBranchError rejects a valid block by local side-branch admission policy.
+// Reason is one of the Side* constants.
+type SideBranchError struct{ Reason string }
+
+func (e *SideBranchError) Error() string { return "side branch rejected: " + e.Reason }

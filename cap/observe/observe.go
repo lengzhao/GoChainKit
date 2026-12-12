@@ -25,6 +25,12 @@ const (
 	RejectUnknownParent = "unknown_parent" // parent not stored locally
 	RejectDuplicate     = "duplicate"      // already stored
 	RejectConflict      = "conflict"       // head moved during import
+	// Side-branch admission (cap/chain.SideBranchError): valid blocks refused
+	// by local storage policy.
+	RejectForkDepth  = "fork_depth"  // fork point deeper than the reorg window
+	RejectWeakBranch = "weak_branch" // branch work far below the canonical chain
+	RejectSideLimit  = "side_limit"  // side-block capacity exhausted
+	RejectPeerQuota  = "peer_quota"  // delivering peer exceeded its side-block quota
 )
 
 // Storage operations.
