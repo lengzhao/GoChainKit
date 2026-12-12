@@ -2,9 +2,54 @@ package assembly
 
 import (
 	"context"
+	_ "github.com/lengzhao/GoChainKit/adapter/bitcoin"
+	_ "github.com/lengzhao/GoChainKit/adapter/ethereum"
+	_ "github.com/lengzhao/GoChainKit/api"
+	_ "github.com/lengzhao/GoChainKit/api/http"
+	_ "github.com/lengzhao/GoChainKit/api/http/account"
+	_ "github.com/lengzhao/GoChainKit/api/http/bitcoin"
+	_ "github.com/lengzhao/GoChainKit/api/http/evm"
+	_ "github.com/lengzhao/GoChainKit/api/http/height"
+	_ "github.com/lengzhao/GoChainKit/api/http/ops"
+	_ "github.com/lengzhao/GoChainKit/api/http/utxo"
+	_ "github.com/lengzhao/GoChainKit/archive/transactions"
+	_ "github.com/lengzhao/GoChainKit/body/materializer"
+	_ "github.com/lengzhao/GoChainKit/body/remote"
+	_ "github.com/lengzhao/GoChainKit/choice/authority"
 	"github.com/lengzhao/GoChainKit/core"
-	_ "github.com/lengzhao/GoChainKit/plugins/all"
+	_ "github.com/lengzhao/GoChainKit/identity/libp2p"
+	_ "github.com/lengzhao/GoChainKit/keystore"
+	_ "github.com/lengzhao/GoChainKit/message/router"
+	_ "github.com/lengzhao/GoChainKit/model/account"
+	_ "github.com/lengzhao/GoChainKit/model/bitcoin"
+	_ "github.com/lengzhao/GoChainKit/model/evm"
+	_ "github.com/lengzhao/GoChainKit/model/utxo"
+	_ "github.com/lengzhao/GoChainKit/node"
+	_ "github.com/lengzhao/GoChainKit/plugins/application"
+	_ "github.com/lengzhao/GoChainKit/plugins/builder"
+	_ "github.com/lengzhao/GoChainKit/plugins/consensus"
+	_ "github.com/lengzhao/GoChainKit/plugins/mempool"
+	_ "github.com/lengzhao/GoChainKit/plugins/network"
+	_ "github.com/lengzhao/GoChainKit/plugins/replication"
+	_ "github.com/lengzhao/GoChainKit/plugins/secret"
+	_ "github.com/lengzhao/GoChainKit/plugins/selector"
+	_ "github.com/lengzhao/GoChainKit/plugins/storage"
+	_ "github.com/lengzhao/GoChainKit/plugins/storage/admin"
+	_ "github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
+	_ "github.com/lengzhao/GoChainKit/protocol/kv"
+	_ "github.com/lengzhao/GoChainKit/protocol/powkv"
+	_ "github.com/lengzhao/GoChainKit/query/height"
+	_ "github.com/lengzhao/GoChainKit/rules/poa"
+	_ "github.com/lengzhao/GoChainKit/rules/pow"
+	_ "github.com/lengzhao/GoChainKit/runtime/metrics"
+	_ "github.com/lengzhao/GoChainKit/seal/authority"
+	_ "github.com/lengzhao/GoChainKit/service/transactions"
+	_ "github.com/lengzhao/GoChainKit/signer/ed25519"
+	_ "github.com/lengzhao/GoChainKit/signer/keystore"
+	_ "github.com/lengzhao/GoChainKit/state/journal"
+	_ "github.com/lengzhao/GoChainKit/storage/backend"
+	_ "github.com/lengzhao/GoChainKit/validator/static"
 	"github.com/lengzhao/pluginkit"
 	"github.com/lengzhao/pluginkit/build"
 	"os"
@@ -104,7 +149,7 @@ func TestInvalidEnvelope(t *testing.T) {
 	}
 }
 
-// Flat graphs must use the configured main, while old generated files remain usable.
+// Flat graphs must use main as their entry point.
 type configEntry struct{}
 
 func (*configEntry) Run(context.Context) error { return nil }
@@ -112,10 +157,9 @@ func init() {
 	pluginkit.Register("test/assembly-entry", func() (*configEntry, error) { return &configEntry{}, nil })
 }
 
-func TestLoadFlatMainAndLegacyEnvelope(t *testing.T) {
+func TestLoadFlatMain(t *testing.T) {
 	for _, text := range []string{
 		"main: {use: test/assembly-entry}",
-		"root: worker\nplugins:\n  worker: {use: test/assembly-entry}",
 	} {
 		root, _, err := Load(context.Background(), strings.NewReader(text))
 		if err != nil {
@@ -137,5 +181,18 @@ func TestRejectAmbiguousAndMalformedGraphs(t *testing.T) {
 		if _, _, err := Load(context.Background(), strings.NewReader(text)); err == nil {
 			t.Fatalf("accepted %q", text)
 		}
+	}
+}
+
+func TestDecodeRejectsLegacyEnvelope(t *testing.T) {
+	if _, err := Decode(strings.NewReader("root: worker\nplugins:\n  worker: {use: test/assembly-entry}")); err == nil {
+		t.Fatal("legacy root/plugins envelope accepted")
+	}
+}
+
+func TestDecodeMaintenanceGraphWithoutMain(t *testing.T) {
+	cfg, err := Decode(strings.NewReader("ledger: {use: storage/memory}"))
+	if err != nil || cfg.Plugins["ledger"] == nil {
+		t.Fatalf("maintenance graph: %v", err)
 	}
 }

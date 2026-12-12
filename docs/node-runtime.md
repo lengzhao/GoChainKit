@@ -12,7 +12,7 @@ main:
 
 `node` 可引用任意实现 `Run(context.Context) error` 的插件；`apis`、`networks` 是可选的地址提供者列表，分别打印 `API:`、`Listening:`，每个提供者就绪后输出一次。入口不扫描注册表或装配结果，也不重复启动依赖。自定义服务（如 transactions 预设）同样可以作为 node 依赖。
 
-`assembly.Decode` 与 CLI 共用 PluginKit 严格解析器，配置大小上限 1 MiB，拒绝重复键、非字符串键和多文档输入。插件内部配置约束由 PluginKit 与各构造函数处理。已有 `root: <id>` 加 `plugins: {...}` 格式仍可加载，旧格式不能混入其他顶层字段；它按原 root 执行，地址输出需显式配置上述 main 插件。devnet 和 authority 初始化器新生成的文件使用平铺实例图；已有 devnet 文件及 manifest 无需重写。
+`assembly.Decode` 与 CLI 共用 PluginKit 严格解析器，配置大小上限 1 MiB，拒绝重复键、非字符串键和多文档输入。插件内部配置约束由 PluginKit 与各构造函数处理。仅接受以 `main` 为入口的平铺实例图，旧 `root/plugins` 配置信封已删除；旧文件须将 plugins 内实例提升到顶层，并将原 root 指向的实例改为 main（同步其引用）。devnet 和 authority 初始化器生成的文件已使用平铺实例图。
 
 node/default 依赖同一账本 owner 的 Ledger、BoundHost 和 Consensus，可选 resources 与 workers。Ledger 若实现 Lifecycle 会先启动；resources 按配置声明的依赖顺序启动，同一可比较实例只启动一次。资源应使用稳定指针身份，Start 失败须清理该资源自身的部分初始化；根节点逆序停止此前成功启动的资源。
 

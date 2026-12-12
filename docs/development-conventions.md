@@ -16,15 +16,15 @@
 - `protocol/<name>`：具体链的格式、编解码与规则；默认 KV 类型位于 `protocol/kv`。
 - `core`：稳定的格式无关基础接口与错误契约，不依赖扩展或插件实现。
 - `cap/<capability>`：可演进的扩展能力契约，只依赖 core 和必要 cap；模型执行契约以 cap/model 为准。
-- `runtime/<capability>`：确有多个消费者需要的共享实现，不负责插件注册。
-- `plugins/<capability>/<implementation>`：配置适配、构造、注册及具体实现。
-- `node`：链运行协调与生命周期。普通协调代码依赖接口；若注册为根插件，将注册适配放在 `plugins/node/default`。
-- `assembly`：共用严格配置解析与旧格式兼容，并调用 PluginKit 构建依赖图，不导入插件实现。
+- `runtime/<capability>`：确有多个消费者需要的共享实现；若可独立装配，注册与实现同包。
+- 具体能力包：配置、Deps、构造、实现与 `init(){ pluginkit.Register(...) }` 同包，不再另建只做转调的注册包。`plugins/` 暂存的厚实现将在后续移到对应领域目录。
+- `node`：链运行协调、生命周期及对应的 PluginKit 注册。协调代码依赖接口。
+- `assembly`：严格解析以 `main` 为入口的平铺 PluginKit 实例图，并调用 PluginKit 构建依赖图，不导入插件实现。不再接受旧 `root/plugins` 配置信封。
 - `plugins/application`：普通 main 插件，运行 node 并报告显式依赖的监听地址。
 - `plugins/startup`：命令行解析、配置加载及受管理的应用执行。
 - `cmd/gochainkit`：导入插件并调用 PluginKit app.Main；宿主拥有信号与程序退出。
 
-生产插件包之间不得相互 import，包括为调用另一插件的 New 而建立的依赖。用 Deps 注入接口；共享算法提取到 runtime。仅 assembly、聚合注册包和集成测试可直接导入多个插件包。
+生产实现包用 Deps 注入可替换的业务依赖，不为选择注册而导入其他实现；共享领域算法可直接复用。不建立聚合注册包，二进制在 `cmd/*/main.go` 显式导入所需实现，不用就不 import；测试在自身包内显式选择所需实现。
 
 AgentKit 使用根包和 cap 放置契约；本项目通过 core 定义通用契约、cap 定义可选扩展，通过 protocol 隔离具体格式。详见 [能力分层](capabilities.md)。当前接口以 [模块与协议接口](interfaces.md) 为准。
 
@@ -45,7 +45,7 @@ Plugin Kind 使用 `能力/实现`，例如 `mempool/memory`、`executor/kv`、`
 
 每个插件包优先包含 `register.go`、配置与构造文件、实现文件和同包测试。单个很小的插件可合并文件，避免空目录和机械拆分。
 
-`init()` 只注册类型，不做文件读写、联网、数据库打开或启动 goroutine。聚合注册包通过显式空白导入选择编译进二进制的插件。
+`init()` 只注册类型，不做文件读写、联网、数据库打开或启动 goroutine。`cmd/*/main.go` 通过显式空白导入选择编译进二进制的实现。
 
 直接调用上游 `pluginkit.Register`，禁止重新实现通用注册表、服务定位器或依赖容器。运行期间不从全局注册器查询业务依赖。
 

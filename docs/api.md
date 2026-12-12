@@ -4,7 +4,7 @@ API 分为领域服务、HTTP 传输和可选模型路由。`core` 不增加外�
 
 ## 领域服务
 
-`api.Service` 通过 `plugins/api/query` 注册为 `api/query`。Deps 只接收协议编解码与无状态校验、一个只读账本 owner，以及交易池。构造不打开数据库或监听端口。
+`api.Service` 在 `api` 包内注册为 `api/query`。Deps 只接收协议编解码与无状态校验、一个只读账本 owner，以及交易池。构造不打开数据库或监听端口。
 
 提交先按协议编码和解码冻结交易对象，再做无状态校验和有界交易池受理。`accepted` 仅表示本地交易池受理，不承诺上链、最终性或永久保留；交易池配置 `ledger` 依赖时，还按当前链头做状态化准入（[接口](interfaces.md#状态化准入)）：链头上永久无效或 nonce 超出窗口返回 422 `invalid_transaction`，按发送方超额或可执行交易已占满返回 429 `capacity`；最终以执行器结果为准。已确认交易重复提交返回观察到的 `confirmed`。
 

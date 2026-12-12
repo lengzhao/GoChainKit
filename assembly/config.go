@@ -1,4 +1,4 @@
-// Package assembly loads the application envelope and delegates the complete
+// Package assembly loads the flat application graph and delegates the complete
 // dependency graph to PluginKit; it owns no parallel plugin registry.
 package assembly
 
@@ -14,8 +14,8 @@ import (
 const MaxConfigBytes = 1 << 20
 
 type Config struct {
-	Root    string         `yaml:"root"`
-	Plugins map[string]any `yaml:"plugins"`
+	Root    string
+	Plugins map[string]any
 }
 
 func Load(ctx context.Context, reader io.Reader) (core.Node, *build.Result, error) {
@@ -26,9 +26,9 @@ func Load(ctx context.Context, reader io.Reader) (core.Node, *build.Result, erro
 	return build.Build[core.Node](ctx, cfg.Plugins, cfg.Root)
 }
 
-// Decode accepts a flat PluginKit graph rooted at main, or the legacy
-// root/plugins envelope. Both CLI execution and programmatic loading use this
-// strict parser and the same size limit.
+// Decode accepts a flat PluginKit graph (Load executes main; maintenance may
+// build an individual instance without a main). CLI execution and
+// programmatic loading use this strict parser and the same size limit.
 func Decode(reader io.Reader) (Config, error) {
 	data, err := io.ReadAll(io.LimitReader(reader, MaxConfigBytes+1))
 	if err != nil {
@@ -41,15 +41,13 @@ func Decode(reader io.Reader) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	if root, legacy := graph["root"].(string); legacy {
-		plugins, ok := graph["plugins"].(map[string]any)
-		if len(graph) != 2 || root == "" || !ok || len(plugins) == 0 {
-			return Config{}, fmt.Errorf("legacy configuration requires only root and nonempty plugins")
-		}
-		return Config{Root: root, Plugins: plugins}, nil
-	}
 	if len(graph) == 0 {
 		return Config{}, fmt.Errorf("plugin graph required")
+	}
+	for id, entry := range graph {
+		if _, ok := entry.(map[string]any); !ok {
+			return Config{}, fmt.Errorf("plugin %q must be an object", id)
+		}
 	}
 	return Config{Root: "main", Plugins: graph}, nil
 }
