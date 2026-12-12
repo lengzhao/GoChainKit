@@ -25,6 +25,7 @@ Protocol 由一组较小能力组成，开发者可以组合实现：
 - BlockFactory：创世、草稿和根据执行结果定稿。
 - CandidateValidator：执行前核对候选绑定当前 canonical cursor，旧候选返回 ErrConflict；格式错误不能伪装成链头冲突。
 - BlockValidator：验证具体协议的引用关系、执行绑定和承诺；可以查询 ChainStore 检查额外引用。
+- TrustedDecoder（可选）：`DecodeTrustedBlock` / `DecodeTrustedTransaction`。它执行与完整解码相同的解析、规范编码、链绑定和 ID 检查，只跳过签名验证；受信区块的 `Transactions` 以及对这些交易调用的 `EncodeTransaction` 也不重验签名。只有当 ID 覆盖签名所签的全部字节时才可实现。存储只用它读取自己导入时已完整校验过的记录；网络、交易池和用户输入必须走验签解码。边界见 [存储](storage.md#受信读取不重验签名)。
 - StateCommitter：`CommitState(base, writes, deletes)` 由父状态加变更集得出承诺；nil base 表示空状态。结果必须等于完整结果状态的承诺，实现可以增量复用 base 的认证结构，也可以全量重算（参考实现）。
 
 ### 状态承诺方案
@@ -96,7 +97,7 @@ ExecutionResult 中的 Parent 是执行基线，不是要求具体区块只能�
 
 StateReader.Root 返回不定长 Commitment。收据使用 TransactionID 与协议定义 Data，当前后端支持每交易最多一份聚合收据，也允许协议完全不产生收据。
 
-Bolt 格式 4 保存协议身份与创世绑定。打开时拒绝身份、创世或格式不匹配；不会自动迁移或覆盖旧数据库（格式 2/3 需离线 `gochainkit-storage migrate`）。启动恢复验证完成前不向业务调用发布数据库。
+Bolt 格式 5 保存协议身份与创世绑定。打开时拒绝身份、创世或格式不匹配；不会自动迁移或覆盖旧数据库（格式 2/3/4 需离线 `gochainkit-storage migrate`）。可选写事务能力 `cap/storage.NamespaceDropper` 用于格式 3/4 快照导入时删除 branches 命名空间。启动恢复验证完成前不向业务调用发布数据库。
 
 ## 默认协议
 
@@ -136,7 +137,7 @@ TransactionError 必须指明当前候选中的交易 ID 和 Rejected/Deferred�
 
 ## 可选工作量与分支能力
 
-BranchProtocol 是可选单父分支能力，与通用Protocol的任意引用格式分离；BranchPolicy独立提供不透明Score、Prefer选链和Finalized最终性，并绑定策略配置身份。WorkProtocol提供Parent、Work和BlockSealer，旧工作量规则自动适配为策略。BranchLedger.Import保存已验证的分支并返回主链切换中的Attached/Detached，存储独立阻止跨最终确认点的重组。通用 Protocol 与 Block 不因此要求 PoW 字段，原单节点 KV 组合继续可用。Network 仅提供有界通信与生命周期能力，不暴露 libp2p 的 host/peer 类型。
+BranchProtocol 是可选单父分支能力，与通用Protocol的任意引用格式分离；BranchPolicy独立提供不透明Score、Prefer选链和Finalized最终性，并绑定策略配置身份。WorkProtocol提供Parent、Work和BlockSealer，旧工作量规则自动适配为策略。BranchLedger.Import保存已验证的分支并返回主链切换中的Attached/Detached，存储独立阻止跨最终确认点的重组。可选的 `chain.AncestorIndex`（`LedgerHeight`、`AncestorAt`）按账本高度（创世为 0）回答祖先查询；答案只由 anchor 决定，与当前链头无关；没有高度索引的账本返回 `chain.ErrNoHeightIndex`。`query/height` 和 `chain/sync/v1` 有该能力时使用它，否则回退到遍历父链。通用 Protocol 与 Block 不因此要求 PoW 字段，原单节点 KV 组合继续可用。Network 仅提供有界通信与生命周期能力，不暴露 libp2p 的 host/peer 类型。
 
 ## 执行定稿与共识封印
 

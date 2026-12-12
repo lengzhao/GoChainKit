@@ -19,7 +19,7 @@
 
 ## 第一阶段：消息与正文扩展
 
-已于 2026-10-30 完成。全仓 `go test -race ./...`、`go vet ./...` 通过，审查问题已修复并有回归测试。配置与边界见 [第一阶段说明](docs/reference-bodies.md)。高度查询采用锚定祖先遍历，并非持久化高度索引。
+已于 2026-10-30 完成。全仓 `go test -race ./...`、`go vet ./...` 通过，审查问题已修复并有回归测试。配置与边界见 [第一阶段说明](docs/reference-bodies.md)。高度查询采用锚定祖先遍历，并非持久化高度索引（2026-12 GCK-18 起，分支账本通过 `chain.AncestorIndex` 使用持久化 canonical 高度索引）。
 
 - [x] **消息 Router**（`message/router`）：由 Router 独占 Network Handler，将 `sync/chain` 改为路由消费者。
   - 验收：版本化路由；重复/未知路由拒绝；字节、并发、超时预算；注销和停机等待在途请求；现有同步集成测试通过。
@@ -55,6 +55,7 @@
 - [ ] **性能基线**：建立状态规模、链高度、分支数量、吞吐、延迟、磁盘增长及恢复耗时基准，据测量确定优化目标。
   - 2026-12-06 已有 `tests/bench`：出块（memory/bolt × 状态规模）与参考状态承诺基准，CI 冒烟运行。尚缺链高度、分支数量、磁盘增长与恢复耗时基准。
   - 2026-12-12 GCK-17：修复 branch 账本（pow、PoA）出块、导入和重启随链高线性退化。存储格式升到 4，增加 branchLinks 和 canonical 派生索引，导入只加载分叉点以上的记录；启动改为 O(块数) 轻量结构检查，加上对重组窗口和侧块的深度检查，全量检查由 `verify` 或 `fullBranchCheck` 执行；`migrate` 支持 2/3→4，恢复格式 3 快照时自动升级。前后对比见 [性能基线](docs/performance.md)。遗留：读块时重复验签（GCK-18）；高度查询和冷同步仍从链头遍历，可改用 canonical 索引。
+  - 2026-12-12 GCK-18：存储格式升到 5，删除与其他桶重复的 branches 记录，改为按块 ID 引用组装；branch 每块逻辑增量下降 42–44%，与 linear 只差约 113 B/块的派生索引。`migrate` 支持 2/3/4→5，丢弃记录前逐条核对；格式 3/4 快照导入后升级。新增 `chain.AncestorIndex`，`query/height` 和 `chain/sync/v1` 冷启动改用 canonical 索引：查创世在 1k/10k 下约 44 µs，冷同步首页约 3.5 ms，与链高无关。新增 `core.TrustedDecoder`，读已落盘区块不再重验签名（导入、`fullBranchCheck`、`VerifyAll` 仍完整验签）。前后对比见 [性能基线](docs/performance.md)。遗留：composed 协议未实现受信解码；transactions 索引的交易字节仍与 blocks 重复（linear 和 branch 都是这样）。
 - [x] **增量状态与状态承诺**：替代每块完整快照及全量状态根扫描的扩展瓶颈。
   - 状态树按块保存根并共享不可变节点，分支记录引用树根，不再内嵌完整状态；format 2→3 迁移会转换旧快照和分支记录。
   - `state-tree/v1` 增量承诺已版本化并绑定创世，内置配置和生成器已默认采用。
