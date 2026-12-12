@@ -12,12 +12,12 @@ import (
 	"strings"
 	"testing"
 
+	builder "github.com/lengzhao/GoChainKit/builder"
+	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/plugins/builder"
-	"github.com/lengzhao/GoChainKit/plugins/mempool"
-	"github.com/lengzhao/GoChainKit/plugins/selector"
-	"github.com/lengzhao/GoChainKit/plugins/storage"
+	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
+	storage "github.com/lengzhao/GoChainKit/storage"
 	backend "github.com/lengzhao/GoChainKit/storage/backend"
 )
 

@@ -2,9 +2,9 @@ package bench
 
 // Shared harness for the scaling baselines (chain height, branches, disk
 // growth, restart). Every node is the production plugin stack on a real bolt
-// file: storage/kv + backend/bolt, mempool/memory, selector/fifo,
-// builder/basic, executor/kv (wrapped by executor/powkv in branch mode) and
-// importer/branch. Branch mode is the pow preset (powkv + cumulative-work/v1);
+// file: storage/kv + storage/backend/bolt, mempool/memory, builder/selector/fifo,
+// builder/basic, protocol/kv/executor (wrapped by protocol/powkv/executor in branch mode) and
+// replication/importer. Branch mode is the pow preset (powkv + cumulative-work/v1);
 // linear mode is the single preset (kv, no branch records).
 //
 // Scale is parameterised through environment variables so the same code runs
@@ -34,16 +34,16 @@ import (
 	"sync"
 	"testing"
 
+	builder "github.com/lengzhao/GoChainKit/builder"
+	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/plugins/builder"
-	"github.com/lengzhao/GoChainKit/plugins/mempool"
-	"github.com/lengzhao/GoChainKit/plugins/replication"
-	"github.com/lengzhao/GoChainKit/plugins/selector"
-	"github.com/lengzhao/GoChainKit/plugins/storage"
+	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	"github.com/lengzhao/GoChainKit/protocol/powkv"
+	replication "github.com/lengzhao/GoChainKit/replication"
+	storage "github.com/lengzhao/GoChainKit/storage"
 	backend "github.com/lengzhao/GoChainKit/storage/backend"
 )
 
@@ -247,7 +247,7 @@ func (n *node) queue(b *testing.B, count, keySpace, valueSize int) {
 
 // produce builds and stores one block on the head the way the presets do:
 // single commits through the ledger and clears the pool; pow imports its own
-// block (with its execution result) through importer/branch.
+// block (with its execution result) through replication/importer.
 func (n *node) produce(b *testing.B) {
 	head := n.head(b)
 	blk, res, err := n.build.Build(n.ctx, head)

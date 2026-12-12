@@ -3,8 +3,8 @@ package integration
 import (
 	"context"
 	"errors"
+	consensus "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/plugins/consensus"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/pluginkit/config"

@@ -1,6 +1,6 @@
 # 运维探针与指标
 
-插件 `api/ops` 为独立的 `api/admin` 管理入口贡献三条只读路由。管理入口默认关闭，启用后只监听指定的回环 IP，所有请求须携带 Bearer 令牌。公共 `api/http` 拒绝装配此插件。完整的生产配置、Prometheus 抓取示例和故障处置见 [生产部署手册](production-deployment.md)。
+插件 `api/http/ops` 为独立的 `api/http/admin` 管理入口贡献三条只读路由。管理入口默认关闭，启用后只监听指定的回环 IP，所有请求须携带 Bearer 令牌。公共 `api/http` 拒绝装配此插件。完整的生产配置、Prometheus 抓取示例和故障处置见 [生产部署手册](production-deployment.md)。
 
 | 路由 | 含义 |
 | --- | --- |
@@ -12,7 +12,7 @@
 
 ```yaml
 metrics:
-  use: observe/metrics                      # 进程内共享指标登记表，无第三方依赖
+  use: api/metrics                      # 进程内共享指标登记表，无第三方依赖
 ledger:
   use: storage/kv
   deps: {protocol: protocol, backend: backend, observer: metrics}
@@ -23,23 +23,23 @@ host:                                       # consensus/single 经 host 提交
   use: node/coordinator
   deps: {..., observer: metrics}
 importer:                                   # PoW/PoA 经 importer 提交
-  use: importer/branch
+  use: replication/importer
   deps: {..., observer: metrics}
 replication:
-  use: sync/chain
+  use: replication/sync
   deps: {..., observer: metrics}
 consensus:                                  # PoW：上报链头难度
   use: consensus/pow
   deps: {..., observer: metrics}
 producer:                                   # PoA：上报本节点 slot 签名/漏块
-  use: seal/authority
+  use: protocol/composed/poa/sealer
   deps: {rule: rule, signer: signer, observer: metrics}
 api-ops:
-  use: api/ops
+  use: api/http/ops
   config: {probeTimeout: 2s, minPeers: 0}   # 均可省略
   deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics, storage: [backend]}
 admin:
-  use: api/admin
+  use: api/http/admin
   config: {enabled: true, listen: '127.0.0.1:9190', tokenEnv: GOCHAINKIT_ADMIN_TOKEN, auditFile: data/admin-audit.log}
   deps: {query: api-query, network: network, modules: [api-ops], observer: metrics}
 # 在 node/default 的 resources 和 workers 中均加入 admin。
@@ -48,11 +48,11 @@ admin:
 # 端口避开 9090（Prometheus 默认端口，通常与节点在同一主机）。
 ```
 
-所有 `observer`、`metrics`、`height`、`pool`、`network`、`storage` 依赖都是可选的：缺省时组件持有 nil 接口，每个事件点只多一次 nil 判断，相应指标省略而不是输出 0。`ledger` 必须与 `api-query` 使用同一账本，否则启动失败；`height` 必须与账本协议兼容，且账本须能按 ID 读区块；`storage` 列出实现 `observe.DataFileProvider` 的后端（`backend/bolt`），文件名（标签 `file`）在同一节点内不得重复。
+所有 `observer`、`metrics`、`height`、`pool`、`network`、`storage` 依赖都是可选的：缺省时组件持有 nil 接口，每个事件点只多一次 nil 判断，相应指标省略而不是输出 0。`ledger` 必须与 `api-query` 使用同一账本，否则启动失败；`height` 必须与账本协议兼容，且账本须能按 ID 读区块；`storage` 列出实现 `observe.DataFileProvider` 的后端（`storage/backend/bolt`），文件名（标签 `file`）在同一节点内不得重复。
 
 ### 内置配置覆盖
 
-内置预设、devnet 模板和 authority 配置保留 `observe/metrics` 与 `api/ops` 的定义，但没有装配 `api/admin`，因此默认没有探针和指标端点。需要时按上例添加管理服务；集成测试为每个配置启用管理服务后抓取指标，`scripts/production-drill.sh` 对 authority-init 生成的配置做同样的改动并实际抓取。
+内置预设、devnet 模板和 authority 配置保留 `api/metrics` 与 `api/http/ops` 的定义，但没有装配 `api/http/admin`，因此默认没有探针和指标端点。需要时按上例添加管理服务；集成测试为每个配置启用管理服务后抓取指标，`scripts/production-drill.sh` 对 authority-init 生成的配置做同样的改动并实际抓取。
 
 | 配置 | 协议 / 共识 | 链高度 | 出块来源 | 共识指标 | 存储文件 |
 | --- | --- | --- | --- | --- | --- |
@@ -61,10 +61,10 @@ admin:
 | `presets/pow-account.yaml`、`pow-utxo.yaml` | composed-pow / pow | ✓ | importer | 难度 | chain.db |
 | `presets/pow-reference.yaml` | composed-pow（引用正文）/ pow | ✓ | importer | 难度 | chain.db、archive.db |
 | `presets/native-bitcoin.yaml`、`native-evm.yaml` | composed-pow / pow | ✓ | importer | 难度 | chain.db |
-| `devnet/template.yaml`（`gochainkit-devnet init` 生成） | composed-pow / pow | ✓ | importer | 难度 | chain.db |
+| `node/devnet/template.yaml`（`gochainkit-devnet init` 生成） | composed-pow / pow | ✓ | importer | 难度 | chain.db |
 | `gochainkit-authority-init` 生成的 `node.yaml` | composed / authority (PoA) | ✓ | importer | slot 签名 / 漏块 | chain.db |
 
-`presets/transactions.yaml` 是无链的交易工具服务，不含账本，不接 `api/ops`。内置协议（kv、powkv、composed）都实现 `BlockHeight`，因此所有链配置都有 `gochainkit_chain_head_height`；第三方协议未实现时省略该指标。PoW/PoA 配置中 `node/coordinator` 不提交区块，故未接 `observer`，出块计数来自 `importer/branch`。devnet 生成的公共 API 默认监听 `127.0.0.1:8080`。容器部署需要访问时须有意识地配置监听及网络隔离。
+`presets/transactions.yaml` 是无链的交易工具服务，不含账本，不接 `api/http/ops`。内置协议（kv、powkv、composed）都实现 `BlockHeight`，因此所有链配置都有 `gochainkit_chain_head_height`；第三方协议未实现时省略该指标。PoW/PoA 配置中 `node/coordinator` 不提交区块，故未接 `observer`，出块计数来自 `replication/importer`。devnet 生成的公共 API 默认监听 `127.0.0.1:8080`。容器部署需要访问时须有意识地配置监听及网络隔离。
 
 ## 管理操作和审计
 
@@ -90,22 +90,22 @@ admin:
 
 ## 观测钩子
 
-钩子契约在 `cap/observe`（只写的小接口，标签取值为固定常量），实现为 `runtime/metrics.Registry`（原子计数、有界标签表），由插件 `observe/metrics` 注册。core 未改动，也不依赖 Prometheus 客户端库。
+钩子契约在 `cap/observe`（只写的小接口，标签取值为固定常量），实现为 `api/metrics.Registry`（原子计数、有界标签表），由插件 `api/metrics` 注册。core 未改动，也不依赖 Prometheus 客户端库。
 
 | 事件来源 | 接口 | 发出位置 |
 | --- | --- | --- |
-| 本地出块 | `ChainObserver.BlockCommitted(produced)` | `node/coordinator` 提交成功后；`importer/branch` 收到调用方提供的执行结果（PoW/PoA 本地出块）并存储后 |
-| 导入 | `BlockCommitted(imported)`、`Reorg(depth)`、`BlockRejected(reason)` | `importer/branch`：未携带执行结果的区块（同步收到的对端区块）存储后计导入；`BranchChange.Detached` 非空计一次重组；失败按原因粗分，本地服务故障与取消不计 |
+| 本地出块 | `ChainObserver.BlockCommitted(produced)` | `node/coordinator` 提交成功后；`replication/importer` 收到调用方提供的执行结果（PoW/PoA 本地出块）并存储后 |
+| 导入 | `BlockCommitted(imported)`、`Reorg(depth)`、`BlockRejected(reason)` | `replication/importer`：未携带执行结果的区块（同步收到的对端区块）存储后计导入；`BranchChange.Detached` 非空计一次重组；失败按原因粗分，本地服务故障与取消不计 |
 | 存储 | `StorageObserver.StorageError(op)` | `storage/kv` 有观测者时包装数据库句柄；不计未找到、回调自身返回的错误（冲突、已提交等）、关闭与取消 |
 | 交易池 | `MempoolObserver.MempoolRejected(reason)` | `mempool/memory.Add`：`ErrFull` 计 `full`，`ErrInvalidTransaction` 计 `invalid`；重复提交被静默接受，不计 |
-| 同步 | `SyncObserver.SyncStatus(local, best, known)` | `sync/chain` 每轮结束后；同步响应新增可选 `Height` 字段（对端规范链高度），旧版本节点不带该字段时不参与计算 |
-| HTTP | `HTTPObserver.HTTPRequest(route, method, status, elapsed)` | `api/http`：外层包装 `runtime/http` 有界处理器，记录最终状态码（含 429/503 与响应超限）；路由取 ServeMux 匹配的模板 |
-| PoA（可选扩展） | `AuthorityObserver.AuthoritySlot(signed)` | `seal/authority`：签名成功时报 signed；`Ready` 首次看到更晚的 slot 时，若上一个被观察的 slot 轮到本节点且未签名，报 missed |
+| 同步 | `SyncObserver.SyncStatus(local, best, known)` | `replication/sync` 每轮结束后；同步响应新增可选 `Height` 字段（对端规范链高度），旧版本节点不带该字段时不参与计算 |
+| HTTP | `HTTPObserver.HTTPRequest(route, method, status, elapsed)` | `api/http`：外层包装 `api/transport` 有界处理器，记录最终状态码（含 429/503 与响应超限）；路由取 ServeMux 匹配的模板 |
+| PoA（可选扩展） | `AuthorityObserver.AuthoritySlot(signed)` | `protocol/composed/poa/sealer`：签名成功时报 signed；`Ready` 首次看到更晚的 slot 时，若上一个被观察的 slot 轮到本节点且未签名，报 missed |
 | PoW（可选扩展） | `WorkObserver.WorkDifficulty(expectedHashes)` | `consensus/pow`：每个轮询周期链头变化时读取链头区块的 `Work`（创世无工作量，不报） |
-| 管理入口（可选扩展） | `AdminObserver.AdminRequest(class, status)`、`AdminAuditBytes(size)` | `api/admin`：`observer` 依赖实现该接口时（`observe/metrics` 实现），每个请求结束后按类别与结果计数；审计文件打开、写入或轮转后报告大小 |
-| 存储文件（可选扩展） | `DataFileProvider.DataFiles()` | `backend/bolt` 报告数据库文件；`api/ops` 抓取时读取文件大小与所在文件系统空间 |
+| 管理入口（可选扩展） | `AdminObserver.AdminRequest(class, status)`、`AdminAuditBytes(size)` | `api/http/admin`：`observer` 依赖实现该接口时（`api/metrics` 实现），每个请求结束后按类别与结果计数；审计文件打开、写入或轮转后报告大小 |
+| 存储文件（可选扩展） | `DataFileProvider.DataFiles()` | `storage/backend/bolt` 报告数据库文件；`api/http/ops` 抓取时读取文件大小与所在文件系统空间 |
 
-共识扩展接口在 `cap/observe` 中定义，由共识组件以自己的可选 `observer` 依赖接收；`runtime/metrics` 只实现接口，不引用任何共识包，共识包也不引用 metrics。
+共识扩展接口在 `cap/observe` 中定义，由共识组件以自己的可选 `observer` 依赖接收；`api/metrics` 只实现接口，不引用任何共识包，共识包也不引用 metrics。
 
 ## 指标
 
@@ -133,7 +133,7 @@ admin:
 | `gochainkit_sync_gap_blocks` | gauge | — | 上两者之差，最小为 0 |
 | `gochainkit_http_requests_total` | counter | `route`、`method`、`status` | 每个已完成请求 |
 | `gochainkit_http_request_duration_seconds` | histogram | `route`、`method`、`le` = 5ms…10s | 请求耗时 |
-| `gochainkit_admin_requests_total` | counter | `class` = read / mutation / unauthenticated；`status` = ok / denied / client_error / server_error / audit_unavailable | 管理入口请求（需 `api/admin` 的 `observer: metrics`；首次上报后出现，固定 15 个序列）。`audit_unavailable` 表示变更因审计已满或不可写被拒绝 |
+| `gochainkit_admin_requests_total` | counter | `class` = read / mutation / unauthenticated；`status` = ok / denied / client_error / server_error / audit_unavailable | 管理入口请求（需 `api/http/admin` 的 `observer: metrics`；首次上报后出现，固定 15 个序列）。`audit_unavailable` 表示变更因审计已满或不可写被拒绝 |
 | `gochainkit_admin_audit_file_bytes` | gauge | — | 当前审计文件大小（管理入口启动后出现） |
 
 资源（抓取时读取；需 `storage` 依赖或对应平台）：
@@ -146,7 +146,7 @@ admin:
 | `gochainkit_process_open_fds` | gauge | — | linux | 打开的文件描述符数（`/proc/self/fd`） |
 | `gochainkit_process_max_fds` | gauge | — | linux | `RLIMIT_NOFILE` 软限制 |
 
-平台相关实现在 `runtime/resource`（build tag：`statfs_unix.go` 为 `linux || darwin`，`fds_linux.go` 为 `linux`），其他平台对应指标省略。bbolt 文件只增不缩（释放的页在文件内复用），文件大小反映历史峰值。
+平台相关实现在 `node/resource`（build tag：`statfs_unix.go` 为 `linux || darwin`，`fds_linux.go` 为 `linux`），其他平台对应指标省略。bbolt 文件只增不缩（释放的页在文件内复用），文件大小反映历史峰值。
 
 共识（首次上报后才出现；其他共识的节点不输出）：
 
@@ -216,5 +216,5 @@ PoA 判定说明：
 
 - 文件描述符指标仅 linux；文件系统空间仅 linux、darwin；其他平台省略。
 - PoA 漏块只统计进程运行期间被观察到的 slot，不覆盖停机期间；跨进程重启的“每 slot 只签一次”保护不在本次范围内（见 GCK-13）。
-- PoW 难度为链头区块的工作量，不是下一块的目标；需要目标值时按 `rules/pow` 的 compact bits 自行换算。
-- `/metrics` 仅在显式启用管理入口并配置 `api/ops` 后可用，抓取请求须携带令牌。
+- PoW 难度为链头区块的工作量，不是下一块的目标；需要目标值时按 `protocol/composed/pow` 的 compact bits 自行换算。
+- `/metrics` 仅在显式启用管理入口并配置 `api/http/ops` 后可用，抓取请求须携带令牌。

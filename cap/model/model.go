@@ -30,6 +30,11 @@ type Engine interface {
 	Execute(context.Context, core.StateReader, []core.Transaction) (Transition, error)
 }
 
+// Factory constructs a fresh immutable engine for a protocol's network. The
+// protocol owns the network setting; reusable model configuration does not.
+// Calls must be safe concurrently and must not mutate earlier engines.
+type Factory func(network string) (Engine, error)
+
 // BlockHashContext exposes only the preceding 256 ancestors of the candidate.
 // Current/future/older heights return an empty ID; history faults remain errors.
 type BlockHashContext interface {

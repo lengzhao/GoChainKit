@@ -72,7 +72,7 @@ key 前缀较长时（例如 `model/evm/db/...`），扩展节点会压缩共同
   - `tree.Apply(父根, writes, deletes)` 返回新根和新节点集合，开销 O(Δ × 深度)。
   - 协议承诺仍然调用 `p.CommitState(父快照, Δ)`。参考协议在阶段 B 之前依旧要全量扫描，这一项是剩下的唯一 O(N)。
   - 新节点和 `stateRoots` 与区块一起在同一个 Update 事务里写入，原子性和现在一致。
-- **memory 后端**：同一套实现，节点存在 `backend/memory` 里。
+- **memory 后端**：同一套实现，节点存在 `storage/backend/memory` 里。
 
 ### 4.4 启动恢复
 

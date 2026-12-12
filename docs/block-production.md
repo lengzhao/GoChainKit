@@ -8,8 +8,8 @@
 
 - `mempool/memory`：保存有界待处理交易；配置 `ledger` 依赖后按链头状态准入（见下文）。
 - `protocol/kv`：默认格式、编解码、构块与验证规则；通过依赖图注入。
-- `executor/kv`：验证签名与连续序号，在发送者命名空间内写入键值，序号纳入状态根。
-- `storage/memory`：内存账本（即构造时打开的 `storage/kv + backend/memory`），提供创世块、快照、区块与回执查询及原子提交。
+- `protocol/kv/executor`：验证签名与连续序号，在发送者命名空间内写入键值，序号纳入状态根。
+- `storage/memory`：内存账本（即构造时打开的 `storage/kv + storage/backend/memory`），提供创世块、快照、区块与回执查询及原子提交。
 - `builder/basic`：选取交易、隔离执行、计算根并绑定候选结果；不移除交易。逐个跳过 Deferred/Rejected 候选的次数受 `maxSkips` 限制（默认 32，取值 1..4096），超过后只保留失败项之前的前缀，再超过一倍则产出空块，单次构块最多执行 `2×maxSkips+2` 次。
 - `node/coordinator`：重新执行验证提议，提交成功后清理交易池。
 - `consensus/single`：按固定间隔驱动提议、验证、提交；暂时无候选或链头冲突继续下一轮，内部错误终止运行，取消时退出。
@@ -38,7 +38,7 @@ go test ./tests/integration -v
 
 目前已有 bbolt 持久化和独立节点命令，见 storage.md 与 node-runtime.md。尚无对等网络或分布式共识保证，选用内存后端时历史状态随进程退出丢失。
 
-交易池仅提供候选副本，selector/fifo 负责按预算选择。构块器依 TransactionError 分类有限次剔除或延后候选；协调器在执行前验证候选绑定当前链头。Ledger owner 将构块读取、重新执行与原子提交绑定到同一账本。
+交易池仅提供候选副本，builder/selector/fifo 负责按预算选择。构块器依 TransactionError 分类有限次剔除或延后候选；协调器在执行前验证候选绑定当前链头。Ledger owner 将构块读取、重新执行与原子提交绑定到同一账本。
 
 ## 交易池准入
 

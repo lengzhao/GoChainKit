@@ -10,8 +10,8 @@ import (
 	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/holiman/uint256"
-	"github.com/lengzhao/GoChainKit/adapter/ethereum"
 	"github.com/lengzhao/GoChainKit/model/evm"
+	ethereum "github.com/lengzhao/GoChainKit/model/evm/adapter"
 )
 
 func TestSharedCodecDoesNotBroadenLondonPolicy(t *testing.T) {

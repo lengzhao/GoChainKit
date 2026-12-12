@@ -7,6 +7,6 @@ import (
 
 func newMemoryPlugin() (capstorage.Backend, error) { return NewMemory(), nil }
 func init() {
-	pluginkit.Register("backend/memory", newMemoryPlugin)
-	pluginkit.Register("backend/bolt", NewBolt)
+	pluginkit.Register("storage/backend/memory", newMemoryPlugin)
+	pluginkit.Register("storage/backend/bolt", NewBolt)
 }

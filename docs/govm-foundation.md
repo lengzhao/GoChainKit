@@ -4,7 +4,7 @@
 
 ## 执行局部状态
 
-`state/journal` 插件提供 `cap/state.Factory`。每次执行调用 `Factory.New(ctx, baseline)` 创建独立 Journal，baseline 只需实现 `Reader.Get`。已有 `core.StateReader` 可用 `state/journal.FromStateReader` 窄适配；原快照仍由调用者关闭，且必须在 Journal 生命周期内保持稳定。
+`storage/journal` 插件提供 `cap/state.Factory`。每次执行调用 `Factory.New(ctx, baseline)` 创建独立 Journal，baseline 只需实现 `Reader.Get`。已有 `core.StateReader` 可用 `storage/journal.FromStateReader` 窄适配；原快照仍由调用者关闭，且必须在 Journal 生命周期内保持稳定。
 
 Journal 的 `Set`、`Delete` 只修改覆盖层。`Changes` 返回相对 baseline 的写入与删除副本，由执行编排交给现有原子账本提交路径；它不自行持久化。不存在的键与存在的 nil/空值通过 `Get` 的布尔值区分。
 
@@ -20,9 +20,9 @@ Journal 的 `Set`、`Delete` 只修改覆盖层。`Changes` 返回相对 baselin
 
 | 插件 | 能力 | Deps |
 | --- | --- | --- |
-| `signer/ed25519-keystore` | `cap/signer.Signer` | `store: cap/keystore.Store` |
-| `signer/ed25519-verifier` | `Verifier`、`KeyValidator` | 无 |
-| `validator/static` | `cap/validator.Provider` | 无 |
+| `keystore/signer` | `cap/signer.Signer` | `store: cap/keystore.Store` |
+| `keystore/ed25519/verifier` | `Verifier`、`KeyValidator` | 无 |
+| `protocol/composed/poa/members` | `cap/validator.Provider` | 无 |
 
 Signer 通过 `keyID` 指定已经存在的密钥，不生成密钥、不在构造时访问 Store。材料为标准 Ed25519 的 64 字节私钥，读取后校验 seed 与公钥半段一致，并尽力清理临时材料。Store 返回值归调用者所有是这一适配器的前提。验签插件完全不访问 Store。
 
@@ -32,7 +32,7 @@ Signer 通过 `keyID` 指定已经存在的密钥，不生成密钥、不在构�
 
 ## 签名 PoA 的装配边界
 
-`rules/poa` 消费成员与验签能力；`choice/authority` 决定分支排序；`seal/authority` 消费轮值查询与 Signer；`consensus/authority` 组合构块、封印、导入和同步。验块与同步节点不需要持有共识私钥。具体编码规则留在 composed 封装族，不增加 core 的必选字段或方法。
+`protocol/composed/poa/rules` 消费成员与验签能力；`protocol/composed/poa/choice` 决定分支排序；`protocol/composed/poa/sealer` 消费轮值查询与 Signer；`consensus/authority` 组合构块、封印、导入和同步。验块与同步节点不需要持有共识私钥。具体编码规则留在 composed 封装族，不增加 core 的必选字段或方法。
 
 生产调度中的本机时间只用于判断当前是否可签，不参与历史验块。封印获得真实父块与执行定稿后的区块，不能只伪造一个含父块 ID 的对象传给成员插件。导入器执行前调用可选的 composed 候选规则检查，执行后仍完整校验状态承诺和签名；两次检查不能相互替代。
 

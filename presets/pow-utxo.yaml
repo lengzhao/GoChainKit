@@ -1,21 +1,21 @@
 # Development rule-level PoW × utxo model. Distinct nodes need distinct local paths/ports.
 model:
   use: model/utxo
-  config: {Network: composed-utxo}
+  config: {}
 rule:
-  use: rules/pow
+  use: protocol/composed/pow
   config: {retargetInterval: 20, targetSpacing: 10, initialReward: 50, halvingInterval: 100}
 protocol:
-  use: protocol/composed-pow
+  use: protocol/composed/pow-protocol
   config: {network: composed-utxo, genesisTime: 1700000000, producer: '0300000000000000000000000000000000000000000000000000000000000000', stateCommitment: state-tree/v1}
   deps: {model: model, rule: rule, choice: rule}
 backend:
-  use: backend/bolt
+  use: storage/backend/bolt
   config: {path: data/pow-utxo-chain.db}
 # Shared metrics registry: optional observer for ledger, pool, import, sync,
 # consensus and API; api-ops exports it with head height and resource gauges.
 metrics:
-  use: observe/metrics
+  use: api/metrics
 ledger:
   use: storage/kv
   deps: {protocol: protocol, backend: backend, observer: metrics}
@@ -24,10 +24,10 @@ pool:
   config: {maxTransactions: 1000, maxBytes: 16777216}
   deps: {protocol: protocol, ledger: ledger, observer: metrics}
 executor:
-  use: executor/composed
+  use: protocol/composed/executor
   deps: {protocol: protocol, history: ledger}
 selector:
-  use: selector/fifo
+  use: builder/selector/fifo
   deps: {protocol: protocol}
 builder:
   use: builder/basic
@@ -36,19 +36,19 @@ builder:
 host:
   use: node/coordinator
   deps: {protocol: protocol, ledger: ledger, builder: builder, executor: executor, pool: pool}
-key-secret: {use: secret/env, config: {environment: GOCHAINKIT_KEYSTORE_PASSWORD}}
+key-secret: {use: keystore/secret/env, config: {environment: GOCHAINKIT_KEYSTORE_PASSWORD}}
 keys: {use: keystore/encrypted-file, config: {directory: data/pow-utxo-keys}, deps: {secret: key-secret}}
-identity: {use: identity/libp2p, config: {keyID: p2p}, deps: {store: keys}}
+identity: {use: network/identity, config: {keyID: p2p}, deps: {store: keys}}
 network:
   use: network/libp2p
   config: {listen: [/ip4/127.0.0.1/tcp/19201], seeds: []}
   deps: {protocol: protocol, identity: identity}
 importer:
-  use: importer/branch
+  use: replication/importer
   deps: {protocol: protocol, ledger: ledger, executor: executor, pool: pool, observer: metrics}
-router: {use: message/router, deps: {network: network}}
+router: {use: network/router, deps: {network: network}}
 replication:
-  use: sync/chain
+  use: replication/sync
   config: {interval: 500ms}
   deps: {protocol: protocol, ledger: ledger, pool: pool, network: network, router: router, importer: importer, observer: metrics}
 consensus:
@@ -59,10 +59,10 @@ api-query:
   use: api/query
   deps: {protocol: protocol, ledger: ledger, pool: pool}
 api-model:
-  use: api/utxo
+  use: api/http/utxo
   deps: {protocol: protocol, query: api-query}
 api-ops:
-  use: api/ops
+  use: api/http/ops
   deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics, storage: [backend]}
 api:
   use: api/http
@@ -73,5 +73,5 @@ node:
   config: {shutdownTimeout: 5s}
   deps: {ledger: ledger, host: host, consensus: consensus, resources: [network, router, api], workers: [api]}
 main:
-  use: app/gochainkit
+  use: node/application
   deps: {node: node, apis: [api], networks: [network]}

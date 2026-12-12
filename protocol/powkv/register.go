@@ -6,5 +6,5 @@ import (
 
 func init() {
 	pluginkit.Register("protocol/powkv", New)
-	pluginkit.Register("executor/powkv", NewPoWKVExecutor)
+	pluginkit.Register("protocol/powkv/executor", NewPoWKVExecutor)
 }

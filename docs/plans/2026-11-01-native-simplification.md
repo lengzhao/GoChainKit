@@ -9,7 +9,7 @@
 ### Task 1: HTTP宿主
 - 新增runtime/http，先写有界请求/响应、并发、取消和生命周期测试确认失败。
 - 提取现有链HTTP运行器，两种服务注入错误响应策略以保持wire兼容。
-- api/http保留协议/账本绑定检查，service/transactions只负责工具路由。
+- api/http保留协议/账本绑定检查，api/transactions只负责工具路由。
 
 ### Task 2: 链内编解码与EVM职责
 - adapter/ethereum共享canonical编解码和冻结原生交易。

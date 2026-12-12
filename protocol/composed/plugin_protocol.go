@@ -17,14 +17,14 @@ type ComposedConfig struct {
 	StateCommitment string `json:"stateCommitment,omitempty"`
 }
 type ComposedDeps struct {
-	Model  model.Engine `json:"model"`
-	Rule   Rule         `json:"rule"`
-	Choice Choice       `json:"choice"`
+	Model  model.Factory `json:"model"`
+	Rule   Rule          `json:"rule"`
+	Choice Choice        `json:"choice"`
 }
 type ComposedPoWDeps struct {
-	Model  model.Engine `json:"model"`
-	Rule   WorkRule     `json:"rule"`
-	Choice Choice       `json:"choice"`
+	Model  model.Factory `json:"model"`
+	Rule   WorkRule      `json:"rule"`
+	Choice Choice        `json:"choice"`
 }
 
 func composedConfig(c ComposedConfig) (Config, error) {
@@ -39,12 +39,26 @@ func NewComposed(c ComposedConfig, d ComposedDeps) (core.Protocol, error) {
 	if e != nil {
 		return nil, e
 	}
-	return New(cfg, d.Model, d.Rule, d.Choice)
+	if d.Model == nil {
+		return nil, fmt.Errorf("model factory required")
+	}
+	engine, err := d.Model(cfg.Network)
+	if err != nil {
+		return nil, fmt.Errorf("model: %w", err)
+	}
+	return New(cfg, engine, d.Rule, d.Choice)
 }
 func NewComposedPoW(c ComposedConfig, d ComposedPoWDeps) (consensuscap.WorkProtocol, error) {
 	cfg, e := composedConfig(c)
 	if e != nil {
 		return nil, e
 	}
-	return NewPoW(cfg, d.Model, d.Rule, d.Choice)
+	if d.Model == nil {
+		return nil, fmt.Errorf("model factory required")
+	}
+	engine, err := d.Model(cfg.Network)
+	if err != nil {
+		return nil, fmt.Errorf("model: %w", err)
+	}
+	return NewPoW(cfg, engine, d.Rule, d.Choice)
 }

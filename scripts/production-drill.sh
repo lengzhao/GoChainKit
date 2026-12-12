@@ -140,7 +140,7 @@ network:
     maxInboundPerPeer: 4
   deps: {protocol: protocol, identity: identity}
 admin:
-  use: api/admin
+  use: api/http/admin
   config: {enabled: true, listen: '127.0.0.1:$ADMIN_PORT', tokenEnv: GOCHAINKIT_ADMIN_TOKEN, auditFile: $NODE/admin-audit.log}
   deps: {query: api-query, network: network, modules: [api-ops], observer: metrics}
 backup-admin:
@@ -262,7 +262,7 @@ step "10. Prune (node stopped)"
 step "11. Migration drill: write a format-4 copy, migrate and verify it"
 mkdir -m 700 "$WORK/legacy"
 (cd "$ROOT" && GCK_DRILL_LEGACY_CONFIG="$CONF" GCK_DRILL_LEGACY_OUT="$WORK/legacy/chain.db" GCK_DRILL_LEGACY_FORMAT=4 \
-	go test ./plugins/storage -run '^TestDrillWriteLegacyFormat$' -count=1 -v | grep -E 'wrote|^(ok|FAIL|---)')
+	go test ./storage -run '^TestDrillWriteLegacyFormat$' -count=1 -v | grep -E 'wrote|^(ok|FAIL|---)')
 sed "s#path: $NODE/chain.db#path: $WORK/legacy/chain.db#" "$CONF" >"$WORK/legacy/node.yaml"
 if "$BIN/gochainkit-storage" verify --config "$WORK/legacy/node.yaml" >"$WORK/legacy/refused.txt" 2>&1; then
 	fail "format-4 ledger opened without migration"

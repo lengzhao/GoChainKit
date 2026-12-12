@@ -15,7 +15,7 @@
 
 ### Task 2: 服务及装配
 
-- 新建 service/transactions 及 plugins/transactions。
+- 新建 api/transactions 及 plugins/transactions。
 - 先写 httptest 与 assembly.Load 集成测试，确认缺少实现失败。
 - 显式注入 BTC/ETH 能力；提供独立 core.Node HTTP 根、请求限制及优雅关闭。
 - 新建 presets/transactions.yaml，聚合注册新增插件。

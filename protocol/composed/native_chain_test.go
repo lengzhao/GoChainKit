@@ -25,7 +25,7 @@ import (
 	"github.com/lengzhao/GoChainKit/model/evm"
 	"github.com/lengzhao/GoChainKit/model/utxo"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	pow "github.com/lengzhao/GoChainKit/rules/pow"
+	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 )
 
 type nativeFixture struct {

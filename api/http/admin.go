@@ -15,11 +15,11 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/api"
+	host "github.com/lengzhao/GoChainKit/api/transport"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
-	host "github.com/lengzhao/GoChainKit/runtime/http"
 )
 
 // AdminConfig configures the loopback management listener.

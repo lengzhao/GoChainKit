@@ -7,7 +7,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	pow "github.com/lengzhao/GoChainKit/rules/pow"
+	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	"testing"
 )
 

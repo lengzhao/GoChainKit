@@ -1,6 +1,6 @@
 # GoChainKit 架构评估
 
-> 2026-12-12 GCK-21 更新：下文为历史评审。当前采用 GCK-20 v2 规则：注册与实现同包，cmd 显式 import；薄注册包与聚合包已删除，旧 root/plugins 配置信封不再接受。
+> GCK-22 更新：下文为历史评审，旧路径/建议不代表现状。当前取消 plugins/，按领域归并，注册与实现同包，kind 使用所属包路径；详见 [领域布局](package-layout.md)。
 
 日期：2026 年 10 月 17 日。评估基于目录简化后的代码，覆盖 core、node、plugins、默认协议、共享存储及集成装配。本文给出后续建议，不表示建议已经实现。
 
@@ -35,7 +35,7 @@
 
 ### 2 错误与交易处置语义
 
-证据：[交易池](../plugins/mempool/memory.go) 做无状态验证，[KV 执行器](../plugins/executor/kv.go) 校验连续序号；[构块器](../plugins/builder/basic.go) 将执行错误返回给 [单节点共识](../plugins/consensus/single.go)，后者遇到任何宿主错误都会退出。
+证据：[交易池](../mempool/memory.go) 做无状态验证，[KV 执行器](../plugins/protocol/kv/executor.go) 校验连续序号；[构块器](../builder/basic.go) 将执行错误返回给 [单节点共识](../consensus/single.go)，后者遇到任何宿主错误都会退出。
 
 至少区分：
 
@@ -120,7 +120,7 @@ VM 不直接推进链头，不决定最终性，也不绕过 Committer 写数据
 ## 四 可以继续简化的部分
 
 1. plugins 已按能力合并目录，默认协议已扁平化，当前深度足够；不再为每个接口单建包。
-2. runtime/ledger 在目录合并后只有 plugins/storage 一个消费包。可以将准备逻辑和快照助手收回 storage 包内部，降低导出面；出现第二个独立消费者时再提取共享包。
+2. runtime/ledger 在目录合并后只有 storage 一个消费包。可以将准备逻辑和快照助手收回 storage 包内部，降低导出面；出现第二个独立消费者时再提取共享包。
 3. 默认协议中未被使用的 ConfirmedTransaction、ExecutionResult、Genesis 等重复 DTO 可以删除，避免与 core 中的通用记录混淆。先确认引用再移除。
 4. core.Hasher、Verifier 等尚无消费者的占位接口可以延后；core.Node、API 目前只是 Lifecycle 的别名，应在确定运行契约时补实或暂不公开。
 5. 减少重复配置源，例如默认执行器的 ChainID 与协议描述符的 Network；优先从已选协议派生，并在确需独立限制时显式校验。

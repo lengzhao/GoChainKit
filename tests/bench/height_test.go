@@ -8,11 +8,11 @@ import (
 	"testing"
 	"time"
 
+	height "github.com/lengzhao/GoChainKit/api/height"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/message/router"
-	"github.com/lengzhao/GoChainKit/plugins/replication"
-	"github.com/lengzhao/GoChainKit/query/height"
+	router "github.com/lengzhao/GoChainKit/network/router"
+	replication "github.com/lengzhao/GoChainKit/replication"
 )
 
 func heightSpec(mode string, h int) fixtureSpec {
@@ -25,9 +25,9 @@ func heightSpec(mode string, h int) fixtureSpec {
 // pow preset (powkv + cumulative work). Sub-benchmarks:
 //
 //	produce      build + store one block on the head (preset production path)
-//	import       importer/branch of a peer block: execute, validate, store
+//	import       replication/importer of a peer block: execute, validate, store
 //	head         Ledger.Head
-//	at-height    query/height anchored walk from the head to genesis / tip-10
+//	at-height    api/height anchored walk from the head to genesis / tip-10
 //	sync-cold    first chain/sync/v1 page after start (canonical index build)
 //	sync-page    32-block page served from the cached index (from genesis, near tip)
 func BenchmarkChainHeight(b *testing.B) {
@@ -66,7 +66,7 @@ func BenchmarkChainHeight(b *testing.B) {
 }
 
 // benchImport produces blocks on a copy (untimed) and imports them into a
-// second copy of the same chain through importer/branch without a result, the
+// second copy of the same chain through replication/importer without a result, the
 // path a synced peer block takes.
 func benchImport(b *testing.B, spec fixtureSpec) {
 	src, _ := openFixture(b, spec)
@@ -138,7 +138,7 @@ type syncWire struct {
 	Height       *uint64 `json:",omitempty"`
 }
 
-// syncServer runs sync/chain over a real router until stop is called.
+// syncServer runs replication/sync over a real router until stop is called.
 type syncServer struct {
 	r    *router.Router
 	stop func()

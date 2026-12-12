@@ -15,12 +15,12 @@ import (
 	native "github.com/lengzhao/GoChainKit/api/http/native"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/internal/testbackend"
+	pool "github.com/lengzhao/GoChainKit/mempool"
 	btc "github.com/lengzhao/GoChainKit/model/bitcoin"
 	"github.com/lengzhao/GoChainKit/model/evm"
-	pool "github.com/lengzhao/GoChainKit/plugins/mempool"
-	"github.com/lengzhao/GoChainKit/plugins/storage"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"github.com/lengzhao/GoChainKit/rules/pow"
+	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
+	storage "github.com/lengzhao/GoChainKit/storage"
 )
 
 func deps(t *testing.T, e model.Engine) native.Deps {

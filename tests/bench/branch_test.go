@@ -20,9 +20,9 @@ func sideSpec(base, sides int) fixtureSpec {
 // chains of sideLen blocks each, forked evenly along a main chain of
 // GCK_BENCH_BASE blocks. Sub-benchmarks:
 //
-//	import-side  importer/branch of a peer block on a fresh fork 8 below the
+//	import-side  replication/importer of a peer block on a fresh fork 8 below the
 //	             head (stored, not canonical; no reorg)
-//	reorg        importer/branch of the block that makes a reorgDepth-deep side
+//	reorg        replication/importer of the block that makes a reorgDepth-deep side
 //	             branch heavier: choice, reorg plan and canonical index switch
 //	storage      logical bytes added per stored side block, from bucket deltas
 //	             against the sides=0 fixture (metric only)

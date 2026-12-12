@@ -15,7 +15,7 @@ import (
 
 // The narrow plugin imports are usable without linking an unrelated EVM stack.
 func TestBitcoinNarrowDependencies(t *testing.T) {
-	for _, pkg := range []string{"model/bitcoin", "api/http/bitcoin", "adapter/bitcoin"} {
+	for _, pkg := range []string{"model/bitcoin", "api/http/bitcoin", "model/bitcoin/adapter"} {
 		out, err := exec.Command("go", "list", "-deps", "github.com/lengzhao/GoChainKit/"+pkg).CombinedOutput()
 		if err != nil {
 			t.Fatalf("%s: %v\n%s", pkg, err, out)
@@ -33,11 +33,15 @@ func TestNativeModelRegistration(t *testing.T) {
 		kind string
 		cfg  map[string]any
 	}{
-		{"model/bitcoin", map[string]any{"network": "btc", "genesisTime": int64(1700000000), "allocations": []any{map[string]any{"value": "1000", "script": "UQ=="}}}},
-		{"model/evm", map[string]any{"network": "evm", "chainID": "1337", "allocations": map[string]any{"0x0000000000000000000000000000000000000001": map[string]any{"balance": "1000"}}}},
+		{"model/bitcoin", map[string]any{"genesisTime": int64(1700000000), "allocations": []any{map[string]any{"value": "1000", "script": "UQ=="}}}},
+		{"model/evm", map[string]any{"chainID": "1337", "allocations": map[string]any{"0x0000000000000000000000000000000000000001": map[string]any{"balance": "1000"}}}},
 	} {
 		t.Run(tc.kind, func(t *testing.T) {
-			engine, _, err := build.Build[model.Engine](context.Background(), map[string]any{"engine": map[string]any{"use": tc.kind, "config": tc.cfg}}, "engine")
+			factory, _, err := build.Build[model.Factory](context.Background(), map[string]any{"engine": map[string]any{"use": tc.kind, "config": tc.cfg}}, "engine")
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine, err := factory("registration-test")
 			if err != nil {
 				t.Fatal(err)
 			}

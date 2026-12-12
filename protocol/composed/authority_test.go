@@ -9,20 +9,20 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/model"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
-	choice "github.com/lengzhao/GoChainKit/choice/authority"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	"github.com/lengzhao/GoChainKit/keystore"
+	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	custody "github.com/lengzhao/GoChainKit/keystore/signer"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/asset"
 	"github.com/lengzhao/GoChainKit/model/utxo"
-	"github.com/lengzhao/GoChainKit/plugins/storage"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"github.com/lengzhao/GoChainKit/rules/poa"
-	seal "github.com/lengzhao/GoChainKit/seal/authority"
-	suite "github.com/lengzhao/GoChainKit/signer/ed25519"
-	custody "github.com/lengzhao/GoChainKit/signer/keystore"
-	"github.com/lengzhao/GoChainKit/validator/static"
+	choice "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	poa "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	seal "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	static "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	storage "github.com/lengzhao/GoChainKit/storage"
 	"path/filepath"
 	"testing"
 	"time"
@@ -72,7 +72,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 			now := int64(1000000010)
 			clock := func() time.Time { return time.Unix(now, 0) }
 			consensusKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{4}, 32))
-			members, _ := static.New(static.Config{Members: []valcap.Member{{ID: core.ID(string(producer)), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: consensusKey[32:]}}}})
+			members, _ := static.NewMembers(static.MembersConfig{Members: []valcap.Member{{ID: core.ID(string(producer)), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: consensusKey[32:]}}}})
 			rule, e := poa.New(poa.Config{GenesisTime: 1000000000, SlotSeconds: 1, EpochSlots: 10}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
 			if e != nil {
 				t.Fatal(e)
@@ -86,7 +86,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 				t.Fatal(e)
 			}
 			signer, _ := custody.New(custody.Config{KeyID: "consensus"}, custody.Deps{Store: keys})
-			sealer, _ := seal.New(seal.Config{Clock: clock}, seal.Deps{Rule: rule, Signer: signer})
+			sealer, _ := seal.NewSealer(seal.SealerConfig{Clock: clock}, seal.SealerDeps{Rule: rule, Signer: signer})
 			path := filepath.Join(t.TempDir(), "chain.db")
 			s, e := storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})
 			if e != nil {
@@ -199,7 +199,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 func TestAuthorityInvalidRemoteCandidateBeforeExecution(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{5}, 32))
-	members, _ := static.New(static.Config{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key[32:]}}}})
+	members, _ := static.NewMembers(static.MembersConfig{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key[32:]}}}})
 	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 10}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
 	m, _ := account.New(account.Config{Network: "candidate"})
 	p, e := composed.New(composed.Config{Network: "candidate", GenesisTime: 100, Producer: []byte("a"), Clock: func() time.Time { return time.Unix(102, 0) }}, m, rule, &choice.Choice{})

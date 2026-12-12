@@ -11,27 +11,27 @@ go run ./cmd/gochainkit --config presets/pow-reference.yaml
 
 [完整配置](../presets/pow-reference.yaml) 使用独立的正文归档和账本 Bolt 文件。装配方向为：
 
-- `protocol/composed-pow`：账户模型、PoW、显式引用体模式。
-- `archive/transactions`：依赖 protocol 和独立 Backend；不依赖账本、交易池或网络。
-- `body/local`：依赖 References、交易 codec 与 sources: [archive]。
+- `protocol/composed/pow-protocol`：账户模型、PoW、显式引用体模式。
+- `storage/archive`：依赖 protocol 和独立 Backend；不依赖账本、交易池或网络。
+- `replication/materializer/local`：依赖 References、交易 codec 与 sources: [archive]。
 - `storage/kv`：依赖 protocol、账本 Backend、archive、materializer: body-local。
-- `body/remote`：依赖 protocol、network、router，提供远端 TransactionSource。
-- `body/fetch`：依赖 References、交易 codec 与 sources: [archive, body-remote]。
-- `importer/branch`：额外注入 materializer: body-fetch，在候选验证/执行前补齐冷区块。
-- `body/server`：依赖 protocol、archive 和 router，既是资源也是受监督 worker。
-- `query/height` 与 `api/height`：可选的锚定高度查询及 HTTP 路由。
+- `replication/body/remote`：依赖 protocol、network、router，提供远端 TransactionSource。
+- `replication/materializer/fetch`：依赖 References、交易 codec 与 sources: [archive, body-remote]。
+- `replication/importer`：额外注入 materializer: body-fetch，在候选验证/执行前补齐冷区块。
+- `replication/body/server`：依赖 protocol、archive 和 router，既是资源也是受监督 worker。
+- `api/height` 与 `api/http/height`：可选的锚定高度查询及 HTTP 路由。
 
-`body/local` 与 `body/fetch` 复用同一有界装配算法，通过明确的 Sources 区分数据来源。账本的 Materializer 必须只接本地持久来源；不要将 body-fetch 配到账本读回路径。普通完整正文协议无需配置归档和补齐器。
+`replication/materializer/local` 与 `replication/materializer/fetch` 复用同一有界装配算法，通过明确的 Sources 区分数据来源。账本的 Materializer 必须只接本地持久来源；不要将 body-fetch 配到账本读回路径。普通完整正文协议无需配置归档和补齐器。
 
 ## 消息路由与生命周期
 
-`message/router` 独占 Network Handler。`sync/chain` 使用 `chain/sync/v1`，正文服务使用 `body/transaction/v1`。路由帧为大端 uint16 路由字节长度、路由名和载荷；响应是该路由的原始响应字节。路由名要求版本后缀；重复、未知、非法路由均失败。
+`network/router` 独占 Network Handler。`replication/sync` 使用 `chain/sync/v1`，正文服务使用 `body/transaction/v1`。路由帧为大端 uint16 路由字节长度、路由名和载荷；响应是该路由的原始响应字节。路由名要求版本后缀；重复、未知、非法路由均失败。
 
 同步服务现在必须显式注入 Router。已有预设、开发网模板和 PoA 初始化器已更新；自定义配置需添加：
 
 ```yaml
-router: {use: message/router, deps: {network: network}}
-# sync/chain.deps 增加 router: router
+router: {use: network/router, deps: {network: network}}
+# replication/sync.deps 增加 router: router
 # node.resources 在 network 后加入 router
 ```
 
@@ -64,9 +64,9 @@ workers: [api, body-server]
 
 ## 锚定高度 API
 
-`query/height` 沿指定 anchor 的祖先查找，不读取当前 canonical head；支持历史头和侧链头。它是祖先遍历适配器，目前不是独立持久化的常数时间高度索引。默认单次最多访问 100,000 个区块，可通过 `maxDepth` 配置；超过预算明确失败。
+`api/height` 沿指定 anchor 的祖先查找，不读取当前 canonical head；支持历史头和侧链头。它是祖先遍历适配器，目前不是独立持久化的常数时间高度索引。默认单次最多访问 100,000 个区块，可通过 `maxDepth` 配置；超过预算明确失败。
 
-按需向 HTTP modules 加入 `api/height` 后：
+按需向 HTTP modules 加入 `api/http/height` 后：
 
 ```text
 GET /v1/chain/heights/12?at=<区块ID的十六进制编码>
@@ -77,9 +77,9 @@ GET /v1/chain/heights/12?at=<区块ID的十六进制编码>
 ## 验证入口
 
 ```sh
-go test ./message/router ./archive/transactions ./body/...
-go test ./node ./plugins/storage ./plugins/replication
-go test ./query/height ./api/http/height
+go test ./network/router ./storage/archive ./body/...
+go test ./node ./storage ./replication
+go test ./api/height ./api/http/height
 go test ./protocol/composed -run 'TestReference'
 go test ./tests/integration -run TestReferencePresetProductionAndReopen
 ```

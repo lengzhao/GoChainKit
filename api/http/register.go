@@ -6,5 +6,5 @@ import (
 
 func init() {
 	pluginkit.Register("api/http", New)
-	pluginkit.Register("api/admin", NewAdmin)
+	pluginkit.Register("api/http/admin", NewAdmin)
 }

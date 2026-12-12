@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/assembly"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/node/assembly"
 	"github.com/lengzhao/pluginkit/build"
 )
 

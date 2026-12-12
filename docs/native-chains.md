@@ -31,7 +31,7 @@ EVM 同样通过其 8092 端口提交原生签名交易。202 表示本地受理
 
 通用 API 的 `id` 是框架不透明 ID 原始字节的十六进制。BTC 原生 txid 展示字符串采用反向字节序，因此**不要用 BTC 展示 txid 替代提交响应中的通用查询 id**。BTC 专属 UTXO 路由则接受 btcd 的 `TxHash().String()`。
 
-可运行的真实原生签名构造、HTTP 提交和重启续转示例见 `assembly/native_test.go`；模型测试还提供脚本签名和合约字节码示例。无需修改上游交易来适配 GoChainKit 钱包。
+可运行的真实原生签名构造、HTTP 提交和重启续转示例见 `node/assembly/native_test.go`；模型测试还提供脚本签名和合约字节码示例。无需修改上游交易来适配 GoChainKit 钱包。
 
 ## BTC 执行及查询
 

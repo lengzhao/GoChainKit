@@ -21,13 +21,13 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
+	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/model/asset"
 	btc "github.com/lengzhao/GoChainKit/model/bitcoin"
 	"github.com/lengzhao/GoChainKit/model/evm"
 	"github.com/lengzhao/GoChainKit/model/utxo"
-	"github.com/lengzhao/GoChainKit/plugins/mempool"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	pow "github.com/lengzhao/GoChainKit/rules/pow"
+	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 )
 
 func powProtocol(t *testing.T, engine model.Engine) *composed.WorkProtocol {

@@ -6,7 +6,7 @@
 
 cap/consensus.WorkProtocol 在最小对象接口之外提供 Parent、Work 与可取消 Seal；具体 PoW 协议决定格式和验算规则。protocol/powkv 复用 KV 交易的签名和执行语义，但区块具有独立 PoW 格式与协议身份，不把 nonce 等字段加到所有区块。
 
-cap/chain.BranchLedger.Import 保存验证后的任意已知父块分支，选链与最终性由注入的 BranchPolicy 决定，存储只保存不透明分数。PoW 策略以本地验算的累计工作量选链，不接收远端声称的累计工作量；严格更重才切换，同权暂留当前链。分支保存独立状态快照，主链切换时确认交易与回执索引随链头原子替换。importer/branch 负责完整验证、执行、导入，以及按新主链重新检查被撤销分支的交易。
+cap/chain.BranchLedger.Import 保存验证后的任意已知父块分支，选链与最终性由注入的 BranchPolicy 决定，存储只保存不透明分数。PoW 策略以本地验算的累计工作量选链，不接收远端声称的累计工作量；严格更重才切换，同权暂留当前链。分支保存独立状态快照，主链切换时确认交易与回执索引随链头原子替换。replication/importer 负责完整验证、执行、导入，以及按新主链重新检查被撤销分支的交易。
 
 示例协议固定要求区块 ID 的首字节为零（8 位目标），每个有效非创世块计 256 单位工作量；创世为零。该规则由协议版本固定，区块不能自报一个更容易的目标。挖矿从随机 nonce 起点搜索，多个矿工不必重复同一搜索序列。
 
@@ -32,18 +32,18 @@ go run ./cmd/gochainkit --config presets/pow.yaml
 
 复制 preset 为第二、第三个配置；分别使用独立数据库、密钥目录及监听端口，例如 19002 和 19003。把第一个节点打印的完整地址写入其他节点 network.config.seeds，种子连接会自动重试。节点必须使用相同协议配置和创世，复用旧 KV 数据库会被拒绝。旧明文 identityPath 不会被自动导入或覆盖；切换身份保存前先按密钥文档显式导入，或按新 PeerID 更新连接地址。
 
-consensus/pow 的 interval 控制挖矿尝试间隔，mining 默认为 true，设 false 即只监督同步服务。同步轮询由独立 sync/chain 插件的 interval 配置控制；旧 consensus.config.syncInterval 已移除。停机可使用中断信号或 CLI 的 --run-for。关闭多个矿工后用 mining: false 重启同一批数据，连接到更重链可继续追赶；同权分支需要后续工作量打破平局。
+consensus/pow 的 interval 控制挖矿尝试间隔，mining 默认为 true，设 false 即只监督同步服务。同步轮询由独立 replication/sync 插件的 interval 配置控制；旧 consensus.config.syncInterval 已移除。停机可使用中断信号或 CLI 的 --run-for。关闭多个矿工后用 mining: false 重启同一批数据，连接到更重链可继续追赶；同权分支需要后续工作量打破平局。
 
 同步采用分页的主链区块和本地验证，不将其他节点的链头声明直接当作可信状态。接收块在父块快照上重执行、验证工作量后再导入；同步游标与二进制 ID 在传输中保持字节形式。资源与消息限制是保守的默认值；指标、告警与部署步骤见 [运维探针与指标](operations.md) 和 [生产部署手册](production-deployment.md)，大规模网络仍需按实际负载压测。
 
 
 ## 同步、导入与共识装配
 
-`importer/branch` 通过 `ImportDeps` 接收分支协议、账本、执行器和交易池，负责一次完整的验块、执行、原子导入及重组后的交易池维护。协议实现可选能力 `cap/consensus.SealValidator`（composed 已实现）时，导入器在补齐正文与执行交易之前先用区块头校验工作量、权威签名与时间戳上限，封印无效的远端块不会触发正文拉取或执行。保存未切为主链的有效分支时，也会回收其中尚未在当前主链确认的交易，避免独立矿工只能通过追上源链才看到已从源节点交易池移除的交易；不因此改变选链或同分保持当前链头的规则。已提交后的维护失败保留 `CommittedError`，清理使用独立限时上下文，正常停机不会取消已成功提交后的必要清理。
+`replication/importer` 通过 `ImportDeps` 接收分支协议、账本、执行器和交易池，负责一次完整的验块、执行、原子导入及重组后的交易池维护。协议实现可选能力 `cap/consensus.SealValidator`（composed 已实现）时，导入器在补齐正文与执行交易之前先用区块头校验工作量、权威签名与时间戳上限，封印无效的远端块不会触发正文拉取或执行。保存未切为主链的有效分支时，也会回收其中尚未在当前主链确认的交易，避免独立矿工只能通过追上源链才看到已从源节点交易池移除的交易；不因此改变选链或同分保持当前链头的规则。已提交后的维护失败保留 `CommittedError`，清理使用独立限时上下文，正常停机不会取消已成功提交后的必要清理。
 
-导入器同时执行侧链准入（见 [存储·侧链准入](storage.md#侧链准入)）：执行前先调用账本的 `AdmitBranch`，按分叉深度、PoW 工作量比例和侧块总量拒绝；另外按来源 peer 配额限流。`sync/chain` 用 `replication.WithPeer` 在上下文中标注拉取对象，这个对象是 Router 请求的已认证 PeerID。`importer/branch` 的 `peerSideBlocks`（默认 256）限制单个 peer 在每个 `peerSideWindow`（默认 `1m`）内导致保存的侧块数：未成为主链的块计 1，切换主链时按被分离的块数计，这样同分换头的刷块（例如权威成员反复重签自己的 slot）也受限。配额用完后，该 peer 再发来不延伸链头的块就拒绝（`peer_quota`），窗口结束后恢复；跟踪的 peer 数最多 4096 个。本地出块不带 peer，不受配额限制。`peerSideBlocks` 取负数停用配额。拒绝原因计入 `gochainkit_blocks_rejected_total`。
+导入器同时执行侧链准入（见 [存储·侧链准入](storage.md#侧链准入)）：执行前先调用账本的 `AdmitBranch`，按分叉深度、PoW 工作量比例和侧块总量拒绝；另外按来源 peer 配额限流。`replication/sync` 用 `replication.WithPeer` 在上下文中标注拉取对象，这个对象是 Router 请求的已认证 PeerID。`replication/importer` 的 `peerSideBlocks`（默认 256）限制单个 peer 在每个 `peerSideWindow`（默认 `1m`）内导致保存的侧块数：未成为主链的块计 1，切换主链时按被分离的块数计，这样同分换头的刷块（例如权威成员反复重签自己的 slot）也受限。配额用完后，该 peer 再发来不延伸链头的块就拒绝（`peer_quota`），窗口结束后恢复；跟踪的 peer 数最多 4096 个。本地出块不带 peer，不受配额限制。`peerSideBlocks` 取负数停用配额。拒绝原因计入 `gochainkit_blocks_rejected_total`。
 
-`sync/chain` 通过 `SyncDeps` 接收分支协议、只读账本视图、交易池、网络和导入器，负责主链分页追赶及交易传播。账本实现 `chain.AncestorIndex`（分支账本，格式 4 起）时，服务端直接按持久化 canonical 高度索引定位，冷启动第一页也只读取页内的块；否则缓存主链 ID 索引，链头变化时只从共同祖先增量更新。两种方式单次请求都只读取返回页内的区块。它通过显式注入的 MessageRouter 注册 `chain/sync/v1`；停止时注销路由、拒绝新请求、取消并等待已进入的处理器，再上报故障。Router 是同一 Network Handler 的唯一所有者，正文服务等其他消费者注册独立路由。见 [路由与引用正文](reference-bodies.md)。
+`replication/sync` 通过 `SyncDeps` 接收分支协议、只读账本视图、交易池、网络和导入器，负责主链分页追赶及交易传播。账本实现 `chain.AncestorIndex`（分支账本，格式 4 起）时，服务端直接按持久化 canonical 高度索引定位，冷启动第一页也只读取页内的块；否则缓存主链 ID 索引，链头变化时只从共同祖先增量更新。两种方式单次请求都只读取返回页内的区块。它通过显式注入的 MessageRouter 注册 `chain/sync/v1`；停止时注销路由、拒绝新请求、取消并等待已进入的处理器，再上报故障。Router 是同一 Network Handler 的唯一所有者，正文服务等其他消费者注册独立路由。见 [路由与引用正文](reference-bodies.md)。
 
 ### 发送方身份、断开与广播
 
