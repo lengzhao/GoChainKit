@@ -24,7 +24,7 @@ x-node: &node
 services:
   init:
     <<: *common
-    command: [gochainkit-devnet, init]
+    command: [gochainkit-devnet, init, --api-listen, "0.0.0.0:8080"]
     volumes:
       - network-config:/network
       - node1-data:/data/node1

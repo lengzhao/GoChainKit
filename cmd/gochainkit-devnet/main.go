@@ -27,6 +27,7 @@ func run() error {
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
 	directory := flags.String("directory", "/network", "network configuration directory")
 	data := flags.String("data-root", "/data", "node data root")
+	apiListen := flags.String("api-listen", "127.0.0.1:8080", "generated public API listen address")
 	endpoint := flags.String("api", "http://127.0.0.1:8080", "health check API")
 	if err := flags.Parse(args); err != nil {
 		return err
@@ -38,7 +39,7 @@ func run() error {
 	defer cancel()
 	switch command {
 	case "init":
-		m, err := devnet.Initialize(ctx, devnet.Config{Directory: *directory, DataRoot: *data})
+		m, err := devnet.Initialize(ctx, devnet.Config{Directory: *directory, DataRoot: *data, APIListen: *apiListen})
 		if err != nil {
 			return err
 		}

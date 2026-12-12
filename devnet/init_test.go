@@ -1,6 +1,7 @@
 package devnet
 
 import (
+	"bytes"
 	"context"
 	"github.com/lengzhao/GoChainKit/assembly"
 	_ "github.com/lengzhao/GoChainKit/plugins/all"
@@ -73,5 +74,22 @@ func TestPartialInitializationRefused(t *testing.T) {
 	}
 	if _, err := Initialize(context.Background(), Config{Directory: directory, DataRoot: filepath.Join(root, "data"), GenesisTime: 1}); err == nil {
 		t.Fatal("partial initialization accepted")
+	}
+}
+
+func TestGeneratedAPIListenDefaultsAndOverride(t *testing.T) {
+	for _, tc := range []struct{ listen, want string }{{"", "127.0.0.1:8080"}, {"0.0.0.0:8080", "0.0.0.0:8080"}} {
+		data, err := configuration(Config{DataRoot: t.TempDir(), APIListen: tc.listen}, Manifest{}, Node{Name: "node1"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := assembly.Decode(bytes.NewReader(data))
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := cfg.Plugins["api"].(map[string]any)["config"].(map[string]any)["listen"]
+		if got != tc.want {
+			t.Fatalf("got %v want %s", got, tc.want)
+		}
 	}
 }

@@ -288,3 +288,6 @@ func (r *Routes) resources(b *bytes.Buffer) {
 		fmt.Fprintf(b, "# HELP gochainkit_process_max_fds Soft limit on open file descriptors.\n# TYPE gochainkit_process_max_fds gauge\ngochainkit_process_max_fds %d\n", limit)
 	}
 }
+
+// AdminOnly prevents operational telemetry from being exposed on the public API.
+func (*Routes) AdminOnly() {}

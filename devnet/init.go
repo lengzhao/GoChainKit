@@ -30,6 +30,7 @@ const Network = "gochainkit-devnet-v1"
 
 type Config struct {
 	Directory, DataRoot string
+	APIListen           string
 	GenesisTime         int64
 }
 type Node struct {
@@ -244,7 +245,11 @@ func configuration(c Config, m Manifest, node Node) ([]byte, error) {
 	// node an independent miner. They are local settings, not consensus inputs.
 	intervals := map[string]string{"node1": "2s", "node2": "3100ms", "node3": "4300ms"}
 	config("consensus", map[string]any{"interval": intervals[node.Name]})
-	config("api", map[string]any{"listen": "0.0.0.0:8080"})
+	listen := c.APIListen
+	if listen == "" {
+		listen = "127.0.0.1:8080"
+	}
+	config("api", map[string]any{"listen": listen})
 	// PluginKit consumes JSON field names. Normalize typed configs through JSON
 	// before YAML encoding, including omitting nonserializable clock callbacks.
 	raw, err := json.Marshal(graph)

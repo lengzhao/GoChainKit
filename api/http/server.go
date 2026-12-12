@@ -82,6 +82,9 @@ func New(c Config, d Deps) (out *Server, err error) {
 		mux.Handle(route.Pattern, route.Handler)
 	}
 	for _, m := range d.Modules {
+		if _, private := m.(interface{ AdminOnly() }); private {
+			return nil, fmt.Errorf("admin-only routes cannot be attached to public HTTP")
+		}
 		if nilValue(m) {
 			return nil, fmt.Errorf("nil HTTP route provider")
 		}
@@ -236,9 +239,6 @@ func (s *Server) routes() []httpcap.Route {
 		wrap("GET /v1/node", func(w http.ResponseWriter, r *http.Request) {
 			p := s.Protocol()
 			out := map[string]any{"protocol": map[string]string{"name": p.Name, "version": p.Version, "network": p.Network}}
-			if s.deps.Network != nil {
-				out["network"] = map[string]any{"addresses": s.deps.Network.Addresses(), "peers": s.deps.Network.Peers()}
-			}
 			WriteJSON(w, 200, out)
 		})}
 }

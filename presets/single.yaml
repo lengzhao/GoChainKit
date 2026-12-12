@@ -40,7 +40,7 @@ api-ops:
 api:
   use: api/http
   config: {listen: '127.0.0.1:8080'}
-  deps: {query: api-query, modules: [api-ops], observer: metrics}
+  deps: {query: api-query, observer: metrics}
 node:
   use: node/default
   config: {shutdownTimeout: 5s}
