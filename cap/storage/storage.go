@@ -46,3 +46,9 @@ type Writer interface {
 	Put(string, []byte, []byte) error
 	Delete(string, []byte) error
 }
+
+// KeyPager is an optional bounded key-only traversal capability. KeysAfter
+// returns up to limit owned keys strictly greater than after, in byte order.
+type KeyPager interface {
+	KeysAfter(namespace string, after []byte, limit int) ([][]byte, error)
+}

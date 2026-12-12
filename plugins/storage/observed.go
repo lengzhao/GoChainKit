@@ -79,6 +79,16 @@ func (o observedReader) Scan(n string, prefix []byte, fn func([]byte, []byte) er
 	return e
 }
 
+func (o observedReader) KeysAfter(n string, after []byte, limit int) ([][]byte, error) {
+	pager, ok := o.r.(capstorage.KeyPager)
+	if !ok {
+		return nil, errors.New("backend does not support key pagination")
+	}
+	keys, err := pager.KeysAfter(n, after, limit)
+	o.d.report(observe.StorageRead, err, nil)
+	return keys, err
+}
+
 type observedWriter struct {
 	observedReader
 	w capstorage.Writer

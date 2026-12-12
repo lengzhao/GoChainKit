@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"github.com/lengzhao/GoChainKit/assembly"
+	"github.com/lengzhao/GoChainKit/core"
 	_ "github.com/lengzhao/GoChainKit/plugins/all"
 	"github.com/lengzhao/GoChainKit/plugins/storage"
 	"github.com/lengzhao/GoChainKit/storage/backend"
@@ -24,7 +25,9 @@ const usage = `Usage:
   gochainkit-storage verify --config NODE.yaml [--ledger ledger]
       Open the ledger described by the node configuration and re-derive every
       stored block (state tree, commitment, records). It does not modify an
-      existing ledger; point it at the real data path.`
+      existing ledger; point it at the real data path.
+  gochainkit-storage prune --config NODE.yaml --retain N [--ledger ledger]
+      Stop the node first, then prune states outside the finality and retention boundaries.`
 
 func main() {
 	if err := run(context.Background(), os.Args[1:], os.Stdout); err != nil {
@@ -60,6 +63,23 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return usageError{errors.New("verify requires --config")}
 		}
 		return verify(ctx, *config, *ledger, out)
+	case "prune":
+		config := flags.String("config", "", "node configuration")
+		ledger := flags.String("ledger", "ledger", "ledger plugin id")
+		retain := flags.Uint64("retain", 0, "number of recent canonical edges to retain")
+		if err := flags.Parse(args[1:]); err != nil || *config == "" || flags.NArg() != 0 {
+			return usageError{errors.New("prune requires --config and --retain")}
+		}
+		hasRetain := false
+		flags.Visit(func(f *flag.Flag) {
+			if f.Name == "retain" {
+				hasRetain = true
+			}
+		})
+		if !hasRetain {
+			return usageError{errors.New("prune requires --retain")}
+		}
+		return prune(ctx, *config, *ledger, *retain, out)
 	case "-h", "--help", "help":
 		_, err := fmt.Fprintln(out, usage)
 		return err
@@ -119,17 +139,57 @@ func verify(ctx context.Context, path, ledgerID string, out io.Writer) error {
 	if err := errors.Join(err, file.Close()); err != nil {
 		return err
 	}
-	ledger, _, err := build.Build[auditable](ctx, cfg.Plugins, ledgerID)
+	ledger, result, err := build.Build[auditable](ctx, cfg.Plugins, ledgerID)
 	if err != nil {
 		return fmt.Errorf("building ledger %q: %w", ledgerID, err)
 	}
-	if err := ledger.Start(ctx); err != nil {
-		return fmt.Errorf("opening ledger: %w", err)
-	}
-	verr := ledger.VerifyAll(ctx)
-	if err := errors.Join(verr, ledger.Stop(ctx)); err != nil {
+	if err := runMaintenance(ctx, result, func() error { return ledger.VerifyAll(ctx) }); err != nil {
 		return fmt.Errorf("verification failed: %w", err)
 	}
 	_, err = fmt.Fprintln(out, "ledger verified: every stored block re-derived and its state tree checked")
 	return err
+}
+
+// prune assembles only the offline ledger and its dependencies.
+func prune(ctx context.Context, path, ledgerID string, retain uint64, out io.Writer) error {
+	file, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	cfg, err := assembly.Decode(file)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return err
+	}
+	ledger, result, err := build.Build[interface {
+		Start(context.Context) error
+		Stop(context.Context) error
+		Prune(context.Context, uint64) error
+	}](ctx, cfg.Plugins, ledgerID)
+	if err != nil {
+		return fmt.Errorf("building ledger %q: %w", ledgerID, err)
+	}
+	if err = runMaintenance(ctx, result, func() error { return ledger.Prune(ctx, retain) }); err != nil {
+		return fmt.Errorf("pruning failed: %w", err)
+	}
+	_, err = fmt.Fprintln(out, "state pruning completed")
+	return err
+}
+
+// Build returns dependencies before their dependants; start them in that order.
+func runMaintenance(ctx context.Context, result *build.Result, work func() error) (out error) {
+	var started []core.Lifecycle
+	defer func() {
+		for i := len(started) - 1; i >= 0; i-- {
+			out = errors.Join(out, started[i].Stop(context.WithoutCancel(ctx)))
+		}
+	}()
+	for _, instance := range result.Instances {
+		if component, ok := instance.Value.(core.Lifecycle); ok {
+			if err := component.Start(ctx); err != nil {
+				return fmt.Errorf("start %s: %w", instance.ID, err)
+			}
+			started = append(started, component)
+		}
+	}
+	return work()
 }

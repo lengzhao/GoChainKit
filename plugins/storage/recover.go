@@ -91,7 +91,7 @@ func (s *KVStore) verifyState(ctx context.Context, id core.ID) error {
 		return e
 	}
 	defer snap.Close()
-	tree := snap.(*statetree.Reader).TreeRoot()
+	tree := snap.(statetree.Source).TreeRoot()
 	if _, _, e = statetree.Verify(ctx, s.nodes, tree); e != nil {
 		return e
 	}
@@ -230,7 +230,34 @@ func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtoco
 			expectedReceipts[tx] = r
 		}
 	}
+	eligibleIDs, e := pruneCandidates(ctx, graph, head, 1)
+	if e != nil {
+		return e
+	}
+	eligible := make(map[core.ID]bool, len(eligibleIDs))
+	for _, id := range eligibleIDs {
+		eligible[id] = true
+	}
 	return s.view(ctx, func(tx capstorage.Reader) error {
+		hasMarkers, err := tx.HasNamespace("prunedStates")
+		if err != nil {
+			return err
+		}
+		if hasMarkers {
+			if err = tx.Scan("prunedStates", nil, func(k, v []byte) error {
+				if !eligible[core.ID(k)] || !bytes.Equal(v, []byte{1}) {
+					return fmt.Errorf("invalid pruned state marker")
+				}
+				if _, err := tx.Get("stateRoots", k); err == nil {
+					return fmt.Errorf("pruned state still present")
+				} else if err != capstorage.ErrNotFound {
+					return err
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
 		count := 0
 		if e := tx.Scan("blocks", nil, func(k, v []byte) error {
 			n, ok := graph[core.ID(k)]
@@ -239,8 +266,24 @@ func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtoco
 			}
 			var tree statetree.NodeID
 			var root core.Commitment
-			if e := get(tx, "stateRoots", k, &tree); e != nil {
-				return e
+			stateErr := get(tx, "stateRoots", k, &tree)
+			pruned := false
+			if stateErr == core.ErrNotFound {
+				has, err := tx.HasNamespace("prunedStates")
+				if err != nil {
+					return err
+				}
+				if has {
+					marker, err := tx.Get("prunedStates", k)
+					if err == nil && bytes.Equal(marker, []byte{1}) {
+						pruned = true
+					} else if err != nil && err != capstorage.ErrNotFound {
+						return err
+					}
+				}
+			}
+			if stateErr != nil && !pruned {
+				return stateErr
 			}
 			if e := get(tx, "roots", k, &root); e != nil {
 				return e
@@ -249,7 +292,7 @@ func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtoco
 			if e := get(tx, "blocks", k, &data); e != nil {
 				return e
 			}
-			if !bytes.Equal(data, n.Prepared.Block) || tree != n.Prepared.Tree || root != n.Prepared.Root {
+			if !bytes.Equal(data, n.Prepared.Block) || (!pruned && tree != n.Prepared.Tree) || root != n.Prepared.Root {
 				return fmt.Errorf("branch record disagrees with stored block")
 			}
 			count++

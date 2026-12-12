@@ -36,3 +36,13 @@ type BranchLedger interface {
 	core.Ledger
 	Import(context.Context, core.ID, core.Block, core.ExecutionResult) (BranchChange, error)
 }
+
+// SideBranchPruning is a promise by the protocol and the branch policy that
+// their future callbacks do not require records from side branches which
+// diverged before finality and lie wholly outside the retention window. The
+// protocol also promises that all references from its retained block, result,
+// transaction and receipt records to other block records are Parent links;
+// protocols with uncle, proof, or other cross-branch references must not opt in.
+// Storage removes such branches only if both components make this promise.
+// It never authorizes deletion from a shared transaction archive.
+type SideBranchPruning interface{ AllowsSideBranchPruning() bool }

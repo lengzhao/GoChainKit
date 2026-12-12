@@ -223,6 +223,8 @@ func (s *KVStore) Import(ctx context.Context, parent core.ID, b core.Block, r co
 	return s.importBlock(ctx, parent, b, r, false)
 }
 func (s *KVStore) importBlock(ctx context.Context, parent core.ID, b core.Block, r core.ExecutionResult, linear bool) (chaincap.BranchChange, error) {
+	s.pruneMu.RLock()
+	defer s.pruneMu.RUnlock()
 	p, ok := s.p.(chaincap.BranchProtocol)
 	if !ok || s.policy == nil {
 		return chaincap.BranchChange{}, fmt.Errorf("branch protocol and policy required")

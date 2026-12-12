@@ -3,6 +3,7 @@ package backend
 
 import (
 	"bytes"
+	"container/heap"
 	"context"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ type rawTx interface {
 	namespaces() ([]string, error)
 	get(string, []byte) ([]byte, error)
 	scan(string, []byte, func([]byte, []byte) error) error
+	keysAfter(string, []byte, int) ([][]byte, error)
 	create(string) error
 	put(string, []byte, []byte) error
 	delete(string, []byte) error
@@ -82,6 +84,14 @@ func (r reader) Scan(n string, p []byte, fn func([]byte, []byte) error) error {
 		}
 	}
 	return nil
+}
+
+func (r reader) KeysAfter(n string, after []byte, limit int) (keys [][]byte, err error) {
+	if limit <= 0 {
+		return nil, fmt.Errorf("page limit must be positive")
+	}
+	err = r.call(func(t rawTx) error { var e error; keys, e = t.keysAfter(n, after, limit); return e })
+	return
 }
 
 func (w writer) CreateNamespace(n string) error {
@@ -210,6 +220,39 @@ func (t memoryTx) scan(n string, p []byte, fn func([]byte, []byte) error) error 
 	}
 	return nil
 }
+
+type maxKeyHeap []string
+
+func (h maxKeyHeap) Len() int           { return len(h) }
+func (h maxKeyHeap) Less(i, j int) bool { return h[i] > h[j] }
+func (h maxKeyHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *maxKeyHeap) Push(x any)        { *h = append(*h, x.(string)) }
+func (h *maxKeyHeap) Pop() any          { old := *h; x := old[len(old)-1]; *h = old[:len(old)-1]; return x }
+func (t memoryTx) keysAfter(n string, after []byte, limit int) ([][]byte, error) {
+	b, ok := t[n]
+	if !ok {
+		return nil, capstorage.ErrNotFound
+	}
+	keys := make(maxKeyHeap, 0, limit)
+	for k := range b {
+		if bytes.Compare([]byte(k), after) <= 0 {
+			continue
+		}
+		if len(keys) < limit {
+			heap.Push(&keys, k)
+		} else if k < keys[0] {
+			keys[0] = k
+			heap.Fix(&keys, 0)
+		}
+	}
+	sort.Strings(keys)
+	out := make([][]byte, len(keys))
+	for i, k := range keys {
+		out[i] = []byte(k)
+	}
+	return out, nil
+}
+
 func (t memoryTx) create(n string) error {
 	if _, ok := t[n]; ok {
 		return fmt.Errorf("namespace exists")

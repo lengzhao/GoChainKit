@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"github.com/lengzhao/pluginkit/build"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,5 +48,45 @@ func TestMigrateRefusesLeftoversAndKeepsSource(t *testing.T) {
 	}
 	if _, err := os.Stat(db + ".bak"); err == nil {
 		t.Fatal("backup created after failure")
+	}
+}
+
+func TestPruneRequiresExplicitRetention(t *testing.T) {
+	var out bytes.Buffer
+	err := run(context.Background(), []string{"prune", "--config", "missing"}, &out)
+	if err == nil || !strings.Contains(err.Error(), "--retain") {
+		t.Fatalf("missing retention accepted: %v", err)
+	}
+	err = run(context.Background(), []string{"prune", "--config", "missing", "--retain", "2"}, &out)
+	if err == nil || errors.As(err, new(usageError)) {
+		t.Fatalf("prune invocation rejected by parser: %v", err)
+	}
+}
+
+type lifecycleProbe struct {
+	events *[]string
+	name   string
+}
+
+func (p *lifecycleProbe) Start(context.Context) error {
+	*p.events = append(*p.events, "start:"+p.name)
+	return nil
+}
+func (p *lifecycleProbe) Stop(ctx context.Context) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	*p.events = append(*p.events, "stop:"+p.name)
+	return nil
+}
+func TestMaintenanceStartsDependenciesAndStopsAfterCancel(t *testing.T) {
+	var events []string
+	dep := &lifecycleProbe{events: &events, name: "archive"}
+	ledger := &lifecycleProbe{events: &events, name: "ledger"}
+	ctx, cancel := context.WithCancel(context.Background())
+	result := &build.Result{Instances: []build.Instance{{ID: "archive", Value: dep}, {ID: "ledger", Value: ledger}}}
+	err := runMaintenance(ctx, result, func() error { cancel(); return nil })
+	if err != nil || strings.Join(events, ",") != "start:archive,start:ledger,stop:ledger,stop:archive" {
+		t.Fatalf("events %v, err %v", events, err)
 	}
 }

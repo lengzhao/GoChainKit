@@ -102,3 +102,14 @@ func TestGenesisHasNoParent(t *testing.T) {
 		t.Fatal("accepted forged genesis")
 	}
 }
+
+func TestProtocolDeclaresSafeSideBranchPruning(t *testing.T) {
+	p, err := New(Config{ChainID: "safe-prune"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	capability, ok := p.(interface{ AllowsSideBranchPruning() bool })
+	if !ok || !capability.AllowsSideBranchPruning() {
+		t.Fatal("powkv should declare parent-only block references")
+	}
+}

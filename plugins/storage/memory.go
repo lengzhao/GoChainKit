@@ -60,6 +60,11 @@ func (s *MemoryStore) Commit(ctx context.Context, parent core.ID, b core.Block, 
 func (s *MemoryStore) Import(ctx context.Context, parent core.ID, b core.Block, r core.ExecutionResult) (chaincap.BranchChange, error) {
 	return s.kv.Import(ctx, parent, b, r)
 }
+
+// Prune applies the same retention policy as the persistent KV ledger.
+func (s *MemoryStore) Prune(ctx context.Context, retain uint64) error {
+	return s.kv.Prune(ctx, retain)
+}
 func (s *MemoryStore) Confirmation(ctx context.Context, id core.ID) (query.Confirmation, error) {
 	return s.kv.Confirmation(ctx, id)
 }

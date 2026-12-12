@@ -44,6 +44,9 @@ type KVDeps struct {
 }
 type TransactionRecord = core.ConfirmedTransaction
 type KVStore struct {
+	pruneMu     sync.RWMutex
+	pinsMu      sync.Mutex
+	pins        map[statetree.NodeID]int
 	body        *bodyAccess
 	mu          sync.RWMutex
 	owner       *core.LedgerIdentity
@@ -79,7 +82,7 @@ func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	if c.NodeCacheBytes == 0 {
 		c.NodeCacheBytes = DefaultNodeCacheBytes
 	}
-	s := &KVStore{policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer}
+	s := &KVStore{pins: make(map[statetree.NodeID]int), policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer}
 	s.nodes = newNodeStore(c.NodeCacheBytes, s.database)
 	return s, nil
 }
@@ -337,6 +340,8 @@ func (s *KVStore) Transaction(ctx context.Context, id core.ID) (TransactionRecor
 // on demand and verify each node's hash, so local corruption surfaces on the
 // path that touches it rather than through a full recomputation per snapshot.
 func (s *KVStore) Snapshot(ctx context.Context, id core.ID) (core.StateReader, error) {
+	s.pinsMu.Lock()
+	defer s.pinsMu.Unlock()
 	var tree statetree.NodeID
 	var root core.Commitment
 	e := s.view(ctx, func(tx capstorage.Reader) error {
@@ -348,7 +353,11 @@ func (s *KVStore) Snapshot(ctx context.Context, id core.ID) (core.StateReader, e
 	if e != nil {
 		return nil, e
 	}
-	return statetree.NewReader(s.nodes, tree, root), nil
+	if s.pins == nil {
+		s.pins = make(map[statetree.NodeID]int)
+	}
+	s.pins[tree]++
+	return &pinnedReader{Reader: statetree.NewReader(s.nodes, tree, root), owner: s, tree: tree}, nil
 }
 
 // database returns the open handle for node reads.
@@ -361,6 +370,10 @@ func (s *KVStore) database() (capstorage.Database, error) {
 	return s.db, nil
 }
 func (s *KVStore) Commit(ctx context.Context, parent core.ID, b core.Block, r core.ExecutionResult) error {
+	if s.policy == nil {
+		s.pruneMu.RLock()
+		defer s.pruneMu.RUnlock()
+	}
 	if s.policy != nil {
 		_, e := s.importBlock(ctx, parent, b, r, true)
 		return e
