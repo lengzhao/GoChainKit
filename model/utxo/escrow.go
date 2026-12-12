@@ -61,7 +61,7 @@ func (e *Engine) Lock(ctx context.Context, parent core.StateReader, lock assetca
 		if err != nil {
 			return err
 		}
-		out.Deletes = append(out.Deletes, key)
+		out.Deletes = append(out.Deletes, key, ownerKey(coin.To, key))
 		if selected >= lock.Amount {
 			return errEnough
 		}
@@ -81,6 +81,7 @@ func (e *Engine) Lock(ctx context.Context, parent core.StateReader, lock assetca
 			return model.Transition{}, fmt.Errorf("escrow change collision")
 		}
 		out.Writes[changeKey] = encode(Output{To: lock.Owner, Amount: selected - lock.Amount})
+		out.Writes[ownerKey(lock.Owner, changeKey)] = []byte{1}
 	}
 	out.Writes[k] = binary.BigEndian.AppendUint64(append([]byte(nil), lock.Owner[:]...), lock.Amount)
 	return out, nil
@@ -114,7 +115,7 @@ func (e *Engine) Release(ctx context.Context, parent core.StateReader, release a
 	} else if exists {
 		return model.Transition{}, fmt.Errorf("escrow release collision")
 	}
-	return model.Transition{Writes: map[string][]byte{releasedKey: encode(Output{To: release.To, Amount: amount}), escrowUsedKey(release.ID): []byte{1}}, Deletes: []string{k}}, nil
+	return model.Transition{Writes: map[string][]byte{releasedKey: encode(Output{To: release.To, Amount: amount}), ownerKey(release.To, releasedKey): []byte{1}, escrowUsedKey(release.ID): []byte{1}}, Deletes: []string{k}}, nil
 }
 
 var _ assetcap.Escrow = (*Engine)(nil)

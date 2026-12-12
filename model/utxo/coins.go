@@ -11,6 +11,11 @@ import (
 )
 
 const outputPrefix = "model/utxo/output/"
+const ownerPrefix = "model/utxo/owner/"
+
+func ownerKey(owner assetcap.Address, output string) string {
+	return ownerPrefix + string(owner[:]) + strings.TrimPrefix(output, outputPrefix)
+}
 
 func (e *Engine) RequiresExecutionContext() bool { return e.maturity != 0 }
 func maturityKey(key string) string {
@@ -31,29 +36,32 @@ type Coin struct {
 // Coins lists an owner's outputs in deterministic outpoint order. It reads one
 // immutable snapshot, honors cancellation, and returns caller-owned values.
 func (e *Engine) Coins(ctx context.Context, s core.StateReader, owner assetcap.Address, height uint64) ([]Coin, error) {
-	// Outputs are keyed by outpoint, so listing one owner scans the output
-	// prefix (ascending key order) rather than the whole state.
+	// Owner keys are ordered by outpoint and committed alongside outputs.
 	out := make([]Coin, 0)
-	err := s.Scan(ctx, []byte(outputPrefix), func(k, data []byte) error {
+	err := s.Scan(ctx, []byte(ownerPrefix+string(owner[:])), func(k, data []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		key := string(k)
-		suffix := strings.TrimPrefix(key, outputPrefix)
+		suffix := strings.TrimPrefix(key, ownerPrefix+string(owner[:]))
 		if len(suffix) != 36 {
 			return fmt.Errorf("corrupt outpoint")
+		}
+		data, err := s.Get(ctx, []byte(outputPrefix+suffix))
+		if err != nil {
+			return fmt.Errorf("owner index references missing output: %w", err)
 		}
 		value, err := decode(data)
 		if err != nil {
 			return err
 		}
 		if value.To != owner {
-			return nil
+			return fmt.Errorf("owner index mismatch")
 		}
 		coin := Coin{Output: value, Spendable: true}
 		copy(coin.Outpoint.TransactionID[:], suffix[:32])
 		coin.Outpoint.Index = binary.BigEndian.Uint32([]byte(suffix[32:]))
-		metadata, err := s.Get(ctx, []byte(maturityKey(key)))
+		metadata, err := s.Get(ctx, []byte(maturityKey(outputPrefix+suffix)))
 		if err != nil && !errors.Is(err, core.ErrNotFound) {
 			return err
 		}

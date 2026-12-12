@@ -39,6 +39,10 @@ func TestEscrowConsumesOutputsAndReleasesOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	coins, err := e.Coins(ctx, modeltest.Reader(next), owner, 0)
+	if err != nil || len(coins) != 1 || coins[0].Amount != 40 {
+		t.Fatalf("locked index: %v %v", coins, err)
+	}
 	if spendable(t, next, owner) != 40 {
 		t.Fatal("stake remained spendable")
 	}
@@ -52,6 +56,10 @@ func TestEscrowConsumesOutputsAndReleasesOnce(t *testing.T) {
 	next, err = core.ApplyStateChanges(ctx, next, released.Writes, released.Deletes)
 	if err != nil {
 		t.Fatal(err)
+	}
+	coins, err = e.Coins(ctx, modeltest.Reader(next), owner, 0)
+	if err != nil || len(coins) != 2 {
+		t.Fatalf("released index: %v %v", coins, err)
 	}
 	if spendable(t, next, owner) != 100 {
 		t.Fatal("release changed supply")
