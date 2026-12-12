@@ -105,7 +105,7 @@ admin:
 | --- | --- | --- | --- |
 | `gochainkit_blocks_produced_total` | counter | — | 本节点构建并持久提交的区块 |
 | `gochainkit_blocks_imported_total` | counter | — | 来自对端并持久存储的区块（含侧链块） |
-| `gochainkit_blocks_rejected_total` | counter | `reason` = invalid / unknown_parent / duplicate / conflict | 导入被拒；duplicate 在同步重发时属正常 |
+| `gochainkit_blocks_rejected_total` | counter | `reason` = invalid / unknown_parent / duplicate / conflict / fork_depth / weak_branch / side_limit / peer_quota | 导入被拒；duplicate 在同步重发时属正常；后四种是侧链准入拒绝（见 storage.md「侧链准入」），持续出现 side_limit 说明侧块容量已满 |
 | `gochainkit_chain_reorgs_total` | counter | — | 至少分离一个区块的规范链切换 |
 | `gochainkit_chain_reorg_depth` | histogram | `le` = 1,2,3,5,10,20,50,100 | 每次重组分离的区块数 |
 | `gochainkit_storage_errors_total` | counter | `op` = read / commit | 后端读取、写入与提交失败 |

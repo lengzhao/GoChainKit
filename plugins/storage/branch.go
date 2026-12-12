@@ -229,9 +229,17 @@ func (s *KVStore) importBlock(ctx context.Context, parent core.ID, b core.Block,
 	if !ok || s.policy == nil {
 		return chaincap.BranchChange{}, fmt.Errorf("branch protocol and policy required")
 	}
+	s.sideMu.Lock()
+	defer s.sideMu.Unlock()
 	head, e := s.Head(ctx)
 	if e != nil {
 		return chaincap.BranchChange{}, e
+	}
+	var fork *sideForkResult
+	if !linear && b != nil {
+		if fork, e = s.sideForkCheck(ctx, head, parent); e != nil {
+			return chaincap.BranchChange{}, e
+		}
 	}
 	load := func(id core.ID) (branchNode, error) {
 		var n branchNode
@@ -242,17 +250,28 @@ func (s *KVStore) importBlock(ctx context.Context, parent core.ID, b core.Block,
 	if e != nil {
 		return change, e
 	}
+	evict, e := s.sideAdmission(ctx, b, plan.Head == head, fork)
+	if e != nil {
+		return chaincap.BranchChange{}, e
+	}
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.db == nil {
 		return change, core.ErrClosed
 	}
-	e = s.db.Update(ctx, func(tx capstorage.Writer) error { return s.commitBranch(ctx, tx, head, n, plan) })
+	e = s.db.Update(ctx, func(tx capstorage.Writer) error {
+		if e := evictSideRecords(tx, evict); e != nil {
+			return e
+		}
+		return s.commitBranch(ctx, tx, head, n, plan)
+	})
 	if errors.Is(e, capstorage.ErrCommitUnknown) {
+		s.sides.stale = true
 		return change, errors.Join(core.ErrCommitUnknown, e)
 	}
 	if e == nil {
 		s.cacheNodes(n.Prepared.nodes)
+		s.noteBranchCommit(p, head, parent, b, change, plan, evict)
 	}
 	return change, e
 }

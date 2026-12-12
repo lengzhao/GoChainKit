@@ -38,3 +38,7 @@ func (*Choice) Prefer(ctx context.Context, _ core.ChainStore, a, b composed.Enve
 func (*Choice) Finalized(ctx context.Context, _ core.ChainStore, _ composed.Envelope) (core.ID, error) {
 	return "", ctx.Err()
 }
+
+// AllowsSideBranchPruning declares that height choice never reads history
+// (cap/chain.SideBranchPruning).
+func (*Choice) AllowsSideBranchPruning() bool { return true }

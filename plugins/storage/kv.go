@@ -15,6 +15,7 @@ import (
 	"github.com/lengzhao/GoChainKit/storage/statetree"
 	"github.com/lengzhao/pluginkit"
 	"sync"
+	"sync/atomic"
 )
 
 var buckets = []string{"meta", "blocks", "stateRoots", "nodes", "transactions", "receipts", "roots", "results"}
@@ -31,6 +32,8 @@ type KVConfig struct {
 	// NodeCacheBytes bounds the state-tree node cache; 0 selects
 	// DefaultNodeCacheBytes and a negative value disables caching.
 	NodeCacheBytes int `json:"nodeCacheBytes,omitempty"`
+	// SideBranches bounds stored non-canonical blocks of branch ledgers.
+	SideBranches SideBranchConfig `json:"sideBranches,omitempty"`
 }
 type KVDeps struct {
 	Archive      bodycap.TransactionArchive `json:"archive,omitempty"`
@@ -61,6 +64,14 @@ type KVStore struct {
 	beforeHead  func() error
 	observer    observe.StorageObserver
 	nodes       *nodeStore
+	side        sideLimits
+	evictSides  bool
+	// sideMu serializes branch imports and admission with the side index.
+	sideMu sync.Mutex
+	sides  sideIndex
+	// sidesDirty asks the next admission to rebuild the side index; set by
+	// Prune without taking sideMu.
+	sidesDirty atomic.Bool
 }
 
 func init() { pluginkit.Register("storage/kv", NewKV) }
@@ -82,7 +93,14 @@ func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	if c.NodeCacheBytes == 0 {
 		c.NodeCacheBytes = DefaultNodeCacheBytes
 	}
-	s := &KVStore{pins: make(map[statetree.NodeID]int), policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer}
+	side, e := c.SideBranches.limits()
+	if e != nil {
+		return nil, e
+	}
+	protocolSafety, protocolOK := d.Protocol.(chaincap.SideBranchPruning)
+	policySafety, policyOK := policy.(chaincap.SideBranchPruning)
+	evict := protocolOK && policyOK && protocolSafety.AllowsSideBranchPruning() && policySafety.AllowsSideBranchPruning()
+	s := &KVStore{pins: make(map[statetree.NodeID]int), policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer, side: side, evictSides: evict}
 	s.nodes = newNodeStore(c.NodeCacheBytes, s.database)
 	return s, nil
 }

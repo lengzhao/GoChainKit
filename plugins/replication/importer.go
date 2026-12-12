@@ -34,14 +34,85 @@ type ImportDeps struct {
 	// producers (consensus engines) and count as produced; others as imported.
 	Observer observe.ChainObserver `json:"observer,omitempty"`
 }
-type ImportConfig struct{}
+
+// ImportConfig bounds side blocks per delivering peer. Zero selects the
+// default; a negative PeerSideBlocks disables the quota. Ledger-wide limits
+// (fork depth, branch work, capacity) belong to the ledger's
+// chain.SideBranchAdmission, e.g. storage/kv sideBranches.
+type ImportConfig struct {
+	// PeerSideBlocks is the number of non-canonical blocks one authenticated
+	// peer may cause to be stored per PeerSideWindow (default 256, enough for a
+	// full DefaultMaxForkDepth reorg: its side blocks plus the detached ones).
+	PeerSideBlocks int `json:"peerSideBlocks,omitempty"`
+	// PeerSideWindow is the quota window as a Go duration (default "1m").
+	PeerSideWindow string `json:"peerSideWindow,omitempty"`
+}
+
+const (
+	DefaultPeerSideBlocks = 256
+	DefaultPeerSideWindow = time.Minute
+	// maxQuotaPeers bounds quota bookkeeping; expired entries are dropped first.
+	maxQuotaPeers = 4096
+)
+
 type branchImporter struct {
 	ImportDeps
-	mu sync.Mutex
+	mu        sync.Mutex
+	admission chaincap.SideBranchAdmission
+	quota     *peerQuota
+}
+
+// peerQuota counts side blocks stored per peer in fixed windows.
+type peerQuota struct {
+	mu     sync.Mutex
+	limit  int
+	window time.Duration
+	now    func() time.Time
+	peers  map[string]*quotaEntry
+}
+type quotaEntry struct {
+	start time.Time
+	used  int
+}
+
+func (q *peerQuota) entry(peer string) *quotaEntry {
+	now := q.now()
+	v, ok := q.peers[peer]
+	if ok && now.Sub(v.start) < q.window {
+		return v
+	}
+	if !ok && len(q.peers) >= maxQuotaPeers {
+		for k, e := range q.peers {
+			if now.Sub(e.start) >= q.window {
+				delete(q.peers, k)
+			}
+		}
+		if len(q.peers) >= maxQuotaPeers {
+			// Every tracked peer is still within its window: refuse to start
+			// tracking another rather than grow without bound.
+			return nil
+		}
+	}
+	v = &quotaEntry{start: now}
+	q.peers[peer] = v
+	return v
+}
+func (q *peerQuota) exhausted(peer string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	v := q.entry(peer)
+	return v == nil || v.used >= q.limit
+}
+func (q *peerQuota) charge(peer string, n int) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if v := q.entry(peer); v != nil {
+		v.used += n
+	}
 }
 
 func init() { pluginkit.Register("importer/branch", NewImporter) }
-func NewImporter(_ ImportConfig, d ImportDeps) (replicationcap.BlockImporter, error) {
+func NewImporter(c ImportConfig, d ImportDeps) (replicationcap.BlockImporter, error) {
 	if d.Rules == nil || d.Ledger == nil || d.Executor == nil || d.Pool == nil {
 		return nil, fmt.Errorf("import dependencies required")
 	}
@@ -56,7 +127,58 @@ func NewImporter(_ ImportConfig, d ImportDeps) (replicationcap.BlockImporter, er
 			return nil, e
 		}
 	}
-	return &branchImporter{ImportDeps: d}, nil
+	p := &branchImporter{ImportDeps: d}
+	p.admission, _ = d.Ledger.(chaincap.SideBranchAdmission)
+	if c.PeerSideBlocks >= 0 {
+		limit, window := c.PeerSideBlocks, DefaultPeerSideWindow
+		if limit == 0 {
+			limit = DefaultPeerSideBlocks
+		}
+		if c.PeerSideWindow != "" {
+			v, e := time.ParseDuration(c.PeerSideWindow)
+			if e != nil || v <= 0 {
+				return nil, fmt.Errorf("positive peerSideWindow required")
+			}
+			window = v
+		}
+		p.quota = &peerQuota{limit: limit, window: window, now: time.Now, peers: map[string]*quotaEntry{}}
+	}
+	return p, nil
+}
+
+// admit applies side-branch admission before any body fetch or execution. A
+// block extending the head is never limited.
+func (p *branchImporter) admit(ctx context.Context, b core.Block) (string, error) {
+	peer, fromPeer := replicationcap.PeerFrom(ctx)
+	if p.admission == nil && (p.quota == nil || !fromPeer) {
+		return "", nil
+	}
+	parent, e := p.Rules.Parent(b)
+	if e != nil {
+		return "", e
+	}
+	head, e := p.Ledger.Head(ctx)
+	if e != nil {
+		return "", localService(e)
+	}
+	if parent == head {
+		return "", nil
+	}
+	if p.quota != nil && fromPeer && p.quota.exhausted(peer) {
+		return "", &chaincap.SideBranchError{Reason: chaincap.SidePeerQuota}
+	}
+	if p.admission != nil {
+		if e = p.admission.AdmitBranch(ctx, parent, b); e != nil {
+			if expectedAdmissionError(e) {
+				return "", e
+			}
+			return "", localService(e)
+		}
+	}
+	if fromPeer {
+		return peer, nil
+	}
+	return "", nil
 }
 func (p *branchImporter) Protocol() core.ProtocolDescriptor { return p.ImportDeps.Rules.Protocol() }
 func (p *branchImporter) LedgerID() *core.LedgerIdentity    { return p.Ledger.LedgerID() }
@@ -100,6 +222,10 @@ func rejectReason(e error) (string, bool) {
 	if errors.As(e, &local) || errors.As(e, &committed) || errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
 		return "", false
 	}
+	var side *chaincap.SideBranchError
+	if errors.As(e, &side) {
+		return side.Reason, true
+	}
 	for _, c := range []struct {
 		err    error
 		reason string
@@ -113,6 +239,10 @@ func rejectReason(e error) (string, bool) {
 
 func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.ExecutionResult, stored *bool) (returnErr error) {
 	if e := p.precheckSeal(ctx, b); e != nil {
+		return e
+	}
+	peer, e := p.admit(ctx, b)
+	if e != nil {
 		return e
 	}
 	if p.Materializer != nil {
@@ -175,6 +305,17 @@ func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.
 		return localService(e)
 	}
 	*stored = true
+	// Charge the side blocks this import created: the block itself when it
+	// stayed off the canonical chain, else the blocks a switch detached. The
+	// latter bounds tie-break grinding (for example an authority member
+	// re-signing its slot), which the ledger exempts as a preferred switch.
+	if peer != "" && p.quota != nil {
+		if change.OldHead == change.NewHead {
+			p.quota.charge(peer, 1)
+		} else if n := len(change.Detached); n > 0 {
+			p.quota.charge(peer, n)
+		}
+	}
 	if p.Observer != nil {
 		source := observe.SourceImported
 		if r != nil {

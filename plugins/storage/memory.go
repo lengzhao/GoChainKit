@@ -11,7 +11,10 @@ import (
 	"github.com/lengzhao/pluginkit"
 )
 
-type MemoryConfig struct{}
+type MemoryConfig struct {
+	// SideBranches bounds stored non-canonical blocks, as for storage/kv.
+	SideBranches SideBranchConfig `json:"sideBranches,omitempty"`
+}
 type Deps struct {
 	Archive      bodycap.TransactionArchive `json:"archive,omitempty"`
 	Materializer bodycap.Materializer       `json:"materializer,omitempty"`
@@ -27,8 +30,8 @@ type Deps struct {
 type MemoryStore struct{ kv *KVStore }
 
 func init() { pluginkit.Register("storage/memory", NewMemory) }
-func NewMemory(_ MemoryConfig, d Deps) (*MemoryStore, error) {
-	kv, e := NewKV(KVConfig{}, KVDeps{Archive: d.Archive, Materializer: d.Materializer, Protocol: d.Protocol, Policy: d.Policy, Backend: backend.NewMemory()})
+func NewMemory(c MemoryConfig, d Deps) (*MemoryStore, error) {
+	kv, e := NewKV(KVConfig{SideBranches: c.SideBranches}, KVDeps{Archive: d.Archive, Materializer: d.Materializer, Protocol: d.Protocol, Policy: d.Policy, Backend: backend.NewMemory()})
 	if e != nil {
 		return nil, e
 	}
@@ -61,6 +64,11 @@ func (s *MemoryStore) Import(ctx context.Context, parent core.ID, b core.Block, 
 	return s.kv.Import(ctx, parent, b, r)
 }
 
+// AdmitBranch applies the same side-branch admission as the persistent KV ledger.
+func (s *MemoryStore) AdmitBranch(ctx context.Context, parent core.ID, b core.Block) error {
+	return s.kv.AdmitBranch(ctx, parent, b)
+}
+
 // Prune applies the same retention policy as the persistent KV ledger.
 func (s *MemoryStore) Prune(ctx context.Context, retain uint64) error {
 	return s.kv.Prune(ctx, retain)
@@ -70,7 +78,9 @@ func (s *MemoryStore) Confirmation(ctx context.Context, id core.ID) (query.Confi
 }
 
 var (
-	_ core.Ledger              = (*MemoryStore)(nil)
-	_ chaincap.BranchLedger    = (*MemoryStore)(nil)
-	_ query.ConfirmationReader = (*MemoryStore)(nil)
+	_ core.Ledger                  = (*MemoryStore)(nil)
+	_ chaincap.BranchLedger        = (*MemoryStore)(nil)
+	_ chaincap.SideBranchAdmission = (*MemoryStore)(nil)
+	_ chaincap.SideBranchAdmission = (*KVStore)(nil)
+	_ query.ConfirmationReader     = (*MemoryStore)(nil)
 )

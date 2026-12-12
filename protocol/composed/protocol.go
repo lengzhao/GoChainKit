@@ -547,3 +547,15 @@ func (p *Protocol) Attach(b core.Block, txs []core.Transaction) (core.Block, err
 	}
 	return Wrap(e)
 }
+
+// AllowsSideBranchPruning implements cap/chain.SideBranchPruning for both the
+// protocol and its branch policy. Composed blocks reference other blocks only
+// by Parent, and model-visible history is confined to the parent chain, so the
+// promise holds exactly when the Rule and the Choice both make it.
+func (p *Protocol) AllowsSideBranchPruning() bool {
+	return allowsPruning(p.rule) && allowsPruning(p.choice)
+}
+func allowsPruning(v any) bool {
+	safe, ok := v.(interface{ AllowsSideBranchPruning() bool })
+	return ok && safe.AllowsSideBranchPruning()
+}

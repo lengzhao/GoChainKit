@@ -15,7 +15,7 @@
 | H-5 | 高 | 交易池可被永久 Deferred 交易填满并经同步扩散 | 已修复（需配置 ledger 依赖；费率淘汰为后续任务） |
 | M-1 | 中 | libp2p 入站流无按 peer 限制，帧缓冲按声明长度预分配 | 已修复 |
 | M-2 | 中 | UTXO 余额查询每次全量扫描输出集 | 后续任务 |
-| M-3 | 中 | 有效侧链块无保存上限（低难度分叉、成员旧 slot 分叉） | 后续任务 |
+| M-3 | 中 | 有效侧链块无保存上限（低难度分叉、成员旧 slot 分叉） | 已修复 |
 | M-4 | 中 | PoA 签名器在同一 slot 内重组后会再签一个块（同 slot 双签），导致集成测试 `TestAuthorityThreeNodesHTTPForkAndObserverRecovery` 偶发失败 | 已修复 |
 | L-1 | 低 | `GET /v1/node` 公开 peer 与监听地址 | 接受风险 |
 | L-2 | 低 | `/metrics` 每次抓取复制并解码整个交易池 | 已修复（交易池实现 `core.MempoolInspector` 时） |
@@ -100,7 +100,14 @@
 - 位置：`plugins/replication/importer.go`（任何验证通过的分支都会执行并保存）；`plugins/storage/branch.go`
 - 描述：PoW 链在首次调整难度之前使用 `initialBits`。开发预设的难度极低，攻击者可以从创世附近低成本挖出任意多个侧链块；PoA 成员可以用自己过去的 slot 从任意祖先分叉签块。这些块都是有效块，会被执行并永久保存，导致磁盘与执行开销无界增长。
 - 触发条件：PoW 网络中的任一对端（难度越低越容易）；PoA 网络中的任一成员。
-- 处理结论：后续任务。需要侧链准入策略，例如最小累计工作量或检查点、最大分叉深度、每个 peer 的侧链配额，并与 TODO 中的“历史/侧链裁剪”一并设计。
+- 处理结论：已修复（GCK-12）。分支账本新增本地侧链准入 `sideBranches`，不改变链规则、选链身份或存储格式（见 [存储·侧链准入](storage.md#侧链准入)）：
+  - 最大分叉深度 `maxForkDepth`（默认 64）：分叉点比链头低超过 64 块就拒绝，即使分支更重也拒绝。从创世附近发起的低难度分叉，以及成员用旧 slot 发起的分叉，都在补正文和执行之前被拒绝。查找分叉点只回溯「链头加 64 个祖先」窗口和已保存的侧块，不扫描整条主链。
+  - PoW 最小工作量 `minWorkPercent`（默认 25）：侧分支自分叉点起的累计工作量低于主链同高度区间的 25% 就拒绝；`rules/pow` 每次调整难度最多 4 倍，诚实竞争分支不会低于这个比例。选链会切换过去的块不做这项检查。
+  - 侧块总量 `maxBlocks`（默认 1024）：满了以后淘汰死分支（分叉点已在窗口外，不可能再被延伸或重组），在同一事务中删除；不淘汰主链和窗口内的分支，淘汰不了就拒绝。删除沿用 GCK-5 的 `chain.SideBranchPruning` 承诺：`composed` 在 Rule 与 Choice 都声明时才声明，内置 `rules/pow`、`rules/poa`、`choice/authority`、`choice/work` 已声明，`powkv` 本来就已声明。
+  - 按 peer 配额：`sync/chain` 在上下文中标注已认证的 PeerID，`importer/branch` 限制单个 peer 每分钟最多导致保存 256 个侧块（`peerSideBlocks`/`peerSideWindow`）。切换主链时按被分离的块数计，这样权威成员同 slot 重签换头的刷块也受限。
+  - 拒绝原因 `fork_depth`、`weak_branch`、`side_limit`、`peer_quota` 计入 `gochainkit_blocks_rejected_total`，标签集合固定。账本在 `Import` 中原子地再检查一次，所以本地出块同样受约束。重启时从分支图重建侧块索引。
+  - 回归测试：`plugins/storage/side_test.go`（深度外拒绝、弱分支拒绝、无承诺时满了拒绝、只淘汰死分支且重启一致、默认窗口内 4 块深重组成功、prune 清扫被淘汰块的节点），`plugins/replication/side_admission_test.go`（peer 的 4 块深重组、深分叉在执行前拒绝并计入指标、按 peer 配额），`protocol/composed` 承诺委托测试。
+  - 残余风险：不作承诺的自定义协议满了以后只拒绝、不删除，死分支一直占用容量，需要调大上限；被淘汰块独有的状态树节点要等手动 `prune` 回收；选链会切换过去的块不受总量限制（每次最多超出一次重组的深度），PoA 同分换头只靠 peer 配额限流；节点与网络分叉超过 `maxForkDepth` 后不会自动重组，需要人工从备份或重新同步恢复。
 
 ### M-4 PoA 三节点集成测试偶发失败（根因：签名器同 slot 双签）
 
