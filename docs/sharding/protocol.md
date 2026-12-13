@@ -159,7 +159,7 @@ HTTP 提交接口对错片返回 `421 Misdirected Request`，响应体为 `{"cod
 
 ## 6. 跨片转账与消息（决策）
 
-**D9 消息结构与承诺。** 源分片执行 `xtransfer` 时依次完成以下操作：
+**D9 消息结构与承诺。** 源分片执行 `xtransfer` 时（`Dst = home(To)`）依次完成以下操作：
 1. 扣除 `Amount+Fee`；
 2. 分配序号：取 `seq = outbox[dst]`，然后令 `outbox[dst]++`；
 3. 生成消息：
@@ -188,7 +188,7 @@ Claim{ SourceHeader, FinalityCert, Messages []Message, Proofs [][]Hash }   // �
 ```
 
 验证顺序（先做便宜的检查）：
-1. 每条消息都满足 `Dst == self`、`Src != self`、`Src < N`；首条消息 `Seq == inbox[Src]`，后续消息依次 +1。
+1. 每条消息都满足 `Dst == self`、`home(To) == self`、`Src != self`、`Src < N`；首条消息 `Seq == inbox[Src]`，后续消息依次 +1。
 2. `SourceHeader.Binding == 平台清单推导出的 ShardChainID(Src)`。
 3. `FinalityCert` 证明 SourceHeader 已终局（§7），签名者取自清单中 Src 分片的成员集。
 4. 每条消息的 Merkle 证明都能对上 `SourceHeader.Outbox`。
