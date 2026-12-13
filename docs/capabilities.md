@@ -25,7 +25,7 @@
 | `cap/signer` | 共识签名及验证适配：签名套件、公钥、链/用途/版本域分离 | 已提供版本化 Ed25519 验签与 keystore Signer，独立公钥预检 |
 | `cap/body` | 引用体协议、同步与导入：解析引用、获取交易、完整装配 | 已提供独立正文归档、本地/远端补齐与请求服务，接入 composed 引用模式、导入、存储和分支恢复 |
 | `cap/state` | 合约调用适配：最小 Reader、Journal 工厂、隔离状态与 LIFO 检查点 | 已提供有界 Journal 和借用快照适配；不包含 Host、事件或持久提交 |
-| `cap/contract` | 合约模型：Runtime、CodeProvider、离线 Compiler、最小 Host | 契约草案，无 VM 实现 |
+| `cap/contract` | 合约模型：Runtime、CodeProvider、离线 Compiler、最小 Host | Runtime 已由 `contract` 包（插件 `contract/vm`，lengzhao/vm v0.1.0）实现，见 [Go 合约运行时](contract-vm.md)；部署/调用交易、Gas 结算与 processor 尚未接入 |
 | `cap/message` | 同步/投票等消息插件：复用一个 Network handler | 已提供有界 Router，sync 与正文服务通过版本化路由共用 Network |
 | `cap/query` | API 领域服务：交易受理结果、同一视图的交易/回执/链头读取、可选历史高度索引 | 受理与确认查询已接入领域服务、内存及 Bolt；可选 api/height 适配器及 api/http/height 路由：分支账本使用持久化 canonical 高度索引（`chain.AncestorIndex`），线性账本回退为祖先遍历 |
 | `cap/http` | 无账本 Transport、绑定链 owner 的 Server 与路由贡献能力 | `api/transport` 共用传输运行器；链 API 保留协议/账本检查，模型路由按需装配 |

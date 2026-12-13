@@ -15,6 +15,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/builder"
 	_ "github.com/lengzhao/GoChainKit/builder/selector"
 	_ "github.com/lengzhao/GoChainKit/consensus"
+	_ "github.com/lengzhao/GoChainKit/contract"
 	_ "github.com/lengzhao/GoChainKit/keystore"
 	_ "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	_ "github.com/lengzhao/GoChainKit/keystore/secret"
