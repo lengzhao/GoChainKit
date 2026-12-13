@@ -11,13 +11,13 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/lengzhao/GoChainKit/api"
 	transport "github.com/lengzhao/GoChainKit/api/http"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	query "github.com/lengzhao/GoChainKit/cap/query/evm"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/model/evm"
 	"io"
 	"net/http"
-	"reflect"
 	"strings"
 )
 
@@ -28,19 +28,15 @@ type Deps struct {
 }
 
 func validate(d Deps) error {
-	if d.Protocol == nil || d.Query == nil {
+	if capability.IsNil(d.Protocol) || d.Query == nil {
 		return fmt.Errorf("native API: protocol and query required")
-	}
-	v := reflect.ValueOf(d.Protocol)
-	if v.Kind() == reflect.Pointer && v.IsNil() {
-		return fmt.Errorf("native API: nil protocol")
 	}
 	return core.RequireCompatible(d.Query.Protocol(), d.Protocol)
 }
 
 type Routes struct {
 	query    *api.Service
-	engine   *evm.Engine
+	engine   query.EVMReader
 	contexts model.QueryContextProvider
 	codec    core.BlockCodec
 }
@@ -49,8 +45,8 @@ func New(_ Config, d Deps) (*Routes, error) {
 	if err := validate(d); err != nil {
 		return nil, err
 	}
-	e, ok := d.Protocol.ExecutionModel().(*evm.Engine)
-	if !ok || e == nil {
+	e, ok := d.Protocol.ExecutionModel().(query.EVMReader)
+	if !ok || capability.IsNil(e) {
 		return nil, fmt.Errorf("native EVM API requires active EVM model")
 	}
 	contexts, ok := d.Protocol.(model.QueryContextProvider)
@@ -168,7 +164,7 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 		transport.WriteError(w, errors.Join(err, s.Close()))
 		return
 	}
-	result, callErr := r.engine.CallInContext(req.Context(), s, evm.CallRequest{From: common.HexToAddress(input.From), To: common.HexToAddress(input.To), Data: input.Data, Value: input.Value, Gas: input.Gas}, execution)
+	result, callErr := r.engine.CallInContext(req.Context(), s, query.EVMCallRequest{From: common.HexToAddress(input.From), To: common.HexToAddress(input.To), Data: input.Data, Value: input.Value, Gas: input.Gas}, execution)
 	closeErr := s.Close()
 	err = errors.Join(callErr, closeErr)
 	if closeErr != nil {
@@ -177,11 +173,11 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 	}
 	status := 200
 	if err != nil {
-		if errors.Is(err, evm.ErrCallInput) {
+		if errors.Is(err, query.ErrEVMCallInput) {
 			transport.WriteError(w, api.ErrInvalidInput)
 			return
 		}
-		if errors.Is(err, evm.ErrCallExecution) {
+		if errors.Is(err, query.ErrEVMCallExecution) {
 			status = 422
 		} else {
 			transport.WriteError(w, err)

@@ -121,10 +121,12 @@ func Configuration(dir string, genesis int64, member valcap.Member) map[string]a
 		"consensus":   plugin("consensus/authority", map[string]any{"interval": "200ms"}, m("protocol", "protocol", "ledger", "ledger", "builder", "builder", "importer", "importer", "replication", "replication", "producer", "producer")),
 		"api-query":   plugin("api/query", nil, m("protocol", "protocol", "ledger", "ledger", "pool", "pool")),
 		"api-model":   plugin("api/http/account", nil, m("protocol", "protocol", "query", "api-query")),
-		"api-ops":     plugin("api/http/ops", nil, map[string]any{"ledger": "ledger", "pool": "pool", "network": "network", "height": "protocol", "metrics": "metrics", "storage": []string{"backend"}}),
+		"api-ops":     plugin("api/http/ops", nil, map[string]any{"capabilities": "capability-snapshot", "ledger": "ledger", "pool": "pool", "network": "network", "height": "protocol", "metrics": "metrics", "storage": []string{"backend"}}),
 		"api":         plugin("api/http", map[string]any{"listen": "127.0.0.1:0"}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model"}, "observer": "metrics"}),
 		"node":        plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api"}}),
 	}
-	p["main"] = plugin("node/application", nil, map[string]any{"node": "node", "apis": []string{"api"}, "networks": []string{"network"}})
+	sources := []string{"ledger", "pool", "importer", "replication", "producer", "api"}
+	p["capability-snapshot"] = plugin("node/capabilities", map[string]any{"names": sources}, map[string]any{"sources": sources})
+	p["main"] = plugin("node/application", nil, map[string]any{"capabilities": "api-ops", "node": "node", "apis": []string{"api"}, "networks": []string{"network"}})
 	return p
 }

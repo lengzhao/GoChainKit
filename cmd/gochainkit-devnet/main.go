@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/lengzhao/GoChainKit/keystore/wallet"
+	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
 	"github.com/lengzhao/GoChainKit/node/devnet"
 	"os"
 	"time"

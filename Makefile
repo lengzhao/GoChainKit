@@ -1,4 +1,4 @@
-.PHONY: build vet test race fmt bench bench-smoke rules ci
+.PHONY: build vet test race fmt bench bench-smoke rules dependencies dependencies-test dependencies-negative ci
 
 # Pinned Prometheus tooling. Override with a docker wrapper, e.g.
 #   make rules PROMTOOL="docker run --rm -v $$PWD:/w -w /w --entrypoint promtool prom/prometheus:$(PROMETHEUS_VERSION)"
@@ -57,4 +57,13 @@ rules:
 		echo "amtool not found; skipping Alertmanager config check (Alertmanager $(ALERTMANAGER_VERSION))."; \
 	fi
 
-ci: fmt build vet race rules
+dependencies:
+	python3 scripts/check-dependencies.py
+
+dependencies-test:
+	python3 scripts/check-dependencies-test.py
+
+dependencies-negative:
+	python3 scripts/check-dependencies-negative.py
+
+ci: dependencies dependencies-test fmt build vet race rules

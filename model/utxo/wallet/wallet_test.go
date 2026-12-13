@@ -5,10 +5,10 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
-	utxoapi "github.com/lengzhao/GoChainKit/api/http/utxo"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	utxoapi "github.com/lengzhao/GoChainKit/cap/query/utxo"
+	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/keystore"
-	"github.com/lengzhao/GoChainKit/model/asset"
 	"github.com/lengzhao/GoChainKit/model/utxo"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +19,7 @@ func TestBuildTransferSelectsMatureCoinsChangeAndFee(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	owner := asset.AddressOf(key[32:])
 	to := assetcap.Address{2}
-	coins := []utxoapi.Coin{{TransactionID: hex.EncodeToString(make([]byte, 32)), Amount: 100, Spendable: false}, {TransactionID: hex.EncodeToString(append(make([]byte, 31), 1)), Amount: 30, Spendable: true}, {TransactionID: hex.EncodeToString(append(make([]byte, 31), 2)), Amount: 40, Spendable: true}}
+	coins := []utxoapi.UTXOWireCoin{{TransactionID: hex.EncodeToString(make([]byte, 32)), Amount: 100, Spendable: false}, {TransactionID: hex.EncodeToString(append(make([]byte, 31), 1)), Amount: 30, Spendable: true}, {TransactionID: hex.EncodeToString(append(make([]byte, 31), 2)), Amount: 40, Spendable: true}}
 	tx, err := BuildTransfer("dev", key, to, 50, 3, coins)
 	if err != nil {
 		t.Fatal(err)
@@ -94,7 +94,7 @@ func TestClientAnchorsPaginationAndRejectsWrongOwner(t *testing.T) {
 		if calls == 2 && r.URL.Query().Get("at") != "abcd" {
 			t.Error("unanchored second page")
 		}
-		b := utxoapi.Balance{At: "abcd", Address: hex.EncodeToString(owner[:]), Height: 3, Coins: []utxoapi.Coin{{Amount: 1}}}
+		b := utxoapi.UTXOBalance{At: "abcd", Address: hex.EncodeToString(owner[:]), Height: 3, Coins: []utxoapi.UTXOWireCoin{{Amount: 1}}}
 		if calls == 1 {
 			b.NextOffset = 1
 		}
@@ -110,7 +110,7 @@ func TestClientAnchorsPaginationAndRejectsWrongOwner(t *testing.T) {
 		t.Fatal(b, err)
 	}
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(utxoapi.Balance{Address: "wrong"})
+		json.NewEncoder(w).Encode(utxoapi.UTXOBalance{Address: "wrong"})
 	}))
 	defer bad.Close()
 	client, _ = NewClient(bad.URL)

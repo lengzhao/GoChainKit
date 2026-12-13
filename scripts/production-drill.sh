@@ -170,11 +170,15 @@ code=$(curl -s -o /dev/null -w '%{http_code}' "$ADMIN/healthz")
 echo "without token: HTTP $code"
 echo "healthz: $(admin_get /healthz)"
 echo "readyz:  $(admin_get /readyz)"
-for path in /healthz /readyz /metrics; do
+for path in /healthz /readyz /metrics /capabilities; do
 	code=$(curl -s -o /dev/null -w '%{http_code}' "$API$path")
 	[ "$code" = 404 ] || fail "public API serves $path (HTTP $code)"
 done
-echo "public API does not serve /healthz /readyz /metrics (404)"
+echo "public API does not serve /healthz /readyz /metrics /capabilities (404)"
+admin_get /capabilities >"$WORK/capabilities.json"
+grep -q '"capability":"AdmissionChecker","status":"enabled"' "$WORK/capabilities.json" || fail "stateful admission capability not enabled"
+grep -q '"capability":"MempoolInspector","status":"enabled"' "$WORK/capabilities.json" || fail "mempool inspection capability not enabled"
+echo "capability report verified on the authenticated admin endpoint"
 admin_get /metrics | grep -E '^gochainkit_(up|ready|chain_head_height|ledger_head_readable|storage_file_size_bytes|storage_filesystem_avail_bytes)[ {]'
 admin_get /v1/admin/node >/dev/null
 # Reads (probes, scrapes, node status) are counted, never audited.

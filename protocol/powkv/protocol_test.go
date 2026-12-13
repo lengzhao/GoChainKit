@@ -1,7 +1,9 @@
 package powkv
 
 import (
+	"bytes"
 	"context"
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
 	"testing"
 )
@@ -40,6 +42,18 @@ func TestSealedRoundTripAndCommitments(t *testing.T) {
 	again, err := p.Seal(ctx, b)
 	if err != nil || again.ID() != b.ID() {
 		t.Fatal("sealing valid proof changed identity", err)
+	}
+	policy, ok := p.(chaincap.BranchPolicy)
+	if !ok || policy.PolicyID() != "cumulative-work/v1" {
+		t.Fatal("powkv must expose the persisted branch policy identity")
+	}
+	genesisScore, err := policy.Score(ctx, nil, g, nil)
+	if err != nil || len(genesisScore) != 0 {
+		t.Fatal("genesis work score", genesisScore, err)
+	}
+	score, err := policy.Score(ctx, nil, b, []byte{1})
+	if err != nil || !bytes.Equal(score, []byte{1, 1}) {
+		t.Fatal("persisted cumulative score must remain big-endian", score, err)
 	}
 	w, err := p.Work(b)
 	if err != nil || w.Int64() != 256 {

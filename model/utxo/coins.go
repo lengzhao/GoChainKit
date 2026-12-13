@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	query "github.com/lengzhao/GoChainKit/cap/query/utxo"
 	"github.com/lengzhao/GoChainKit/core"
 	"strings"
 )
@@ -24,14 +25,7 @@ func maturityKey(key string) string {
 
 // Coin is an anchored unspent output. Spendable is evaluated at the supplied
 // height; callers normally use next candidate height for wallet selection.
-type Coin struct {
-	Outpoint Outpoint
-	Output
-	Coinbase      bool
-	CreatedHeight uint64
-	MatureHeight  uint64
-	Spendable     bool
-}
+type Coin = query.UTXOCoin
 
 // Coins lists an owner's outputs in deterministic outpoint order. It reads one
 // immutable snapshot, honors cancellation, and returns caller-owned values.

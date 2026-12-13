@@ -82,7 +82,7 @@ height-index: {use: api/height, deps: {protocol: protocol, ledger: ledger}}
 api-height: {use: api/http/height, deps: {protocol: protocol, index: height-index}}
 api-ops:
   use: api/http/ops
-  deps: {ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics, storage: [backend, archive-backend]}
+  deps: {capabilities: capability-snapshot, ledger: ledger, pool: pool, network: network, height: protocol, metrics: metrics, storage: [backend, archive-backend]}
 api:
   use: api/http
   config: {listen: '127.0.0.1:8084'}
@@ -93,4 +93,9 @@ node:
   deps: {ledger: ledger, host: host, consensus: consensus, resources: [archive, ledger, network, router, body-server, api], workers: [api, body-server]}
 main:
   use: node/application
-  deps: {node: node, apis: [api], networks: [network]}
+  deps: {capabilities: api-ops, node: node, apis: [api], networks: [network]}
+
+capability-snapshot:
+  use: node/capabilities
+  config: {names: [ledger, pool, host, importer, replication, consensus, api]}
+  deps: {sources: [ledger, pool, host, importer, replication, consensus, api]}

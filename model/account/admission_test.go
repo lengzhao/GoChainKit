@@ -8,8 +8,8 @@ import (
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/modeltest"
-	"github.com/lengzhao/GoChainKit/model/asset"
 )
 
 func TestCheckAdmissionNonceAndBalance(t *testing.T) {

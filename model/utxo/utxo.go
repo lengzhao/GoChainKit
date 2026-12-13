@@ -12,25 +12,22 @@ import (
 	"fmt"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	query "github.com/lengzhao/GoChainKit/cap/query/utxo"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
-	"github.com/lengzhao/GoChainKit/model/asset"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 	"sort"
 )
 
-type Outpoint struct {
-	TransactionID [32]byte
-	Index         uint32
-}
+type Outpoint = query.UTXOOutpoint
+
 type Input struct {
 	Previous             Outpoint
 	PublicKey, Signature []byte
 }
-type Output struct {
-	To     assetcap.Address
-	Amount uint64
-}
+type Output = query.UTXOOutput
+
 type Transaction struct {
 	Network string
 	Inputs  []Input
@@ -221,8 +218,8 @@ func (e *Engine) Genesis(ctx context.Context) (map[string][]byte, error) {
 	}
 	out := map[string][]byte{}
 	for i, a := range e.allocations {
-		k := outputKey(Outpoint{e.genesisID, uint32(i)})
-		out[k] = encode(Output{a.Address, a.Amount})
+		k := outputKey(Outpoint{TransactionID: e.genesisID, Index: uint32(i)})
+		out[k] = encode(Output{To: a.Address, Amount: a.Amount})
 		out[ownerKey(a.Address, k)] = []byte{1}
 	}
 	return out, nil
@@ -425,7 +422,7 @@ func (e *Engine) CreditAtHeight(ctx context.Context, parent core.StateReader, mi
 	if height > ^uint64(0)-e.maturity {
 		return model.Transition{}, fmt.Errorf("coinbase maturity overflow")
 	}
-	writes := map[string][]byte{k: encode(Output{mint.To, mint.Amount}), ownerKey(mint.To, k): []byte{1}, marker: []byte{1}}
+	writes := map[string][]byte{k: encode(Output{To: mint.To, Amount: mint.Amount}), ownerKey(mint.To, k): []byte{1}, marker: []byte{1}}
 	if e.maturity != 0 {
 		writes[maturityKey(k)] = binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, height), height+e.maturity)
 	}
@@ -463,3 +460,7 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 }
 
 var _ model.Admitter = (*Engine)(nil)
+
+func (e *Engine) Lookup(ctx context.Context, s core.StateReader, p Outpoint) (Output, error) {
+	return Lookup(ctx, s, p)
+}

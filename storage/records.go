@@ -7,7 +7,7 @@ import (
 
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/storage/statetree"
+	"github.com/lengzhao/GoChainKit/internal/statetree"
 )
 
 // Format 5 keeps no separate branch record. Every field of the format-4

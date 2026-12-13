@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	query "github.com/lengzhao/GoChainKit/cap/query/evm"
 
 	"github.com/ethereum/go-ethereum/common"
 	geth "github.com/ethereum/go-ethereum/core"
@@ -17,11 +18,11 @@ import (
 
 // ErrCallInput classifies malformed or over-budget caller-supplied call fields.
 // State, history and trusted block-context failures do not use this sentinel.
-var ErrCallInput = errors.New("invalid EVM call input")
+var ErrCallInput = query.ErrEVMCallInput
 
 // ErrCallExecution classifies an EVM execution failure such as REVERT, invalid
 // opcode, invalid jump or stack exhaustion. The native VM error stays wrapped.
-var ErrCallExecution = errors.New("EVM call execution failed")
+var ErrCallExecution = query.ErrEVMCallExecution
 
 // Account reads balance, nonce and code from a caller-owned immutable snapshot.
 // It does not enumerate storage; Storage reads a specific slot instead.
@@ -51,19 +52,8 @@ func (e *Engine) Storage(ctx context.Context, parent core.StateReader, address c
 	return value, ctx.Err()
 }
 
-type CallRequest struct {
-	From  common.Address `json:"from"`
-	To    common.Address `json:"to"`
-	Data  []byte         `json:"data"`
-	Value string         `json:"value,omitempty"`
-	Gas   uint64         `json:"gas"`
-}
-
-type CallResult struct {
-	Data     []byte `json:"data"`
-	GasUsed  uint64 `json:"gasUsed"`
-	Reverted bool   `json:"reverted"`
-}
+type CallRequest = query.EVMCallRequest
+type CallResult = query.EVMCallResult
 
 // Call executes a message against an isolated copy without committing any writes.
 // It uses the snapshot's block context, with zero gas price and no fee charging.
@@ -174,7 +164,7 @@ func (e *Engine) call(ctx context.Context, parent core.StateReader, request Call
 	if err != nil {
 		return CallResult{}, fmt.Errorf("%w: %w", ErrCallInput, err)
 	}
-	output := CallResult{bytes.Clone(result.ReturnData), result.UsedGas, errors.Is(result.Err, vm.ErrExecutionReverted)}
+	output := CallResult{Data: bytes.Clone(result.ReturnData), GasUsed: result.UsedGas, Reverted: errors.Is(result.Err, vm.ErrExecutionReverted)}
 	if result.Err != nil {
 		return output, fmt.Errorf("%w: %w", ErrCallExecution, result.Err)
 	}

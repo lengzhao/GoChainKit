@@ -11,9 +11,10 @@ import (
 	"fmt"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
-	"github.com/lengzhao/GoChainKit/model/asset"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
@@ -135,7 +136,11 @@ func read(ctx context.Context, state *view.View, address assetcap.Address) (uint
 }
 
 // Account contains the balance and sequence at one state snapshot.
-type Account struct{ Balance, Nonce uint64 }
+type Account = query.AccountState
+
+func (e *Engine) ReadAccount(ctx context.Context, s core.StateReader, address assetcap.Address) (Account, error) {
+	return ReadAccount(ctx, s, address)
+}
 
 // ReadAccount reads one address without enumerating unrelated state. Missing
 // addresses have zero balance and nonce, as in transaction execution.
@@ -150,7 +155,7 @@ func ReadAccount(ctx context.Context, s core.StateReader, address assetcap.Addre
 	if len(data) != 16 {
 		return Account{}, fmt.Errorf("corrupt account record")
 	}
-	return Account{binary.BigEndian.Uint64(data[:8]), binary.BigEndian.Uint64(data[8:])}, nil
+	return Account{Balance: binary.BigEndian.Uint64(data[:8]), Nonce: binary.BigEndian.Uint64(data[8:])}, nil
 }
 func Balance(ctx context.Context, s core.StateReader, address assetcap.Address) (uint64, error) {
 	a, err := ReadAccount(ctx, s, address)

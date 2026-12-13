@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"io"
 	"time"
 
@@ -16,9 +17,10 @@ import (
 type AddressProvider interface{ Addresses() []string }
 
 type Deps struct {
-	Node     core.Node         `json:"node"`
-	Networks []AddressProvider `json:"networks,omitempty"`
-	APIs     []AddressProvider `json:"apis,omitempty"`
+	Capabilities capability.Reporter `json:"capabilities,omitempty"`
+	Node         core.Node           `json:"node"`
+	Networks     []AddressProvider   `json:"networks,omitempty"`
+	APIs         []AddressProvider   `json:"apis,omitempty"`
 }
 
 type Main struct {
@@ -45,6 +47,18 @@ func (m *Main) Run(ctx context.Context) error {
 		out = io.Discard
 	}
 	defer func() { m.out = nil }()
+	if !capability.IsNil(m.deps.Capabilities) {
+		for _, e := range m.deps.Capabilities.Capabilities() {
+			level := "Capability:"
+			if e.Status == capability.Degraded {
+				level = "WARN capability:"
+			}
+			if _, err := fmt.Fprintf(out, "%s component=%s dependency=%s capability=%s status=%s reason=%s\n", level, e.Component, e.Dependency, e.Capability, e.Status, e.Reason); err != nil {
+				return err
+			}
+		}
+	}
+
 	type report struct {
 		prefix string
 		source AddressProvider
