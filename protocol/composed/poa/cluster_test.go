@@ -1,0 +1,455 @@
+package poa
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"github.com/lengzhao/GoChainKit/cap/message"
+	signcap "github.com/lengzhao/GoChainKit/cap/signer"
+	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/testbackend"
+	"github.com/lengzhao/GoChainKit/keystore"
+	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	custody "github.com/lengzhao/GoChainKit/keystore/signer"
+	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+	"github.com/lengzhao/GoChainKit/storage"
+	"path/filepath"
+	"testing"
+	"time"
+)
+
+// The cluster is a deterministic, slot-stepped simulation of an n-member PoA
+// shard with finality voting. Every node runs the real protocol, storage
+// (bolt), executor, sealer and voter; only the transport is simulated so that
+// partitions, crashes, duplicate delivery and equivocation are reproducible.
+
+const (
+	clusterGenesis = int64(1_000_000_000)
+	clusterSlot    = int64(2)
+)
+
+type nopRouter struct{}
+
+func (nopRouter) Register(string, message.Handler) (message.Registration, error) {
+	return nopRegistration{}, nil
+}
+func (nopRouter) Request(context.Context, string, string, []byte) ([]byte, error) {
+	return nil, nil
+}
+func (nopRouter) Broadcast(context.Context, string, []byte) (message.BroadcastResult, error) {
+	return message.BroadcastResult{}, nil
+}
+
+type nopRegistration struct{}
+
+func (nopRegistration) Close() error { return nil }
+
+type clusterNode struct {
+	index  int
+	dir    string
+	p      *composed.Protocol
+	choice *Choice
+	rule   *Rules
+	store  *storage.KVStore
+	exec   *composed.Executor
+	sealer *Sealer
+	voter  *Voter
+	signer signcap.Signer
+	online bool
+	group  int
+	// finalized is the last finalized checkpoint observed, to check monotonicity.
+	finalized Checkpoint
+}
+
+type cluster struct {
+	t       *testing.T
+	ctx     context.Context
+	now     int64
+	keys    []ed25519.PrivateKey
+	members []valcap.Member
+	nodes   []*clusterNode
+	// finalizedAt is the global record of every finalized height ever observed
+	// by any node: a second ID at the same height is a safety violation.
+	finalizedAt map[uint64]string
+	// duplicate re-delivers every block and vote a second time.
+	duplicate bool
+}
+
+func newCluster(t *testing.T, n int) *cluster {
+	c := &cluster{t: t, ctx: context.Background(), now: clusterGenesis, finalizedAt: map[uint64]string{}, duplicate: true}
+	for i := range n {
+		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{byte(i + 1)}, 32))
+		c.keys = append(c.keys, key)
+		c.members = append(c.members, valcap.Member{ID: core.ID(fmt.Sprintf("m%02d", i)), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key[32:]}})
+	}
+	root := t.TempDir()
+	for i := range n {
+		node := &clusterNode{index: i, dir: filepath.Join(root, fmt.Sprintf("node%02d", i))}
+		c.nodes = append(c.nodes, node)
+		c.start(node)
+	}
+	return c
+}
+
+func (c *cluster) clock() time.Time { return time.Unix(c.now, 0) }
+
+// start (re)opens a node from its directory: chain database, slot record and
+// voting lock all persist across restarts.
+func (c *cluster) start(n *clusterNode) {
+	t := c.t
+	members, e := NewMembers(MembersConfig{Members: c.members})
+	if e != nil {
+		t.Fatal(e)
+	}
+	n.rule, e = New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, EpochSlots: 100, Clock: c.clock}, Deps{Members: members, Verifier: &suite.Verifier{}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	n.choice, e = NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	model, e := account.New(account.Config{Network: "finality"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	n.p, e = composed.New(composed.Config{Network: "finality", GenesisTime: clusterGenesis, Producer: []byte(c.members[n.index].ID), StateCommitment: "state-tree/v1", Clock: c.clock}, model, n.rule, n.choice)
+	if e != nil {
+		t.Fatal(e)
+	}
+	n.store, e = storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(n.dir, "chain.db")), Protocol: n.p})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = n.store.Start(c.ctx); e != nil {
+		t.Fatal(e)
+	}
+	if n.exec, e = composed.NewExecutor(n.p, n.store); e != nil {
+		t.Fatal(e)
+	}
+	keys := keystore.NewMemory()
+	if e = keys.Create(c.ctx, "consensus", c.keys[n.index]); e != nil {
+		t.Fatal(e)
+	}
+	n.signer, e = custody.New(custody.Config{KeyID: "consensus"}, custody.Deps{Store: keys})
+	if e != nil {
+		t.Fatal(e)
+	}
+	n.sealer, e = NewSealer(SealerConfig{SlotFile: filepath.Join(n.dir, "slot.json"), Clock: c.clock}, SealerDeps{Rule: n.rule, Signer: n.signer})
+	if e != nil {
+		t.Fatal(e)
+	}
+	n.voter, e = NewVoter(VoterConfig{LockFile: filepath.Join(n.dir, "vote-lock.json")}, VoterDeps{Choice: n.choice, Ledger: n.store, Router: nopRouter{}, Signer: n.signer})
+	if e != nil {
+		t.Fatal(e)
+	}
+	n.online = true
+}
+
+// crash stops a node abruptly (the store is closed; in-memory pools are lost).
+func (c *cluster) crash(n *clusterNode) {
+	if e := n.store.Stop(c.ctx); e != nil {
+		c.t.Fatal(e)
+	}
+	n.online = false
+}
+
+func (c *cluster) connected(a, b *clusterNode) bool {
+	return a.online && b.online && a.group == b.group
+}
+
+func (c *cluster) head(n *clusterNode) composed.Envelope {
+	id, e := n.store.Head(c.ctx)
+	if e != nil {
+		c.t.Fatal(e)
+	}
+	return c.block(n, id)
+}
+func (c *cluster) block(n *clusterNode, id core.ID) composed.Envelope {
+	b, e := n.store.Block(c.ctx, id)
+	if e != nil {
+		c.t.Fatal(e)
+	}
+	v, e := composed.Unwrap(b)
+	if e != nil {
+		c.t.Fatal(e)
+	}
+	return v
+}
+
+// produce builds, seals and locally imports the next block of n.
+func (c *cluster) produce(n *clusterNode) (core.Block, error) {
+	ctx := c.ctx
+	parent, e := n.store.Head(ctx)
+	if e != nil {
+		return nil, e
+	}
+	pb, e := n.store.Block(ctx, parent)
+	if e != nil {
+		return nil, e
+	}
+	if e = n.sealer.Ready(ctx, pb); e != nil {
+		return nil, e
+	}
+	draft, e := n.p.Draft(ctx, pb, nil)
+	if e != nil {
+		return nil, e
+	}
+	snap, e := n.store.Snapshot(ctx, parent)
+	if e != nil {
+		return nil, e
+	}
+	r, e := n.exec.Execute(ctx, snap, draft)
+	snap.Close()
+	if e != nil {
+		return nil, e
+	}
+	b, e := n.p.Finalize(ctx, draft, r)
+	if e != nil {
+		return nil, e
+	}
+	r.BlockID = b.ID()
+	if e = n.p.ValidateProposal(ctx, n.store, pb, b, r); e != nil {
+		return nil, e
+	}
+	if b, e = n.sealer.Seal(ctx, pb, b); e != nil {
+		return nil, e
+	}
+	return b, c.deliver(n, b)
+}
+
+// deliver validates, executes and imports b on n like the replication
+// importer does; already stored blocks are a no-op.
+func (c *cluster) deliver(n *clusterNode, b core.Block) error {
+	ctx := c.ctx
+	if _, e := n.store.Block(ctx, b.ID()); e == nil {
+		return nil
+	}
+	parent, e := n.p.Parent(b)
+	if e != nil {
+		return e
+	}
+	pb, e := n.store.Block(ctx, parent)
+	if e != nil {
+		return e
+	}
+	if e = n.p.ValidateCandidate(ctx, n.store, pb, b); e != nil {
+		return e
+	}
+	snap, e := n.store.Snapshot(ctx, parent)
+	if e != nil {
+		return e
+	}
+	r, e := n.exec.Execute(ctx, snap, b)
+	snap.Close()
+	if e != nil {
+		return e
+	}
+	r.BlockID = b.ID()
+	if e = n.p.ValidateBlock(ctx, n.store, pb, b, r); e != nil {
+		return e
+	}
+	if _, e = n.store.Import(ctx, parent, b, r); e != nil && !errors.Is(e, core.ErrAlreadyCommitted) {
+		return e
+	}
+	return nil
+}
+
+// sync copies every block on from's canonical chain that to lacks, ancestors
+// first (the replication sync loop in one step).
+func (c *cluster) sync(from, to *clusterNode) {
+	var missing []core.Block
+	id, _ := from.store.Head(c.ctx)
+	for id != "" {
+		if _, e := to.store.Block(c.ctx, id); e == nil {
+			break
+		}
+		b, e := from.store.Block(c.ctx, id)
+		if e != nil {
+			c.t.Fatal(e)
+		}
+		missing = append(missing, b)
+		id, _ = from.p.Parent(b)
+	}
+	for i := len(missing) - 1; i >= 0; i-- {
+		if e := c.deliver(to, missing[i]); e != nil {
+			c.t.Fatalf("sync m%02d→m%02d: %v", from.index, to.index, e)
+		}
+	}
+}
+
+func (c *cluster) syncAll() {
+	for _, a := range c.nodes {
+		for _, b := range c.nodes {
+			if a != b && c.connected(a, b) {
+				c.sync(a, b)
+			}
+		}
+	}
+}
+
+// vote lets every online node vote for its head and delivers all votes to
+// connected nodes (twice when duplicate delivery is on).
+func (c *cluster) vote() {
+	var out []struct {
+		from *clusterNode
+		sv   SignedVote
+	}
+	for _, n := range c.nodes {
+		if !n.online {
+			continue
+		}
+		head, _ := n.store.Head(c.ctx)
+		if e := n.voter.onHead(c.ctx, head); e != nil {
+			c.t.Fatal(e)
+		}
+		for len(n.voter.outbox) > 0 {
+			out = append(out, struct {
+				from *clusterNode
+				sv   SignedVote
+			}{n, <-n.voter.outbox})
+		}
+	}
+	c.broadcast(out)
+}
+
+func (c *cluster) broadcast(out []struct {
+	from *clusterNode
+	sv   SignedVote
+}) {
+	rounds := 1
+	if c.duplicate {
+		rounds = 2
+	}
+	for round := range rounds {
+		for _, m := range out {
+			for _, n := range c.nodes {
+				if n == m.from || !c.connected(n, m.from) {
+					continue
+				}
+				fresh, e := n.voter.Receive(c.ctx, m.sv)
+				if e != nil {
+					c.t.Fatal(e)
+				}
+				if round > 0 && fresh {
+					c.t.Fatal("duplicate vote counted as new")
+				}
+			}
+		}
+	}
+	for _, n := range c.nodes {
+		for len(n.voter.outbox) > 0 { // relays: transport is full mesh already
+			<-n.voter.outbox
+		}
+	}
+}
+
+// step advances one slot: the scheduled leader (if online) produces and
+// gossips its block, nodes sync and vote, then invariants are checked.
+func (c *cluster) step() {
+	c.now += clusterSlot
+	slot := uint64((c.now - clusterGenesis) / clusterSlot)
+	leader := c.nodes[(slot-1)%uint64(len(c.nodes))]
+	if leader.online {
+		b, e := c.produce(leader)
+		if e != nil && !errors.Is(e, core.ErrNoProposal) {
+			c.t.Fatalf("slot %d leader m%02d: %v", slot, leader.index, e)
+		}
+		if b != nil {
+			for _, n := range c.nodes {
+				if n != leader && c.connected(n, leader) {
+					c.sync(leader, n)
+					if c.duplicate {
+						if e := c.deliver(n, b); e != nil {
+							c.t.Fatal("duplicate block:", e)
+						}
+					}
+				}
+			}
+		}
+	}
+	c.syncAll()
+	c.vote()
+	c.check()
+}
+
+func (c *cluster) steps(k int) {
+	for range k {
+		c.step()
+	}
+}
+
+// check enforces safety on every online node: finalized checkpoints never move
+// backwards or off their chain, and no two nodes ever finalize different
+// blocks at the same height.
+func (c *cluster) check() {
+	for _, n := range c.nodes {
+		if !n.online {
+			continue
+		}
+		f, e := HeaderFinality(c.head(n))
+		if e != nil {
+			c.t.Fatal(e)
+		}
+		if f.Finalized.Height < n.finalized.Height {
+			c.t.Fatalf("m%02d finality regressed %d→%d", n.index, n.finalized.Height, f.Finalized.Height)
+		}
+		// Walk the finalized chain down to the previous finalized checkpoint,
+		// recording every height globally.
+		id := core.ID(string(f.Finalized.ID))
+		for {
+			v := c.block(n, id)
+			h := v.Header.Height
+			if prior, ok := c.finalizedAt[h]; ok && prior != string(id) {
+				c.t.Fatalf("CONFLICTING FINALITY at height %d (m%02d)", h, n.index)
+			}
+			c.finalizedAt[h] = string(id)
+			if h <= n.finalized.Height || h == 0 {
+				if h == n.finalized.Height && n.finalized.ID != nil && !bytes.Equal(n.finalized.ID, []byte(id)) {
+					c.t.Fatalf("m%02d finalized chain switched at height %d", n.index, h)
+				}
+				break
+			}
+			id = core.ID(string(v.Header.Parent))
+		}
+		n.finalized = f.Finalized
+	}
+}
+
+// progress returns min/max head and finalized heights over online nodes.
+func (c *cluster) progress() (minHead, maxHead, minFinal, maxFinal uint64) {
+	minHead, minFinal = ^uint64(0), ^uint64(0)
+	for _, n := range c.nodes {
+		if !n.online {
+			continue
+		}
+		h := c.head(n)
+		f, _ := HeaderFinality(h)
+		minHead, maxHead = min(minHead, h.Header.Height), max(maxHead, h.Header.Height)
+		minFinal, maxFinal = min(minFinal, f.Finalized.Height), max(maxFinal, f.Finalized.Height)
+	}
+	return
+}
+
+func (c *cluster) heads() map[string]int {
+	out := map[string]int{}
+	for _, n := range c.nodes {
+		if n.online {
+			id, _ := n.store.Head(c.ctx)
+			out[string(id)]++
+		}
+	}
+	return out
+}
+
+func (c *cluster) close() {
+	for _, n := range c.nodes {
+		if n.online {
+			_ = n.store.Stop(c.ctx)
+		}
+	}
+}

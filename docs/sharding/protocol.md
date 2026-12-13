@@ -243,6 +243,8 @@ Claim{ SourceHeader, FinalityCert, Messages []Message, Proofs [][]Hash }   // �
 - **预期延迟**：块 h 在 t 时刻出块，h+1 在 t+2s 出块并收集到票后，h 终局。正常情况约 3–5 s；出块者缺席时每缺一个 slot 再加 2 s。
 - **出块防双签**：`poa/sealer` 的“每个 slot 只签一次”记录改为落盘，在签名之前写入。
 
+> **实现说明（分片 03，见 [finality.md](finality.md)）**：证书由出块者写入子块的 `Header.Finality`，只能以父块为 Target，且 Source 必须等于父块头记录的证成块。因此投票的 Source 取“Target 区块头记录的证成块”，而不是投票者本地所知的最高证成块。证成、终局与选链都是区块头的纯函数。正常情况下，h 块导入时 h-2 已终局（约 4 s）。
+
 ---
 
 ## 8. 合约装配边界（决策，细节交给分片 05/06）
@@ -272,7 +274,7 @@ Claim{ SourceHeader, FinalityCert, Messages []Message, Proofs [][]Hash }   // �
 | --- | --- | --- | --- |
 | `shard`（新增） | `shard/manifest`、`shard/relay` | 平台清单解析与 PlatformID/ShardChainID 推导、`home()` 路由、Message/Merkle/Claim 编解码与验证、中继、`/v1/shard/*` API | 08、09 |
 | `model/account`（修改） | `model/account` | 交易 v2、种类分派、错片校验、outbox/inbox/supply 状态、claim 执行；依赖 `shard/manifest` | 08、09 |
-| `consensus/finality`（新增） | `consensus/finality` | Vote/Cert 编解码与验证、持久化投票锁、`consensus/vote/v1` 路由、证书存储、驱动 `Choice.Finalized` | 03 |
+| `protocol/composed/poa`（修改；原计划新增 `consensus/finality`，因依赖守卫禁止 `consensus/*` 引用 `protocol/composed`，改放此处） | `protocol/composed/poa/choice`、`protocol/composed/poa/voter` | Vote/Cert 编解码与验证、持久化投票锁、`consensus/vote/v1` 路由、聚票与证书池、举证、驱动 `Choice.Finalized` | 03 |
 | `protocol/composed`（修改） | — | 新增 `Header.Outbox`；`poa/choice` 增加“证成优先”和终局；`poa/sealer` 持久化防双签 | 03、09 |
 | `contract`（新增） | `contract/vm` | 宿主侧 StateStore、Deploy/Call 编排、gas 结算、code 正文；导入 `github.com/lengzhao/vm` | 05、06 |
 | `mempool`、`builder`（修改） | — | 按笔数和字节设上限；交易池容量 ≥ 4 个区块的交易量；评估 pubsub 传播 | 02、04 |
@@ -328,8 +330,9 @@ model:      { use: model/account, deps: { manifest: manifest } }
 members:    { use: protocol/composed/poa/members, deps: { manifest: manifest } }   # 成员来自清单
 rule:       { use: protocol/composed/poa/rules, deps: { manifest: manifest, members: members, verifier: verifier } }
 protocol:   { use: protocol/composed, deps: { manifest: manifest, model: model, rule: rule, choice: choice } } # network/genesisTime 由清单推导
-finality:   { use: consensus/finality, config: { keyID: consensus, voteFile: ./data/votes.db }, deps: { manifest: manifest, ledger: ledger, router: router, signer: signer, verifier: verifier } }
-choice:     { use: protocol/composed/poa/choice, deps: { finality: finality } }
+choice:     { use: protocol/composed/poa/choice, deps: { members: members, verifier: verifier } }
+voter:      { use: protocol/composed/poa/voter, config: { lockFile: ./data/vote-lock.json, evidenceFile: ./data/evidence.jsonl }, deps: { choice: choice, ledger: ledger, router: router, signer: signer } }  # node.workers 加入 voter
+producer:   { use: protocol/composed/poa/sealer, config: { slotFile: ./data/sealer-slot.json }, deps: { rule: rule, signer: signer } }
 pool:       { use: mempool/memory, config: { maxTransactions: 16000, maxBytes: 33554432, maxPerSender: 256 } }
 builder:    { use: builder/basic, config: { maxTransactions: 4000, maxTransactionBytes: 3145728 } }
 contract:   { use: contract/vm, config: { runtime: wasi, codeDir: ./data/code }, deps: { manifest: manifest } }
@@ -426,7 +429,7 @@ api-shard:  { use: shard/manifest#api }   # /v1/shard/info|outbox|finality；错
 ## 15. 任务边界速查
 
 - **02**：用清单生成 21 节点配置，固定 2 s 出块；确定 P1 和交易池、构块参数。
-- **03**：`consensus/finality` 与选链改造；持久化防双签；覆盖 T-FN-*、T-RC-*。
+- **03**：`poa/choice` 终局与选链改造、`poa/voter`；持久化防双签；覆盖 T-FN-*、T-RC-*。
 - **04**：1,000 TPS 压测与优化（P3、P7）；统计口径为 D13 的 `finalized`。
 - **05/06**：D15–D19 与 P2。
 - **07**：交易 v2 签名、路由、Salt 搜索、跨片转账追踪。

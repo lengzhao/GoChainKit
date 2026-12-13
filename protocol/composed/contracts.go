@@ -17,6 +17,10 @@ type Header struct {
 	TransactionsRoot, StateRoot, ReceiptsRoot []byte
 	Producer                                  []byte
 	Consensus                                 []byte
+	// Finality is owned by a FinalityChoice: an encoded, header-derivable
+	// justification/finality state plus an optional certificate for Parent.
+	// It stays empty under choices without finality, keeping their IDs stable.
+	Finality []byte `json:",omitempty"`
 }
 type Envelope struct {
 	Header       Header
@@ -51,6 +55,17 @@ type Choice interface {
 	Score(context.Context, core.ChainStore, Envelope, []byte) ([]byte, error)
 	Prefer(context.Context, core.ChainStore, Envelope, Envelope, []byte, []byte) (bool, error)
 	Finalized(context.Context, core.ChainStore, Envelope) (core.ID, error)
+}
+
+// FinalityChoice is an optional Choice whose justification and finality are
+// committed in Header.Finality, so that Score and Finalized stay pure functions
+// of headers. Certificate returns the bytes a proposer places in the next
+// header (local, may vary between proposers); ValidateFinality checks them
+// against the parent header only and must reject anything else.
+type FinalityChoice interface {
+	Choice
+	Certificate(ctx context.Context, parent Envelope) ([]byte, error)
+	ValidateFinality(ctx context.Context, parent, b Envelope) error
 }
 type SealingRule interface {
 	Rule
