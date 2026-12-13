@@ -289,7 +289,7 @@ func (m failedMaterializer) Materialize(context.Context, core.Block) (core.Block
 func TestImporterHydrationLocalFailureClassification(t *testing.T) {
 	disk := errors.New("archive disk fault")
 	for _, failure := range []error{errors.Join(bodycap.ErrUnavailable, disk), core.ErrNotFound} {
-		imp := &branchImporter{ImportDeps: ImportDeps{Rules: coldRules{}, Materializer: failedMaterializer{failure: failure}}}
+		imp := &branchImporter{ImportDeps: ImportDeps{Rules: coldRules{}, Ledger: snapshotLedger{}, Materializer: failedMaterializer{failure: failure}}}
 		e := imp.Import(context.Background(), powTestBlock("cold"), nil)
 		var local *replicationcap.LocalServiceError
 		if errors.Is(failure, bodycap.ErrUnavailable) != errors.As(e, &local) {
@@ -344,5 +344,18 @@ func TestImporterChecksSealBeforeFetchOrExecution(t *testing.T) {
 	}
 	if checked != 1 || fetched != 0 || executed != 0 {
 		t.Fatalf("seal checked %d, fetched %d, executed %d", checked, fetched, executed)
+	}
+}
+
+// A block already in the ledger is a duplicate: it is neither re-validated nor
+// re-executed (every synced peer serves each new block).
+func TestImporterSkipsStoredBlock(t *testing.T) {
+	never := errors.New("stored block executed again")
+	imp := &branchImporter{ImportDeps: ImportDeps{Rules: importRules{}, Ledger: snapshotLedger{reader: errorReader{}}, Executor: errorExecutor{failure: never}}}
+	if e := imp.Import(context.Background(), powTestBlock("parent"), nil); !errors.Is(e, core.ErrAlreadyCommitted) {
+		t.Fatalf("duplicate import: %v", e)
+	}
+	if e := imp.Import(context.Background(), powTestBlock("candidate"), nil); !errors.Is(e, never) {
+		t.Fatalf("new block not executed: %v", e)
 	}
 }

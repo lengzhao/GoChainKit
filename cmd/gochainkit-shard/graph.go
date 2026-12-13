@@ -1,0 +1,135 @@
+package main
+
+import (
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"path/filepath"
+
+	"github.com/lengzhao/GoChainKit/shard"
+	"gopkg.in/yaml.v3"
+)
+
+// Node holds the local, non-consensus settings of one member's process. Every
+// consensus parameter comes from the manifest.
+type Node struct {
+	Directory string   // keys/ and chain.db live here
+	P2P       string   // libp2p listen multiaddr
+	API       string   // HTTP listen host:port
+	Seeds     []string // full multiaddrs with /p2p/<peer ID>
+}
+
+// Production policy for one shard member, sized from protocol.md §13:
+// 1,000 TPS × 2 s = 2,000 tx/block; pool holds ≥ 4 blocks of the cap.
+type policy struct {
+	PoolTransactions int
+	PoolBytes        int
+	PerSender        int
+	SyncInterval     string
+	ConsensusTick    string
+}
+
+func defaultPolicy(m *shard.Manifest) policy {
+	return policy{
+		PoolTransactions: 4 * m.Limits.MaxBlockTransactions,
+		PoolBytes:        32 << 20,
+		PerSender:        256,
+		SyncInterval:     "100ms",
+		ConsensusTick:    "100ms",
+	}
+}
+
+func plugin(use string, config, deps any) map[string]any {
+	p := map[string]any{"use": use}
+	if config != nil {
+		p["config"] = config
+	}
+	if deps != nil {
+		p["deps"] = deps
+	}
+	return p
+}
+
+func m(kv ...string) map[string]string {
+	out := map[string]string{}
+	for i := 0; i < len(kv); i += 2 {
+		out[kv[i]] = kv[i+1]
+	}
+	return out
+}
+
+// Graph builds the plugin graph for member of shard id.
+func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any, error) {
+	s, e := mf.Shard(id)
+	if e != nil {
+		return nil, e
+	}
+	if _, e = s.Member(member); e != nil {
+		return nil, e
+	}
+	if n.Seeds == nil {
+		n.Seeds = []string{}
+	}
+	pol := defaultPolicy(mf)
+	network := mf.Network(id)
+	p := map[string]any{
+		"model":       plugin("model/account", map[string]any{"allocations": s.AssetAllocations()}, nil),
+		"members":     plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil),
+		"verifier":    plugin("keystore/ed25519/verifier", nil, nil),
+		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "epochSlots": mf.EpochSlots}, m("members", "members", "verifier", "verifier")),
+		"choice":      plugin("protocol/composed/poa/choice", nil, nil),
+		"protocol":    plugin("protocol/composed", map[string]any{"network": network, "genesisTime": mf.GenesisTime, "producer": hex.EncodeToString([]byte(member)), "stateCommitment": mf.StateCommitment}, m("model", "model", "rule", "rule", "choice", "choice")),
+		"backend":     plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(n.Directory, "chain.db")}, nil),
+		"metrics":     plugin("api/metrics", nil, nil),
+		"ledger":      plugin("storage/kv", nil, m("protocol", "protocol", "backend", "backend", "observer", "metrics")),
+		"pool":        plugin("mempool/memory", map[string]any{"maxTransactions": pol.PoolTransactions, "maxBytes": pol.PoolBytes, "maxPerSender": pol.PerSender, "nonceWindow": pol.PerSender}, m("protocol", "protocol", "ledger", "ledger", "observer", "metrics")),
+		"executor":    plugin("protocol/composed/executor", nil, m("protocol", "protocol", "history", "ledger")),
+		"selector":    plugin("builder/selector/fifo", nil, m("protocol", "protocol")),
+		"builder":     plugin("builder/basic", map[string]any{"maxTransactionBytes": mf.Limits.MaxBlockBytes, "maxTransactions": mf.Limits.MaxBlockTransactions}, m("protocol", "protocol", "ledger", "ledger", "pool", "pool", "executor", "executor", "selector", "selector")),
+		"host":        plugin("node/coordinator", nil, m("protocol", "protocol", "ledger", "ledger", "builder", "builder", "executor", "executor", "pool", "pool")),
+		"key-secret":  plugin("keystore/secret/env", map[string]any{"environment": "GOCHAINKIT_KEYSTORE_PASSWORD"}, nil),
+		"keys":        plugin("keystore/encrypted-file", map[string]any{"directory": filepath.Join(n.Directory, "keys")}, m("secret", "key-secret")),
+		"signer":      plugin("keystore/signer", map[string]any{"keyID": consensusKey, "unlocked": true}, m("store", "keys")),
+		"producer":    plugin("protocol/composed/poa/sealer", nil, m("rule", "rule", "signer", "signer", "observer", "metrics")),
+		"identity":    plugin("network/identity", map[string]any{"keyID": p2pKey}, m("store", "keys")),
+		"network":     plugin("network/libp2p", map[string]any{"listen": []string{n.P2P}, "seeds": n.Seeds}, m("protocol", "protocol", "identity", "identity")),
+		"importer":    plugin("replication/importer", nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "pool", "pool", "observer", "metrics")),
+		"router":      plugin("network/router", map[string]any{}, m("network", "network")),
+		"replication": plugin("replication/sync", map[string]any{"interval": pol.SyncInterval}, m("protocol", "protocol", "ledger", "ledger", "pool", "pool", "network", "network", "router", "router", "importer", "importer", "observer", "metrics")),
+		"consensus":   plugin("consensus/authority", map[string]any{"interval": pol.ConsensusTick}, m("protocol", "protocol", "ledger", "ledger", "builder", "builder", "importer", "importer", "replication", "replication", "producer", "producer")),
+		"api-query":   plugin("api/query", nil, m("protocol", "protocol", "ledger", "ledger", "pool", "pool")),
+		"api-model":   plugin("api/http/account", nil, m("protocol", "protocol", "query", "api-query")),
+		"api-ops":     plugin("api/http/ops", nil, map[string]any{"capabilities": "capability-snapshot", "ledger": "ledger", "pool": "pool", "network": "network", "height": "protocol", "metrics": "metrics", "storage": []string{"backend"}}),
+		"api":         plugin("api/http", map[string]any{"listen": n.API}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model"}, "observer": "metrics"}),
+		"node":        plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api"}}),
+	}
+	sources := []string{"ledger", "pool", "importer", "replication", "producer", "api"}
+	p["capability-snapshot"] = plugin("node/capabilities", map[string]any{"names": sources}, map[string]any{"sources": sources})
+	p["main"] = plugin("node/application", nil, map[string]any{"capabilities": "api-ops", "node": "node", "apis": []string{"api"}, "networks": []string{"network"}})
+	return p, nil
+}
+
+// GraphYAML renders a graph through JSON first, so byte slices and fixed
+// arrays take exactly the shapes the plugin decoders read.
+func GraphYAML(mf *shard.Manifest, id uint32, member string, n Node) ([]byte, error) {
+	g, e := Graph(mf, id, member, n)
+	if e != nil {
+		return nil, e
+	}
+	raw, e := json.Marshal(g)
+	if e != nil {
+		return nil, e
+	}
+	var plain any
+	if e = json.Unmarshal(raw, &plain); e != nil {
+		return nil, e
+	}
+	header := fmt.Sprintf("# Generated by gochainkit-shard from platform manifest %s, shard %d, member %s.\n# Consensus parameters come from the manifest; edit only local paths and endpoints.\n", hexID(mf), id, member)
+	body, e := yaml.Marshal(plain)
+	return append([]byte(header), body...), e
+}
+
+func hexID(mf *shard.Manifest) string {
+	id := mf.PlatformID()
+	return hex.EncodeToString(id[:])
+}

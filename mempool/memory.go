@@ -63,6 +63,11 @@ type Deps struct {
 type entry struct {
 	id   core.ID
 	data []byte
+	// tx is the decoded transaction. Transactions are immutable
+	// (core.Transaction), so listings share it instead of decoding — and
+	// re-verifying — every entry on each call: replication lists the pool
+	// for every peer on every round.
+	tx core.Transaction
 	// head is the canonical head the classification below was made against.
 	head     core.ID
 	deferred bool
@@ -214,7 +219,7 @@ func (p *pool) add(ctx context.Context, t core.Transaction) error {
 	if owned == nil || owned.ID() != t.ID() {
 		return fmt.Errorf("transaction codec changed identity")
 	}
-	e := entry{id: owned.ID(), data: bytes.Clone(data)}
+	e := entry{id: owned.ID(), data: bytes.Clone(data), tx: owned}
 	if p.checker != nil {
 		if err := p.refresh(ctx); err != nil {
 			return err
@@ -349,7 +354,7 @@ func (p *pool) refresh(ctx context.Context) error {
 	p.expire(p.now())
 	for _, e := range p.entries {
 		if e.head != head {
-			work = append(work, entry{id: e.id, data: e.data, checked: e.checked})
+			work = append(work, entry{id: e.id, data: e.data, tx: e.tx, checked: e.checked})
 		}
 	}
 	p.mu.Unlock()
@@ -371,11 +376,7 @@ func (p *pool) refresh(ctx context.Context) error {
 	}
 	results := make(map[core.ID]result, len(work))
 	for _, w := range work {
-		t, err := p.protocol.DecodeTransaction(w.data)
-		if err != nil {
-			return err
-		}
-		a, err := p.classify(ctx, h, t)
+		a, err := p.classify(ctx, h, w.tx)
 		if err != nil && !invalidAtHead(err) {
 			return err
 		}
@@ -435,23 +436,12 @@ func (p *pool) list(ctx context.Context, executable bool) ([]core.Transaction, e
 		}
 	}
 	p.mu.Lock()
-	var selected [][]byte
+	defer p.mu.Unlock()
+	var out []core.Transaction
 	for _, e := range p.entries {
 		if !executable || !e.deferred {
-			selected = append(selected, bytes.Clone(e.data))
+			out = append(out, e.tx)
 		}
-	}
-	p.mu.Unlock()
-	var out []core.Transaction
-	for _, data := range selected {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		t, err := p.protocol.DecodeTransaction(data)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, t)
 	}
 	return out, nil
 }

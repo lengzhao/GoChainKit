@@ -164,7 +164,7 @@ func TestSyncReportsPeerHeightAndGap(t *testing.T) {
 	// The responder advertises its canonical height.
 	server := &chainSync{SyncDeps: SyncDeps{Rules: rules, Ledger: ledger, Pool: powTestPool{}}}
 	raw, _ := json.Marshal(syncMessage{Descriptor: rules.Protocol()})
-	out, e := server.handle(ctx, raw)
+	out, e := server.handle(ctx, "test-peer", raw)
 	if e != nil {
 		t.Fatal(e)
 	}
