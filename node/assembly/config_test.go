@@ -33,6 +33,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/network/router"
 	_ "github.com/lengzhao/GoChainKit/node"
 	_ "github.com/lengzhao/GoChainKit/node/application"
+	_ "github.com/lengzhao/GoChainKit/node/capabilities"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/pow"

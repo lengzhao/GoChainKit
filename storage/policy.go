@@ -4,9 +4,7 @@ import (
 	"context"
 	"fmt"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
-	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	"github.com/lengzhao/GoChainKit/core"
-	work "github.com/lengzhao/GoChainKit/protocol/work"
 )
 
 func resolvePolicy(d Deps) (chaincap.BranchPolicy, error) {
@@ -14,8 +12,6 @@ func resolvePolicy(d Deps) (chaincap.BranchPolicy, error) {
 	if policy == nil {
 		if p, ok := d.Protocol.(chaincap.BranchPolicy); ok {
 			policy = p
-		} else if p, ok := d.Protocol.(consensuscap.WorkProtocol); ok {
-			policy, _ = work.New(p)
 		}
 	}
 	if policy == nil {

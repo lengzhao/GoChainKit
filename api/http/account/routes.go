@@ -6,12 +6,12 @@ import (
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
+	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	"github.com/lengzhao/GoChainKit/core"
-	domain "github.com/lengzhao/GoChainKit/model/account"
 	"net/http"
-	"reflect"
 )
 
 type Config struct{}
@@ -19,20 +19,23 @@ type Deps struct {
 	Protocol modelcap.Provider `json:"protocol"`
 	Query    *api.Service      `json:"query"`
 }
-type Routes struct{ query *api.Service }
+type Routes struct {
+	query  *api.Service
+	engine query.AccountReader
+}
 
 func New(_ Config, d Deps) (*Routes, error) {
-	if d.Protocol == nil || (reflect.ValueOf(d.Protocol).Kind() == reflect.Ptr && reflect.ValueOf(d.Protocol).IsNil()) || d.Query == nil {
+	if capability.IsNil(d.Protocol) || d.Query == nil {
 		return nil, fmt.Errorf("account API protocol and query required")
 	}
 	if err := core.RequireCompatible(d.Query.Protocol(), d.Protocol); err != nil {
 		return nil, err
 	}
-	engine, ok := d.Protocol.ExecutionModel().(*domain.Engine)
-	if !ok || engine == nil {
+	engine, ok := d.Protocol.ExecutionModel().(query.AccountReader)
+	if !ok || capability.IsNil(engine) {
 		return nil, fmt.Errorf("account API requires active account engine")
 	}
-	return &Routes{d.Query}, nil
+	return &Routes{d.Query, engine}, nil
 }
 func (r *Routes) Protocol() core.ProtocolDescriptor { return r.query.Protocol() }
 func (r *Routes) LedgerID() *core.LedgerIdentity    { return r.query.LedgerID() }
@@ -57,7 +60,7 @@ func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 	}
 	var address assetcap.Address
 	copy(address[:], []byte(id))
-	value, readErr := domain.ReadAccount(req.Context(), s, address)
+	value, readErr := r.engine.ReadAccount(req.Context(), s, address)
 	if err = errors.Join(readErr, s.Close()); err != nil {
 		wire.WriteError(w, err)
 		return

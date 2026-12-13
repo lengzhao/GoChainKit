@@ -6,13 +6,13 @@ import (
 	"fmt"
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
+	query "github.com/lengzhao/GoChainKit/cap/query/utxo"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/model/asset"
-	domain "github.com/lengzhao/GoChainKit/model/utxo"
+	"github.com/lengzhao/GoChainKit/internal/asset"
 	"net/http"
-	"reflect"
 	"strconv"
 )
 
@@ -23,19 +23,19 @@ type Deps struct {
 }
 type Routes struct {
 	query   *api.Service
-	engine  *domain.Engine
+	engine  query.UTXOReader
 	heights modelcap.BlockHeights
 }
 
 func New(_ Config, d Deps) (*Routes, error) {
-	if d.Protocol == nil || (reflect.ValueOf(d.Protocol).Kind() == reflect.Ptr && reflect.ValueOf(d.Protocol).IsNil()) || d.Query == nil {
+	if capability.IsNil(d.Protocol) || d.Query == nil {
 		return nil, fmt.Errorf("utxo API protocol and query required")
 	}
 	if err := core.RequireCompatible(d.Query.Protocol(), d.Protocol); err != nil {
 		return nil, err
 	}
-	engine, ok := d.Protocol.ExecutionModel().(*domain.Engine)
-	if !ok || engine == nil {
+	engine, ok := d.Protocol.ExecutionModel().(query.UTXOReader)
+	if !ok || capability.IsNil(engine) {
 		return nil, fmt.Errorf("utxo API requires active utxo engine")
 	}
 	heights, _ := d.Protocol.(modelcap.BlockHeights)
@@ -49,24 +49,8 @@ func (r *Routes) Routes() []httpcap.Route {
 
 // Balance is anchored to At. Spendable is evaluated for the next block; totals
 // cover all coins, while Coins is paged. All amounts/heights are decimal strings.
-type Balance struct {
-	At         string `json:"at"`
-	Address    string `json:"address"`
-	Height     uint64 `json:"height,string"`
-	Spendable  uint64 `json:"spendable,string"`
-	Immature   uint64 `json:"immature,string"`
-	Coins      []Coin `json:"coins"`
-	NextOffset int    `json:"nextOffset"`
-}
-type Coin struct {
-	TransactionID string `json:"transactionId"`
-	Index         uint32 `json:"index,string"`
-	Amount        uint64 `json:"amount,string"`
-	Coinbase      bool   `json:"coinbase"`
-	CreatedHeight uint64 `json:"createdHeight,string"`
-	MatureHeight  uint64 `json:"matureHeight,string"`
-	Spendable     bool   `json:"spendable"`
-}
+type Balance = query.UTXOBalance
+type Coin = query.UTXOWireCoin
 
 func (r *Routes) address(w http.ResponseWriter, req *http.Request) {
 	if r.heights == nil {
@@ -152,7 +136,7 @@ func (r *Routes) address(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		if i >= offset && i-offset < limit {
-			out.Coins = append(out.Coins, Coin{hex.EncodeToString(c.Outpoint.TransactionID[:]), c.Outpoint.Index, c.Amount, c.Coinbase, c.CreatedHeight, c.MatureHeight, c.Spendable})
+			out.Coins = append(out.Coins, Coin{TransactionID: hex.EncodeToString(c.Outpoint.TransactionID[:]), Index: c.Outpoint.Index, Amount: c.Amount, Coinbase: c.Coinbase, CreatedHeight: c.CreatedHeight, MatureHeight: c.MatureHeight, Spendable: c.Spendable})
 		}
 	}
 	if offset < len(coins) && len(coins)-offset > limit {
@@ -181,9 +165,9 @@ func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, err)
 		return
 	}
-	point := domain.Outpoint{Index: uint32(index)}
+	point := query.UTXOOutpoint{Index: uint32(index)}
 	copy(point.TransactionID[:], []byte(id))
-	value, readErr := domain.Lookup(req.Context(), s, point)
+	value, readErr := r.engine.Lookup(req.Context(), s, point)
 	if err = errors.Join(readErr, s.Close()); err != nil {
 		wire.WriteError(w, err)
 		return

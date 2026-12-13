@@ -8,7 +8,7 @@ import (
 
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/storage/statetree"
+	"github.com/lengzhao/GoChainKit/internal/statetree"
 )
 
 // MigrationReport summarizes a conversion to the current format. Blocks and

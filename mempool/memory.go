@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
 	"slices"
@@ -70,25 +71,27 @@ type entry struct {
 	checked  uint64    // classification sequence; lower was checked earlier
 }
 type pool struct {
-	mu       sync.Mutex
-	maintain sync.Mutex // serializes rechecks; always acquired before mu
-	cfg      MemoryConfig
-	ttl      time.Duration
-	protocol core.TransactionProtocol
-	ledger   core.LedgerReader
-	checker  core.AdmissionChecker
-	observer observe.MempoolObserver
-	now      func() time.Time
-	entries  []entry // arrival order
-	ids      map[core.ID]bool
-	bytes    int
-	deferred int
-	senders  map[string]int
-	seq      uint64 // last classification sequence number
+	mu                  sync.Mutex
+	maintain            sync.Mutex // serializes rechecks; always acquired before mu
+	cfg                 MemoryConfig
+	ttl                 time.Duration
+	protocol            core.TransactionProtocol
+	ledger              core.LedgerReader
+	admissionConfigured bool
+	checker             core.AdmissionChecker
+	observer            observe.MempoolObserver
+	now                 func() time.Time
+	entries             []entry // arrival order
+	ids                 map[core.ID]bool
+	bytes               int
+	deferred            int
+	senders             map[string]int
+	seq                 uint64 // last classification sequence number
 }
 
 func NewMemory(cfg MemoryConfig, deps Deps) (core.Mempool, error) {
-	if deps.Protocol == nil || cfg.MaxTransactions <= 0 || cfg.MaxBytes <= 0 {
+	admissionConfigured := deps.Ledger != nil || cfg.MaxDeferred != 0 || cfg.DeferredTTL != "" || cfg.MaxPerSender != 0 || cfg.NonceWindow != 0 || cfg.RecheckBudget != 0
+	if capability.IsNil(deps.Protocol) || cfg.MaxTransactions <= 0 || cfg.MaxBytes <= 0 {
 		return nil, fmt.Errorf("mempool/memory: protocol and positive limits required")
 	}
 	if err := deps.Protocol.Protocol().Validate(); err != nil {
@@ -116,8 +119,8 @@ func NewMemory(cfg MemoryConfig, deps Deps) (core.Mempool, error) {
 			return nil, fmt.Errorf("mempool/memory: deferredTTL must be a duration in (0, 24h]")
 		}
 	}
-	p := &pool{cfg: cfg, ttl: ttl, protocol: deps.Protocol, observer: deps.Observer, now: time.Now, ids: make(map[core.ID]bool), senders: make(map[string]int)}
-	if deps.Ledger != nil {
+	p := &pool{admissionConfigured: admissionConfigured, cfg: cfg, ttl: ttl, protocol: deps.Protocol, observer: deps.Observer, now: time.Now, ids: make(map[core.ID]bool), senders: make(map[string]int)}
+	if !capability.IsNil(deps.Ledger) {
 		if deps.Ledger.LedgerID() == nil {
 			return nil, core.ErrLedgerMismatch
 		}

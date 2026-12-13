@@ -36,7 +36,7 @@ api-query:
   deps: {protocol: protocol, ledger: ledger, pool: pool}
 api-ops:
   use: api/http/ops
-  deps: {ledger: ledger, pool: pool, height: protocol, metrics: metrics, storage: [backend]}
+  deps: {capabilities: capability-snapshot, ledger: ledger, pool: pool, height: protocol, metrics: metrics, storage: [backend]}
 api:
   use: api/http
   config: {listen: '127.0.0.1:8080'}
@@ -47,4 +47,9 @@ node:
   deps: {ledger: ledger, host: host, consensus: consensus, resources: [api], workers: [api]}
 main:
   use: node/application
-  deps: {node: node, apis: [api]}
+  deps: {capabilities: api-ops, node: node, apis: [api]}
+
+capability-snapshot:
+  use: node/capabilities
+  config: {names: [ledger, pool, host, api]}
+  deps: {sources: [ledger, pool, host, api]}

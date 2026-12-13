@@ -10,12 +10,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	utxoapi "github.com/lengzhao/GoChainKit/api/http/utxo"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
+	utxoapi "github.com/lengzhao/GoChainKit/cap/query/utxo"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
-	"github.com/lengzhao/GoChainKit/model/asset"
 	"github.com/lengzhao/GoChainKit/model/utxo"
 	"io"
 	"net/http"
@@ -89,7 +89,7 @@ func ParseAddress(raw string) (assetcap.Address, error) {
 
 // BuildTransfer uses ordered, confirmed spendable coins; change returns to the
 // signing key. Amount and fee are integer base units, with checked arithmetic.
-func BuildTransfer(network string, key ed25519.PrivateKey, to assetcap.Address, amount, fee uint64, coins []utxoapi.Coin) (core.Transaction, error) {
+func BuildTransfer(network string, key ed25519.PrivateKey, to assetcap.Address, amount, fee uint64, coins []utxoapi.UTXOWireCoin) (core.Transaction, error) {
 	if len(key) != ed25519.PrivateKeySize || !bytes.Equal(ed25519.NewKeyFromSeed(key[:32]), key) || amount == 0 {
 		return nil, fmt.Errorf("valid key and positive amount required")
 	}
@@ -179,16 +179,16 @@ func (c *Client) Request(ctx context.Context, method, path string, in, out any) 
 	}
 	return json.Unmarshal(data, out)
 }
-func (c *Client) Balance(ctx context.Context, address assetcap.Address) (utxoapi.Balance, error) {
+func (c *Client) Balance(ctx context.Context, address assetcap.Address) (utxoapi.UTXOBalance, error) {
 	owner := hex.EncodeToString(address[:])
-	out := utxoapi.Balance{}
+	out := utxoapi.UTXOBalance{}
 	offset := 0
 	for pages := 0; pages < 4096; pages++ {
 		path := "/v1/addresses/" + owner + "/utxos?limit=256&offset=" + strconv.Itoa(offset)
 		if out.At != "" {
 			path += "&at=" + url.QueryEscape(out.At)
 		}
-		var page utxoapi.Balance
+		var page utxoapi.UTXOBalance
 		if err := c.Request(ctx, "GET", path, nil, &page); err != nil {
 			return out, err
 		}

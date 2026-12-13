@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	query "github.com/lengzhao/GoChainKit/cap/query/evm"
 	"math/big"
 	"strings"
 
@@ -20,12 +21,7 @@ import (
 
 // Account is a genesis allocation or a query result. Storage allocations use
 // exact 32-byte hexadecimal keys/values. Query storage separately with Storage.
-type Account struct {
-	Balance string            `json:"balance"`
-	Nonce   uint64            `json:"nonce,omitempty"`
-	Code    []byte            `json:"code,omitempty"`
-	Storage map[string]string `json:"storage,omitempty"`
-}
+type Account = query.EVMAccount
 
 // Config fixes a London-from-genesis profile, a constant base fee, and a fixed
 // fee recipient. All these policies and genesis allocations bind model identity.

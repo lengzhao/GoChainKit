@@ -22,6 +22,8 @@ jobs:
         run: |
           out=$(gofmt -l $(git ls-files '*.go'))
           if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
+      - name: dependency boundaries
+        run: make dependencies dependencies-test dependencies-negative
       - run: go build ./...
       - run: go vet ./...
       - name: test (race)

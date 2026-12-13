@@ -8,12 +8,12 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lengzhao/GoChainKit/api"
 	transport "github.com/lengzhao/GoChainKit/api/http"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	query "github.com/lengzhao/GoChainKit/cap/query/bitcoin"
 	"github.com/lengzhao/GoChainKit/core"
-	btc "github.com/lengzhao/GoChainKit/model/bitcoin"
 	"net/http"
-	"reflect"
 	"strconv"
 )
 
@@ -24,27 +24,23 @@ type Deps struct {
 }
 
 func validate(d Deps) error {
-	if d.Protocol == nil || d.Query == nil {
+	if capability.IsNil(d.Protocol) || d.Query == nil {
 		return fmt.Errorf("native API: protocol and query required")
-	}
-	v := reflect.ValueOf(d.Protocol)
-	if v.Kind() == reflect.Pointer && v.IsNil() {
-		return fmt.Errorf("native API: nil protocol")
 	}
 	return core.RequireCompatible(d.Query.Protocol(), d.Protocol)
 }
 
 type Routes struct {
 	query  *api.Service
-	engine *btc.Engine
+	engine query.BitcoinReader
 }
 
 func New(_ Config, d Deps) (*Routes, error) {
 	if err := validate(d); err != nil {
 		return nil, err
 	}
-	e, ok := d.Protocol.ExecutionModel().(*btc.Engine)
-	if !ok || e == nil {
+	e, ok := d.Protocol.ExecutionModel().(query.BitcoinReader)
+	if !ok || capability.IsNil(e) {
 		return nil, fmt.Errorf("native bitcoin API requires active bitcoin model")
 	}
 	return &Routes{d.Query, e}, nil
@@ -98,7 +94,7 @@ func (r *Routes) output(w http.ResponseWriter, req *http.Request) {
 	}
 	transport.WriteJSON(w, 200, struct {
 		At string `json:"at"`
-		btc.Output
+		query.BitcoinOutput
 	}{transport.Hex(anchor), out})
 }
 

@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net"
 	std "net/http"
 	"os"
@@ -138,6 +139,10 @@ func NewAdmin(c AdminConfig, d AdminDeps) (out *AdminServer, err error) {
 	}
 	if !nilValue(d.Observer) {
 		s.obs, _ = d.Observer.(observe.AdminObserver)
+		if nilValue(s.obs) {
+			s.obs = nil
+			slog.Warn("optional capability unavailable", "component", "admin", "dependency", "observer", "capability", "AdminObserver", "fallback", "admin outcome metrics unavailable")
+		}
 	}
 	handler := std.HandlerFunc(func(w std.ResponseWriter, r *std.Request) {
 		raw := r.Header.Get("Authorization")

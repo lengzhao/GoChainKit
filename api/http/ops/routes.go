@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,7 +20,7 @@ import (
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
-	resource "github.com/lengzhao/GoChainKit/node/resource"
+	resource "github.com/lengzhao/GoChainKit/internal/resource"
 )
 
 // HeadReader is the cheap committed-head probe. It must not take a state snapshot.
@@ -50,12 +51,13 @@ type HeightReader interface {
 // Storage lists backends whose local files (observe.DataFileProvider, e.g.
 // storage/backend/bolt) are reported by size and filesystem free space.
 type Deps struct {
-	Ledger  HeadReader                 `json:"ledger"`
-	Pool    core.Mempool               `json:"pool,omitempty"`
-	Network networkcap.Network         `json:"network,omitempty"`
-	Height  HeightReader               `json:"height,omitempty"`
-	Metrics observe.Exporter           `json:"metrics,omitempty"`
-	Storage []observe.DataFileProvider `json:"storage,omitempty"`
+	Capabilities capability.Reporter        `json:"capabilities,omitempty"`
+	Ledger       HeadReader                 `json:"ledger"`
+	Pool         core.Mempool               `json:"pool,omitempty"`
+	Network      networkcap.Network         `json:"network,omitempty"`
+	Height       HeightReader               `json:"height,omitempty"`
+	Metrics      observe.Exporter           `json:"metrics,omitempty"`
+	Storage      []observe.DataFileProvider `json:"storage,omitempty"`
 }
 
 type Routes struct {
@@ -141,6 +143,7 @@ func (r *Routes) Protocol() core.ProtocolDescriptor { return r.d.Ledger.Protocol
 func (r *Routes) LedgerID() *core.LedgerIdentity    { return r.d.Ledger.LedgerID() }
 func (r *Routes) Routes() []httpcap.Route {
 	return []httpcap.Route{
+		{Pattern: "GET /capabilities", Handler: http.HandlerFunc(r.capabilities)},
 		{Pattern: "GET /healthz", Handler: http.HandlerFunc(r.health)},
 		{Pattern: "GET /readyz", Handler: http.HandlerFunc(r.ready)},
 		{Pattern: "GET /metrics", Handler: http.HandlerFunc(r.metrics)},

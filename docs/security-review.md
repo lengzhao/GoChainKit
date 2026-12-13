@@ -169,14 +169,14 @@
 ### L-6 口令来源与开发默认口令
 
 - 严重度：低
-- 位置：`keystore/secret/env.go:25`；`keystore/wallet/secret.go:17`；`compose.yaml:7`
+- 位置：`keystore/secret/env.go:25`；`model/utxo/wallet/secret.go:17`；`compose.yaml:7`
 - 描述：口令只能通过环境变量提供，同用户进程和 `/proc/<pid>/environ` 可以读取，也没有强度校验。compose 未设置口令时会回退到 `development-only-change-me`。
 - 处理结论：接受风险。KDF 为 scrypt（N=2¹⁷，r=8，p=1）+ AES-256-GCM，弱口令只影响离线破解成本。默认口令只用于本地演示，`docs/docker-devnet.md` 已写明。生产应通过 `secret` 插件接入 KMS 或文件型密钥来源（当前可另写 `SecretSource` 插件）。
 
 ### L-7 钱包信任节点响应
 
 - 严重度：低
-- 位置：`keystore/wallet/wallet.go`（`Send` 使用 `/v1/node` 返回的网络名与 `/utxos` 返回的币额）
+- 位置：`model/utxo/wallet/wallet.go`（`Send` 使用 `/v1/node` 返回的网络名与 `/utxos` 返回的币额）
 - 描述：UTXO 签名不承诺输入金额。恶意或被劫持的节点可以少报币额，使找零变少、多出的部分成为手续费；也可以返回错误的网络名。
 - 处理结论：接受风险。钱包设计上连接自有节点，默认地址为 127.0.0.1，远程连接应使用 https。将输入金额纳入签名需要升级协议。
 

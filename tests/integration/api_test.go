@@ -35,7 +35,7 @@ import (
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/node/assembly"
 
-	"github.com/lengzhao/GoChainKit/model/asset"
+	"github.com/lengzhao/GoChainKit/internal/asset"
 	_ "github.com/lengzhao/GoChainKit/model/bitcoin"
 	_ "github.com/lengzhao/GoChainKit/model/bitcoin/adapter"
 	_ "github.com/lengzhao/GoChainKit/model/evm"
@@ -47,6 +47,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/network/router"
 	_ "github.com/lengzhao/GoChainKit/node"
 	_ "github.com/lengzhao/GoChainKit/node/application"
+	_ "github.com/lengzhao/GoChainKit/node/capabilities"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/pow"

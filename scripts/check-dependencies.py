@@ -1,0 +1,86 @@
+#!/usr/bin/env python3
+"""Enforce Go package boundaries from go list's resolved import graph."""
+import json
+import os
+import subprocess
+import sys
+
+MODULE = "github.com/lengzhao/GoChainKit/"
+PURE = {"internal/asset", "internal/jsoncodec", "internal/resource", "internal/statetree"}
+# These packages generate runnable devnet configurations and keys. Their exact
+# implementation dependencies are composition, never reusable node services.
+COMPOSITION = {
+    "node/devnet": {"keystore", "model/utxo/wallet", "network/identity", "protocol/composed/pow"},
+    "node/devnet/authority": {"keystore", "keystore/ed25519", "keystore/secret"},
+}
+# Test fixtures are explicitly named; no general internal/* escape hatch.
+FIXTURES = {"internal/modeltest", "internal/routertest", "internal/testbackend", "internal/testprotocol"}
+FIXTURE_IMPORTS = {
+    "internal/routertest": {"network/router"},
+    "internal/testbackend": {"storage/backend"},
+}
+
+
+def violation(source, target, test=False):
+    if not target.startswith(MODULE):
+        # Pure helpers cannot acquire third-party implementation dependencies.
+        return source in PURE and "." in target.split("/")[0]
+    target = target[len(MODULE):]
+    domain = source.split("/")[0]
+    target_domain = target.split("/")[0]
+    if domain == "core":
+        return True
+    if domain == "cap":
+        return target_domain not in {"core", "cap"}
+    if source in PURE:
+        return target_domain not in {"core", "cap"} and target not in PURE
+    # Fixtures must never become a bridge for production consumers, including
+    # command composition roots. Only actual test files and tests/* can use them.
+    if target in FIXTURES:
+        return not (test or domain == "tests")
+    if test or domain in {"cmd", "tests"}:
+        return False
+    if target in FIXTURE_IMPORTS.get(source, set()):
+        return False
+    if target_domain in {"core", "cap"} or target in PURE:
+        return False
+    if target in COMPOSITION.get(source, set()):
+        return False
+    return domain != target_domain or domain == "internal"
+
+
+def check(packages):
+    failures = []
+    for package in packages:
+        name = package["ImportPath"]
+        if not name.startswith(MODULE):
+            continue
+        source = name[len(MODULE):]
+        for field in ("Imports", "TestImports", "XTestImports"):
+            for target in package.get(field, []):
+                if violation(source, target, field != "Imports"):
+                    failures.append(f"{source} -> {target} ({field})")
+    return sorted(set(failures))
+
+
+def main():
+    result = subprocess.run([os.environ.get("GO", "go"), "list", "-json", "./..."], capture_output=True, text=True)
+    if result.returncode:
+        sys.stderr.write(result.stderr)
+        return result.returncode
+    decoder = json.JSONDecoder()
+    data, packages = result.stdout.lstrip(), []
+    while data:
+        package, end = decoder.raw_decode(data)
+        packages.append(package)
+        data = data[end:].lstrip()
+    failures = check(packages)
+    if failures:
+        print("Forbidden dependency directions:\n" + "\n".join(failures), file=sys.stderr)
+        return 1
+    print("Dependency boundaries passed")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

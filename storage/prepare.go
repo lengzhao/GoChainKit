@@ -6,7 +6,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/storage/statetree"
+	"github.com/lengzhao/GoChainKit/internal/statetree"
 )
 
 type storedTransaction struct {

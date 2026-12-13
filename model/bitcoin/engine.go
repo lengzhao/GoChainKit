@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	query "github.com/lengzhao/GoChainKit/cap/query/bitcoin"
 	stateview "github.com/lengzhao/GoChainKit/model/internal/view"
 	"math"
 	"time"
@@ -37,12 +38,7 @@ type Config struct {
 }
 
 // Output includes the deterministic metadata needed for relative locks.
-type Output struct {
-	Value      int64  `json:"value,string"`
-	Script     []byte `json:"script"`
-	Height     int32  `json:"height"`
-	MedianTime int64  `json:"medianTime"`
-}
+type Output = query.BitcoinOutput
 
 // Engine has immutable configuration; all execution state belongs to its snapshot.
 // Supply is allocated at genesis, ordinary coinbase is forbidden, and fees burn.
@@ -106,7 +102,7 @@ func (e *Engine) Genesis(ctx context.Context) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for i, p := range e.GenesisOutpoints() {
 		a := e.config.Allocations[i]
-		raw, _ := json.Marshal(Output{a.Value, a.Script, 0, e.config.GenesisTime})
+		raw, _ := json.Marshal(Output{Value: a.Value, Script: a.Script, Height: 0, MedianTime: e.config.GenesisTime})
 		out[outputKey(p)] = raw
 	}
 	return out, nil
@@ -297,7 +293,7 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 			} else if exists {
 				return reject(core.TransactionRejected, fmt.Errorf("bitcoin output collision"))
 			}
-			raw, _ := json.Marshal(Output{coin.Value, coin.PkScript, height, median})
+			raw, _ := json.Marshal(Output{Value: coin.Value, Script: coin.PkScript, Height: height, MedianTime: median})
 			state.Set(key, raw)
 		}
 		state.Set(marker(tx.ID()), []byte{1})

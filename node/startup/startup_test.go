@@ -44,10 +44,11 @@ import (
 	_ "github.com/lengzhao/GoChainKit/network/router"
 	_ "github.com/lengzhao/GoChainKit/node"
 	_ "github.com/lengzhao/GoChainKit/node/application"
+	_ "github.com/lengzhao/GoChainKit/node/capabilities"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/pow"
-	_ "github.com/lengzhao/GoChainKit/protocol/kv"
+	"github.com/lengzhao/GoChainKit/protocol/kv"
 	_ "github.com/lengzhao/GoChainKit/protocol/powkv"
 	_ "github.com/lengzhao/GoChainKit/replication"
 	_ "github.com/lengzhao/GoChainKit/replication/body"
@@ -108,7 +109,7 @@ func TestStartupBoundedNodeAndReopen(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		err, out := execute(t, ctx, "--config", path, "--run-for", "1s")
 		cancel()
-		if err != nil || !strings.Contains(out, "API: http://127.0.0.1:") {
+		if err != nil || !strings.Contains(out, "API: http://127.0.0.1:") || !strings.Contains(out, "capability=AdmissionChecker status=enabled") || !strings.Contains(out, "capability=MempoolInspector status=enabled") || !strings.Contains(out, "capability=TrustedDecoder status=enabled") {
 			t.Fatalf("bounded run: %v output=%q", err, out)
 		}
 	}
@@ -214,5 +215,43 @@ func TestStartupParentCancellationPreservesCommittedFailure(t *testing.T) {
 				t.Fatalf("committed failure lost: %v", err)
 			}
 		})
+	}
+}
+
+// This protocol deliberately hides optional extensions while preserving the
+// required protocol contract. Startup must describe the resulting fallbacks.
+type requiredProtocol interface{ core.Protocol }
+type protocolWithoutOptional struct{ requiredProtocol }
+
+func init() {
+	pluginkit.Register("test/no-optional-protocol", func(c kv.Config) (core.Protocol, error) {
+		p, err := kv.New(c)
+		if err != nil {
+			return nil, err
+		}
+		return protocolWithoutOptional{p}, nil
+	})
+}
+func TestRealStartupWarnsForConfiguredMissingCapability(t *testing.T) {
+	data, err := os.ReadFile("../../presets/single.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := strings.ReplaceAll(string(data), "data/chain.db", filepath.Join(t.TempDir(), "chain.db"))
+	config = strings.ReplaceAll(config, "127.0.0.1:8080", "127.0.0.1:0")
+	config = strings.Replace(config, "use: protocol/kv\n", "use: test/no-optional-protocol\n", 1)
+	config = strings.Replace(config, ", height: protocol", "", 1)
+	path := filepath.Join(t.TempDir(), "node.yaml")
+	if err = os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err, out := execute(t, context.Background(), "--config", path, "--run-for", "1s")
+	if err != nil {
+		t.Fatal(err, out)
+	}
+	for _, want := range []string{"WARN capability: component=ledger dependency=protocol capability=TrustedDecoder status=degraded", "WARN capability: component=pool dependency=protocol/ledger capability=AdmissionChecker status=degraded"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %s", want, out)
+		}
 	}
 }
