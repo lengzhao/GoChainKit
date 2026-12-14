@@ -118,6 +118,16 @@ func TestAuthorityFinalityOverNetwork(t *testing.T) {
 			}
 			// With a quorum live, the next proposer must hold the head's
 			// certificate before the slot ends, as the 03 step did.
+			// The fake clock must not pass a deadline only because a slow
+			// (race, loaded CI) proposer has not produced yet: with a quorum,
+			// wait for every due height, except an offline proposer's, which
+			// is filled one slot later under a timeout certificate.
+			slot := uint64(now.Load() - authorityGenesis)
+			due := poa.Proposer(h.Header.Height+1, h.Header.View, len(nodes))
+			if len(ns) >= poa.Quorum(len(nodes)) && h.Header.Height < slot && (online[due] || h.Header.Height+1 < slot) {
+				stable = 0
+				return false
+			}
 			// An offline proposer's height is filled by proposer(h+1, v+1).
 			next := poa.Proposer(h.Header.Height+1, h.Header.View, len(nodes))
 			if !online[next] {
