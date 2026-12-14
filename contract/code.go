@@ -17,11 +17,14 @@ import (
 	capartifact "github.com/lengzhao/vm/cap/artifact"
 	vmcontract "github.com/lengzhao/vm/cap/contract"
 	capdeployment "github.com/lengzhao/vm/cap/deployment"
+	caphost "github.com/lengzhao/vm/cap/host"
 	capprotocol "github.com/lengzhao/vm/cap/protocol"
 	integrity "github.com/lengzhao/vm/plugins/artifact"
 	"github.com/lengzhao/vm/plugins/deployment"
 
+	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
+	"github.com/lengzhao/GoChainKit/core"
 )
 
 // Chain state layout. Everything under Prefix belongs to this runtime.
@@ -41,9 +44,8 @@ const (
 )
 
 var (
-	// ErrRejected marks a deterministic deployment rejection: every node
-	// reaches the same verdict from the same state and package.
-	ErrRejected = errors.New("contract: deployment rejected")
+	// ErrRejected is capcontract.ErrRejected.
+	ErrRejected = capcontract.ErrRejected
 	// ErrNotDeployed reports that no contract is bound to an address.
 	ErrNotDeployed = errors.New("contract: contract not deployed")
 )
@@ -228,14 +230,15 @@ type PackageInfo struct {
 	Artifact *capartifact.Artifact
 }
 
-// Deploy binds a package to the address derived from input (vm deployment v1)
-// inside j. It is atomic on j: on any error j is unchanged. Errors wrapping
-// ErrRejected are deterministic; others are local faults that must abort the
-// enclosing block execution. ChainID must carry the chain and shard identity.
-func (r *Runtime) Deploy(ctx context.Context, j capstate.Journal, pkg []byte, input capdeployment.DeploymentInput) (string, error) {
+// Deploy binds a package to the address derived from d and the package
+// manifest (vm deployment v1: network, sender, nonce, salt, artifact digest) inside j. It is atomic on j: on any error j is unchanged. Errors
+// wrapping ErrRejected are deterministic; others are local faults that must
+// abort the enclosing block execution.
+func (r *Runtime) Deploy(ctx context.Context, j capstate.Journal, pkg []byte, d capcontract.Deployment) (core.ID, error) {
 	if j == nil {
 		return "", errors.New("contract: journal required")
 	}
+	input := deploymentInput(d)
 	a, err := r.code.materialize(ctx, pkg)
 	if err != nil {
 		return "", err
@@ -285,7 +288,29 @@ func (r *Runtime) Deploy(ctx context.Context, j capstate.Journal, pkg []byte, in
 	if err != nil {
 		return "", errors.Join(err, j.Revert(ctx, cp))
 	}
-	return address, j.Release(ctx, cp)
+	return core.ID(address), j.Release(ctx, cp)
+}
+
+func deploymentInput(d capcontract.Deployment) capdeployment.DeploymentInput {
+	return capdeployment.DeploymentInput{ChainID: d.Network, Sender: caphost.Address(d.Sender), Nonce: d.Nonce, Salt: d.Salt}
+}
+
+// Address returns the address Deploy assigns to pkg under d without touching
+// chain state, so wallets can name a contract before its deployment executes.
+func Address(pkg []byte, d capcontract.Deployment) (core.ID, error) {
+	meta, _, err := splitPackage(pkg)
+	if err != nil {
+		return "", err
+	}
+	var a capartifact.Artifact
+	if err := json.Unmarshal(meta, &a); err != nil || !validDigest(a.ManifestSHA256) {
+		return "", fmt.Errorf("%w: artifact metadata", ErrRejected)
+	}
+	address, err := deployment.DeriveAddress(deploymentInput(d), a.ManifestSHA256)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrRejected, err)
+	}
+	return core.ID(address), nil
 }
 
 // Inspect decodes and verifies a package offline (tooling and admission).

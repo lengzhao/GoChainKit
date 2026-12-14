@@ -68,7 +68,7 @@ func (e *Engine) home(a assetcap.Address) uint32 { return shardcap.Home(a, e.sha
 // builders and importers reject misrouted transactions alike.
 func (e *Engine) checkKind(t Transaction) error {
 	if e.shard == nil {
-		if t.Kind != KindTransfer {
+		if t.Kind != KindTransfer && !t.isContract() {
 			return fmt.Errorf("cross-shard transaction on an unsharded chain")
 		}
 		return nil
@@ -85,6 +85,15 @@ func (e *Engine) checkKind(t Transaction) error {
 		}
 		if t.Kind == KindXTransfer && local {
 			return fmt.Errorf("wrong shard: cross-shard transfer to a local recipient")
+		}
+	case KindDeploy, KindCall:
+		// v1 has no cross-shard contract calls; a deployment's address is
+		// checked at execution, once the package is decoded.
+		if home := e.home(asset.AddressOf(t.PublicKey)); home != self {
+			return fmt.Errorf("wrong shard: sender belongs to shard %d", home)
+		}
+		if t.Kind == KindCall && e.home(t.To) != self {
+			return fmt.Errorf("wrong shard: contract belongs to shard %d", e.home(t.To))
 		}
 	case KindClaim:
 		msgs := t.Claim.Messages
@@ -151,7 +160,7 @@ func inboxKey(src uint32) string  { return seqKey("shard/inbox/", src) }
 const supplyKey = "shard/supply"
 
 // readSeq returns the next sequence number stored at k (1 when absent).
-func readSeq(ctx context.Context, state *view.View, k string) (uint64, error) {
+func readSeq(ctx context.Context, state getter, k string) (uint64, error) {
 	data, ok, err := state.Get(ctx, k)
 	if err != nil || !ok {
 		return 1, err
@@ -164,13 +173,15 @@ func readSeq(ctx context.Context, state *view.View, k string) (uint64, error) {
 
 // emit assigns the next outbox sequence number for the recipient's shard and
 // returns the message committed through this transaction's receipt.
-func (e *Engine) emit(ctx context.Context, state *view.View, tx core.Transaction, sender assetcap.Address, t Transaction) (shardcap.Message, error) {
+func (e *Engine) emit(ctx context.Context, state store, tx core.Transaction, sender assetcap.Address, t Transaction) (shardcap.Message, error) {
 	dst := e.home(t.To)
 	seq, err := readSeq(ctx, state, outboxKey(dst))
 	if err != nil {
 		return shardcap.Message{}, err
 	}
-	state.Set(outboxKey(dst), binary.BigEndian.AppendUint64(nil, seq+1))
+	if err := state.Set(ctx, outboxKey(dst), binary.BigEndian.AppendUint64(nil, seq+1)); err != nil {
+		return shardcap.Message{}, err
+	}
 	return shardcap.Message{Src: e.shard.ID, Dst: dst, Seq: seq, From: sender, To: t.To, Amount: t.Amount, TxID: []byte(tx.ID())}, nil
 }
 
@@ -210,7 +221,7 @@ func (e *Engine) verifyClaim(ctx context.Context, tx core.Transaction, c *shardc
 }
 
 // executeClaim credits a verified, in-order claim and advances the inbox.
-func (e *Engine) executeClaim(ctx context.Context, state *view.View, tx core.Transaction, t Transaction) (uint64, error) {
+func (e *Engine) executeClaim(ctx context.Context, state store, tx core.Transaction, t Transaction) (uint64, error) {
 	c := t.Claim
 	src := c.Messages[0].Src
 	next, err := readSeq(ctx, state, inboxKey(src))
@@ -240,10 +251,11 @@ func (e *Engine) executeClaim(ctx context.Context, state *view.View, tx core.Tra
 		if total, err = asset.Add(total, m.Amount); err != nil {
 			return 0, claimError(tx, core.TransactionRejected, "claim total overflow")
 		}
-		state.Set(key(m.To), encodeAccount(balance, nonce))
+		if err := state.Set(ctx, key(m.To), encodeAccount(balance, nonce)); err != nil {
+			return 0, err
+		}
 	}
-	state.Set(inboxKey(src), binary.BigEndian.AppendUint64(nil, next+uint64(len(c.Messages))))
-	return total, nil
+	return total, state.Set(ctx, inboxKey(src), binary.BigEndian.AppendUint64(nil, next+uint64(len(c.Messages))))
 }
 
 // admitClaim verifies a claim at head so invalid ones never reach a block.
@@ -272,7 +284,7 @@ type Supply struct {
 
 type supplyFlow struct{ out, in, burned uint64 }
 
-func addSupply(ctx context.Context, state *view.View, f supplyFlow) error {
+func addSupply(ctx context.Context, state store, f supplyFlow) error {
 	if f == (supplyFlow{}) {
 		return nil
 	}
@@ -292,8 +304,7 @@ func addSupply(ctx context.Context, state *view.View, f supplyFlow) error {
 	s.Burned += f.burned
 	out := binary.BigEndian.AppendUint64(nil, s.Out)
 	out = binary.BigEndian.AppendUint64(out, s.In)
-	state.Set(supplyKey, binary.BigEndian.AppendUint64(out, s.Burned))
-	return nil
+	return state.Set(ctx, supplyKey, binary.BigEndian.AppendUint64(out, s.Burned))
 }
 func decodeSupply(data []byte) (Supply, error) {
 	if len(data) != 24 {

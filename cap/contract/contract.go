@@ -4,6 +4,7 @@ package contract
 
 import (
 	"context"
+	"errors"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/GoChainKit/core"
@@ -72,4 +73,32 @@ type Host interface {
 type Runtime interface {
 	Identity() RuntimeID
 	Execute(context.Context, Request, Host) (Result, error)
+}
+
+// Deployment is the address domain of one deployment: Network carries the
+// chain and shard identity, Sender the authenticated deployer, Nonce the
+// sender sequence consumed by the deploying transaction and Salt a free value
+// wallets choose, for example to place the address on a given shard.
+type Deployment struct {
+	Network string
+	Sender  core.ID
+	Nonce   uint64
+	Salt    [32]byte
+}
+
+// ErrRejected marks a deterministic deployment rejection: every node reaches
+// the same verdict from the same state, package and deployment.
+var ErrRejected = errors.New("contract: deployment rejected")
+
+// Deployer binds a code package to the address derived from Deployment and the
+// package identity inside the journal. It is atomic on the journal. Errors
+// wrapping ErrRejected are agreed outcomes; any other error is a local fault.
+type Deployer interface {
+	Deploy(context.Context, state.Journal, []byte, Deployment) (core.ID, error)
+}
+
+// Engine is a runtime that also accepts deployments.
+type Engine interface {
+	Runtime
+	Deployer
 }
