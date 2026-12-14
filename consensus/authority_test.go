@@ -55,7 +55,7 @@ func TestAuthorityShutdownPreservesCommittedFailure(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, 32))
 	members, _ := static.NewMembers(static.MembersConfig{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key[32:]}}}})
-	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 1, EpochSlots: 10}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
+	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 1}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
 	clock := func() time.Time { return time.Unix(102, 0) }
 	model, _ := account.New(account.Config{Signatures: suite.Verifier{}, Network: "shutdown"})
 	branch, e := choice.NewChoice(choice.ChoiceConfig{}, choice.ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
@@ -112,7 +112,7 @@ func TestAuthoritySlotBoundaryContinues(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, 32))
 	other := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{8}, 32))
 	members, _ := static.NewMembers(static.MembersConfig{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key[32:]}}, {ID: "b", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: other[32:]}}}})
-	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 1, EpochSlots: 10}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
+	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 1}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
 	now := int64(102)
 	clock := func() time.Time { return time.Unix(now, 0) }
 	model, _ := account.New(account.Config{Signatures: suite.Verifier{}, Network: "shutdown"})

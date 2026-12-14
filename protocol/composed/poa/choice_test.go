@@ -241,8 +241,9 @@ func TestValidateFinalityRejectsTampering(t *testing.T) {
 	}
 }
 
-// Fork choice: higher justified checkpoint wins over height; then height;
-// then the smaller ID.
+// Fork choice: higher justified checkpoint wins over view and height; then
+// view (a fill block beats a late block, a rebuilt branch a longer one);
+// then height; then the smaller ID.
 func TestChoiceOrdering(t *testing.T) {
 	ctx := context.Background()
 	c := newCommittee(t, 4, 1)
@@ -255,8 +256,9 @@ func TestChoiceOrdering(t *testing.T) {
 		f, _ := json.Marshal(Finality{Justified: Checkpoint{j, id32(byte(j))}, Finalized: Checkpoint{0, id32(0)}})
 		return composed.Envelope{Header: composed.Header{Height: h, Timestamp: ts, Finality: f}}
 	}
+	viewed := func(e composed.Envelope, v uint64) composed.Envelope { e.Header.View = v; return e }
 	score := func(e composed.Envelope) []byte {
-		s, err := ch.Score(ctx, nil, e, encodeScore(0, e.Header.Height-1))
+		s, err := ch.Score(ctx, nil, e, encodeScore(0, 0, e.Header.Height-1))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -265,6 +267,23 @@ func TestChoiceOrdering(t *testing.T) {
 	low, high := env(10, 3, 1), env(8, 6, 2)
 	if p, _ := ch.Prefer(ctx, nil, low, high, score(low), score(high)); !p {
 		t.Fatal("higher justification must win over height")
+	}
+	if p, _ := ch.Prefer(ctx, nil, viewed(low, 1), high, score(viewed(low, 1)), score(high)); !p {
+		t.Fatal("justification must win over view")
+	}
+	late, fill := env(130, 3, 5), viewed(env(130, 3, 6), 1)
+	if p, _ := ch.Prefer(ctx, nil, late, fill, score(late), score(fill)); !p {
+		t.Fatal("fill block must win over the late block at the same height")
+	}
+	longer, rebuilt := env(140, 3, 7), viewed(env(131, 3, 8), 1)
+	if p, _ := ch.Prefer(ctx, nil, longer, rebuilt, score(longer), score(rebuilt)); !p {
+		t.Fatal("higher view must win over a longer branch")
+	}
+	if p, _ := ch.Prefer(ctx, nil, rebuilt, viewed(env(131, 4, 9), 0), score(rebuilt), score(viewed(env(131, 4, 9), 0))); !p {
+		t.Fatal("justified late branch must win over the fill branch (CV-14)")
+	}
+	if _, e := ch.Score(ctx, nil, env(9, 3, 1), encodeScore(0, 2, 8)); e == nil {
+		t.Fatal("view decreasing below the parent accepted")
 	}
 	a, b := env(9, 3, 3), env(9, 3, 4)
 	ab, _ := ch.Prefer(ctx, nil, a, b, score(a), score(b))
@@ -275,7 +294,7 @@ func TestChoiceOrdering(t *testing.T) {
 	if _, e := ch.Score(ctx, nil, a, nil); e == nil {
 		t.Fatal("missing parent score accepted")
 	}
-	if _, e := ch.Score(ctx, nil, composed.Envelope{Header: composed.Header{Height: 3}}, encodeScore(0, 2)); e == nil {
+	if _, e := ch.Score(ctx, nil, composed.Envelope{Header: composed.Header{Height: 3}}, encodeScore(0, 0, 2)); e == nil {
 		t.Fatal("missing finality field accepted")
 	}
 	if id, e := ch.Finalized(ctx, nil, composed.Envelope{}); e != nil || id != "" {
@@ -286,17 +305,17 @@ func TestChoiceOrdering(t *testing.T) {
 // T-FN-5 at unit level: the slot record survives a restart.
 func TestSealerSlotRecordPersists(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "slot.json")
-	if e := (durable{path}).store(slotRecord{Signed: 42}); e != nil {
+	if e := (durable{path}).store(slotRecord{View: 2, Height: 42}); e != nil {
 		t.Fatal(e)
 	}
 	c := newCommittee(t, 1, 1)
 	members, _ := NewMembers(MembersConfig{Members: c.members})
-	rule, _ := New(Config{GenesisTime: 1, SlotSeconds: 2, EpochSlots: 10}, Deps{Members: members, Verifier: &suite.Verifier{}})
+	rule, _ := New(Config{GenesisTime: 1, SlotSeconds: 2}, Deps{Members: members, Verifier: &suite.Verifier{}})
 	s, e := NewSealer(SealerConfig{SlotFile: path}, SealerDeps{Rule: rule, Signer: c.signers[0]})
 	if e != nil {
 		t.Fatal(e)
 	}
-	if s.lastSigned() != 42 {
+	if v, h := s.Signed(); v != 2 || h != 42 {
 		t.Fatal("slot record not reloaded")
 	}
 	if e := (durable{path}).store("garbage"); e != nil {

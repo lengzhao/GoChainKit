@@ -44,7 +44,7 @@ data/shardnet/
 ```
 
 - **独立身份**：每个成员单独生成 ed25519 出块密钥和 libp2p 密钥，加密保存在自己的 keystore 里。清单里只有公钥，按出块顺序排列。全平台的公钥和成员 ID 必须唯一。
-- **统一创世**：`genesisTime`、`slotSeconds`、`epochSlots`、`stateCommitment` 和各分片的初始分配都来自清单。分片的 `network` 为 `gck-shard/<PlatformID>/<ShardID>`（D2）。同一份清单生成的所有节点得到相同的 genesis binding；清单的任何字段变化都会改变 PlatformID，因此不同清单的节点无法互通。
+- **统一创世**：`genesisTime`、`slotSeconds`、`stateCommitment` 和各分片的初始分配都来自清单。分片的 `network` 为 `gck-shard/<PlatformID>/<ShardID>`（D2）。同一份清单生成的所有节点得到相同的 genesis binding；清单的任何字段变化都会改变 PlatformID，因此不同清单的节点无法互通。
 - **轮值**：slot `s = (t − genesisTime) / slotSeconds`，出块者是 `members[(s−1) mod n]`。缺席的 slot 直接跳过，下一个 slot 的出块者照常出块。
 - **网络**：每个成员把同一分片的其他 20 个成员都配置为 seed（全连接），不连接其他分片。传输层每秒重连一次 seed，所以重启的节点会自动回到网络。
 - 测试账户的地址都满足 `home(addr) = 所在分片`（D5），只用于观测和压测。

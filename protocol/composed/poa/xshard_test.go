@@ -82,7 +82,7 @@ func newPlatform(t *testing.T, n int) *platform {
 			t.Fatal(e)
 		}
 		members, _ := NewMembers(MembersConfig{Members: c.members})
-		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, EpochSlots: 100}, Deps{Members: members, Verifier: &suite.Verifier{}})
+		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot}, Deps{Members: members, Verifier: &suite.Verifier{}})
 		choice, _ := NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
 		proto, e := composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, StateCommitment: "state-tree/v1"}, engine, rule, choice)
 		if e != nil {
@@ -448,11 +448,18 @@ func TestCrossShardAcrossFinalityStall(t *testing.T) {
 	p.steps(3)
 	src := p.shards[0]
 	f := (len(src.nodes) - 1) / 3
-	down := src.nodes[len(src.nodes)-f-1:] // f+1 offline: no quorum
+	// f+1 offline: no quorum, so neither finality nor timeout certificates.
+	// They are the proposers from height H+3 on, so H+1 (with the transfer)
+	// and H+2 are still produced before the chain waits for them.
+	n := len(src.nodes)
+	head := src.head(src.nodes[0]).Header.Height
+	var down []*clusterNode
+	for i := range f + 1 {
+		down = append(down, src.nodes[(int(head)+2+i)%n])
+	}
 	for _, n := range down {
 		src.crash(n)
 	}
-	p.steps(2)
 	p.xtransfer("alice", "bob", 77, 0)
 	p.steps(8)
 	if got := p.status(0, 1, 1); got != shardcap.StatusSent {

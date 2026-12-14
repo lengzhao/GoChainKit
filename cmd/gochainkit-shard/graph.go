@@ -77,7 +77,7 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 		"model":       plugin("model/account", map[string]any{"allocations": s.AssetAllocations()}, m("signatures", "verifier")),
 		"members":     plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil),
 		"verifier":    plugin("keystore/ed25519/verifier", nil, nil),
-		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "epochSlots": mf.EpochSlots}, m("members", "members", "verifier", "verifier")),
+		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "evidenceFile": filepath.Join(n.Directory, "block-evidence.jsonl")}, m("members", "members", "verifier", "verifier")),
 		"choice":      plugin("protocol/composed/poa/choice", nil, m("members", "members", "verifier", "verifier")),
 		"protocol":    plugin("protocol/composed", map[string]any{"network": network, "genesisTime": mf.GenesisTime, "producer": hex.EncodeToString([]byte(member)), "stateCommitment": mf.StateCommitment}, m("model", "model", "rule", "rule", "choice", "choice")),
 		"backend":     plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(n.Directory, "chain.db")}, nil),
@@ -91,7 +91,8 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 		"key-secret":  plugin("keystore/secret/env", map[string]any{"environment": "GOCHAINKIT_KEYSTORE_PASSWORD"}, nil),
 		"keys":        plugin("keystore/encrypted-file", map[string]any{"directory": filepath.Join(n.Directory, "keys")}, m("secret", "key-secret")),
 		"signer":      plugin("keystore/signer", map[string]any{"keyID": consensusKey, "unlocked": true}, m("store", "keys")),
-		"producer":    plugin("protocol/composed/poa/sealer", nil, m("rule", "rule", "signer", "signer", "observer", "metrics")),
+		"producer":    plugin("protocol/composed/poa/sealer", map[string]any{"slotFile": filepath.Join(n.Directory, "sealer-slot.json")}, m("rule", "rule", "signer", "signer", "observer", "metrics")),
+		"voter":       plugin("protocol/composed/poa/voter", map[string]any{"lockFile": filepath.Join(n.Directory, "vote-lock.json"), "evidenceFile": filepath.Join(n.Directory, "evidence.jsonl")}, m("choice", "choice", "ledger", "ledger", "router", "router", "signer", "signer", "rules", "rule", "inputs", "protocol")),
 		"identity":    plugin("network/identity", map[string]any{"keyID": p2pKey}, m("store", "keys")),
 		"network":     plugin("network/libp2p", map[string]any{"listen": []string{n.P2P}, "seeds": n.Seeds}, m("protocol", "protocol", "identity", "identity")),
 		"importer":    plugin("replication/importer", nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "pool", "pool", "observer", "metrics")),
@@ -102,7 +103,7 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 		"api-model":   plugin("api/http/account", nil, m("protocol", "protocol", "query", "api-query")),
 		"api-ops":     plugin("api/http/ops", nil, map[string]any{"capabilities": "capability-snapshot", "ledger": "ledger", "pool": "pool", "network": "network", "height": "protocol", "metrics": "metrics", "storage": []string{"backend"}}),
 		"api":         plugin("api/http", map[string]any{"listen": n.API}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model"}, "observer": "metrics"}),
-		"node":        plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api"}}),
+		"node":        plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api", "voter"}}),
 	}
 	// Shard mode (protocol.md D6, D10): the model rejects misdirected
 	// transactions and verifies claims against every shard's binding.

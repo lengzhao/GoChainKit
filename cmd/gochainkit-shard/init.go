@@ -180,7 +180,7 @@ func runInit(ctx context.Context, args []string) error {
 	if e = newDir(root); e != nil {
 		return e
 	}
-	mf := shard.Manifest{Version: shard.Version, Name: *name, ShardCount: uint32(*shards), GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay, EpochSlots: shard.DefaultEpochSlots}
+	mf := shard.Manifest{Version: shard.Version, Name: *name, ShardCount: uint32(*shards), GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay}
 	if *contracts {
 		mf.Contracts.Runtime = shard.ContractRuntime
 	}

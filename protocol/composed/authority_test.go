@@ -61,7 +61,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 			clock := func() time.Time { return time.Unix(now, 0) }
 			consensusKey := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{4}, 32))
 			members, _ := static.NewMembers(static.MembersConfig{Members: []valcap.Member{{ID: core.ID(string(producer)), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: consensusKey[32:]}}}})
-			rule, e := poa.New(poa.Config{GenesisTime: 1000000000, SlotSeconds: 1, EpochSlots: 10}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
+			rule, e := poa.New(poa.Config{GenesisTime: 1000000000, SlotSeconds: 1}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -78,6 +78,10 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 			}
 			signer, _ := custody.New(custody.Config{KeyID: "consensus"}, custody.Deps{Store: keys})
 			sealer, _ := seal.NewSealer(seal.SealerConfig{Clock: clock}, seal.SealerDeps{Rule: rule, Signer: signer})
+			// The side branch re-signs height 1: an equivocation the main
+			// sealer refuses, so a separate (unguarded) sealer signs it here
+			// to exercise storage reorganization.
+			side, _ := seal.NewSealer(seal.SealerConfig{Clock: clock}, seal.SealerDeps{Rule: rule, Signer: signer})
 			path := filepath.Join(t.TempDir(), "chain.db")
 			s, e := storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})
 			if e != nil {
@@ -91,7 +95,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			build := func(parent core.ID, txs []core.Transaction) core.Block {
+			build := func(parent core.ID, txs []core.Transaction, sealer *seal.Sealer) core.Block {
 				now++
 				pb, e := s.Block(ctx, parent)
 				if e != nil {
@@ -129,7 +133,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 				return b
 			}
 			g, _ := s.Head(ctx)
-			a := build(g, []core.Transaction{tx})
+			a := build(g, []core.Transaction{tx}, sealer)
 			snap, _ := s.Snapshot(ctx, a.ID())
 			if kind == "account" {
 				if v, e := account.Balance(ctx, snap, recipient); e != nil || v != 7 {
@@ -142,8 +146,8 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 				}
 			}
 			snap.Close()
-			b := build(g, nil)
-			c := build(b.ID(), nil)
+			b := build(g, nil, side)
+			c := build(b.ID(), nil, side)
 			head, _ := s.Head(ctx)
 			if head != c.ID() {
 				t.Fatal("side chain did not win")
@@ -162,7 +166,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 				}
 			}
 			snap.Close()
-			d := build(c.ID(), []core.Transaction{tx})
+			d := build(c.ID(), []core.Transaction{tx}, side)
 			if e = s.Stop(ctx); e != nil {
 				t.Fatal(e)
 			}
@@ -180,7 +184,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 			if _, e = s.Transaction(ctx, tx.ID()); e != nil {
 				t.Fatal(e)
 			}
-			_ = build(head, nil)
+			_ = build(head, nil, side)
 		})
 	}
 }
@@ -191,7 +195,7 @@ func TestAuthorityInvalidRemoteCandidateBeforeExecution(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{5}, 32))
 	members, _ := static.NewMembers(static.MembersConfig{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key[32:]}}}})
-	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 10}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
+	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 2}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
 	m, _ := account.New(account.Config{Signatures: suite.Verifier{}, Network: "candidate"})
 	p, e := composed.New(composed.Config{Network: "candidate", GenesisTime: 100, Producer: []byte("a"), Clock: func() time.Time { return time.Unix(102, 0) }}, m, rule, mustChoice(t, members))
 	if e != nil {

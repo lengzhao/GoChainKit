@@ -134,7 +134,7 @@ func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contra
 	if e != nil {
 		return composed.Envelope{}, e
 	}
-	rule, e := poa.New(poa.Config{GenesisTime: mf.GenesisTime, SlotSeconds: mf.SlotSeconds, EpochSlots: mf.EpochSlots}, poa.Deps{Members: members, Verifier: verifier})
+	rule, e := poa.New(poa.Config{GenesisTime: mf.GenesisTime, SlotSeconds: mf.SlotSeconds}, poa.Deps{Members: members, Verifier: verifier})
 	if e != nil {
 		return composed.Envelope{}, e
 	}

@@ -5,51 +5,57 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"sync"
+	"time"
+
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-
-	"sync"
-	"time"
 )
 
 type SealingRule interface {
-	Slot(int64) (uint64, error)
+	Position(context.Context, composed.Envelope, *composed.Header) error
 	Expected(context.Context, composed.Envelope, composed.Header) (valcap.Member, []byte, error)
 }
 type SealerDeps struct {
 	Rule   SealingRule    `json:"rule"`
 	Signer signcap.Signer `json:"signer"`
-	// Observer optionally receives the outcome of each slot assigned to this
-	// signer: signed, or missed when the slot ended without a signature.
+	// Observer optionally receives the outcome of each position assigned to
+	// this signer: signed, or missed when the chain moved past it unsigned.
 	Observer observe.AuthorityObserver `json:"observer,omitempty"`
 }
 type SealerConfig struct {
-	// SlotFile persists the highest signed slot before every signature, so a
-	// restarted sealer never signs a second block for the same slot. Empty
-	// keeps the guard in memory only (tests and throwaway devnets).
+	// SlotFile persists the highest signed (View, Height) before every
+	// signature, so a restarted sealer never signs twice at one position.
+	// Empty keeps the guard in memory only (tests and throwaway devnets).
 	SlotFile string           `json:"slotFile,omitempty"`
 	Clock    func() time.Time `json:"-"`
 }
-type slotRecord struct{ Signed uint64 }
+
+// slotRecord orders positions lexicographically by (View, Height): within a
+// view heights strictly increase; a higher view (rebuilding after a timeout
+// certificate) may sign a lower height, never the same position twice
+// (consensus.md §3.5).
+type slotRecord struct{ View, Height uint64 }
+
+func (a slotRecord) after(b slotRecord) bool {
+	return a.View > b.View || a.View == b.View && a.Height > b.Height
+}
+
 type Sealer struct {
 	deps  SealerDeps
 	clock func() time.Time
-	// mu serializes Seal so that at most one block is signed per slot. signed
-	// is the highest slot this sealer has produced a signature for; a reorg
-	// within that slot must not cause a second, conflicting block (equivocation).
-	// With SlotFile the guard is persisted before signing and reloaded on start.
+	// mu serializes Seal so that at most one block is signed per position.
+	// With SlotFile the record is persisted before signing and reloaded on
+	// start; it is never reset, whatever happens to the ledger.
 	mu     sync.Mutex
-	signed uint64
+	signed slotRecord
 	record durable
-	// tracked is the latest slot seen by Ready and assigned whether Ready
-	// found it to be this signer's turn. When Ready first sees a later slot,
-	// an assigned tracked slot that was not signed is reported as missed.
-	// Slots signed are reported by Seal, at most once each (see signed).
-	tracked  uint64
-	assigned bool
+	// assigned is the latest position Ready found to be this signer's; once
+	// the chain moves past its height unsigned it is reported as missed.
+	assigned *slotRecord
 }
 
 func NewSealer(c SealerConfig, d SealerDeps) (*Sealer, error) {
@@ -60,99 +66,80 @@ func NewSealer(c SealerConfig, d SealerDeps) (*Sealer, error) {
 		c.Clock = time.Now
 	}
 	s := &Sealer{deps: d, clock: c.Clock, record: durable{c.SlotFile}}
-	var r slotRecord
-	if _, e := s.record.load(&r); e != nil {
+	if _, e := s.record.load(&s.signed); e != nil {
 		return nil, fmt.Errorf("authority sealer slot record: %w", e)
 	}
-	s.signed = r.Signed
 	return s, nil
 }
 
-func (s *Sealer) lastSigned() uint64 {
+// Signed returns the highest signed position.
+func (s *Sealer) Signed() (view, height uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.signed
+	return s.signed.View, s.signed.Height
 }
 
-// advance closes the tracked slot once the clock reached a later one. Slots
-// between two Ready calls that were never observed are not judged.
-func (s *Sealer) advance(slot uint64) {
+// track reports a missed assignment once the chain moved past it, then
+// remembers next (nil: not this signer's turn).
+func (s *Sealer) track(parentHeight uint64, next *slotRecord) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if slot <= s.tracked {
-		return
+	if a := s.assigned; a != nil && parentHeight >= a.Height && (next == nil || *next != *a) {
+		if s.signed != *a && s.deps.Observer != nil {
+			s.deps.Observer.AuthoritySlot(false)
+		}
+		s.assigned = nil
 	}
-	if s.assigned && s.signed != s.tracked && s.deps.Observer != nil {
-		s.deps.Observer.AuthoritySlot(false)
+	if next != nil {
+		s.assigned = next
 	}
-	s.tracked, s.assigned = slot, false
 }
 
-// assign records that the current slot belongs to this signer.
-func (s *Sealer) assign(slot uint64) {
-	s.mu.Lock()
-	if slot == s.tracked {
-		s.assigned = true
-	}
-	s.mu.Unlock()
-}
-
-// Ready is local scheduling only; historical rule validation never uses the clock.
+// Ready is local scheduling only; historical rule validation never uses the
+// clock. The next height on parent is due once the clock reaches its exact
+// timestamp; a node behind the clock produces consecutive heights at once.
 func (s *Sealer) Ready(ctx context.Context, parent core.Block) error {
 	p, e := composed.Unwrap(parent)
 	if e != nil {
 		return e
 	}
-	now := s.clock().Unix()
-	slot, e := s.deps.Rule.Slot(now)
-	if e != nil {
-		if _, ok := e.(*ScheduleError); ok {
-			return core.ErrNoProposal
-		}
+	h := composed.Header{Height: p.Header.Height + 1}
+	if e = s.deps.Rule.Position(ctx, p, &h); e != nil {
 		return e
 	}
-	s.advance(slot)
-	old, e := s.deps.Rule.Slot(p.Header.Timestamp)
-	if e != nil {
-		return e
-	}
-	if slot <= old || slot <= s.lastSigned() {
+	if h.Timestamp > s.clock().Unix() {
+		s.track(p.Header.Height, nil)
 		return core.ErrNoProposal
 	}
-	h := composed.Header{Timestamp: now}
 	m, _, e := s.deps.Rule.Expected(ctx, p, h)
 	if e != nil {
-		return e
+		return localSchedule(e)
 	}
 	key, e := s.deps.Signer.PublicKey(ctx)
 	if e != nil {
 		return e
 	}
 	if key.Algorithm != m.Key.Algorithm || !bytes.Equal(key.Bytes, m.Key.Bytes) {
+		s.track(p.Header.Height, nil)
 		return core.ErrNoProposal
 	}
-	s.assign(slot)
+	pos := slotRecord{h.View, h.Height}
+	s.track(p.Header.Height, &pos)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !pos.after(s.signed) {
+		return core.ErrNoProposal
+	}
 	return nil
 }
+
 func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, error) {
 	v, e := composed.Unwrap(b)
 	if e != nil {
 		return nil, e
 	}
-	slot, e := s.deps.Rule.Slot(v.Header.Timestamp)
-	if e != nil {
-		return nil, e
-	}
-	now := s.clock().Unix()
-	current, e := s.deps.Rule.Slot(now)
-	if e != nil {
-		if _, ok := e.(*ScheduleError); ok {
-			return nil, core.ErrNoProposal
-		}
-		return nil, e
-	}
-	if slot != current || v.Header.Timestamp > now {
-		return nil, core.ErrNoProposal
+	if v.Header.Timestamp > s.clock().Unix() {
+		return nil, core.ErrNoProposal // never sign a future height
 	}
 	if len(v.Header.StateRoot) != 32 || len(v.Header.ReceiptsRoot) != 32 {
 		return nil, fmt.Errorf("execution-finalized header required")
@@ -166,7 +153,7 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 	}
 	m, consensus, e := s.deps.Rule.Expected(ctx, old, v.Header)
 	if e != nil {
-		return nil, e
+		return nil, localSchedule(e)
 	}
 	key, e := s.deps.Signer.PublicKey(ctx)
 	if e != nil {
@@ -175,25 +162,29 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 	if !bytes.Equal(v.Header.Producer, []byte(m.ID)) || !bytes.Equal(consensus, v.Header.Consensus) || key.Algorithm != m.Key.Algorithm || !bytes.Equal(key.Bytes, m.Key.Bytes) {
 		return nil, core.ErrNoProposal
 	}
+	if len(v.Header.Timeout) != 0 && (len(v.Transactions) != 0 || len(v.References) != 0) {
+		return nil, fmt.Errorf("fill block with user transactions")
+	}
 	domain, payload, e := Signing(v.Header)
 	if e != nil {
 		return nil, e
 	}
+	pos := slotRecord{v.Header.View, v.Header.Height}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if slot <= s.signed {
+	if !pos.after(s.signed) {
 		return nil, core.ErrNoProposal
 	}
-	// Record the slot before signing: a crash after this point can only lose
-	// the slot, never sign it twice.
-	if e = s.record.store(slotRecord{Signed: slot}); e != nil {
+	// Record the position before signing: a crash after this point can only
+	// lose the position, never sign it twice.
+	if e = s.record.store(pos); e != nil {
 		return nil, fmt.Errorf("authority sealer slot record: %w", e)
 	}
+	s.signed = pos
 	v.Proof, e = s.deps.Signer.Sign(ctx, domain, payload)
 	if e != nil {
 		return nil, e
 	}
-	s.signed = slot
 	if s.deps.Observer != nil {
 		s.deps.Observer.AuthoritySlot(true)
 	}

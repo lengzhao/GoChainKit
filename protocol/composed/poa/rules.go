@@ -1,23 +1,32 @@
-// Package poa validates deterministic rotating-authority signatures. It provides
-// neither Byzantine finality nor an election/penalty mechanism.
+// Package poa validates deterministic rotating-authority signatures over
+// continuous slots (docs/sharding/consensus.md): height h is slot h, its
+// timestamp is exactly genesis + h×S, and the scheduled proposer is
+// proposer(h, view). A view only advances with a timeout certificate (TC)
+// of a quorum of members, which authorizes a transaction-free fill block by
+// the next member in rotation. Finality voting lives in Choice and Voter.
 package poa
 
 import (
 	"bytes"
 	"context"
-	"encoding/binary"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
+	"math/bits"
+	"os"
+	"sync"
+	"time"
+
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"time"
 )
 
-// ScheduleError denotes a deterministic slot/member mismatch. Dependency faults
-// are never wrapped in this type; local proposal production may retry it.
+// ScheduleError denotes a deterministic position/member mismatch. Dependency
+// faults are never wrapped in this type; local proposal production may retry it.
 type ScheduleError struct{ Reason string }
 
 func (e *ScheduleError) Error() string { return "PoA schedule: " + e.Reason }
@@ -29,24 +38,26 @@ func localSchedule(e error) error {
 }
 
 type Config struct {
-	GenesisTime int64  `json:"genesisTime"`
-	SlotSeconds int64  `json:"slotSeconds"`
-	EpochSlots  uint64 `json:"epochSlots"`
+	// GenesisTime is the timestamp of this chain's genesis (G + E×S for a
+	// chain activated at global slot E); block h is stamped GenesisTime+h×S.
+	GenesisTime int64 `json:"genesisTime"`
+	SlotSeconds int64 `json:"slotSeconds"`
 	// FutureDrift is a local admission bound, in seconds, for sealed blocks whose
 	// timestamp is ahead of the local clock. It is not part of the rule identity.
 	// Zero selects max(15, 2*SlotSeconds); valid values are 1..86400.
-	FutureDrift int64            `json:"futureDrift,omitempty"`
-	Clock       func() time.Time `json:"-"`
+	FutureDrift int64 `json:"futureDrift,omitempty"`
+	// EvidenceFile, if set, receives one JSON BlockEvidence per line.
+	EvidenceFile string           `json:"evidenceFile,omitempty"`
+	Clock        func() time.Time `json:"-"`
 }
 
 // MaxFutureDrift bounds FutureDrift so clock arithmetic cannot overflow.
 const MaxFutureDrift = 86400
 
-// identityConfig keeps the rule identity independent of local admission policy.
+// identityConfig keeps the rule identity independent of local policy.
 type identityConfig struct {
-	GenesisTime int64  `json:"genesisTime"`
-	SlotSeconds int64  `json:"slotSeconds"`
-	EpochSlots  uint64 `json:"epochSlots"`
+	GenesisTime int64 `json:"genesisTime"`
+	SlotSeconds int64 `json:"slotSeconds"`
 }
 type Verifier interface {
 	signcap.Verifier
@@ -56,14 +67,45 @@ type Deps struct {
 	Members  valcap.Provider `json:"members"`
 	Verifier Verifier        `json:"verifier"`
 }
+
+// SignedHeader is a sealed header, enough to verify its producer signature.
+type SignedHeader struct {
+	Header composed.Header
+	Proof  []byte
+}
+
+// BlockEvidence proves that Member signed two different blocks at the same
+// (Height, View): Kind "double-block" (consensus.md §3.5). Verify each side
+// with Signing and the member key.
+type BlockEvidence struct {
+	Kind         string
+	Member       []byte
+	Height, View uint64
+	A, B         SignedHeader
+}
+
+// evidenceWindow bounds the sealed positions retained for double-block
+// detection below the highest one seen.
+const evidenceWindow = 1024
+
+type position struct{ height, view uint64 }
+
 type Rules struct {
 	cfg  Config
 	deps Deps
 	id   string
+
+	mu sync.Mutex
+	// tcs holds the highest-view verified timeout certificate per height,
+	// offered to the next proposer by Position.
+	tcs      map[uint64]TimeoutCertificate
+	sealed   map[position]SignedHeader
+	top      uint64
+	evidence []BlockEvidence
 }
 
 func New(c Config, d Deps) (*Rules, error) {
-	if c.GenesisTime <= 0 || c.SlotSeconds <= 0 || c.EpochSlots == 0 || d.Members == nil || d.Verifier == nil || d.Members.Identity() == "" {
+	if c.GenesisTime <= 0 || c.SlotSeconds <= 0 || d.Members == nil || d.Verifier == nil || d.Members.Identity() == "" {
 		return nil, fmt.Errorf("PoA configuration and dependencies required")
 	}
 	if c.FutureDrift == 0 {
@@ -75,21 +117,34 @@ func New(c Config, d Deps) (*Rules, error) {
 	if c.Clock == nil {
 		c.Clock = time.Now
 	}
-	r := &Rules{cfg: c, deps: d}
+	r := &Rules{cfg: c, deps: d, tcs: map[uint64]TimeoutCertificate{}, sealed: map[position]SignedHeader{}}
 	data, _ := json.Marshal(struct {
 		Config  identityConfig
 		Members []byte
-	}{identityConfig{c.GenesisTime, c.SlotSeconds, c.EpochSlots}, []byte(d.Members.Identity())})
-	r.id = "rotating-poa/v1/" + hex.EncodeToString(composed.DoubleHash(data))
+	}{identityConfig{c.GenesisTime, c.SlotSeconds}, []byte(d.Members.Identity())})
+	r.id = "rotating-poa/v2/" + hex.EncodeToString(composed.DoubleHash(data))
 	return r, nil
 }
 func (r *Rules) ID() string { return r.id }
+
+// SlotSeconds is the slot length S.
+func (r *Rules) SlotSeconds() int64 { return r.cfg.SlotSeconds }
+
+// Timestamp is the only valid timestamp of height: GenesisTime + height×S.
+func (r *Rules) Timestamp(height uint64) (int64, error) {
+	hi, lo := bits.Mul64(height, uint64(r.cfg.SlotSeconds))
+	if hi != 0 || lo > uint64(math.MaxInt64-r.cfg.GenesisTime) {
+		return 0, fmt.Errorf("height %d overflows the slot clock", height)
+	}
+	return r.cfg.GenesisTime + int64(lo), nil
+}
+
 func (r *Rules) members(ctx context.Context, parent core.Block) (valcap.Set, error) {
 	s, e := r.deps.Members.Members(ctx, parent)
 	if e != nil {
 		return s, e
 	}
-	if s.Anchor != parent.ID() || s.ID == "" || len(s.Members) == 0 {
+	if s.Anchor != parent.ID() || s.ID == "" || len(s.Members) == 0 || len(s.Members) > MaxCertificateMembers {
 		return s, fmt.Errorf("invalid membership anchor/set")
 	}
 	ids := map[core.ID]bool{}
@@ -107,20 +162,18 @@ func (r *Rules) members(ctx context.Context, parent core.Block) (valcap.Set, err
 	}
 	return s, nil
 }
-func (r *Rules) Slot(timestamp int64) (uint64, error) {
-	if timestamp < r.cfg.GenesisTime {
-		return 0, &ScheduleError{Reason: "timestamp before genesis"}
+
+// setID is the 32-byte member set identity committed in ConsensusV2.
+func setID(id core.ID) [32]byte {
+	if len(id) == 32 {
+		return [32]byte([]byte(id))
 	}
-	return uint64((timestamp - r.cfg.GenesisTime) / r.cfg.SlotSeconds), nil
+	return sha256.Sum256([]byte(id))
 }
-func encode(slot, epoch uint64, id core.ID) []byte {
-	b := binary.BigEndian.AppendUint64(nil, slot)
-	b = binary.BigEndian.AppendUint64(b, epoch)
-	return append(b, []byte(id)...)
-}
+
 func (r *Rules) Genesis(h composed.Header) ([]byte, error) {
-	if h.Timestamp != r.cfg.GenesisTime {
-		return nil, fmt.Errorf("PoA genesis time mismatch")
+	if h.Timestamp != r.cfg.GenesisTime || h.View != 0 || len(h.Timeout) != 0 {
+		return nil, fmt.Errorf("PoA genesis time/view mismatch")
 	}
 	// Genesis has no validated parent: membership initialization receives the
 	// actual provisional genesis envelope, before its consensus commitment.
@@ -132,31 +185,150 @@ func (r *Rules) Genesis(h composed.Header) ([]byte, error) {
 	if e != nil {
 		return nil, e
 	}
-	return encode(0, 0, s.ID), nil
+	return ConsensusV2{MemberSet: setID(s.ID)}.Encode(), nil
 }
 
-// Expected checks the header's scheduling inputs without reading a local clock.
+// Position sets the timestamp, view and timeout certificate of the next
+// header on parent (composed.ViewRule). With a pooled certificate for the
+// height at or above the parent's view, the header becomes a fill block in
+// view TC.View+1; otherwise it continues the parent's view.
+func (r *Rules) Position(ctx context.Context, parent composed.Envelope, h *composed.Header) error {
+	if e := ctx.Err(); e != nil {
+		return e
+	}
+	ts, e := r.Timestamp(h.Height)
+	if e != nil {
+		return e
+	}
+	h.Timestamp, h.View, h.Timeout = ts, parent.Header.View, nil
+	if tc, ok := r.Timeout(h.Height); ok && tc.View >= parent.Header.View && tc.View < math.MaxUint64 {
+		raw, e := tc.Encode()
+		if e != nil {
+			return e
+		}
+		h.View, h.Timeout = tc.View+1, raw
+	}
+	return nil
+}
+
+// Timeout returns the pooled certificate of height with the highest view.
+func (r *Rules) Timeout(height uint64) (TimeoutCertificate, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	tc, ok := r.tcs[height]
+	return tc, ok
+}
+
+// AddTimeout offers a verified certificate to future proposals; heights at or
+// below keepAbove are dropped to bound the pool. It reports whether tc raised
+// the pooled view of its height.
+func (r *Rules) AddTimeout(tc TimeoutCertificate, keepAbove uint64) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for h := range r.tcs {
+		if h <= keepAbove {
+			delete(r.tcs, h)
+		}
+	}
+	if old, ok := r.tcs[tc.Height]; tc.Height <= keepAbove || ok && old.View >= tc.View {
+		return false
+	}
+	r.tcs[tc.Height] = tc
+	return true
+}
+
+// Expected checks the header's position and returns its scheduled member
+// and consensus field, without reading a clock or verifying the timeout
+// certificate's signatures (see verifyTimeout).
 func (r *Rules) Expected(ctx context.Context, parent composed.Envelope, h composed.Header) (valcap.Member, []byte, error) {
 	if e := ctx.Err(); e != nil {
 		return valcap.Member{}, nil, e
 	}
-	slot, e := r.Slot(h.Timestamp)
+	if h.Height == 0 || h.Height != parent.Header.Height+1 {
+		return valcap.Member{}, nil, &ScheduleError{Reason: "height must follow the parent"}
+	}
+	ts, e := r.Timestamp(h.Height)
 	if e != nil {
 		return valcap.Member{}, nil, e
 	}
-	previous, e := r.Slot(parent.Header.Timestamp)
-	if e != nil {
-		return valcap.Member{}, nil, e
+	if h.Timestamp != ts {
+		return valcap.Member{}, nil, &ScheduleError{Reason: fmt.Sprintf("height %d must be stamped %d", h.Height, ts)}
 	}
-	if slot == 0 || slot <= previous || h.Timestamp <= parent.Header.Timestamp {
-		return valcap.Member{}, nil, &ScheduleError{Reason: "slot must advance"}
+	if len(h.Timeout) == 0 {
+		if h.View != parent.Header.View {
+			return valcap.Member{}, nil, &ScheduleError{Reason: "view changes only with a timeout certificate"}
+		}
+	} else {
+		tc, e := DecodeTimeoutCertificate(h.Timeout)
+		if e != nil {
+			return valcap.Member{}, nil, e
+		}
+		if tc.Height != h.Height || tc.View < parent.Header.View || tc.View == math.MaxUint64 || h.View != tc.View+1 {
+			return valcap.Member{}, nil, &ScheduleError{Reason: "timeout certificate does not authorize this position"}
+		}
 	}
 	pb, e := composed.Wrap(parent)
 	if e != nil {
 		return valcap.Member{}, nil, e
 	}
-	return r.Authority(ctx, pb, h.Timestamp)
+	s, e := r.members(ctx, pb)
+	if e != nil {
+		return valcap.Member{}, nil, e
+	}
+	m := s.Members[Proposer(h.Height, h.View, len(s.Members))]
+	return m, ConsensusV2{Height: h.Height, View: h.View, MemberSet: setID(s.ID)}.Encode(), nil
 }
+
+// verifyTimeout checks the signatures of a fill block's certificate: a
+// quorum of distinct members of the parent-anchored set signed
+// Timeout{h, TC.View} on this chain.
+func (r *Rules) verifyTimeout(ctx context.Context, parent composed.Envelope, h composed.Header) error {
+	if len(h.Timeout) == 0 {
+		return nil
+	}
+	tc, e := DecodeTimeoutCertificate(h.Timeout)
+	if e != nil {
+		return e
+	}
+	pb, e := composed.Wrap(parent)
+	if e != nil {
+		return e
+	}
+	s, e := r.members(ctx, pb)
+	if e != nil {
+		return e
+	}
+	return VerifyTimeout(ctx, r.deps.Verifier, h.Binding, s.Members, tc)
+}
+
+// VerifyTimeout checks tc against the ordered member set of the chain
+// identified by binding.
+func VerifyTimeout(ctx context.Context, verifier signcap.Verifier, binding []byte, members []valcap.Member, tc TimeoutCertificate) error {
+	if len(binding) != 32 {
+		return fmt.Errorf("timeout certificate: invalid chain binding")
+	}
+	if e := tc.check(); e != nil {
+		return e
+	}
+	idx := tc.Indices()
+	if len(idx) < Quorum(len(members)) {
+		return fmt.Errorf("timeout certificate: %d signatures, quorum %d", len(idx), Quorum(len(members)))
+	}
+	domain, payload := TimeoutDomain(core.ID(string(binding))), TimeoutPayload(tc.Height, tc.View)
+	for k, i := range idx {
+		if i >= len(members) {
+			return fmt.Errorf("timeout certificate: signer outside member set")
+		}
+		if e := ctx.Err(); e != nil {
+			return e
+		}
+		if e := verifier.Verify(ctx, members[i].Key, domain, payload, tc.Signatures[k]); e != nil {
+			return fmt.Errorf("timeout certificate: member %d: %w", i, e)
+		}
+	}
+	return nil
+}
+
 func (r *Rules) Draft(ctx context.Context, parent composed.Envelope, h composed.Header) ([]byte, error) {
 	_, b, e := r.Expected(ctx, parent, h)
 	return b, localSchedule(e)
@@ -167,9 +339,12 @@ func (r *Rules) ValidateCandidate(ctx context.Context, _ core.ChainStore, parent
 		return e
 	}
 	if !bytes.Equal(expected, b.Header.Consensus) || !bytes.Equal(b.Header.Producer, []byte(m.ID)) {
-		return &ScheduleError{Reason: "invalid member/slot/epoch/set"}
+		return &ScheduleError{Reason: "invalid member/position/set"}
 	}
-	return nil
+	if len(b.Header.Timeout) != 0 && (len(b.Transactions) != 0 || len(b.References) != 0) {
+		return fmt.Errorf("PoA fill block carries user transactions")
+	}
+	return r.verifyTimeout(ctx, parent, b.Header)
 }
 
 // Signing binds the entire execution-finalized header and exact chain binding.
@@ -187,10 +362,9 @@ func (r *Rules) Validate(ctx context.Context, h core.ChainStore, parent, b compo
 		}
 		return e
 	}
-	// A member may otherwise sign blocks for its own far-future slots and,
-	// under height-based choice, outgrow the honest chain alone. Like the PoW
-	// future-drift bound, this is an admission check against the local clock;
-	// such blocks become acceptable once the clock reaches them.
+	// A member may otherwise sign blocks for its own far-future heights. This
+	// is an admission check against the local clock; such blocks become
+	// acceptable once the clock reaches them.
 	if sealed && b.Header.Timestamp > r.cfg.Clock().Unix()+r.cfg.FutureDrift {
 		return fmt.Errorf("PoA block too far in future")
 	}
@@ -208,23 +382,65 @@ func (r *Rules) Validate(ctx context.Context, h core.ChainStore, parent, b compo
 	if e != nil {
 		return e
 	}
-	return r.deps.Verifier.Verify(ctx, m.Key, domain, payload, b.Proof)
+	if e = r.deps.Verifier.Verify(ctx, m.Key, domain, payload, b.Proof); e != nil {
+		return e
+	}
+	r.observe(m, b)
+	return nil
+}
+
+// observe records a validly sealed block and reports a second, different
+// block of the same producer at the same (height, view) as evidence.
+func (r *Rules) observe(m valcap.Member, b composed.Envelope) {
+	pos := position{b.Header.Height, b.Header.View}
+	signed := SignedHeader{Header: b.Header, Proof: bytes.Clone(b.Proof)}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	prior, ok := r.sealed[pos]
+	if !ok {
+		r.sealed[pos] = signed
+		if pos.height > r.top {
+			r.top = pos.height
+			for p := range r.sealed {
+				if p.height+evidenceWindow < r.top {
+					delete(r.sealed, p)
+				}
+			}
+		}
+		return
+	}
+	if (composed.Envelope{Header: prior.Header}).ID() == b.ID() {
+		return
+	}
+	ev := BlockEvidence{Kind: "double-block", Member: []byte(m.ID), Height: pos.height, View: pos.view, A: prior, B: signed}
+	for _, x := range r.evidence {
+		if x.Height == ev.Height && x.View == ev.View && (composed.Envelope{Header: x.B.Header}).ID() == b.ID() {
+			return
+		}
+	}
+	r.evidence = append(r.evidence, ev)
+	if r.cfg.EvidenceFile == "" {
+		return
+	}
+	line, _ := json.Marshal(ev)
+	f, e := os.OpenFile(r.cfg.EvidenceFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if e != nil {
+		return
+	}
+	_, _ = f.Write(append(line, '\n'))
+	_ = f.Sync()
+	_ = f.Close()
+}
+
+// BlockEvidence returns the double-block proofs detected so far.
+func (r *Rules) BlockEvidence() []BlockEvidence {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]BlockEvidence(nil), r.evidence...)
 }
 
 var _ composed.Rule = (*Rules)(nil)
-
-// Authority resolves a header's signing member against its exact parent anchor.
-func (r *Rules) Authority(ctx context.Context, parent core.Block, timestamp int64) (valcap.Member, []byte, error) {
-	slot, e := r.Slot(timestamp)
-	if e != nil || slot == 0 {
-		return valcap.Member{}, nil, fmt.Errorf("invalid production slot")
-	}
-	s, e := r.members(ctx, parent)
-	if e != nil {
-		return valcap.Member{}, nil, e
-	}
-	return s.Members[(slot-1)%uint64(len(s.Members))], encode(slot, slot/r.cfg.EpochSlots, s.ID), nil
-}
+var _ composed.ViewRule = (*Rules)(nil)
 
 // AllowsSideBranchPruning declares that authority validation reads only the
 // parent envelope and never other historical blocks (cap/chain.SideBranchPruning).
