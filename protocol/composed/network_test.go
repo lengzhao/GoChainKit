@@ -182,13 +182,7 @@ func TestComposedAccountUTXORealNetworkAndRestart(t *testing.T) {
 			var engine model.Engine
 			var tx core.Transaction
 			if kind == "account" {
-				m, _ := account.New(account.Config{Network: "real-" + kind, Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
-				engine = m
-				raw := account.Transaction{Network: "real-" + kind, Nonce: 1, To: to, Amount: 30, Fee: 2}
-				if e := raw.Sign(key); e != nil {
-					t.Fatal(e)
-				}
-				tx, _ = account.Wrap(raw)
+				engine = accountEngine(t, "real-"+kind, assetcap.Allocation{Address: owner, Amount: 100})
 			} else if kind == "utxo" {
 				m, _ := utxo.New(utxo.Config{Network: "real-" + kind, Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
 				engine = m
@@ -209,6 +203,9 @@ func TestComposedAccountUTXORealNetworkAndRestart(t *testing.T) {
 			p, e := composed.NewPoW(composed.Config{Network: "real-" + kind, GenesisTime: 1700000000, Producer: miner[:]}, engine, rule, rule)
 			if e != nil {
 				t.Fatal(e)
+			}
+			if m, ok := engine.(*account.Engine); ok {
+				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, To: to, Amount: 30, Fee: 2})
 			}
 			root := t.TempDir()
 			nodes := []*composedNode{startNode(t, p, filepath.Join(root, "0")), startNode(t, p, filepath.Join(root, "1"))}

@@ -13,9 +13,11 @@ import (
 
 	apihttp "github.com/lengzhao/GoChainKit/api/http"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
+	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/node/assembly"
 	"github.com/lengzhao/pluginkit/build"
@@ -85,7 +87,7 @@ func TestContractNodeDeployCallAndRestart(t *testing.T) {
 	plugin("api-query")["config"] = map[string]any{"maxTransactionBytes": account.MaxContractTransactionBytes}
 	plugin("api")["config"] = map[string]any{"listen": "127.0.0.1:0", "maxRequestBytes": 5 << 20}
 	plugin("model")["config"] = map[string]any{"Allocations": []assetcap.Allocation{{Address: sender, Amount: supply}}}
-	plugin("model")["deps"] = map[string]any{"contracts": "contracts", "journals": "journals"}
+	plugin("model")["deps"] = map[string]any{"signatures": "verifier", "contracts": "contracts", "journals": "journals"}
 	graph["contracts"] = map[string]any{"use": "contract/vm", "config": map[string]any{"cacheDir": filepath.Join(work, "cache-1")}}
 	graph["journals"] = map[string]any{"use": "storage/journal"}
 
@@ -96,11 +98,11 @@ func TestContractNodeDeployCallAndRestart(t *testing.T) {
 	}
 	submit := func(url string, tx account.Transaction) string {
 		t.Helper()
-		tx.Network = network
-		if err := tx.Sign(key); err != nil {
+		chain := p.(modelcap.Provider).ExecutionModel().(*account.Engine).Chain()
+		if err := tx.Sign(context.Background(), gcked.Key(key), chain); err != nil {
 			t.Fatal(err)
 		}
-		w, err := account.Wrap(tx)
+		w, err := account.Wrap(tx, chain)
 		if err != nil {
 			t.Fatal(err)
 		}

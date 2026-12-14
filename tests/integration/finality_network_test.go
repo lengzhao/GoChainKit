@@ -34,7 +34,7 @@ func TestAuthorityFinalityOverNetwork(t *testing.T) {
 	dir := t.TempDir()
 	nodes := make([]*authorityNode, 4)
 	start := func(i int) {
-		nodes[i] = startAuthority(t, filepath.Join(dir, fmt.Sprint(i)), i, clock, keys, owner, true)
+		nodes[i] = startAuthority(t, filepath.Join(dir, fmt.Sprint(i)), i, clock, keys, authorityModel(t, owner), true)
 	}
 	for i := range nodes {
 		start(i)

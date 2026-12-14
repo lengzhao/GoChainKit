@@ -5,6 +5,8 @@
 //	keygen  one member's encrypted keystore (consensus + p2p), prints its public identity
 //	config  node configuration for one manifest member and its existing keystore
 //	probe   watch running nodes: slots, missed blocks, drift, rotation, state roots
+//	gateway route transactions and account queries to their shard; per-shard reads
+//	isolation multi-shard acceptance checks against a running network and gateway
 package main
 
 import (
@@ -15,7 +17,7 @@ import (
 	"syscall"
 )
 
-const usage = "usage: gochainkit-shard init|keygen|config|probe [flags]"
+const usage = "usage: gochainkit-shard init|keygen|config|probe|gateway|isolation [flags]"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -34,6 +36,10 @@ func main() {
 		e = runConfig(ctx, os.Args[2:])
 	case "probe":
 		e = runProbe(ctx, os.Args[2:])
+	case "gateway":
+		e = runGateway(ctx, os.Args[2:])
+	case "isolation":
+		e = runIsolation(ctx, os.Args[2:])
 	default:
 		e = fmt.Errorf(usage)
 	}

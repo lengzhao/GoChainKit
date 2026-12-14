@@ -56,7 +56,12 @@ import (
 func TestComposedModelsAssembleFromConfig(t *testing.T) {
 	for _, model := range []string{"account", "utxo"} {
 		t.Run(model, func(t *testing.T) {
-			cfg := fmt.Sprintf(`model: {use: model/%s, config: {}}
+			deps := ""
+			if model == "account" {
+				deps = ", deps: {signatures: verifier}"
+			}
+			cfg := fmt.Sprintf(`model: {use: model/%s, config: {}%s}
+verifier: {use: keystore/ed25519/verifier}
 rule: {use: protocol/composed/pow, config: {retargetInterval: 4, targetSpacing: 10, initialReward: 50}}
 protocol:
   use: protocol/composed/pow-protocol
@@ -77,7 +82,7 @@ router: {use: network/router, deps: {network: network}}
 replication: {use: replication/sync, config: {interval: 1s}, deps: {protocol: protocol, ledger: ledger, pool: pool, network: network, router: router, importer: importer}}
 consensus: {use: consensus/pow, config: {interval: 1s}, deps: {protocol: protocol, ledger: ledger, builder: builder, importer: importer, replication: replication}}
 main: {use: node/default, config: {shutdownTimeout: 5s}, deps: {ledger: ledger, host: host, consensus: consensus, resources: [network, router]}}
-`, model, filepath.Join(t.TempDir(), "chain.db"))
+`, model, deps, filepath.Join(t.TempDir(), "chain.db"))
 			node, results, e := assembly.Load(context.Background(), strings.NewReader(cfg))
 			if e != nil {
 				t.Fatal(e)

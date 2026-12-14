@@ -8,6 +8,7 @@ import (
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/routertest"
+	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
@@ -29,7 +30,7 @@ func (p *countedSeal) Seal(ctx context.Context, b core.Block) (core.Block, error
 	return p.WorkProtocol.Seal(ctx, b)
 }
 func TestPoWMinerExplicitlySealsFinalizedProposal(t *testing.T) {
-	model, _ := account.New(account.Config{Network: "seal"})
+	model, _ := account.New(account.Config{Signatures: gcked.Verifier{}, Network: "seal"})
 	rule, _ := powrules.New(powrules.Config{})
 	protocol, e := composed.NewPoW(composed.Config{Network: "seal", GenesisTime: time.Now().Add(-time.Hour).Unix()}, model, rule, rule)
 	if e != nil {

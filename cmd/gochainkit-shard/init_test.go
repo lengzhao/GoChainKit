@@ -23,7 +23,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/keystore/secret"
 	_ "github.com/lengzhao/GoChainKit/keystore/signer"
 	_ "github.com/lengzhao/GoChainKit/mempool"
-	_ "github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/account"
 	_ "github.com/lengzhao/GoChainKit/network"
 	_ "github.com/lengzhao/GoChainKit/network/identity"
 	_ "github.com/lengzhao/GoChainKit/network/router"
@@ -95,7 +95,7 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 			// Assembly opens chain.db and is never closed here; leave s1-v02 for
 			// the config regeneration below, which uses the same directory.
 			if n.Member != "s1-v02" {
-				assemble(t, n.Config, mf.Network(sl.ID))
+				assemble(t, n.Config, mf, sl.ID)
 			}
 		}
 	}
@@ -118,7 +118,7 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "1", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID}); e != nil {
 		t.Fatal(e)
 	}
-	assemble(t, target, mf.Network(1))
+	assemble(t, target, mf, 1)
 	other := layout.Shards[1].Nodes[3]
 	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "1", "--member", node.Member, "--dir", other.Directory, "--out", filepath.Join(t.TempDir(), "x.yaml")}); e == nil || !strings.Contains(e.Error(), "does not match") {
 		t.Fatalf("accepted another member's keystore: %v", e)
@@ -137,7 +137,7 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 	}
 }
 
-func assemble(t *testing.T, path, network string) {
+func assemble(t *testing.T, path string, mf *shard.Manifest, id uint32) {
 	t.Helper()
 	f, e := os.Open(path)
 	if e != nil {
@@ -155,8 +155,22 @@ func assemble(t *testing.T, path, network string) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if got := p.Protocol().Network; got != network {
-		t.Fatalf("assembled network %q, want %q", got, network)
+	if got := p.Protocol().Network; got != mf.Network(id) {
+		t.Fatalf("assembled network %q, want %q", got, mf.Network(id))
+	}
+	// The binding derived offline (claim verifiers, wallets) is the one the
+	// assembled node signs under, and the model runs in shard mode.
+	bindings, e := Bindings(mf)
+	if e != nil {
+		t.Fatal(e)
+	}
+	engine := p.ExecutionModel().(*account.Engine)
+	if string(engine.Chain()) != string(bindings[id].Binding) {
+		t.Fatalf("shard %d: assembled chain differs from the derived binding", id)
+	}
+	other := mf.Shards[(id+1)%mf.ShardCount].Allocations[0].Address
+	if home, self := engine.ShardOf([32]byte(other)); home == self || self != id {
+		t.Fatalf("shard mode off: home %d self %d", home, self)
 	}
 }
 

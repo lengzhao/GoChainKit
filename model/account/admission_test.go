@@ -16,25 +16,14 @@ func TestCheckAdmissionNonceAndBalance(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	sender := asset.AddressOf(key.Public().(ed25519.PublicKey))
-	e, err := New(Config{Network: "accounts", Allocations: []assetcap.Allocation{{Address: sender, Amount: 100}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := testEngine(t, "accounts", assetcap.Allocation{Address: sender, Amount: 100})
 	genesis, err := e.Genesis(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	state := modeltest.Reader(genesis)
 	tx := func(nonce, amount uint64) core.Transaction {
-		raw := Transaction{Network: "accounts", Nonce: nonce, To: assetcap.Address{1}, Amount: amount, Fee: 1}
-		if err := raw.Sign(key); err != nil {
-			t.Fatal(err)
-		}
-		w, err := Wrap(raw)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return w
+		return signed(t, e, key, Transaction{Nonce: nonce, To: assetcap.Address{1}, Amount: amount, Fee: 1})
 	}
 	a, err := e.CheckAdmission(ctx, state, tx(1, 10), nil)
 	if err != nil || a.Deferred || a.Gap != 0 || a.Sender != string(sender[:]) {

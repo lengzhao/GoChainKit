@@ -10,6 +10,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/testbackend"
+	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
@@ -41,7 +42,7 @@ func (s *switchSource) Transaction(ctx context.Context, id core.ID) (core.Transa
 func TestReferenceLedgerArchiveReopenAndMissing(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, 32))
-	m, _ := account.New(account.Config{Network: "ref-ledger", Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key[32:]), Amount: 100}}})
+	m, _ := account.New(account.Config{Signatures: gcked.Verifier{}, Network: "ref-ledger", Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key[32:]), Amount: 100}}})
 	rule, _ := pow.New(pow.Config{})
 	p, _ := composed.NewPoW(composed.Config{Network: "ref-ledger", GenesisTime: 1700000000, ReferenceBody: true}, m, rule, rule)
 	if _, e := storage.NewKV(storage.KVConfig{}, storage.KVDeps{Protocol: p, Backend: testbackend.Bolt(t, filepath.Join(t.TempDir(), "bad.db"))}); e == nil {
@@ -65,9 +66,7 @@ func TestReferenceLedgerArchiveReopenAndMissing(t *testing.T) {
 	}
 	head, _ := s.Head(ctx)
 	parent, _ := s.Block(ctx, head)
-	raw := account.Transaction{Network: "ref-ledger", Nonce: 1, Amount: 7, To: assetcap.Address{2}}
-	raw.Sign(key)
-	tx, _ := account.Wrap(raw)
+	tx := accountTx(t, m, key, account.Transaction{Nonce: 1, Amount: 7, To: assetcap.Address{2}})
 	draft, e := p.Draft(ctx, parent, []core.Transaction{tx})
 	if e != nil {
 		t.Fatal(e)
@@ -101,9 +100,7 @@ func TestReferenceLedgerArchiveReopenAndMissing(t *testing.T) {
 		t.Fatal(e)
 	}
 	// A valid side branch must retain its own body even when it is not canonical.
-	sideRaw := account.Transaction{Network: "ref-ledger", Nonce: 1, Amount: 8, To: assetcap.Address{3}}
-	sideRaw.Sign(key)
-	sideTx, _ := account.Wrap(sideRaw)
+	sideTx := accountTx(t, m, key, account.Transaction{Nonce: 1, Amount: 8, To: assetcap.Address{3}})
 	sdraft, e := p.Draft(ctx, parent, []core.Transaction{sideTx})
 	if e != nil {
 		t.Fatal(e)

@@ -35,3 +35,12 @@ func Add(a, b uint64) (uint64, error) {
 	}
 	return a + b, nil
 }
+
+// Home is the shard owning an address among count shards (sharding D5):
+// uint64be(addr[0:8]) mod count. count 0 is treated as one shard.
+func Home(a assetcap.Address, count uint32) uint32 {
+	if count <= 1 {
+		return 0
+	}
+	return uint32(binary.BigEndian.Uint64(a[:8]) % uint64(count))
+}

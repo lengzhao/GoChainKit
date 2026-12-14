@@ -93,12 +93,22 @@ func (n *authorityNode) stop(t *testing.T) {
 }
 func startAuthorityNode(t *testing.T, path string, producer int, clock func() time.Time, keys []ed25519.PrivateKey, owner assetcap.Address) *authorityNode {
 	t.Helper()
-	return startAuthority(t, path, producer, clock, keys, owner, false)
+	return startAuthority(t, path, producer, clock, keys, authorityModel(t, owner), false)
+}
+
+func authorityModel(t *testing.T, owner assetcap.Address) *account.Engine {
+	return accountEngine(t, "authority-network", assetcap.Allocation{Address: owner, Amount: 100})
+}
+
+// startPoANode runs one PoA member over model; the chain network is the model's.
+func startPoANode(t *testing.T, path string, producer int, clock func() time.Time, keys []ed25519.PrivateKey, model *account.Engine) *authorityNode {
+	t.Helper()
+	return startAuthority(t, path, producer, clock, keys, model, false)
 }
 
 // startAuthority optionally runs a finality voter (with persisted vote lock
 // and sealer slot record under path) sharing the sync router.
-func startAuthority(t *testing.T, path string, producer int, clock func() time.Time, keys []ed25519.PrivateKey, owner assetcap.Address, vote bool) *authorityNode {
+func startAuthority(t *testing.T, path string, producer int, clock func() time.Time, keys []ed25519.PrivateKey, model *account.Engine, vote bool) *authorityNode {
 	t.Helper()
 	ctx := context.Background()
 	must := func(e error) {
@@ -115,8 +125,6 @@ func startAuthority(t *testing.T, path string, producer int, clock func() time.T
 	must(e)
 	rule, e := poa.New(poa.Config{GenesisTime: authorityGenesis, SlotSeconds: 1, EpochSlots: 10}, poa.Deps{Members: roster, Verifier: &suite.Verifier{}})
 	must(e)
-	model, e := account.New(account.Config{Network: "authority-network", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
-	must(e)
 	var id []byte
 	if producer >= 0 {
 		id = []byte(members[producer].ID)
@@ -125,7 +133,7 @@ func startAuthority(t *testing.T, path string, producer int, clock func() time.T
 	if e != nil {
 		t.Fatal(e)
 	}
-	p, e := composed.New(composed.Config{Network: "authority-network", GenesisTime: authorityGenesis, Producer: id, Clock: clock, StateCommitment: "state-tree/v1"}, model, rule, branch)
+	p, e := composed.New(composed.Config{Network: model.Protocol().Network, GenesisTime: authorityGenesis, Producer: id, Clock: clock, StateCommitment: "state-tree/v1"}, model, rule, branch)
 	must(e)
 	s, e := store.NewKV(store.KVConfig{}, store.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(path, "chain.db")), Protocol: p})
 	must(e)
@@ -213,14 +221,7 @@ func TestAuthorityThreeNodesHTTPForkAndObserverRecovery(t *testing.T) {
 		return h
 	}
 	genesis := head(nodes[0])
-	raw := account.Transaction{Network: "authority-network", Nonce: 1, To: recipient, Amount: 7}
-	if e := raw.Sign(sender); e != nil {
-		t.Fatal(e)
-	}
-	tx, e := account.Wrap(raw)
-	if e != nil {
-		t.Fatal(e)
-	}
+	tx := accountTx(t, nodes[0].protocol.ExecutionModel().(*account.Engine), sender, account.Transaction{Nonce: 1, To: recipient, Amount: 7})
 	wire, e := nodes[0].protocol.EncodeTransaction(tx)
 	if e != nil {
 		t.Fatal(e)

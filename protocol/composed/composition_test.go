@@ -32,19 +32,7 @@ func TestPoWAccountUTXOReorgRecovery(t *testing.T) {
 			var tx core.Transaction
 			var input utxo.Outpoint
 			if kind == "account" {
-				m, e := account.New(account.Config{Network: "mix", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
-				if e != nil {
-					t.Fatal(e)
-				}
-				raw := account.Transaction{Network: "mix", Nonce: 1, To: recipient, Amount: 7, Fee: 3}
-				if e = raw.Sign(key); e != nil {
-					t.Fatal(e)
-				}
-				tx, e = account.Wrap(raw)
-				if e != nil {
-					t.Fatal(e)
-				}
-				engine = m
+				engine = accountEngine(t, "mix", assetcap.Allocation{Address: owner, Amount: 100})
 			} else {
 				m, e := utxo.New(utxo.Config{Network: "mix", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
 				if e != nil {
@@ -69,6 +57,9 @@ func TestPoWAccountUTXOReorgRecovery(t *testing.T) {
 			p, e := composed.NewPoW(composed.Config{Network: "mix", GenesisTime: 1000000000, Producer: miner[:], Clock: clock}, engine, rule, rule)
 			if e != nil {
 				t.Fatal(e)
+			}
+			if m, ok := engine.(*account.Engine); ok {
+				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, To: recipient, Amount: 7, Fee: 3})
 			}
 			path := filepath.Join(t.TempDir(), "chain.db")
 			s, e := storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})

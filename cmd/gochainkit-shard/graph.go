@@ -73,7 +73,7 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 	pol := defaultPolicy(mf)
 	network := mf.Network(id)
 	p := map[string]any{
-		"model":       plugin("model/account", map[string]any{"allocations": s.AssetAllocations()}, nil),
+		"model":       plugin("model/account", map[string]any{"allocations": s.AssetAllocations()}, m("signatures", "verifier")),
 		"members":     plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil),
 		"verifier":    plugin("keystore/ed25519/verifier", nil, nil),
 		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "epochSlots": mf.EpochSlots}, m("members", "members", "verifier", "verifier")),
@@ -102,6 +102,16 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 		"api-ops":     plugin("api/http/ops", nil, map[string]any{"capabilities": "capability-snapshot", "ledger": "ledger", "pool": "pool", "network": "network", "height": "protocol", "metrics": "metrics", "storage": []string{"backend"}}),
 		"api":         plugin("api/http", map[string]any{"listen": n.API}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model"}, "observer": "metrics"}),
 		"node":        plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api"}}),
+	}
+	// Shard mode (protocol.md D6, D10): the model rejects misdirected
+	// transactions and verifies claims against every shard's binding.
+	if cfg := shardConfig(mf, id); cfg != nil {
+		bindings, e := Bindings(mf)
+		if e != nil {
+			return nil, e
+		}
+		p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "shard": map[string]any{"platform": cfg.Platform, "id": cfg.ID, "count": cfg.Count}}, m("signatures", "verifier", "verifier", "sources"))
+		p["sources"] = plugin("protocol/composed/poa/source-verifier", map[string]any{"shards": bindings}, m("verifier", "verifier"))
 	}
 	sources := []string{"ledger", "pool", "importer", "replication", "producer", "api"}
 	p["capability-snapshot"] = plugin("node/capabilities", map[string]any{"names": sources}, map[string]any{"sources": sources})

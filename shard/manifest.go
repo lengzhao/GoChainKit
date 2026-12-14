@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -18,6 +17,7 @@ import (
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/asset"
 	"gopkg.in/yaml.v3"
 )
 
@@ -247,7 +247,7 @@ func (m *Manifest) Network(shard uint32) string {
 
 // Home is the shard owning an account address (D5).
 func (m *Manifest) Home(a assetcap.Address) uint32 {
-	return uint32(binary.BigEndian.Uint64(a[:8]) % uint64(m.ShardCount))
+	return asset.Home(a, m.ShardCount)
 }
 
 // Shard returns shard id, or an error when it does not exist.

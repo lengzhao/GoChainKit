@@ -40,19 +40,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 			var tx core.Transaction
 			var input utxo.Outpoint
 			if kind == "account" {
-				m, e := account.New(account.Config{Network: "mix", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
-				if e != nil {
-					t.Fatal(e)
-				}
-				raw := account.Transaction{Network: "mix", Nonce: 1, To: recipient, Amount: 7, Fee: 0}
-				if e = raw.Sign(key); e != nil {
-					t.Fatal(e)
-				}
-				tx, e = account.Wrap(raw)
-				if e != nil {
-					t.Fatal(e)
-				}
-				engine = m
+				engine = accountEngine(t, "mix", assetcap.Allocation{Address: owner, Amount: 100})
 			} else {
 				m, e := utxo.New(utxo.Config{Network: "mix", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
 				if e != nil {
@@ -80,6 +68,9 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 			p, e := composed.New(composed.Config{Network: "mix", GenesisTime: 1000000000, Producer: producer, Clock: clock}, engine, rule, mustChoice(t, members))
 			if e != nil {
 				t.Fatal(e)
+			}
+			if m, ok := engine.(*account.Engine); ok {
+				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, To: recipient, Amount: 7})
 			}
 			keys := keystore.NewMemory()
 			if e = keys.Create(ctx, "consensus", consensusKey); e != nil {
@@ -201,7 +192,7 @@ func TestAuthorityInvalidRemoteCandidateBeforeExecution(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{5}, 32))
 	members, _ := static.NewMembers(static.MembersConfig{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key[32:]}}}})
 	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 10}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
-	m, _ := account.New(account.Config{Network: "candidate"})
+	m, _ := account.New(account.Config{Signatures: suite.Verifier{}, Network: "candidate"})
 	p, e := composed.New(composed.Config{Network: "candidate", GenesisTime: 100, Producer: []byte("a"), Clock: func() time.Time { return time.Unix(102, 0) }}, m, rule, mustChoice(t, members))
 	if e != nil {
 		t.Fatal(e)

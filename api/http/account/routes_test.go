@@ -11,6 +11,7 @@ import (
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/testprotocol"
+	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/utxo"
@@ -28,7 +29,7 @@ func setup(t *testing.T, name string) (modelcap.Provider, *api.Service) {
 	var model modelcap.Engine
 	var e error
 	if name == "account" {
-		model, e = account.New(account.Config{Network: "api"})
+		model, e = account.New(account.Config{Signatures: gcked.Verifier{}, Network: "api"})
 	} else {
 		model, e = utxo.New(utxo.Config{Network: "api"})
 	}

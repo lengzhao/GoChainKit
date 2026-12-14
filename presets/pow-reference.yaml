@@ -2,6 +2,8 @@
 model:
   use: model/account
   config: {}
+  deps: {signatures: verifier}
+verifier: {use: keystore/ed25519/verifier}
 rule:
   use: protocol/composed/pow
   config: {retargetInterval: 20, targetSpacing: 10, initialReward: 50, halvingInterval: 100}

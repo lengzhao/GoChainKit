@@ -5,6 +5,7 @@ import (
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/pluginkit"
 )
@@ -23,6 +24,9 @@ type pluginConfig struct {
 // Contract transactions are enabled by the optional contracts dependency
 // (contract/vm), which then requires journals (storage/journal).
 type pluginDeps struct {
+	// Signatures verifies transaction signatures (keystore/ed25519/verifier).
+	Signatures signcap.Verifier `json:"signatures"`
+	// Verifier checks claim source proofs (protocol/composed/poa/source-verifier).
 	Verifier  shardcap.SourceVerifier `json:"verifier,omitempty"`
 	Contracts capcontract.Engine      `json:"contracts,omitempty"`
 	Journals  capstate.Factory        `json:"journals,omitempty"`
@@ -37,7 +41,7 @@ func newFactory(c pluginConfig, d pluginDeps) (model.Factory, error) {
 		}
 	}
 	return func(network string) (model.Engine, error) {
-		cfg := Config{Network: network, Allocations: c.Allocations, Shard: c.Shard, Verifier: d.Verifier, Contracts: contracts}
+		cfg := Config{Network: network, Allocations: c.Allocations, Signatures: d.Signatures, Shard: c.Shard, Verifier: d.Verifier, Contracts: contracts}
 		return New(cfg)
 	}, nil
 }

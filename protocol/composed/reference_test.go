@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"github.com/lengzhao/GoChainKit/core"
+	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
@@ -13,20 +14,18 @@ import (
 
 func TestReferenceBodyStableWireAndFailClosed(t *testing.T) {
 	ctx := context.Background()
-	m, _ := account.New(account.Config{Network: "ref"})
+	m := accountEngine(t, "ref")
 	rule, _ := pow.New(pow.Config{})
 	p, e := composed.NewPoW(composed.Config{Network: "ref", GenesisTime: 1700000000, ReferenceBody: true}, m, rule, rule)
 	if e != nil {
 		t.Fatal(e)
 	}
-	full, _ := composed.NewPoW(composed.Config{Network: "ref", GenesisTime: 1700000000}, m, rule, rule)
+	full, _ := composed.NewPoW(composed.Config{Network: "ref", GenesisTime: 1700000000}, accountEngine(t, "ref"), rule, rule)
 	if full.Protocol() == p.Protocol() {
 		t.Fatal("mode not bound")
 	}
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
-	raw := account.Transaction{Network: "ref", Nonce: 1, Amount: 1}
-	raw.Sign(key)
-	tx, _ := account.Wrap(raw)
+	tx := accountTx(t, m, key, account.Transaction{Nonce: 1, Amount: 1})
 	g, _, _ := p.Genesis(ctx)
 	b, e := p.Draft(ctx, g, []core.Transaction{tx})
 	if e != nil {
@@ -67,7 +66,7 @@ func TestReferenceBodyStableWireAndFailClosed(t *testing.T) {
 }
 
 func TestReferenceWireRejectsEmptyAttachedArray(t *testing.T) {
-	m, _ := account.New(account.Config{Network: "wire"})
+	m, _ := account.New(account.Config{Signatures: gcked.Verifier{}, Network: "wire"})
 	rule, _ := pow.New(pow.Config{})
 	p, _ := composed.NewPoW(composed.Config{Network: "wire", GenesisTime: 1700000000, ReferenceBody: true}, m, rule, rule)
 	g, _, _ := p.Genesis(context.Background())

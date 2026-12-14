@@ -18,6 +18,7 @@ import (
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
+	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/storage/journal"
 )
@@ -130,7 +131,7 @@ func newEngine(t *testing.T, gas account.GasSchedule) *account.Engine {
 		t.Fatal(err)
 	}
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
-	e, err := account.New(account.Config{Network: network, Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key.Public().(ed25519.PublicKey)), Amount: funds}},
+	e, err := newBoundEngine(account.Config{Network: network, Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key.Public().(ed25519.PublicKey)), Amount: funds}},
 		Contracts: &account.ContractConfig{Runtime: rt, Journals: journals, Gas: gas}})
 	if err != nil {
 		t.Fatal(err)
@@ -152,11 +153,11 @@ func newChain(t *testing.T) *chain {
 func (c *chain) sign(tx account.Transaction) core.Transaction {
 	c.t.Helper()
 	c.nonce++
-	tx.Network, tx.Nonce = network, c.nonce
-	if err := tx.Sign(c.key); err != nil {
+	tx.Nonce = c.nonce
+	if err := tx.Sign(context.Background(), gcked.Key(c.key), c.engine.Chain()); err != nil {
 		c.t.Fatal(err)
 	}
-	w, err := account.Wrap(tx)
+	w, err := account.Wrap(tx, c.engine.Chain())
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -498,8 +499,8 @@ func TestDispositions(t *testing.T) {
 		"call code":    {Kind: account.KindCall, To: to, Input: in, Code: []byte{1}, GasLimit: 1, Fee: 1},
 		"bad kind":     {Kind: 9, To: to, Input: in, GasLimit: 1, Fee: 1},
 	} {
-		tx.Network, tx.Nonce = network, 9
-		if err := tx.Sign(c.key); err == nil {
+		tx.Nonce = 9
+		if err := tx.Sign(context.Background(), gcked.Key(c.key), c.engine.Chain()); err == nil {
 			t.Fatalf("%s: signed", name)
 		}
 	}
@@ -508,16 +509,16 @@ func TestDispositions(t *testing.T) {
 		"above max gas":   {Kind: account.KindCall, To: to, Input: in, GasLimit: max + 1, Fee: max + 1},
 		"fee below limit": {Kind: account.KindCall, To: to, Input: in, GasLimit: 1000, Fee: 999},
 	} {
-		tx.Network, tx.Nonce = network, 9
-		if err := tx.Sign(c.key); err != nil {
+		tx.Nonce = 9
+		if err := tx.Sign(context.Background(), gcked.Key(c.key), c.engine.Chain()); err != nil {
 			t.Fatal(err)
 		}
-		w, _ := account.Wrap(tx)
+		w, _ := account.Wrap(tx, c.engine.Chain())
 		if err := c.engine.ValidateTransaction(ctx, w); !errors.Is(err, core.ErrInvalidTransaction) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	plain, err := account.New(account.Config{Network: network})
+	plain, err := newBoundEngine(account.Config{Network: network})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,10 +534,10 @@ func resign(t *testing.T, c *chain, tx core.Transaction, edit func(*account.Tran
 		t.Fatal(err)
 	}
 	edit(&v)
-	if err := v.Sign(c.key); err != nil {
+	if err := v.Sign(context.Background(), gcked.Key(c.key), c.engine.Chain()); err != nil {
 		t.Fatal(err)
 	}
-	w, err := account.Wrap(v)
+	w, err := account.Wrap(v, c.engine.Chain())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -627,7 +628,7 @@ func TestTransfersUnchangedByContracts(t *testing.T) {
 			t.Fatalf("transfer encoding has %s", field)
 		}
 	}
-	plain, err := account.New(account.Config{Network: network, Allocations: []assetcap.Allocation{{Address: c.sender, Amount: funds}}})
+	plain, err := newBoundEngine(account.Config{Network: network, Allocations: []assetcap.Allocation{{Address: c.sender, Amount: funds}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -662,7 +663,7 @@ func TestCodecAndBinding(t *testing.T) {
 		t.Fatalf("deploy round trip: %v", err)
 	}
 	// Engines without contracts keep the small transfer size limit.
-	plainEngine, _ := account.New(account.Config{Network: network})
+	plainEngine, _ := newBoundEngine(account.Config{Network: network})
 	if data, _ := c.engine.EncodeTransaction(deploy); data != nil {
 		if _, err := plainEngine.DecodeTransaction(data); err == nil || !strings.Contains(err.Error(), "too large") {
 			t.Fatalf("plain engine decoded a %d-byte transaction: %v", len(data), err)
@@ -677,10 +678,10 @@ func TestCodecAndBinding(t *testing.T) {
 	}
 
 	// The gas schedule and runtime identity are part of the model binding.
-	plain, _ := account.New(account.Config{Network: network})
+	plain, _ := newBoundEngine(account.Config{Network: network})
 	other := newEngine(t, account.GasSchedule{CallGas: 30_000})
 	versions := map[string]bool{plain.Protocol().Version: true, c.engine.Protocol().Version: true, other.Protocol().Version: true}
-	if len(versions) != 3 || plain.Protocol().Version != "1" {
+	if len(versions) != 3 || plain.Protocol().Version != "2" {
 		t.Fatalf("versions %v", versions)
 	}
 }
@@ -714,7 +715,7 @@ func TestShardedContractRouting(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
 	journals, _ := journal.New(journal.Config{})
-	e, err := account.New(account.Config{Network: net, Allocations: []assetcap.Allocation{{Address: sender, Amount: funds}},
+	e, err := newBoundEngine(account.Config{Network: net, Allocations: []assetcap.Allocation{{Address: sender, Amount: funds}},
 		Shard: &account.ShardConfig{Platform: platform, ID: 0, Count: count}, Verifier: rejectSources{},
 		Contracts: &account.ContractConfig{Runtime: rt, Journals: journals}})
 	if err != nil {
@@ -726,11 +727,10 @@ func TestShardedContractRouting(t *testing.T) {
 	}
 	sign := func(tx account.Transaction) core.Transaction {
 		t.Helper()
-		tx.Network = net
-		if err := tx.Sign(key); err != nil {
+		if err := tx.Sign(ctx, gcked.Key(key), e.Chain()); err != nil {
 			t.Fatal(err)
 		}
-		w, err := account.Wrap(tx)
+		w, err := account.Wrap(tx, e.Chain())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -752,6 +752,10 @@ func TestShardedContractRouting(t *testing.T) {
 	code, _ := account.CompressCode(counterPackage(t))
 	deploy := func(salt [32]byte) core.Transaction {
 		return sign(account.Transaction{Kind: account.KindDeploy, Nonce: 1, Code: code, Salt: salt[:], GasLimit: 11_000_000, Fee: 11_000_000})
+	}
+	misdeclared := sign(account.Transaction{Kind: account.KindDeploy, Shard: 1, Nonce: 1, Code: code, GasLimit: 11_000_000, Fee: 11_000_000})
+	if err := e.ValidateTransaction(ctx, misdeclared); !errors.Is(err, core.ErrInvalidTransaction) || !strings.Contains(err.Error(), "home shard") {
+		t.Fatalf("incorrect deploy shard: %v", err)
 	}
 	var d *core.TransactionError
 	if _, err := e.ExecuteInContext(ctx, core.NewMapState(state, ""), []core.Transaction{deploy(salts[1])}, execContext{1}); !errors.As(err, &d) || d.Disposition != core.TransactionRejected || !strings.Contains(err.Error(), "wrong shard") {
@@ -782,4 +786,13 @@ func TestShardedContractRouting(t *testing.T) {
 	if err := e.ValidateTransaction(ctx, sign(account.Transaction{Kind: account.KindCall, Nonce: 2, To: foreign, Input: in, GasLimit: 1_000_000, Fee: 1_000_000})); !errors.Is(err, core.ErrInvalidTransaction) || !strings.Contains(err.Error(), "wrong shard") {
 		t.Fatalf("misrouted call: %v", err)
 	}
+}
+
+func newBoundEngine(cfg account.Config) (*account.Engine, error) {
+	cfg.Signatures = gcked.Verifier{}
+	e, err := account.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return e, e.BindChain(core.ID("chain/" + cfg.Network))
 }
