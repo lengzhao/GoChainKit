@@ -372,7 +372,9 @@ func TestNeighborUnavailableWaitsAndCatchesUp(t *testing.T) {
 // Outage longer than K at the default K=30 (finality-liveness.md §4): shard
 // 1 loses shard 0's data for 40 slots. Both keep producing up to what their
 // dependencies allow, finality cannot cross the missing dependencies, and
-// after the data returns both shards finalize back up to their heads.
+// after the data returns both shards finalize back up to their heads. (The
+// simulation also recovers under the frozen rules, because it votes between
+// catch-up blocks; this guards the new rules against regressing it.)
 func TestFinalityRecoversAfterOutageLongerThanK(t *testing.T) {
 	if testing.Short() {
 		t.Skip("130 slots on two PoA shards")

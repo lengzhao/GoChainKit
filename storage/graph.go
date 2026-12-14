@@ -30,9 +30,14 @@ func branchPath(graph map[core.ID]branchNode, tip core.ID) ([]core.ID, error) {
 }
 
 // keepsFinality reports whether switching the head from old to id preserves
-// old's finality: the finalized block must be an ancestor of id, and id's own
+// the persisted finality floor (Rewind) and old's finality: the finalized block must be an ancestor of id, and id's own
 // finality cursor must not forget it (a sibling certificate is not enough).
 func keepsFinality(v *branchView, old, id core.ID) (bool, error) {
+	if v.floor != "" {
+		if ok, e := v.isAncestor(v.floor, id); e != nil || !ok {
+			return false, e
+		}
+	}
 	ol, e := v.link(old)
 	if e != nil {
 		return false, e

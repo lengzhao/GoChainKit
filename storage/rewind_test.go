@@ -1,11 +1,15 @@
 package storage
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 )
 
@@ -81,5 +85,87 @@ func TestRewindDropsInvalidatedBlocks(t *testing.T) {
 	next := c.add(main[2], 4)
 	if c.head() != next {
 		t.Fatal("chain does not extend the rewound head")
+	}
+}
+
+// A rewind must not forget finality the old head observed: when the block
+// that carried the certificate finalizing B128 (here "certify" at 130) is
+// invalidated and the head returns to B129, whose own record finalizes less,
+// B128 stays a persisted lower bound. Conflicting branches from below it are
+// never adopted, a further rewind below it fails, also after a restart.
+func TestRewindKeepsObservedFinality(t *testing.T) {
+	ctx := context.Background()
+	p := linearFormat{testprotocol.New("rewind-floor")}
+	policy := delayedFinalityPolicy{heightPolicy{p: p}}
+	path := filepath.Join(t.TempDir(), "floor.db")
+	open := func() *KVStore {
+		v, e := NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p, Policy: policy})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = v.Start(ctx); e != nil {
+			t.Fatal(e)
+		}
+		return v
+	}
+	s := open()
+	defer func() { s.Stop(ctx) }()
+	build := func(parent core.ID, label string) core.ID {
+		t.Helper()
+		pb, _ := s.Block(ctx, parent)
+		d, _ := p.Draft(ctx, pb, []core.Transaction{testprotocol.Tx{Label: label}})
+		snap, _ := s.Snapshot(ctx, parent)
+		r, e := (testprotocol.Executor{P: p}).Execute(ctx, snap, d)
+		snap.Close()
+		if e != nil {
+			t.Fatal(e)
+		}
+		b, _ := p.Finalize(ctx, d, r)
+		r.BlockID = b.ID()
+		if _, e = s.Import(ctx, parent, b, r); e != nil {
+			t.Fatal(e)
+		}
+		return b.ID()
+	}
+	g, _ := s.Head(ctx)
+	b127 := build(g, "b127")
+	b128 := build(b127, "b128")
+	b129 := build(b128, "b129")
+	b130 := build(b129, "certify") // finalizes b128
+	build(b130, "b131")
+	if _, e := s.Rewind(ctx, b129); e != nil {
+		t.Fatal(e)
+	}
+	head := func() core.ID { h, _ := s.Head(ctx); return h }
+	conflict := func(tag string, want core.ID) {
+		t.Helper()
+		id := b127
+		for i := range 6 {
+			id = build(id, fmt.Sprint(tag, i))
+		}
+		if head() != want {
+			t.Fatalf("%s: a branch without the observed final B128 was adopted", tag)
+		}
+	}
+	conflict("y", b129)
+	// Continuous rewinds: down to B128 itself is fine, below it is not.
+	if _, e := s.Rewind(ctx, b128); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := s.Rewind(ctx, b127); !errors.Is(e, chaincap.ErrBelowFinality) {
+		t.Fatalf("rewind below the observed final: %v", e)
+	}
+	s.Stop(ctx)
+	s = open()
+	if head() != b128 {
+		t.Fatal("head changed across restart")
+	}
+	conflict("z", b128)
+	if _, e := s.Rewind(ctx, b127); !errors.Is(e, chaincap.ErrBelowFinality) {
+		t.Fatalf("restart forgot the bound: %v", e)
+	}
+	// The chain still grows on top of the bound.
+	if next := build(b128, "b129'"); head() != next {
+		t.Fatal("chain does not extend above the bound")
 	}
 }
