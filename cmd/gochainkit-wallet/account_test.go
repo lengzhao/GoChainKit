@@ -1,0 +1,518 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/contract"
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/keystore"
+	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
+)
+
+type noClaims struct{}
+
+func (noClaims) VerifySource(context.Context, uint32, []byte) (shardcap.Source, error) {
+	return shardcap.Source{}, errors.New("no claims")
+}
+
+// fixture is a count-shard platform: one bound engine per shard and the
+// Platform a wallet would load from the gateway.
+type fixture struct {
+	engines  []*account.Engine
+	platform *Platform
+}
+
+func newFixture(t *testing.T, count uint32) *fixture {
+	t.Helper()
+	pid := bytes.Repeat([]byte{7}, 32)
+	f := &fixture{platform: &Platform{Platform: hex.EncodeToString(pid), ShardCount: count}}
+	for s := range count {
+		network := account.ShardNetwork(pid, s)
+		e, err := account.New(account.Config{Network: network, Signatures: gcked.Verifier{}, Shard: &account.ShardConfig{Platform: pid, ID: s, Count: count}, Verifier: noClaims{}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chain := core.ID("chain/" + network)
+		if err = e.BindChain(chain); err != nil {
+			t.Fatal(err)
+		}
+		f.engines = append(f.engines, e)
+		f.platform.Shards = append(f.platform.Shards, PlatformShard{ID: s, Network: network, Chain: hex.EncodeToString([]byte(chain))})
+	}
+	if err := f.platform.check(); err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+// keystoreWith creates an encrypted keystore holding one fresh key and
+// returns the directory and the seed.
+func keystoreWith(t *testing.T, id string) (string, []byte) {
+	t.Helper()
+	t.Setenv("GOCHAINKIT_KEYSTORE_PASSWORD", "wallet-test-password")
+	dir := filepath.Join(t.TempDir(), "keys")
+	store, err := keystore.NewEncryptedFile(keystore.FileConfig{Directory: dir}, wallet.EnvironmentSecret{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = store.Create(context.Background(), keycap.ID(id), key); err != nil {
+		t.Fatal(err)
+	}
+	return dir, bytes.Clone(key[:32])
+}
+
+func openTestWallet(t *testing.T, dir, id string) *Wallet {
+	t.Helper()
+	store, err := keystore.NewEncryptedFile(keystore.FileConfig{Directory: dir}, wallet.EnvironmentSecret{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w, err := openWallet(context.Background(), store, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return w
+}
+
+func decodeSigned(t *testing.T, s Signed) []byte {
+	t.Helper()
+	data, err := base64.StdEncoding.DecodeString(s.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// reencode changes one field of a signed transaction without re-signing.
+func reencode(t *testing.T, data []byte, field string, value any) []byte {
+	t.Helper()
+	var raw map[string]any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if value == nil {
+		delete(raw, field)
+	} else {
+		raw[field] = value
+	}
+	out, _ := json.Marshal(raw)
+	return out
+}
+
+// TestOneKeySignsEveryChainExplicitly: the same key signs for any chain the
+// user names; only that chain accepts the transaction, and changing either
+// shard number, dropping Shard or signing under another chain's ID fails.
+func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, 3)
+	dir, seed := keystoreWith(t, "alice")
+	w := openTestWallet(t, dir, "alice")
+	var other assetcap.Address
+	other[0] = 0xa1
+	for s := range uint32(3) {
+		signed, err := w.Sign(ctx, f.platform, s, w.Transfer(other, 10, 1, 1, nil))
+		if err != nil {
+			t.Fatal(err)
+		}
+		data := decodeSigned(t, signed)
+		if signed.Shard != s || signed.Kind != "transfer" || bytes.Contains(data, seed) {
+			t.Fatalf("%+v", signed)
+		}
+		tx, err := f.engines[s].DecodeTransaction(data)
+		if err != nil {
+			t.Fatalf("chain %d rejects its own transaction: %v", s, err)
+		}
+		if hex.EncodeToString([]byte(tx.ID())) != signed.ID {
+			t.Fatal("ID differs from the node's")
+		}
+		for k := range uint32(3) {
+			if k == s {
+				continue
+			}
+			var wrong *account.WrongShardError
+			if _, err = f.engines[k].DecodeTransaction(data); !errors.As(err, &wrong) || wrong.Expected != s {
+				t.Fatalf("chain %d accepted or misreported chain %d's transaction: %v", k, s, err)
+			}
+			// Re-targeting Shard without re-signing fails everywhere.
+			forged := reencode(t, data, "Shard", k)
+			for e := range f.engines {
+				if _, err = f.engines[e].DecodeTransaction(forged); err == nil {
+					t.Fatalf("chain %d accepted Shard %d→%d", e, s, k)
+				}
+			}
+		}
+		if _, err = f.engines[s].DecodeTransaction(reencode(t, data, "Shard", nil)); err == nil {
+			t.Fatal("transaction without Shard accepted")
+		}
+	}
+
+	// Cross-shard to oneself: DstShard is signed; changing it fails.
+	dst := uint32(2)
+	xs, err := w.Sign(ctx, f.platform, 0, w.Transfer(w.Addr, 5, 1, 2, &dst))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if xs.Kind != "xtransfer" || xs.DstShard == nil || *xs.DstShard != 2 {
+		t.Fatalf("%+v", xs)
+	}
+	data := decodeSigned(t, xs)
+	if _, err = f.engines[0].DecodeTransaction(data); err != nil {
+		t.Fatal("cross-shard transfer to self rejected:", err)
+	}
+	for _, d := range []any{1, nil} {
+		if _, err = f.engines[0].DecodeTransaction(reencode(t, data, "DstShard", d)); err == nil {
+			t.Fatalf("DstShard changed to %v accepted", d)
+		}
+	}
+
+	// A signature under another chain's ID (stale or swapped platform file).
+	swapped := *f.platform
+	swapped.Shards = append([]PlatformShard(nil), f.platform.Shards...)
+	swapped.Shards[1].Chain = f.platform.Shards[0].Chain
+	bad, err := w.Sign(ctx, &swapped, 1, w.Transfer(other, 10, 1, 1, nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.engines[1].DecodeTransaction(decodeSigned(t, bad)); err == nil || errors.As(err, new(*account.WrongShardError)) {
+		t.Fatal("signature under chain 0's ID accepted on chain 1:", err)
+	}
+	if _, err = w.Sign(ctx, f.platform, 3, w.Transfer(other, 1, 0, 1, nil)); err == nil {
+		t.Fatal("signed for a shard outside the platform")
+	}
+}
+
+// fakePackage is a structurally valid contract package: Address only reads
+// the manifest digest.
+func fakePackage(t *testing.T) []byte {
+	t.Helper()
+	meta, _ := json.Marshal(map[string]string{"ManifestSHA256": strings.Repeat("ab", 32)})
+	pkg := []byte("contract-artifact-v1\x00")
+	pkg = binary.BigEndian.AppendUint32(pkg, uint32(len(meta)))
+	pkg = append(pkg, meta...)
+	return append(pkg, []byte("\x00asm wasm bytes")...)
+}
+
+// TestDeployOnEachChain: one package deployed by one key on two chains gets
+// two independent addresses, each equal to the node's derivation; no salt
+// search, an explicit salt changes the address.
+func TestDeployOnEachChain(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(t, 2)
+	dir, _ := keystoreWith(t, "dev")
+	w := openTestWallet(t, dir, "dev")
+	pkg := fakePackage(t)
+	addrs := map[assetcap.Address]bool{}
+	for _, salt := range [][]byte{nil, bytes.Repeat([]byte{3}, 32)} {
+		for s := range uint32(2) {
+			tx, addr, err := w.Deploy(f.platform, s, pkg, salt, 1_000_000, 1_000_000, 1)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if addrs[addr] {
+				t.Fatalf("chain %d reuses address %x", s, addr)
+			}
+			addrs[addr] = true
+			var s32 [32]byte
+			copy(s32[:], tx.Salt)
+			id, err := contract.Address(pkg, account.Deployment(f.platform.Shards[s].Network, w.Addr, 1, s32))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a, _ := account.ContractAddress(id); a != addr {
+				t.Fatal("wallet and node derive different addresses")
+			}
+			signed, err := w.Sign(ctx, f.platform, s, tx)
+			if err != nil || signed.Shard != s || signed.Kind != "deploy" {
+				t.Fatal(signed, err)
+			}
+		}
+	}
+	if _, _, err := w.Deploy(f.platform, 0, pkg, []byte{1}, 1, 1, 1); err == nil {
+		t.Fatal("short salt accepted")
+	}
+	call, err := w.Call(assetcap.Address{9}, "Incr", []any{int64(5)}, 50_000, 50_000, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if signed, err := w.Sign(ctx, f.platform, 1, call); err != nil || signed.Kind != "call" || signed.Shard != 1 {
+		t.Fatal(signed, err)
+	}
+}
+
+func TestParseArgs(t *testing.T) {
+	for raw, want := range map[string]any{"int64:-5": int64(-5), "uint64:7": uint64(7), "string:a:b": "a:b", "bool:true": true} {
+		got, err := parseArg(raw)
+		if err != nil || got != want {
+			t.Fatalf("%s: %v %v", raw, got, err)
+		}
+	}
+	if b, err := parseArg("bytes:0aff"); err != nil || !bytes.Equal(b.([]byte), []byte{10, 255}) {
+		t.Fatal(b, err)
+	}
+	for _, raw := range []string{"5", "int64:x", "float:1", "bytes:zz"} {
+		if _, err := parseArg(raw); err == nil {
+			t.Fatal(raw, "accepted")
+		}
+	}
+}
+
+// gatewayStub answers the gateway API for f; submissions are recorded and
+// answered with status.
+type gatewayStub struct {
+	f            *fixture
+	submitted    [][]byte
+	status       string
+	nonce        uint64
+	accountReads []uint32
+	hits         int
+}
+
+func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.hits++
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case r.URL.Path == "/v1/shards":
+		var shards []map[string]any
+		for _, s := range g.f.platform.Shards {
+			shards = append(shards, map[string]any{"id": s.ID, "network": s.Network, "chain": s.Chain, "reachable": true})
+		}
+		json.NewEncoder(w).Encode(map[string]any{"platform": g.f.platform.Platform, "shardCount": g.f.platform.ShardCount, "shards": shards})
+	case strings.HasPrefix(r.URL.Path, "/v1/shards/") && strings.Contains(r.URL.Path, "/accounts/"):
+		var s uint32
+		var addr string
+		fmt.Sscanf(r.URL.Path, "/v1/shards/%d/accounts/%s", &s, &addr)
+		g.accountReads = append(g.accountReads, s)
+		json.NewEncoder(w).Encode(map[string]any{"address": addr, "balance": jsonUint(100 + uint64(s)), "nonce": jsonUint(g.nonce)})
+	case r.URL.Path == "/v1/transactions" && r.Method == "POST":
+		var in struct{ Data string }
+		_ = json.NewDecoder(r.Body).Decode(&in)
+		data, _ := base64.StdEncoding.DecodeString(in.Data)
+		var tx account.Transaction
+		_ = json.Unmarshal(data, &tx)
+		if tx.Shard == nil || *tx.Shard >= uint32(len(g.f.engines)) {
+			w.WriteHeader(422)
+			io.WriteString(w, `{"error":{"code":"invalid_transaction"}}`)
+			return
+		}
+		wrapped, err := g.f.engines[*tx.Shard].DecodeTransaction(data)
+		if err != nil {
+			w.WriteHeader(422)
+			io.WriteString(w, `{"error":{"code":"invalid_transaction"}}`)
+			return
+		}
+		g.submitted = append(g.submitted, data)
+		code := 202
+		if g.status == "confirmed" {
+			code = 200
+		}
+		w.WriteHeader(code)
+		json.NewEncoder(w).Encode(map[string]any{"id": hex.EncodeToString([]byte(wrapped.ID())), "status": g.status, "blockId": "bb"})
+	default:
+		w.WriteHeader(404)
+		io.WriteString(w, `{"error":{"code":"not_found"}}`)
+	}
+}
+
+func jsonUint(v uint64) string { b, _ := json.Marshal(v); return string(b) }
+
+// TestCLIExplicitChains drives the CLI: no command picks a chain for the
+// user, balance reads one or every chain, offline signing sends nothing, a
+// resubmitted confirmed transaction is a duplicate.
+func TestCLIExplicitChains(t *testing.T) {
+	f := newFixture(t, 2)
+	dir, _ := keystoreWith(t, "bob")
+	stub := &gatewayStub{f: f, status: "pending", nonce: 4}
+	srv := httptest.NewServer(stub)
+	defer srv.Close()
+	work := t.TempDir()
+	platformFile := filepath.Join(work, "platform.json")
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := runAccount(append(args, "--api", srv.URL, "--keystore", dir, "--key", "bob"), &out, strings.NewReader(""))
+		return out.String(), err
+	}
+	if _, err := run("platform", "--out", platformFile); err != nil {
+		t.Fatal(err)
+	}
+	to := hex.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	for _, args := range [][]string{
+		{"balance"},
+		{"transfer", "--to", to, "--amount", "3"},
+		{"deploy", "--package", "x", "--gas", "1"},
+		{"call", "--contract", to, "--function", "F", "--gas", "1"},
+	} {
+		if _, err := run(args...); err == nil || !strings.Contains(err.Error(), "--shard required") {
+			t.Fatalf("%v without --shard: %v", args, err)
+		}
+	}
+	if _, err := run("transfer", "--shard", "1", "--dst-shard", "1", "--to", to, "--amount", "3"); err == nil {
+		t.Fatal("--dst-shard equal to --shard accepted")
+	}
+	if _, err := run("transfer", "--shard", "2", "--to", to, "--amount", "3"); err == nil {
+		t.Fatal("shard outside the platform accepted")
+	}
+	out, err := run("balance", "--all")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rows []AccountState
+	if err = json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 2 || rows[1].Shard != 1 || rows[1].Balance != 101 {
+		t.Fatal(out, err)
+	}
+	if out, err = run("balance", "--shard", "0"); err != nil || !strings.Contains(out, `"balance": "100"`) {
+		t.Fatal(out, err)
+	}
+	if _, err = run("transfer", "--offline", "--platform", platformFile, "--shard", "1", "--to", to, "--amount", "3"); err == nil {
+		t.Fatal("offline signing without --nonce")
+	}
+	reads := len(stub.accountReads)
+	out, err = run("transfer", "--offline", "--platform", platformFile, "--shard", "1", "--dst-shard", "0", "--nonce", "5", "--to", to, "--amount", "3", "--fee", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stub.submitted) != 0 || len(stub.accountReads) != reads {
+		t.Fatal("offline signing used the network")
+	}
+	var signed Signed
+	if err = json.Unmarshal([]byte(out), &signed); err != nil || signed.Shard != 1 || signed.DstShard == nil || *signed.DstShard != 0 || signed.Kind != "xtransfer" {
+		t.Fatal(out, err)
+	}
+	signedFile := filepath.Join(work, "signed.json")
+	if err = os.WriteFile(signedFile, []byte(out), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = run("submit", "--file", signedFile); err != nil || len(stub.submitted) != 1 {
+		t.Fatal(err, len(stub.submitted))
+	}
+	stub.status = "confirmed"
+	if _, err = run("submit", "--file", signedFile); !errors.Is(err, ErrDuplicate) {
+		t.Fatal("duplicate not reported:", err)
+	}
+	// Online signing takes the next nonce of the named chain.
+	stub.status = "pending"
+	out, err = run("transfer", "--shard", "0", "--to", to, "--amount", "3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct{ Submitted Signed }
+	if err = json.Unmarshal([]byte(out), &res); err != nil || res.Submitted.Nonce != 5 || res.Submitted.Shard != 0 || stub.accountReads[len(stub.accountReads)-1] != 0 {
+		t.Fatal(out, err)
+	}
+}
+
+// TestChainFlagsByPresence: --dst-shard counts when given, not by value.
+// Omitted means a plain transfer, an explicit 0 is chain 0, and explicit
+// negative --shard / --dst-shard values, or a destination on a contract
+// transaction, fail before any request, signature or broadcast.
+func TestChainFlagsByPresence(t *testing.T) {
+	f := newFixture(t, 2)
+	dir, _ := keystoreWith(t, "carol")
+	stub := &gatewayStub{f: f, status: "pending", nonce: 0}
+	srv := httptest.NewServer(stub)
+	defer srv.Close()
+	platformFile := filepath.Join(t.TempDir(), "platform.json")
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := runAccount(append(args, "--api", srv.URL, "--keystore", dir, "--key", "carol"), &out, strings.NewReader(""))
+		return out.String(), err
+	}
+	if _, err := run("platform", "--out", platformFile); err != nil {
+		t.Fatal(err)
+	}
+	to := hex.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	sign := func(extra ...string) (Signed, error) {
+		out, err := run(append([]string{"transfer", "--offline", "--platform", platformFile, "--nonce", "1", "--to", to, "--amount", "2"}, extra...)...)
+		var s Signed
+		if err == nil {
+			err = json.Unmarshal([]byte(out), &s)
+		}
+		return s, err
+	}
+	// Omitted: plain transfer on the named chain, no destination signed.
+	s, err := sign("--shard", "1")
+	if err != nil || s.Kind != "transfer" || s.DstShard != nil || s.Shard != 1 {
+		t.Fatalf("omitted --dst-shard: %+v %v", s, err)
+	}
+	if _, ok := mustTx(t, s)["DstShard"]; ok {
+		t.Fatal("DstShard signed without --dst-shard")
+	}
+	// Explicit 0 is chain 0, for both flags.
+	s, err = sign("--shard", "1", "--dst-shard", "0")
+	if err != nil || s.Kind != "xtransfer" || s.DstShard == nil || *s.DstShard != 0 {
+		t.Fatalf("--dst-shard 0: %+v %v", s, err)
+	}
+	if v, ok := mustTx(t, s)["DstShard"]; !ok || v != float64(0) {
+		t.Fatal("explicit --dst-shard 0 not signed", v)
+	}
+	if s, err = sign("--shard", "0"); err != nil || s.Shard != 0 || s.Kind != "transfer" {
+		t.Fatalf("--shard 0: %+v %v", s, err)
+	}
+	if _, err = sign("--shard", "0", "--dst-shard", "0"); err == nil {
+		t.Fatal("--dst-shard equal to --shard 0 accepted")
+	}
+
+	// Rejected before any request, signature or broadcast (online mode, so
+	// a silent fallback would fetch the nonce and submit).
+	hits := stub.hits
+	for _, args := range [][]string{
+		{"transfer", "--shard", "0", "--dst-shard", "-1", "--to", to, "--amount", "2"},
+		{"transfer", "--shard", "0", "--dst-shard", "-2", "--to", to, "--amount", "2"},
+		{"transfer", "--shard", "-1", "--to", to, "--amount", "2"},
+		{"transfer", "--shard", "-2", "--dst-shard", "1", "--to", to, "--amount", "2"},
+		{"balance", "--shard", "-1"},
+		{"receipt", "--shard", "-1", "--id", strings.Repeat("ab", 32)},
+		{"deploy", "--shard", "0", "--dst-shard", "1", "--package", "x", "--gas", "1"},
+		{"deploy", "--shard", "0", "--dst-shard", "0", "--package", "x", "--gas", "1"},
+		{"call", "--shard", "0", "--dst-shard", "1", "--contract", to, "--function", "F", "--gas", "1"},
+		{"call", "--shard", "1", "--dst-shard", "0", "--contract", to, "--function", "F", "--gas", "1"},
+	} {
+		out, err := run(args...)
+		if err == nil || out != "" {
+			t.Fatalf("%v: accepted (%q)", args, out)
+		}
+		if !strings.Contains(err.Error(), "non-negative") && !strings.Contains(err.Error(), "transfers only") {
+			t.Fatalf("%v: unexpected error %v", args, err)
+		}
+	}
+	if stub.hits != hits || len(stub.submitted) != 0 {
+		t.Fatalf("rejected commands reached the gateway: %d requests, %d submissions", stub.hits-hits, len(stub.submitted))
+	}
+	// Offline negative values sign nothing either.
+	if _, err = sign("--shard", "1", "--dst-shard", "-1"); err == nil {
+		t.Fatal("offline --dst-shard -1 signed")
+	}
+}
+
+func mustTx(t *testing.T, s Signed) map[string]any {
+	t.Helper()
+	var tx map[string]any
+	if err := json.Unmarshal(decodeSigned(t, s), &tx); err != nil {
+		t.Fatal(err)
+	}
+	return tx
+}
