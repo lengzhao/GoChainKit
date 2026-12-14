@@ -369,7 +369,7 @@ func TestOutRootCommitment(t *testing.T) {
 	if l := links(c.extend()); l[1] == nil || !bytes.Equal(l[1].Out, shardcap.OutRoot(layout.Platform, 1, 2, 3, nil)) {
 		t.Fatal("empty block omitted its out roots")
 	}
-	if _, _, e = c.build(testprotocol.Tx{Label: "hop:2"}); e == nil || !strings.Contains(e.Error(), "not a live neighbor") {
+	if _, _, e = c.build(testprotocol.Tx{Label: "hop:2"}); e == nil || !strings.Contains(e.Error(), "off its route") {
 		t.Fatalf("non-neighbor hop: %v", e)
 	}
 	if _, _, e = c.p.Outbox(b, r.Receipts); e == nil {
