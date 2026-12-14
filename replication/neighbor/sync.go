@@ -1,0 +1,736 @@
+package neighbor
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/lengzhao/GoChainKit/core"
+)
+
+// ErrNotCanonical reports a reference to a verified neighbor block that the
+// local view of that neighbor does not select. It is revocable: a later
+// neighbor reorg can make the block canonical again (consensus.md §4).
+var ErrNotCanonical = errors.New("neighbor block is not canonical")
+
+// Candidate answers a height query: block IDs the provider has at Height (its
+// canonical one first, none above its head) and its head. It only guides
+// discovery.
+type Candidate struct {
+	Height     uint64
+	IDs        []core.ID
+	Head       core.ID
+	HeadHeight uint64
+	Finalized  uint64
+}
+
+// Page is one page of the list block Block sends to NextHop. Every page of a
+// list repeats Block, NextHop, Pages and Count; Index runs 0..Pages−1.
+type Page struct {
+	Block   core.ID
+	NextHop uint32
+	Index   uint32
+	Pages   uint32
+	Count   uint32
+	Items   [][]byte
+}
+
+// Provider is one remote (or archive) source of neighbor data. Errors other
+// than ErrProvider are treated as unavailability of that provider.
+type Provider interface {
+	Name() string
+	Height(ctx context.Context, shard uint32, height uint64) (Candidate, error)
+	Block(ctx context.Context, shard uint32, id core.ID) ([]byte, error)
+	Outbox(ctx context.Context, shard uint32, id core.ID, nextHop uint32, page uint32) (Page, error)
+}
+
+// Peer is one neighbor of Self and the global slot it was activated at.
+type Peer struct {
+	Shard      uint32 `json:"shard"`
+	Activation uint64 `json:"activation"`
+}
+
+// Config bounds what one Sync fetches and trusts.
+type Config struct {
+	Self           uint32
+	SelfActivation uint64
+	Delay          uint64 // K, in global slots
+	Neighbors      []Peer
+	Timeout        time.Duration // per request; default 3s
+	Interval       time.Duration // prefetch period and first retry delay; default 500ms
+	MaxPages       uint32        // per list; default 64
+	MaxItems       uint32        // per list; default 65536
+	MaxAncestry    int           // headers fetched backwards per discovery; default 512
+	Batch          int           // heights per prefetch round and peer; default 64
+	MaxCandidates  int           // IDs tried per height answer; default 4
+}
+
+func (c *Config) defaults() error {
+	if c.Delay == 0 {
+		return fmt.Errorf("neighbor sync: delay must be positive")
+	}
+	seen := map[uint32]bool{}
+	for _, p := range c.Neighbors {
+		if p.Shard == c.Self || seen[p.Shard] {
+			return fmt.Errorf("neighbor sync: invalid neighbor %d", p.Shard)
+		}
+		seen[p.Shard] = true
+	}
+	slices.SortFunc(c.Neighbors, func(a, b Peer) int { return int(int64(a.Shard) - int64(b.Shard)) })
+	if c.Timeout <= 0 {
+		c.Timeout = 3 * time.Second
+	}
+	if c.Interval <= 0 {
+		c.Interval = 500 * time.Millisecond
+	}
+	if c.MaxPages == 0 {
+		c.MaxPages = 64
+	}
+	if c.MaxItems == 0 {
+		c.MaxItems = 1 << 16
+	}
+	if c.MaxAncestry <= 0 {
+		c.MaxAncestry = 512
+	}
+	if c.Batch <= 0 {
+		c.Batch = 64
+	}
+	if c.MaxCandidates <= 0 {
+		c.MaxCandidates = 4
+	}
+	return nil
+}
+
+// Stats are prefetch and source counters.
+type Stats struct {
+	Hits, Misses   uint64 // list reads served from cache/archive vs fetched
+	Faults         uint64 // responses dropped as provider errors
+	Unavailable    uint64 // reads that found no usable provider
+	Reorgs         uint64 // canonical head changes that dropped the old head
+	Waits          uint64 // Wait calls that had to retry
+	WaitTime       time.Duration
+	ProviderFaults map[string]uint64
+}
+
+// Input is one neighbor's contribution to a slot: the referenced block and
+// the verified complete list it sends to Self.
+type Input struct {
+	Shard uint32
+	Slot  uint64 // global slot of Block
+	Block core.ID
+	Items [][]byte
+}
+
+// Sync is the node's NeighborSync: it discovers and verifies neighbor
+// headers, prefetches the lists sent to Self and answers reference queries
+// from local, verified data only.
+type Sync struct {
+	c      Config
+	v      Verifier
+	store  *Store
+	mu     sync.Mutex
+	chains map[uint32]*chain
+	peers  map[uint32]Peer
+	srcs   []source
+	stats  Stats
+}
+
+type source struct {
+	p      Provider
+	faults uint64
+}
+
+// New builds a Sync and replays the archived headers of every neighbor
+// through the Verifier, so data fetched before an outage stays usable.
+func New(ctx context.Context, c Config, v Verifier, store *Store, providers ...Provider) (*Sync, error) {
+	if v == nil || store == nil {
+		return nil, fmt.Errorf("neighbor sync: verifier and store required")
+	}
+	if e := c.defaults(); e != nil {
+		return nil, e
+	}
+	s := &Sync{c: c, v: v, store: store, chains: map[uint32]*chain{}, peers: map[uint32]Peer{}}
+	s.stats.ProviderFaults = map[string]uint64{}
+	for _, p := range providers {
+		s.srcs = append(s.srcs, source{p: p})
+	}
+	for _, p := range c.Neighbors {
+		g, e := v.Genesis(p.Shard)
+		if e != nil {
+			return nil, e
+		}
+		if g.Shard != p.Shard || g.Height != 0 || g.ID == "" {
+			return nil, fmt.Errorf("neighbor sync: invalid genesis of shard %d", p.Shard)
+		}
+		s.chains[p.Shard], s.peers[p.Shard] = newChain(g.clone()), p
+		if e := s.replay(ctx, p.Shard); e != nil {
+			return nil, e
+		}
+	}
+	return s, nil
+}
+
+// replay re-verifies archived headers parent first.
+func (s *Sync) replay(ctx context.Context, shard uint32) error {
+	raws, e := s.store.headers(ctx, shard)
+	if e != nil {
+		return e
+	}
+	children := map[core.ID][][]byte{}
+	for _, raw := range raws {
+		_, p, e := s.v.Link(shard, raw)
+		if e != nil {
+			return fmt.Errorf("neighbor archive shard %d: %w", shard, e)
+		}
+		children[p] = append(children[p], raw)
+	}
+	queue := []core.ID{s.chains[shard].genesis.ID}
+	for len(queue) > 0 {
+		id := queue[0]
+		queue = queue[1:]
+		for _, raw := range children[id] {
+			h, e := s.verify(ctx, shard, raw, false)
+			if e != nil {
+				return fmt.Errorf("neighbor archive shard %d: %w", shard, e)
+			}
+			queue = append(queue, h.ID)
+		}
+	}
+	return nil
+}
+
+// verify checks raw against its known parent and inserts it.
+func (s *Sync) verify(ctx context.Context, shard uint32, raw []byte, archive bool) (Header, error) {
+	hid, pid, e := s.v.Link(shard, raw)
+	if e != nil {
+		return Header{}, fmt.Errorf("%w: %v", ErrProvider, e)
+	}
+	s.mu.Lock()
+	c := s.chains[shard]
+	parent, ok := c.headers[pid]
+	s.mu.Unlock()
+	if !ok {
+		return Header{}, fmt.Errorf("%w: parent %x of shard %d unknown", ErrUnavailable, pid, shard)
+	}
+	h, e := s.v.Verify(ctx, shard, raw, parent)
+	if e != nil {
+		return Header{}, fmt.Errorf("%w: %v", ErrProvider, e)
+	}
+	if h.Shard != shard || h.ID != hid || h.Parent != pid || h.Height != parent.Height+1 {
+		return Header{}, fmt.Errorf("%w: verifier result does not extend its parent", ErrProvider)
+	}
+	h = h.clone()
+	h.Raw = bytes.Clone(raw)
+	s.mu.Lock()
+	old := c.head()
+	moved, e := c.add(h)
+	if moved && !c.descends(c.best, old) {
+		s.stats.Reorgs++
+	}
+	s.mu.Unlock()
+	if e != nil {
+		if errors.Is(e, ErrSafetyHalt) {
+			return Header{}, e
+		}
+		return Header{}, fmt.Errorf("%w: %v", ErrProvider, e)
+	}
+	if archive {
+		if e := s.store.putHeader(ctx, h); e != nil {
+			return Header{}, e
+		}
+	}
+	return h, nil
+}
+
+func (s *Sync) chain(shard uint32) (*chain, Peer, error) {
+	c, ok := s.chains[shard]
+	if !ok {
+		return nil, Peer{}, fmt.Errorf("shard %d is not a neighbor of %d", shard, s.c.Self)
+	}
+	return c, s.peers[shard], nil
+}
+
+func (s *Sync) header(shard uint32, id core.ID) (Header, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h, ok := s.chains[shard].headers[id]
+	return h, ok
+}
+
+// sources returns providers, fewest faults first.
+func (s *Sync) sources() []Provider {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	order := slices.Clone(s.srcs)
+	slices.SortStableFunc(order, func(a, b source) int {
+		switch {
+		case a.faults < b.faults:
+			return -1
+		case a.faults > b.faults:
+			return 1
+		}
+		return 0
+	})
+	out := make([]Provider, len(order))
+	for i, o := range order {
+		out[i] = o.p
+	}
+	return out
+}
+
+func (s *Sync) fault(p Provider) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.stats.Faults++
+	s.stats.ProviderFaults[p.Name()]++
+	for i := range s.srcs {
+		if s.srcs[i].p == p {
+			s.srcs[i].faults++
+		}
+	}
+}
+
+// try runs fn against each provider until one succeeds. Provider faults
+// demote that provider; everything else moves on to the next one.
+func (s *Sync) try(ctx context.Context, fn func(context.Context, Provider) error) error {
+	var last error = ErrUnavailable
+	for _, p := range s.sources() {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		rctx, cancel := context.WithTimeout(ctx, s.c.Timeout)
+		e := fn(rctx, p)
+		cancel()
+		if e == nil {
+			return nil
+		}
+		if errors.Is(e, ErrSafetyHalt) {
+			return e
+		}
+		if errors.Is(e, ErrProvider) {
+			s.fault(p)
+		}
+		last = e
+	}
+	s.mu.Lock()
+	s.stats.Unavailable++
+	s.mu.Unlock()
+	if errors.Is(last, ErrUnavailable) {
+		return last
+	}
+	return fmt.Errorf("%w: %v", ErrUnavailable, last)
+}
+
+// fetchHeader makes id a verified header, fetching unknown ancestors from p.
+func (s *Sync) fetchHeader(ctx context.Context, p Provider, shard uint32, id core.ID) (Header, error) {
+	var pending [][]byte
+	want := id
+	for {
+		if h, ok := s.header(shard, want); ok {
+			if len(pending) == 0 {
+				return h, nil
+			}
+			break
+		}
+		if len(pending) == s.c.MaxAncestry {
+			return Header{}, fmt.Errorf("%w: shard %d block %x is more than %d headers ahead", ErrUnavailable, shard, id, s.c.MaxAncestry)
+		}
+		raw, e := p.Block(ctx, shard, want)
+		if e != nil {
+			return Header{}, e
+		}
+		got, pid, e := s.v.Link(shard, raw)
+		if e != nil {
+			return Header{}, fmt.Errorf("%w: %v", ErrProvider, e)
+		}
+		if got != want {
+			return Header{}, fmt.Errorf("%w: served block %x for %x", ErrProvider, got, want)
+		}
+		pending = append(pending, raw)
+		want = pid
+	}
+	var h Header
+	for i := len(pending) - 1; i >= 0; i-- {
+		var e error
+		if h, e = s.verify(ctx, shard, pending[i], true); e != nil {
+			return Header{}, e
+		}
+	}
+	if h.ID != id {
+		return Header{}, fmt.Errorf("%w: served block %x for %x", ErrProvider, h.ID, id)
+	}
+	return h, nil
+}
+
+// Header returns the verified header of shard id, fetching it if needed.
+func (s *Sync) Header(ctx context.Context, shard uint32, id core.ID) (Header, error) {
+	if _, _, e := s.chain(shard); e != nil {
+		return Header{}, e
+	}
+	if h, ok := s.header(shard, id); ok {
+		return h, nil
+	}
+	var out Header
+	e := s.try(ctx, func(ctx context.Context, p Provider) error {
+		h, e := s.fetchHeader(ctx, p, shard, id)
+		out = h
+		return e
+	})
+	return out, e
+}
+
+// Discover asks providers for candidates at a local height of shard and
+// verifies them by hash. It succeeds when at least one candidate verified.
+func (s *Sync) Discover(ctx context.Context, shard uint32, height uint64) error {
+	if _, _, e := s.chain(shard); e != nil {
+		return e
+	}
+	return s.try(ctx, func(ctx context.Context, p Provider) error {
+		cand, e := p.Height(ctx, shard, height)
+		if e != nil {
+			return e
+		}
+		if cand.Height != height {
+			return fmt.Errorf("%w: answer for height %d, asked %d", ErrProvider, cand.Height, height)
+		}
+		first := fmt.Errorf("%w: shard %d has no candidate at height %d", ErrUnavailable, shard, height)
+		ok := false
+		for _, id := range cand.IDs[:min(len(cand.IDs), s.c.MaxCandidates)] {
+			h, e := s.fetchHeader(ctx, p, shard, id)
+			if e == nil && h.Height != height {
+				e = fmt.Errorf("%w: candidate %x is at height %d, not %d", ErrProvider, id, h.Height, height)
+			}
+			if errors.Is(e, ErrProvider) || errors.Is(e, ErrSafetyHalt) {
+				return e
+			}
+			if e != nil {
+				first = e
+				continue
+			}
+			ok = true
+		}
+		// The provider's head reveals branches above or beside this height,
+		// such as a higher-view rebuild that is shorter than the local head.
+		if _, known := s.header(shard, cand.Head); cand.Head != "" && !known {
+			if _, e := s.fetchHeader(ctx, p, shard, cand.Head); errors.Is(e, ErrProvider) || errors.Is(e, ErrSafetyHalt) {
+				return e
+			}
+		}
+		if !ok {
+			return first
+		}
+		return nil
+	})
+}
+
+func cmp(a, b error) error {
+	if a != nil {
+		return a
+	}
+	return b
+}
+
+// Head returns the local canonical head of shard.
+func (s *Sync) Head(shard uint32) (Header, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, _, e := s.chain(shard)
+	if e != nil {
+		return Header{}, e
+	}
+	return c.head(), c.halted
+}
+
+// Reference returns the canonical block of shard at a global slot from the
+// local view (cap/shard ReferenceSource). Above the local head it is
+// ErrUnavailable; the caller waits or prefetches.
+func (s *Sync) Reference(_ context.Context, shard uint32, slot uint64) (core.ID, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, p, e := s.chain(shard)
+	if e != nil {
+		return "", e
+	}
+	if c.halted != nil {
+		return "", c.halted
+	}
+	if slot < p.Activation {
+		return "", fmt.Errorf("shard %d is not active at slot %d", shard, slot)
+	}
+	id, ok := c.canonical(slot - p.Activation)
+	if !ok {
+		return "", fmt.Errorf("%w: shard %d slot %d is above the verified head %d", ErrUnavailable, shard, slot, c.head().Height+p.Activation)
+	}
+	return id, nil
+}
+
+// VerifyReference checks that id is the canonical block of shard at slot and,
+// when prev is set, that its parent is prev (consensus.md 引用连续性, CV-18).
+func (s *Sync) VerifyReference(ctx context.Context, shard uint32, slot uint64, id, prev core.ID) error {
+	h, e := s.Header(ctx, shard, id)
+	if e != nil {
+		return e
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, p, _ := s.chain(shard)
+	if c.halted != nil {
+		return c.halted
+	}
+	if slot < p.Activation || h.Height != slot-p.Activation {
+		return fmt.Errorf("shard %d block %x is not at slot %d", shard, id, slot)
+	}
+	if prev != "" && h.Parent != prev {
+		return fmt.Errorf("shard %d block %x does not extend the previous reference %x", shard, id, prev)
+	}
+	if got, ok := c.canonical(h.Height); !ok || got != id {
+		return fmt.Errorf("%w: shard %d slot %d", ErrNotCanonical, shard, slot)
+	}
+	return nil
+}
+
+// Finalized reports whether shard's block id has verified finality evidence.
+func (s *Sync) Finalized(shard uint32, id core.ID) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.chains[shard]
+	return ok && c.halted == nil && c.finalized(id)
+}
+
+// List returns the verified complete list shard's block id sends to Self,
+// from the cache or archive when its root still matches, otherwise fetched.
+func (s *Sync) List(ctx context.Context, shard uint32, id core.ID) ([][]byte, error) {
+	h, e := s.Header(ctx, shard, id)
+	if e != nil {
+		return nil, e
+	}
+	root, ok := h.Out[s.c.Self]
+	if !ok {
+		if h.Height == 0 {
+			return nil, nil // genesis sends no messages
+		}
+		return nil, fmt.Errorf("shard %d block %x commits no list to %d", shard, id, s.c.Self)
+	}
+	k := listKey{shard, id, s.c.Self}
+	if items, found, e := s.store.list(ctx, k); e == nil && found {
+		if r, e := s.v.OutRoot(h, s.c.Self, items); e == nil && bytes.Equal(r, root) {
+			s.count(func(st *Stats) { st.Hits++ })
+			return items, nil
+		}
+		s.store.dropList(k)
+	}
+	s.count(func(st *Stats) { st.Misses++ })
+	var out [][]byte
+	e = s.try(ctx, func(ctx context.Context, p Provider) error {
+		items, e := s.fetchList(ctx, p, h, root)
+		out = items
+		return e
+	})
+	if e != nil {
+		return nil, e
+	}
+	if e := s.store.putList(ctx, k, out); e != nil {
+		return nil, e
+	}
+	return out, nil
+}
+
+func (s *Sync) count(fn func(*Stats)) {
+	s.mu.Lock()
+	fn(&s.stats)
+	s.mu.Unlock()
+}
+
+// fetchList reassembles all pages of one list from p and checks them against
+// root. Pages must agree on block, direction, page count and item count, and
+// arrive at their own index: mixing pages of fork blocks, reordering,
+// duplicating or dropping pages or items fails.
+func (s *Sync) fetchList(ctx context.Context, p Provider, h Header, root []byte) ([][]byte, error) {
+	var items [][]byte
+	var first Page
+	for i := uint32(0); ; i++ {
+		pg, e := p.Outbox(ctx, h.Shard, h.ID, s.c.Self, i)
+		if e != nil {
+			return nil, e
+		}
+		if i == 0 {
+			first = pg
+			if pg.Pages == 0 || pg.Pages > s.c.MaxPages || pg.Count > s.c.MaxItems {
+				return nil, fmt.Errorf("%w: list of %d pages, %d items exceeds bounds", ErrProvider, pg.Pages, pg.Count)
+			}
+		}
+		if pg.Block != h.ID || pg.NextHop != s.c.Self || pg.Index != i || pg.Pages != first.Pages || pg.Count != first.Count {
+			return nil, fmt.Errorf("%w: page %d is not page %d of block %x toward %d", ErrProvider, pg.Index, i, h.ID, s.c.Self)
+		}
+		if uint64(len(items))+uint64(len(pg.Items)) > uint64(first.Count) {
+			return nil, fmt.Errorf("%w: pages hold more than %d items", ErrProvider, first.Count)
+		}
+		items = append(items, pg.Items...)
+		if i+1 == first.Pages {
+			break
+		}
+	}
+	if uint32(len(items)) != first.Count {
+		return nil, fmt.Errorf("%w: list holds %d of %d items", ErrProvider, len(items), first.Count)
+	}
+	r, e := s.v.OutRoot(h, s.c.Self, items)
+	if e != nil {
+		return nil, fmt.Errorf("%w: %v", ErrProvider, e)
+	}
+	if !bytes.Equal(r, root) {
+		return nil, fmt.Errorf("%w: list does not match the out root of block %x", ErrProvider, h.ID)
+	}
+	return items, nil
+}
+
+// refSlot is the global slot the block of Self at slot references on p, false
+// while the edge is not yet referencing.
+func (s *Sync) refSlot(p Peer, slot uint64) (uint64, bool) {
+	start := max(p.Activation, s.c.SelfActivation)
+	if slot < start || slot-start < s.c.Delay {
+		return 0, false
+	}
+	return slot - s.c.Delay, true
+}
+
+// Inputs returns, by ascending neighbor ID, the referenced blocks and their
+// verified lists for a block of Self at global slot, from local data and the
+// providers. ErrUnavailable means "wait for dependencies", never "empty".
+func (s *Sync) Inputs(ctx context.Context, slot uint64) ([]Input, error) {
+	var out []Input
+	for _, p := range s.c.Neighbors {
+		ref, ok := s.refSlot(p, slot)
+		if !ok {
+			continue
+		}
+		id, e := s.Reference(ctx, p.Shard, ref)
+		if errors.Is(e, ErrUnavailable) {
+			if de := s.Discover(ctx, p.Shard, ref-p.Activation); de != nil {
+				return nil, fmt.Errorf("slot %d needs shard %d slot %d: %w", slot, p.Shard, ref, de)
+			}
+			id, e = s.Reference(ctx, p.Shard, ref)
+		}
+		if e != nil {
+			return nil, fmt.Errorf("slot %d needs shard %d slot %d: %w", slot, p.Shard, ref, e)
+		}
+		items, e := s.List(ctx, p.Shard, id)
+		if e != nil {
+			return nil, fmt.Errorf("slot %d needs shard %d block %x: %w", slot, p.Shard, id, e)
+		}
+		out = append(out, Input{Shard: p.Shard, Slot: ref, Block: id, Items: items})
+	}
+	return out, nil
+}
+
+// Wait retries Inputs with backoff until the slot's dependencies are complete
+// or ctx ends. It never substitutes an empty list for missing data.
+func (s *Sync) Wait(ctx context.Context, slot uint64) ([]Input, error) {
+	start, delay := time.Now(), s.c.Interval
+	waited := false
+	defer func() {
+		if waited {
+			s.count(func(st *Stats) { st.Waits++; st.WaitTime += time.Since(start) })
+		}
+	}()
+	for {
+		in, e := s.Inputs(ctx, slot)
+		if e == nil || !errors.Is(e, ErrUnavailable) {
+			return in, e
+		}
+		waited = true
+		select {
+		case <-ctx.Done():
+			return nil, fmt.Errorf("%w (%v)", e, ctx.Err())
+		case <-time.After(delay):
+		}
+		delay = min(2*delay, 16*s.c.Interval)
+	}
+}
+
+// Prefetch runs one round: for each neighbor it verifies new heads reported
+// by providers and fetches the lists sent to Self for new canonical blocks,
+// using the K-slot buffer so execution reads local data.
+func (s *Sync) Prefetch(ctx context.Context) error {
+	var first error
+	for _, p := range s.c.Neighbors {
+		if e := s.prefetch(ctx, p.Shard); e != nil && first == nil {
+			first = e
+		}
+	}
+	return first
+}
+
+func (s *Sync) prefetch(ctx context.Context, shard uint32) error {
+	head, e := s.Head(shard)
+	if e != nil {
+		return e
+	}
+	for i := 0; i < s.c.Batch; i++ {
+		if e := s.Discover(ctx, shard, head.Height+1); e != nil {
+			if !errors.Is(e, ErrUnavailable) {
+				return e
+			}
+			break // nothing higher yet; the answer still carried each head
+		}
+		if head, e = s.Head(shard); e != nil {
+			return e
+		}
+	}
+	// Walk back from the head to the newest canonical block with a cached
+	// list; after a reorg this reaches the fork point.
+	var todo []core.ID
+	for h, n := head, 0; n < s.c.Batch; n++ {
+		if _, has := h.Out[s.c.Self]; has {
+			if _, found, _ := s.store.list(ctx, listKey{shard, h.ID, s.c.Self}); found {
+				break
+			}
+			todo = append(todo, h.ID)
+		}
+		if h.Height == 0 {
+			break
+		}
+		var ok bool
+		if h, ok = s.header(shard, h.Parent); !ok {
+			break
+		}
+	}
+	for i := len(todo) - 1; i >= 0; i-- {
+		if _, e := s.List(ctx, shard, todo[i]); e != nil {
+			return e
+		}
+	}
+	return nil
+}
+
+// Run prefetches every Interval until ctx ends. Unavailable data is retried
+// on the next round; a safety halt stops the loop.
+func (s *Sync) Run(ctx context.Context) error {
+	t := time.NewTicker(s.c.Interval)
+	defer t.Stop()
+	for {
+		if e := s.Prefetch(ctx); errors.Is(e, ErrSafetyHalt) {
+			return e
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-t.C:
+		}
+	}
+}
+
+// Stats returns a snapshot of the counters.
+func (s *Sync) Stats() Stats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.stats
+	out.ProviderFaults = map[string]uint64{}
+	for k, v := range s.stats.ProviderFaults {
+		out.ProviderFaults[k] = v
+	}
+	return out
+}
