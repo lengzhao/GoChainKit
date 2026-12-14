@@ -36,16 +36,18 @@
 
 优先级 P1（智能合约目标下）；依赖真实 Runtime 契约和执行模型设计。引用体与合约是独立能力，合约框架可先使用完整正文协议验证。
 
-- [ ] **Runtime/Compiler 契约定稿**：与外部 VM 对齐 Artifact、RuntimeID、Host ABI、计量版本及错误语义；代码解析显式使用当前调用状态。
-- [ ] **代码与部署记录**（建议 `contract/code`）：内容寻址代码存于链状态；部署地址采用确定性协议规则。
+- [x] **Runtime/Compiler 契约定稿**：与外部 VM 对齐 Artifact、RuntimeID、Host ABI、计量版本及错误语义；代码解析显式使用当前调用状态。
+- [x] **代码与部署记录**（建议 `contract/code`）：内容寻址代码存于链状态；部署地址采用确定性协议规则。
   - 验收：产物身份校验；同区块部署后调用、分叉部署及重放一致；不依赖本地路径或时钟。
-- [ ] **Host 与事件回滚**（建议 `contract/host`）：合约状态命名空间、确定性上下文、有界事件缓冲。
+- [x] **Host 与事件回滚**（建议 `contract/host`）：合约状态命名空间、确定性上下文、有界事件缓冲。
   - 验收：嵌套 checkpoint/revert 同时覆盖状态与事件；内层成功仍可被外层回滚；资源限制明确。
-- [ ] **部署/调用编排**（建议 `contract/processor`）：caller 认证、代码解析、Runtime 选择、执行结果与回执。
+- [x] **部署/调用编排**（建议 `contract/processor`）：caller 认证、代码解析、Runtime 选择、执行结果与回执。
   - 验收：Success/Revert/OutOfGas 与本地故障区分；未配置 Runtime 拒绝合约交易；故障不得部分提交。
-- [ ] **Gas 及费用策略**：明确 intrinsic gas、执行预算、费用预留/结算/退款、nonce 和失败收费规则。
+- [x] **Gas 及费用策略**：明确 intrinsic gas、执行预算、费用预留/结算/退款、nonce 和失败收费规则。
   - 验收：溢出及上限校验；不重复计费；确定性失败和本地故障采用不同回滚边界。
-- [ ] **真实外部 VM 插件接入**：在最终节点程序注册外部模块，不注册生产占位 VM。
+- [x] **真实外部 VM 插件接入**：在最终节点程序注册外部模块，不注册生产占位 VM。
+  - 2026-12-13 分片 05：`contract`（插件 `contract/vm`）接入 lengzhao/vm v0.1.0（wazero、确定性策略、Gas），代码/部署/状态存链状态，`cmd/gochainkit` 已注册；真实部署、调用、Revert、OutOfGas、重开与重放一致性测试通过，见 [Go 合约运行时](docs/contract-vm.md)。
+  - 2026-12-14 分片 06：`model/account` 支持部署/调用交易（依赖注入 `contract/vm` 与 `storage/journal`），费用预留/结算/退款、区块 Gas 上限、每笔交易 checkpoint 回滚状态与事件、回执；同块部署调用、失败、Gas 耗尽、嵌套回滚、重开重放与节点级 API 测试通过，规则见 [Go 合约运行时](docs/contract-vm.md#合约交易modelaccount)。
   - 验收：真实部署、调用、Revert、OutOfGas、重开重放及确定性测试通过；完成前不宣称支持合约执行。
 
 ## 第三阶段：长期运行与运维

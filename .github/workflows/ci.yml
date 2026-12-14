@@ -28,6 +28,8 @@ jobs:
       - run: go vet ./...
       - name: test (race)
         run: go test -race -timeout 20m ./...
+      - name: contract node test (skipped under race)
+        run: go test -count=1 -run TestContractNode ./tests/integration
   alert-rules:
     # Validates the example alert rules and Alertmanager routing with pinned
     # official images (keep in sync with PROMETHEUS_VERSION/ALERTMANAGER_VERSION
