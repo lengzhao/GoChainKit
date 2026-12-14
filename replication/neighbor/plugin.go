@@ -213,6 +213,14 @@ func (s *Service) VerifyReference(ctx context.Context, shard uint32, slot uint64
 	return y.VerifyReference(ctx, shard, slot, id, prev)
 }
 
+func (s *Service) BackReference(ctx context.Context, shard uint32, slot uint64, id core.ID, to uint32) (core.ID, error) {
+	y, e := s.open(ctx)
+	if e != nil {
+		return "", fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+	}
+	return y.BackReference(ctx, shard, slot, id, to)
+}
+
 var _ shardcap.ReferenceSource = (*Service)(nil)
 
 // ServerConfig names the shard the node serves.

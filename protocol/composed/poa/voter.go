@@ -64,6 +64,8 @@ type VoterConfig struct {
 	// partition, still receive it (default 1s).
 	Interval    string `json:"interval,omitempty"`
 	Rebroadcast string `json:"rebroadcast,omitempty"`
+	// Clock drives timeout votes only (consensus.md §3.2); never validation.
+	Clock func() time.Time `json:"-"`
 }
 type VoterDeps struct {
 	Choice *Choice                  `json:"choice"`
@@ -72,6 +74,18 @@ type VoterDeps struct {
 	// Signer is optional: without it the node only verifies, aggregates and
 	// relays votes (for example a non-member or a relay-only node).
 	Signer signer.Signer `json:"signer,omitempty"`
+	// Rules receives timeout certificates aggregated from timeout votes and
+	// schedules this member's own timeout votes.
+	Rules *Rules `json:"rules"`
+	// Inputs, if set, gates timeout votes on holding every input of the next
+	// block (neighbor references); without them a member waits instead.
+	Inputs Inputs `json:"inputs,omitempty"`
+}
+
+// Inputs reports whether the next block on parent can be built and checked
+// locally; an error means waiting for dependencies (consensus.md WaitDeps).
+type Inputs interface {
+	NextReady(ctx context.Context, parent core.Block) error
 }
 
 type voteLock struct{ Target, Source uint64 }
@@ -97,11 +111,12 @@ type Voter struct {
 	head      uint64
 	outbox    chan SignedVote
 	used      bool
+	pacer
 }
 
 func NewVoter(c VoterConfig, d VoterDeps) (*Voter, error) {
-	if d.Choice == nil || d.Ledger == nil || d.Router == nil {
-		return nil, fmt.Errorf("PoA voter: choice, ledger and router required")
+	if d.Choice == nil || d.Ledger == nil || d.Router == nil || d.Rules == nil {
+		return nil, fmt.Errorf("PoA voter: choice, rules, ledger and router required")
 	}
 	if d.Signer != nil && c.LockFile == "" {
 		return nil, fmt.Errorf("PoA voter: signing member requires lockFile")
@@ -127,6 +142,7 @@ func NewVoter(c VoterConfig, d VoterDeps) (*Voter, error) {
 	v := &Voter{deps: d, interval: interval, rebroadcast: rebroadcast, lock: durable{c.LockFile}, evidenceFile: c.EvidenceFile,
 		byMember: map[string][]SignedVote{}, groups: map[string]map[int][]byte{}, members: map[string][]valcap.Member{},
 		reported: map[string]bool{}, outbox: make(chan SignedVote, 1024)}
+	v.pacer = newPacer(c.Clock)
 	if _, e = v.lock.load(&v.locked); e != nil {
 		return nil, fmt.Errorf("PoA voter lock: %w", e)
 	}
@@ -160,9 +176,15 @@ func (v *Voter) Run(ctx context.Context) error {
 		return e
 	}
 	defer reg.Close()
+	treg, e := v.deps.Router.Register(TimeoutRoute, v.serveTimeout)
+	if e != nil {
+		return e
+	}
+	defer treg.Close()
 	var senders sync.WaitGroup
-	senders.Add(1)
+	senders.Add(2)
 	go func() { defer senders.Done(); v.send(ctx) }()
+	go func() { defer senders.Done(); v.sendTimeouts(ctx) }()
 	defer senders.Wait()
 	poll := time.NewTicker(v.interval)
 	defer poll.Stop()
@@ -180,6 +202,9 @@ func (v *Voter) Run(ctx context.Context) error {
 			if own != nil {
 				v.enqueue(*own)
 			}
+			if t := v.ownTimeout(); t != nil {
+				v.enqueueTimeout(*t)
+			}
 		case <-poll.C:
 			head, e := v.deps.Ledger.Head(ctx)
 			if e != nil {
@@ -188,16 +213,21 @@ func (v *Voter) Run(ctx context.Context) error {
 				}
 				return e
 			}
-			if head == last {
-				continue
+			if head != last {
+				if e = v.onHead(ctx, head); e != nil {
+					if ctx.Err() != nil {
+						return ctx.Err()
+					}
+					return e
+				}
+				last = head
 			}
-			if e = v.onHead(ctx, head); e != nil {
+			if e = v.pace(ctx, head); e != nil {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
 				return e
 			}
-			last = head
 		}
 	}
 }

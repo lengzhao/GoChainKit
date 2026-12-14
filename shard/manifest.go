@@ -43,7 +43,6 @@ const (
 	DefaultDelaySeconds    = 60
 	DefaultPairMessages    = 16
 	DefaultMaxInbound      = 4000
-	DefaultEpochSlots      = 100
 	DefaultStateCommitment = "state-tree/v1"
 	DefaultMaxBlockTxs     = 4000
 	DefaultMaxBlockBytes   = 3 << 20
@@ -60,7 +59,6 @@ type Manifest struct {
 	// DelaySeconds (D) is the neighbor reference delay; K = D / SlotSeconds.
 	DelaySeconds    int64     `yaml:"delaySeconds" json:"delaySeconds"`
 	Topology        string    `yaml:"topology" json:"topology"`
-	EpochSlots      uint64    `yaml:"epochSlots" json:"epochSlots"`
 	Quorum          int       `yaml:"quorum,omitempty" json:"quorum"`
 	StateCommitment string    `yaml:"stateCommitment" json:"stateCommitment"`
 	Limits          Limits    `yaml:"limits" json:"limits"`
@@ -212,9 +210,6 @@ func (m *Manifest) Normalize() {
 	if m.Topology == "" {
 		m.Topology = TopologyBinaryTree
 	}
-	if m.EpochSlots == 0 {
-		m.EpochSlots = DefaultEpochSlots
-	}
 	if m.StateCommitment == "" {
 		m.StateCommitment = DefaultStateCommitment
 	}
@@ -258,8 +253,8 @@ func (m *Manifest) Validate() error {
 	if m.ShardCount == 0 || m.ShardCount > MaxShards || int(m.ShardCount) != len(m.Shards) {
 		return fail("shardCount must equal the number of shards (1..%d)", MaxShards)
 	}
-	if m.GenesisTime <= 0 || m.SlotSeconds <= 0 || m.SlotSeconds > 3600 || m.EpochSlots == 0 {
-		return fail("genesisTime, slotSeconds (1..3600) and epochSlots must be positive")
+	if m.GenesisTime <= 0 || m.SlotSeconds <= 0 || m.SlotSeconds > 3600 {
+		return fail("genesisTime and slotSeconds (1..3600) must be positive")
 	}
 	if m.DelaySeconds <= 0 || m.DelaySeconds > 86400 || m.DelaySeconds%m.SlotSeconds != 0 {
 		return fail("delaySeconds must be a positive multiple of slotSeconds up to 86400")

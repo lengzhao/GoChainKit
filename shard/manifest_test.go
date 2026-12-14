@@ -38,7 +38,7 @@ func homeAddress(shards, s uint32) HexAddress {
 
 func TestParseRoundTripAndDefaults(t *testing.T) {
 	m := sample(2, 21)
-	if m.SlotSeconds != 2 || m.EpochSlots != 100 || m.Quorum != 15 || m.Limits.MaxBlockTransactions != 4000 || m.StateCommitment != "state-tree/v1" {
+	if m.SlotSeconds != 2 || m.Quorum != 15 || m.Limits.MaxBlockTransactions != 4000 || m.StateCommitment != "state-tree/v1" {
 		t.Fatalf("defaults: %+v", m)
 	}
 	if e := m.Validate(); e != nil {
@@ -59,7 +59,7 @@ func TestParseRoundTripAndDefaults(t *testing.T) {
 		t.Fatal("round trip changed the platform ID")
 	}
 	// Omitted defaults derive the same platform as written-out defaults.
-	sparse := strings.NewReplacer("slotSeconds: 2\n", "", "epochSlots: 100\n", "", "quorum: 15\n", "").Replace(string(data))
+	sparse := strings.NewReplacer("slotSeconds: 2\n", "", "quorum: 15\n", "").Replace(string(data))
 	if sparse == string(data) {
 		t.Fatal("test did not drop defaults")
 	}
@@ -359,7 +359,7 @@ func treeDistance(a, b uint32) int {
 	return d
 }
 
-const platformVector = "2eace09fffa81eb324f8c1c23f64312a7b4bc96fc57ce0705d4c4de110076259"
+const platformVector = "ece114e51c4862b5be139366e94d5d3a80dfa1221e50e371701213993566c4b6"
 
 // TestPerChainAllocationsAndFees: one address funded on every chain, each
 // allocation counted toward the supply; fees per chain and height.

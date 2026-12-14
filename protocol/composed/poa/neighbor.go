@@ -29,7 +29,6 @@ type NeighborShard struct {
 type NeighborVerifierConfig struct {
 	GenesisTime int64           `json:"genesisTime"`
 	SlotSeconds int64           `json:"slotSeconds"`
-	EpochSlots  uint64          `json:"epochSlots"`
 	Shards      []NeighborShard `json:"shards"`
 }
 
@@ -77,7 +76,7 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 		if e != nil {
 			return nil, e
 		}
-		rule, e := New(Config{GenesisTime: c.GenesisTime, SlotSeconds: c.SlotSeconds, EpochSlots: c.EpochSlots}, Deps{Members: members, Verifier: v})
+		rule, e := New(Config{GenesisTime: c.GenesisTime, SlotSeconds: c.SlotSeconds}, Deps{Members: members, Verifier: v})
 		if e != nil {
 			return nil, e
 		}
@@ -112,7 +111,7 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte) (shardcap.Neig
 		Shard: n.layout.Shard, ID: env.ID(), Parent: core.ID(string(env.Header.Parent)), Height: env.Header.Height,
 		Score:     shardcap.NeighborScore{Justified: f.Justified.Height, View: env.Header.View, Height: env.Header.Height},
 		Finalized: f.Finalized.Height, FinalizedID: core.ID(string(f.Finalized.ID)),
-		Out: map[uint32][]byte{}, Raw: bytes.Clone(raw),
+		Out: map[uint32][]byte{}, Refs: map[uint32]core.ID{}, Raw: bytes.Clone(raw),
 	}
 	slot, e := n.layout.Slot(env.Header.Height)
 	if e != nil {
@@ -120,7 +119,11 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte) (shardcap.Neig
 	}
 	for d, link := range env.Header.Links {
 		if link != nil {
-			h.Out[n.layout.Edge(slot, d).Neighbor] = bytes.Clone(link.Out)
+			nb := n.layout.Edge(slot, d).Neighbor
+			h.Out[nb] = bytes.Clone(link.Out)
+			if len(link.Ref) != 0 {
+				h.Refs[nb] = core.ID(string(link.Ref))
+			}
 		}
 	}
 	return h, nil
@@ -167,16 +170,14 @@ func (v *NeighborVerifier) Verify(ctx context.Context, shard uint32, raw []byte,
 	if h.Height != pe.Header.Height+1 || core.ID(string(h.Parent)) != parent.ID {
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d header does not extend its parent", shard)
 	}
-	if h.View != 0 || len(h.Timeout) != 0 {
-		// The PoA rule does not own views until timeout certificates land.
-		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d header carries view fields", shard)
-	}
 	if e := n.links(pe.Header, h); e != nil {
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d: %w", shard, e)
 	}
 	if e := n.choice.ValidateFinality(ctx, pe, env); e != nil {
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d finality: %w", shard, e)
 	}
+	// The rule checks the exact timestamp, proposer(h, view), the view
+	// transition and, for fill blocks, the timeout certificate's quorum.
 	if e := n.rule.Validate(ctx, nil, pe, env, true); e != nil {
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d seal: %w", shard, e)
 	}

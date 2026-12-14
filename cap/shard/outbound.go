@@ -200,6 +200,10 @@ type ReferenceSource interface {
 	// and, when prev is not empty, that its parent is prev: references of
 	// one chain follow a single neighbor branch (consensus.md 引用连续性).
 	VerifyReference(ctx context.Context, shard uint32, slot uint64, id, prev core.ID) error
+	// BackReference returns the reference that block id of shard at slot
+	// holds toward shard to (protocol.md 双向校验). Callers ask only when that
+	// link is in its reference period; id was verified by VerifyReference.
+	BackReference(ctx context.Context, shard uint32, slot uint64, id core.ID, to uint32) (core.ID, error)
 }
 
 // Message envelope (cross-shard.md D9).

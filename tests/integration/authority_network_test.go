@@ -123,7 +123,7 @@ func startAuthority(t *testing.T, path string, producer int, clock func() time.T
 	}
 	roster, e := static.NewMembers(static.MembersConfig{Members: members})
 	must(e)
-	rule, e := poa.New(poa.Config{GenesisTime: authorityGenesis, SlotSeconds: 1, EpochSlots: 10}, poa.Deps{Members: roster, Verifier: &suite.Verifier{}})
+	rule, e := poa.New(poa.Config{GenesisTime: authorityGenesis, SlotSeconds: 1}, poa.Deps{Members: roster, Verifier: &suite.Verifier{}})
 	must(e)
 	var id []byte
 	if producer >= 0 {
@@ -172,7 +172,7 @@ func startAuthority(t *testing.T, path string, producer int, clock func() time.T
 	}
 	var voter *poa.Voter
 	if vote {
-		voter, e = poa.NewVoter(poa.VoterConfig{LockFile: filepath.Join(path, "vote-lock.json"), Interval: "5ms", Rebroadcast: "100ms"}, poa.VoterDeps{Choice: branch, Ledger: s, Router: router, Signer: voterSigner})
+		voter, e = poa.NewVoter(poa.VoterConfig{LockFile: filepath.Join(path, "vote-lock.json"), Interval: "5ms", Rebroadcast: "100ms", Clock: clock}, poa.VoterDeps{Choice: branch, Ledger: s, Router: router, Signer: voterSigner, Rules: rule, Inputs: p})
 		must(e)
 		workers = append(workers, voter)
 	}
@@ -228,37 +228,27 @@ func TestAuthorityThreeNodesHTTPForkAndObserverRecovery(t *testing.T) {
 	}
 	id := apihttp.Hex(tx.ID())
 	apiCall(t, nodes[0].api.Addresses()[0]+"/v1/transactions", "POST", map[string]any{"data": wire}, 202)
-	// Each disconnected validator produces at its assigned slot, on genesis.
-	forks := make([]core.ID, 3)
-	for i := range nodes {
-		now.Store(authorityGenesis + int64(i+1))
-		authorityWait(t, nodes, func() bool { return head(nodes[i]) != genesis })
-		forks[i] = head(nodes[i])
-		block, e := nodes[i].ledger.Block(ctx, forks[i])
-		if e != nil {
-			t.Fatal(e)
-		}
-		envelope, e := composed.Unwrap(block)
-		if e != nil || envelope.Header.Timestamp != authorityGenesis+int64(i+1) || string(envelope.Header.Producer) != fmt.Sprintf("member-%d", i) || len(envelope.Proof) != ed25519.SignatureSize {
-			t.Fatalf("invalid slot %d block: %+v, %v", i+1, envelope, e)
-		}
+	// Disconnected, only member-0 may produce height 1. The others never
+	// skip to a later height of their own: every height needs its block.
+	now.Store(authorityGenesis + 3)
+	authorityWait(t, nodes, func() bool { return head(nodes[0]) != genesis })
+	first := head(nodes[0])
+	time.Sleep(100 * time.Millisecond)
+	if head(nodes[1]) != genesis || head(nodes[2]) != genesis {
+		t.Fatal("a validator skipped height 1 of an absent proposer")
 	}
-	if forks[0] == forks[1] || forks[1] == forks[2] || forks[0] == forks[2] {
-		t.Fatal("independent validator forks were not distinct")
+	if b, e := nodes[0].ledger.Block(ctx, first); e != nil {
+		t.Fatal(e)
+	} else if v, e := composed.Unwrap(b); e != nil || v.Header.Height != 1 || v.Header.Timestamp != authorityGenesis+1 || string(v.Header.Producer) != "member-0" || len(v.Proof) != ed25519.SignatureSize {
+		t.Fatalf("invalid height 1 block: %+v, %v", v.Header, e)
 	}
 	for i := 1; i < 3; i++ {
 		if e := nodes[i].network.Connect(ctx, nodes[0].network.Addresses()[0]); e != nil {
 			t.Fatal(e)
 		}
 	}
-	winner := forks[0]
-	for _, fork := range forks[1:] {
-		if bytes.Compare([]byte(fork), []byte(winner)) < 0 {
-			winner = fork
-		}
-	}
-	authorityWait(t, nodes, func() bool { return head(nodes[0]) == winner && head(nodes[1]) == winner && head(nodes[2]) == winner })
-	now.Store(authorityGenesis + 4)
+	// Connected, members 1 and 2 catch up heights 2 and 3 at once, each
+	// stamped with its own slot time.
 	authorityWait(t, nodes, func() bool {
 		for _, n := range nodes {
 			h := head(n)
@@ -267,7 +257,7 @@ func TestAuthorityThreeNodesHTTPForkAndObserverRecovery(t *testing.T) {
 				return false
 			}
 			v, e := composed.Unwrap(b)
-			if e != nil || v.Header.Height < 2 {
+			if e != nil || v.Header.Height < 3 {
 				return false
 			}
 			if _, e = n.ledger.Transaction(ctx, tx.ID()); e != nil {
@@ -277,13 +267,10 @@ func TestAuthorityThreeNodesHTTPForkAndObserverRecovery(t *testing.T) {
 		return head(nodes[0]) == head(nodes[1]) && head(nodes[1]) == head(nodes[2])
 	})
 	target := head(nodes[0])
-	// Each member signs at most one block per slot, so after the merge (still
-	// in slot 3) only member-0's slot-4 block can extend the winner. A height-2
-	// block from any earlier slot would be an equivocation by its producer.
 	if b, e := nodes[0].ledger.Block(ctx, target); e != nil {
 		t.Fatal(e)
-	} else if v, e := composed.Unwrap(b); e != nil || v.Header.Height != 2 || v.Header.Timestamp != authorityGenesis+4 || string(v.Header.Producer) != "member-0" || !bytes.Equal(v.Header.Parent, []byte(winner)) {
-		t.Fatalf("unexpected slot 4 head: %+v, %v", v.Header, e)
+	} else if v, e := composed.Unwrap(b); e != nil || v.Header.Height != 3 || v.Header.Timestamp != authorityGenesis+3 || string(v.Header.Producer) != "member-2" {
+		t.Fatalf("unexpected height 3 head: %+v, %v", v.Header, e)
 	}
 	var expectedRoot core.Commitment
 	assertState := func(n *authorityNode) {
@@ -340,13 +327,23 @@ func TestAuthorityThreeNodesHTTPForkAndObserverRecovery(t *testing.T) {
 		assertAPI(n)
 	}
 	nodes[2].stop(t)
-	now.Store(authorityGenesis + 5)
-	authorityWait(t, nodes[:2], func() bool { return head(nodes[0]) != target && head(nodes[0]) == head(nodes[1]) })
-	target = head(nodes[0])
-	// Skip absent member c's slot. a can still advance at slot 7.
 	now.Store(authorityGenesis + 7)
-	authorityWait(t, nodes[:2], func() bool { return head(nodes[0]) != target && head(nodes[0]) == head(nodes[1]) })
+	height := func(id core.ID) uint64 {
+		b, e := nodes[0].ledger.Block(ctx, id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		v, _ := composed.Unwrap(b)
+		return v.Header.Height
+	}
+	authorityWait(t, nodes[:2], func() bool { return height(head(nodes[0])) == 5 && head(nodes[0]) == head(nodes[1]) })
 	target = head(nodes[0])
+	// Height 6 belongs to the absent member-2. Without a timeout certificate
+	// (no quorum, no voters) nobody skips it.
+	time.Sleep(100 * time.Millisecond)
+	if head(nodes[0]) != target || head(nodes[1]) != target {
+		t.Fatal("height of an absent proposer skipped")
+	}
 	nodes[2] = startAuthorityNode(t, filepath.Join(dir, "2"), -1, clock, keys, owner)
 	if e := nodes[2].network.Connect(ctx, nodes[0].network.Addresses()[0]); e != nil {
 		t.Fatal(e)

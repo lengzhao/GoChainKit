@@ -90,12 +90,17 @@ type FinalityChoice interface {
 	ValidateFinality(ctx context.Context, parent, b Envelope) error
 }
 
-// ViewRule is an optional Rule owning Header.View and Header.Timeout; any
-// other rule requires both empty so the fields never carry unchecked bytes.
-// Validate checks them like every other header field.
+// ViewRule is an optional Rule owning Header.Timestamp, Header.View and
+// Header.Timeout (consensus.md §2–§3); any other rule requires View and
+// Timeout empty so the fields never carry unchecked bytes. Position fills the
+// three fields of the next header on parent: the timestamp follows from the
+// height, View and Timeout from a locally known timeout certificate (local
+// like FinalityChoice.Certificate; it may differ between proposers). A header
+// with a Timeout is a fill block and carries no transactions: Draft drops
+// them. Validate checks the fields like every other header field.
 type ViewRule interface {
 	Rule
-	UsesView() bool
+	Position(ctx context.Context, parent Envelope, h *Header) error
 }
 type SealingRule interface {
 	Rule

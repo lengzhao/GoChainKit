@@ -57,31 +57,48 @@ func TestClusterFinalityQuorumLoss(t *testing.T) {
 	defer c.close()
 	c.steps(5)
 	f := tolerated()
-	for _, n := range c.nodes[shardMembers-f:] { // f down (6 of 21)
+	// f down (6 of 21), spread over the rotation: each offline proposer's
+	// height is filled after one timeout (consensus.md §8). Consecutive
+	// offline proposers raise the view one backoff step each.
+	var down []*clusterNode
+	for i := range f {
+		down = append(down, c.nodes[3*i+2])
+	}
+	for _, n := range down {
 		c.crash(n)
 	}
 	_, h0, f0, _ := logProgress(t, c, "f down")
 	c.steps(2 * shardMembers)
 	minHead, maxHead, minFinal, _ := logProgress(t, c, "after 2n slots, f down")
-	// 2n slots with f members down yield 2(n-f) blocks.
-	if want := uint64(2 * (shardMembers - f)); maxHead < h0+want || minFinal+5 <= f0+want || minFinal+2 < minHead {
-		t.Fatal("finality must continue with n-f members")
+	// Every height gets a block: offline proposers' heights are filled under
+	// timeout certificates, so 2n slots still add close to 2n heights.
+	if want := uint64(2*shardMembers - 2*f); maxHead < h0+want || minFinal <= f0+want-5 || minFinal+2 < minHead {
+		t.Fatal("blocks and finality must continue with n-f members")
 	}
-	c.crash(c.nodes[shardMembers-f-1]) // f+1 down (7 of 21)
+	if c.fills() == 0 {
+		t.Fatal("no fill block for an offline proposer")
+	}
+	down = append(down, c.nodes[shardMembers-1])
+	c.crash(down[f]) // f+1 down (7 of 21)
 	_, h1, f1, _ := c.progress()
 	c.steps(2 * shardMembers)
 	_, maxHead, minFinal, maxFinal := logProgress(t, c, "after 2n slots, f+1 down")
-	if maxHead+2 < h1+uint64(2*(shardMembers-f-1)) {
-		t.Fatal("block production must continue without quorum")
+	// Without a quorum no timeout certificate forms: the chain stops at the
+	// first height of an offline proposer instead of skipping it.
+	if maxHead > h1+uint64(shardMembers) {
+		t.Fatalf("heights advanced past an offline proposer without quorum: %d → %d", h1, maxHead)
 	}
 	if maxFinal > f1+1 || minFinal < f1 {
 		t.Fatalf("finality advanced without quorum: %d → %d", f1, maxFinal)
 	}
-	for _, n := range c.nodes[shardMembers-f-1:] { // restart from disk
+	for _, n := range down { // restart from disk
 		c.start(n)
 	}
 	c.steps(6)
 	minHead, maxHead, minFinal, _ = logProgress(t, c, "f+1 restarted, 6 slots")
+	if want := uint64((c.now - clusterGenesis) / clusterSlot); maxHead != want {
+		t.Fatalf("restarted chain did not catch up with the slot clock: head %d, slot %d", maxHead, want)
+	}
 	if minHead != maxHead || minFinal+2 < maxHead || minFinal <= maxFinal {
 		t.Fatalf("finality did not catch up: head %d finalized %d", maxHead, minFinal)
 	}
@@ -131,10 +148,10 @@ func TestClusterEquivocationIsContained(t *testing.T) {
 	c.steps(5)
 	_, _, _, f0 := c.progress()
 	c.now += clusterSlot
-	slot := uint64((c.now - clusterGenesis) / clusterSlot)
-	evil := c.nodes[(slot-1)%uint64(shardMembers)]
-	a := c.forge(evil, 0)
-	b := c.forge(evil, 1)
+	head := c.head(c.nodes[0])
+	evil := c.nodes[Proposer(head.Header.Height+1, head.Header.View, shardMembers)]
+	a := c.forge(evil, false)
+	b := c.forge(evil, true)
 	if a.ID() == b.ID() {
 		t.Fatal("forged blocks identical")
 	}
@@ -178,12 +195,12 @@ func TestClusterEquivocationIsContained(t *testing.T) {
 	}
 }
 
-// forge makes leader sign a block on its head for the current slot without
-// its slot guard, as a Byzantine member would. variant shifts the timestamp
-// inside the slot so the two blocks differ.
-func (c *cluster) forge(leader *clusterNode, variant int64) core.Block {
+// forge makes leader sign a block on its head for its next position without
+// its slot guard, as a Byzantine member would. bare omits the pooled
+// finality certificate so the two blocks of one position differ.
+func (c *cluster) forge(leader *clusterNode, bare bool) core.Block {
 	parent, _ := leader.store.Head(c.ctx)
-	return c.forgeOn(leader, parent, c.now+variant)
+	return c.forgeOn(leader, parent, bare)
 }
 
 // doubleVote makes each Byzantine member sign votes for both a and b and
@@ -233,7 +250,7 @@ func TestClusterRestartKeepsLocks(t *testing.T) {
 	}
 	// A conflicting block at the already-voted height must not get a vote.
 	producer := c.byID(head.Header.Producer)
-	alt := c.forgeOn(producer, core.ID(string(head.Header.Parent)), head.Header.Timestamp+1)
+	alt := c.forgeOn(producer, core.ID(string(head.Header.Parent)), !c.hasCertificate(head))
 	if alt.ID() == core.ID(head.ID()) {
 		t.Fatal("conflicting block identical")
 	}
@@ -253,7 +270,7 @@ func TestClusterRestartKeepsLocks(t *testing.T) {
 	c.start(producer)
 	parent := core.ID(string(head.Header.Parent))
 	pb, _ := producer.store.Block(c.ctx, parent)
-	second := c.unsealed(producer, parent, c.now)
+	second := c.unsealed(producer, parent, false)
 	if _, e := producer.sealer.Seal(c.ctx, pb, second); !errors.Is(e, core.ErrNoProposal) {
 		t.Fatal("restarted sealer signed its slot twice:", e)
 	}
@@ -268,11 +285,26 @@ func TestClusterRestartKeepsLocks(t *testing.T) {
 	}
 }
 
-// unsealed builds an execution-finalized, unsigned block on parent at ts.
-func (c *cluster) unsealed(leader *clusterNode, parent core.ID, ts int64) core.Block {
-	saved := c.now
-	c.now = ts
-	defer func() { c.now = saved }()
+// hasCertificate reports whether h embeds a finality certificate.
+func (c *cluster) hasCertificate(h composed.Envelope) bool {
+	f, _ := HeaderFinality(h)
+	return f.Certificate != nil
+}
+
+// unsealed builds an execution-finalized, unsigned block on parent; bare
+// leaves out the leader's pooled finality certificates.
+func (c *cluster) unsealed(leader *clusterNode, parent core.ID, bare bool) core.Block {
+	if bare {
+		leader.choice.mu.Lock()
+		saved := leader.choice.certs
+		leader.choice.certs = map[string]map[string]Certificate{}
+		leader.choice.mu.Unlock()
+		defer func() {
+			leader.choice.mu.Lock()
+			leader.choice.certs = saved
+			leader.choice.mu.Unlock()
+		}()
+	}
 	pb, e := leader.store.Block(c.ctx, parent)
 	if e != nil {
 		c.t.Fatal(e)
@@ -294,9 +326,9 @@ func (c *cluster) unsealed(leader *clusterNode, parent core.ID, ts int64) core.B
 	return b
 }
 
-// forgeOn signs a block on parent at ts bypassing the slot guard.
-func (c *cluster) forgeOn(leader *clusterNode, parent core.ID, ts int64) core.Block {
-	v, _ := composed.Unwrap(c.unsealed(leader, parent, ts))
+// forgeOn signs a block on parent bypassing the slot guard.
+func (c *cluster) forgeOn(leader *clusterNode, parent core.ID, bare bool) core.Block {
+	v, _ := composed.Unwrap(c.unsealed(leader, parent, bare))
 	domain, payload, _ := Signing(v.Header)
 	v.Proof, _ = leader.signer.Sign(c.ctx, domain, payload)
 	out, e := composed.Wrap(v)
@@ -304,6 +336,23 @@ func (c *cluster) forgeOn(leader *clusterNode, parent core.ID, ts int64) core.Bl
 		c.t.Fatal(e)
 	}
 	return out
+}
+
+// fills counts fill blocks on the first online node's canonical chain.
+func (c *cluster) fills() int {
+	for _, n := range c.nodes {
+		if !n.online {
+			continue
+		}
+		count := 0
+		for v := c.head(n); v.Header.Height > 0; v = c.block(n, core.ID(string(v.Header.Parent))) {
+			if len(v.Header.Timeout) != 0 {
+				count++
+			}
+		}
+		return count
+	}
+	return 0
 }
 
 func (c *cluster) byID(id []byte) *clusterNode {

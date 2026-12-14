@@ -93,32 +93,57 @@ func TestAuthorityFinalityOverNetwork(t *testing.T) {
 			seen[f.Height] = string(f.ID)
 		}
 	}
-	quorum := func() bool { return len(live()) >= poa.Quorum(len(nodes)) }
-	// step advances one slot and waits until every live node holds the new
-	// head, has voted for it and (with quorum) the next leader holds a
-	// certificate for it.
+	// step advances one slot and waits until the live nodes settle: they
+	// share one head, every member voted for it and the head stayed put for
+	// a few polls (offline proposers' heights fill under timeout certificates
+	// when a quorum is live, so one slot may add several heights).
 	step := func() {
-		slot := now.Add(1) - authorityGenesis
-		leader := int((slot - 1) % int64(len(nodes)))
-		before := header(live()[0]).Header.Height
+		now.Add(1)
+		var last core.ID
+		stable := 0
 		authorityWait(t, live(), func() bool {
 			ns := live()
 			h := header(ns[0])
-			if online[leader] && h.Header.Height == before {
-				return false
-			}
 			for _, n := range ns[1:] {
 				if header(n).ID() != h.ID() {
+					stable = 0
 					return false
 				}
 			}
 			for _, n := range ns {
 				if target, _ := n.voter.Lock(); target < h.Header.Height {
+					stable = 0
 					return false
 				}
 			}
-			next := int(slot % int64(len(nodes)))
-			return !quorum() || !online[next] || nodes[next].choice.Certified(core.ID(h.ID()))
+			// With a quorum live, the next proposer must hold the head's
+			// certificate before the slot ends, as the 03 step did.
+			// The fake clock must not pass a deadline only because a slow
+			// (race, loaded CI) proposer has not produced yet: with a quorum,
+			// wait for every due height, except an offline proposer's, which
+			// is filled one slot later under a timeout certificate.
+			slot := uint64(now.Load() - authorityGenesis)
+			due := poa.Proposer(h.Header.Height+1, h.Header.View, len(nodes))
+			if len(ns) >= poa.Quorum(len(nodes)) && h.Header.Height < slot && (online[due] || h.Header.Height+1 < slot) {
+				stable = 0
+				return false
+			}
+			// An offline proposer's height is filled by proposer(h+1, v+1).
+			next := poa.Proposer(h.Header.Height+1, h.Header.View, len(nodes))
+			if !online[next] {
+				next = poa.Proposer(h.Header.Height+1, h.Header.View+1, len(nodes))
+			}
+			if len(ns) >= poa.Quorum(len(nodes)) && online[next] && !nodes[next].choice.Certified(core.ID(h.ID())) {
+				stable = 0
+				return false
+			}
+			if h.ID() != last {
+				last, stable = h.ID(), 0
+				return false
+			}
+			stable++
+			time.Sleep(20 * time.Millisecond)
+			return stable >= 5
 		})
 		check()
 	}
@@ -154,8 +179,10 @@ func TestAuthorityFinalityOverNetwork(t *testing.T) {
 		step()
 	}
 	h, f = progress("2 of 4 members")
-	if f > stalled+2 || h < stalled+6 {
-		t.Fatalf("expected blocks without finality: head %d finalized %d (was %d)", h, f, stalled)
+	// No quorum: neither finality nor timeout certificates. The chain stops
+	// at the first height of an offline proposer instead of skipping it.
+	if f > stalled+2 || h > stalled+6 {
+		t.Fatalf("expected a stall without quorum: head %d finalized %d (was %d)", h, f, stalled)
 	}
 	for _, i := range []int{2, 3} {
 		start(i)
@@ -169,6 +196,9 @@ func TestAuthorityFinalityOverNetwork(t *testing.T) {
 		step()
 	}
 	h, f = progress("restarted")
+	if slot := uint64(now.Load() - authorityGenesis); h+2 < slot {
+		t.Fatalf("restarted chain did not catch up with the slot clock: head %d slot %d", h, slot)
+	}
 	if f+2 < h || f <= stalled+2 {
 		t.Fatalf("finality did not catch up: head %d finalized %d", h, f)
 	}

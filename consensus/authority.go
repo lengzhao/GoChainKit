@@ -87,13 +87,25 @@ func (a *authorityConsensus) Run(ctx context.Context, h core.ConsensusHost) (ret
 			if a.deps.Producer == nil {
 				continue
 			}
-			e := a.produce(run)
-			if !transientProduction(e) {
-				return e
+			// A node behind the slot clock (after an outage) produces its
+			// consecutive heights at once; every height still needs a block,
+			// so the chain catches up without skipping (consensus.md §6.1).
+			for range maxCatchUp {
+				e := a.produce(run)
+				if !transientProduction(e) {
+					return e
+				}
+				if e != nil {
+					break
+				}
 			}
 		}
 	}
 }
+
+// maxCatchUp bounds the blocks produced in one polling tick.
+const maxCatchUp = 64
+
 func (a *authorityConsensus) produce(ctx context.Context) error {
 	head, e := a.deps.Ledger.Head(ctx)
 	if e != nil {

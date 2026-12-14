@@ -468,6 +468,20 @@ func (s *Sync) Reference(_ context.Context, shard uint32, slot uint64) (core.ID,
 	return id, nil
 }
 
+// BackReference returns the reference block id of shard holds toward shard
+// to (protocol.md 双向校验), read from its verified header.
+func (s *Sync) BackReference(ctx context.Context, shard uint32, _ uint64, id core.ID, to uint32) (core.ID, error) {
+	h, e := s.Header(ctx, shard, id)
+	if e != nil {
+		return "", e
+	}
+	ref, ok := h.Refs[to]
+	if !ok {
+		return "", fmt.Errorf("shard %d block %x references no block of shard %d", shard, []byte(id), to)
+	}
+	return ref, nil
+}
+
 // VerifyReference checks that id is the canonical block of shard at slot and,
 // when prev is set, that its parent is prev (consensus.md 引用连续性, CV-18).
 func (s *Sync) VerifyReference(ctx context.Context, shard uint32, slot uint64, id, prev core.ID) error {

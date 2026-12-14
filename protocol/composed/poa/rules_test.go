@@ -17,7 +17,7 @@ import (
 func TestDeterministicSlotsAndEmptyProof(t *testing.T) {
 	pub, _, _ := ed25519.GenerateKey(nil)
 	members, _ := NewMembers(MembersConfig{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: pub}}}})
-	r, e := New(Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 4}, Deps{Members: members, Verifier: &suite.Verifier{}})
+	r, e := New(Config{GenesisTime: 100, SlotSeconds: 2}, Deps{Members: members, Verifier: &suite.Verifier{}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -57,29 +57,30 @@ func TestRotationBindingAndUnknownSuite(t *testing.T) {
 		members[i] = valcap.Member{ID: id, Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: pub}}
 	}
 	provider, _ := NewMembers(MembersConfig{Members: members})
-	c := Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 2}
+	c := Config{GenesisTime: 100, SlotSeconds: 2}
 	r, _ := New(c, Deps{Members: provider, Verifier: &suite.Verifier{}})
 	parent := composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Timestamp: 100}}
 	for _, tc := range []struct {
-		timestamp int64
-		producer  string
-		epoch     uint64
-	}{{102, "a", 0}, {104, "b", 1}, {106, "a", 1}} {
-		h := composed.Header{Timestamp: tc.timestamp, Producer: []byte(tc.producer)}
-		data, e := r.Draft(ctx, parent, h)
+		height   uint64
+		producer string
+	}{{1, "a"}, {2, "b"}, {3, "a"}} {
+		p := parent
+		p.Header.Height = tc.height - 1
+		h := composed.Header{Height: tc.height, Timestamp: 100 + 2*int64(tc.height), Producer: []byte(tc.producer)}
+		data, e := r.Draft(ctx, p, h)
 		if e != nil {
 			t.Fatal(e)
 		}
 		h.Consensus = data
-		if e = r.ValidateCandidate(ctx, nil, parent, composed.Envelope{Header: h}); e != nil {
+		if e = r.ValidateCandidate(ctx, nil, p, composed.Envelope{Header: h}); e != nil {
 			t.Fatal(e)
 		}
-		h.Consensus[15]++
-		if e = r.ValidateCandidate(ctx, nil, parent, composed.Envelope{Header: h}); e == nil {
-			t.Fatal("forged epoch")
+		h.Consensus[len(h.Consensus)-33]++ // the view
+		if e = r.ValidateCandidate(ctx, nil, p, composed.Envelope{Header: h}); e == nil {
+			t.Fatal("forged consensus field")
 		}
 	}
-	for _, cc := range []Config{{GenesisTime: 100, SlotSeconds: 3, EpochSlots: 2}, {GenesisTime: 100, SlotSeconds: 2, EpochSlots: 3}, {GenesisTime: 101, SlotSeconds: 2, EpochSlots: 2}} {
+	for _, cc := range []Config{{GenesisTime: 100, SlotSeconds: 3}, {GenesisTime: 101, SlotSeconds: 2}} {
 		changed, _ := New(cc, Deps{Members: provider, Verifier: &suite.Verifier{}})
 		if changed.ID() == r.ID() {
 			t.Fatal("config unbound")
@@ -100,21 +101,23 @@ func TestSealedFutureBlockRejectedUntilClockReachesIt(t *testing.T) {
 	pub, private, _ := ed25519.GenerateKey(nil)
 	members, _ := NewMembers(MembersConfig{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: pub}}}})
 	now := int64(1000)
-	c := Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 4, Clock: func() time.Time { return time.Unix(now, 0) }}
+	c := Config{GenesisTime: 100, SlotSeconds: 2, Clock: func() time.Time { return time.Unix(now, 0) }}
 	r, e := New(c, Deps{Members: members, Verifier: &suite.Verifier{}})
 	if e != nil {
 		t.Fatal(e)
 	}
-	plain, _ := New(Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 4, FutureDrift: 60}, Deps{Members: members, Verifier: &suite.Verifier{}})
+	plain, _ := New(Config{GenesisTime: 100, SlotSeconds: 2, FutureDrift: 60}, Deps{Members: members, Verifier: &suite.Verifier{}})
 	if plain.ID() != r.ID() {
 		t.Fatal("local futureDrift/clock must not change the rule identity")
 	}
 	parent := composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Timestamp: 100}}
 	parent.Header.Consensus, _ = r.Genesis(parent.Header)
-	seal := func(timestamp int64) composed.Envelope {
-		h := composed.Header{Version: 1, Binding: make([]byte, 32), Height: 1, Timestamp: timestamp, Producer: []byte("a"), Parent: []byte(parent.ID())}
+	seal := func(timestamp int64) (composed.Envelope, composed.Envelope) {
+		p := parent
+		p.Header.Height = uint64(timestamp-100)/2 - 1
+		h := composed.Header{Version: 1, Binding: make([]byte, 32), Height: p.Header.Height + 1, Timestamp: timestamp, Producer: []byte("a"), Parent: []byte(p.ID())}
 		var err error
-		if h.Consensus, err = r.Draft(ctx, parent, h); err != nil {
+		if h.Consensus, err = r.Draft(ctx, p, h); err != nil {
 			t.Fatal(err)
 		}
 		domain, payload, err := Signing(h)
@@ -125,21 +128,21 @@ func TestSealedFutureBlockRejectedUntilClockReachesIt(t *testing.T) {
 		if b.Proof, err = suite.Sign(private, domain, payload); err != nil {
 			t.Fatal(err)
 		}
-		return b
+		return p, b
 	}
-	if e = r.Validate(ctx, nil, parent, seal(now), true); e != nil {
-		t.Fatal(e)
+	if p, b := seal(now); r.Validate(ctx, nil, p, b, true) != nil {
+		t.Fatal(r.Validate(ctx, nil, p, b, true))
 	}
-	future := seal(now + 3600)
-	if e = r.Validate(ctx, nil, parent, future, true); e == nil {
+	fp, future := seal(now + 3600)
+	if e = r.Validate(ctx, nil, fp, future, true); e == nil {
 		t.Fatal("far-future sealed block accepted")
 	}
 	now += 3600
-	if e = r.Validate(ctx, nil, parent, future, true); e != nil {
+	if e = r.Validate(ctx, nil, fp, future, true); e != nil {
 		t.Fatalf("block must be valid once the clock reaches it: %v", e)
 	}
 	for _, drift := range []int64{-1, MaxFutureDrift + 1} {
-		if _, e = New(Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 4, FutureDrift: drift}, Deps{Members: members, Verifier: &suite.Verifier{}}); e == nil {
+		if _, e = New(Config{GenesisTime: 100, SlotSeconds: 2, FutureDrift: drift}, Deps{Members: members, Verifier: &suite.Verifier{}}); e == nil {
 			t.Fatalf("futureDrift %d accepted", drift)
 		}
 	}

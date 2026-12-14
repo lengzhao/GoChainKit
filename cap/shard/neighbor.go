@@ -47,7 +47,10 @@ type NeighborHeader struct {
 	// Out maps each next hop this block commits a list to onto the list's
 	// out root. A next hop missing here has no list in this block.
 	Out map[uint32][]byte
-	Raw []byte
+	// Refs maps each neighbor this block references onto the referenced
+	// block ID (protocol.md 双向校验 reads it back).
+	Refs map[uint32]core.ID
+	Raw  []byte
 }
 
 // Clone deep-copies h.
@@ -57,6 +60,12 @@ func (h NeighborHeader) Clone() NeighborHeader {
 	out.Out = make(map[uint32][]byte, len(h.Out))
 	for k, v := range h.Out {
 		out.Out[k] = bytes.Clone(v)
+	}
+	if h.Refs != nil {
+		out.Refs = make(map[uint32]core.ID, len(h.Refs))
+		for k, v := range h.Refs {
+			out.Refs[k] = v
+		}
 	}
 	return out
 }

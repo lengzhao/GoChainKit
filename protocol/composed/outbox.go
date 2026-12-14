@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -139,6 +140,19 @@ func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64
 	return links, nil
 }
 
+// NextReady reports whether the next block on parent has every neighbor
+// input locally: an error wrapping shardcap.ErrUnavailable means waiting.
+// Members gate timeout votes on it (consensus.md §3.2: no fill block can
+// replace missing data).
+func (p *Protocol) NextReady(ctx context.Context, parent core.Block) error {
+	old, e := Unwrap(parent)
+	if e != nil {
+		return e
+	}
+	_, e = p.draftLinks(ctx, &old.Header, old.Header.Height+1)
+	return e
+}
+
 // finalizeLinks sets the out root of every live direction of h.
 func (p *Protocol) finalizeLinks(h *Header, receipts []core.Receipt) error {
 	l := p.cfg.Shard
@@ -171,7 +185,7 @@ func (p *Protocol) finalizeLinks(h *Header, receipts []core.Receipt) error {
 // shard's activation slot) or a ReferenceSource-verified block continuing the
 // parent's reference. Out roots are checked against execution in validate.
 // Errors wrapping shardcap.ErrUnavailable are retryable.
-func (p *Protocol) validateLinks(ctx context.Context, parent, h Header) error {
+func (p *Protocol) validateLinks(ctx context.Context, history core.ChainStore, parent, h Header) error {
 	l := p.cfg.Shard
 	if l == nil {
 		if h.Links != nil {
@@ -225,19 +239,79 @@ func (p *Protocol) validateLinks(ctx context.Context, parent, h Header) error {
 		if p.cfg.References == nil {
 			return fmt.Errorf("shard %d@%d: %w: no reference source", edge.Neighbor, edge.Target, shardcap.ErrUnavailable)
 		}
-		if e := p.cfg.References.VerifyReference(ctx, edge.Neighbor, edge.Target, core.ID(string(link.Ref)), prev); e != nil {
+		ref := core.ID(string(link.Ref))
+		if e := p.cfg.References.VerifyReference(ctx, edge.Neighbor, edge.Target, ref, prev); e != nil {
 			if errors.Is(e, shardcap.ErrUnavailable) {
 				return fmt.Errorf("shard %d@%d: %w", edge.Neighbor, edge.Target, e)
 			}
 			return fmt.Errorf("link %d reference %d@%d invalid: %w", d, edge.Neighbor, edge.Target, e)
 		}
+		if e := p.validateBackReference(ctx, history, h, d, edge, ref); e != nil {
+			return e
+		}
 	}
 	return nil
 }
 
+// validateBackReference is the bidirectional check (protocol.md 双向校验):
+// once the neighbor also references this shard at edge.Target, i.e. both
+// slots lie in the reference period, its reference back must be the ancestor
+// of h at slot edge.Target−K on h's own branch. A neighbor block built on a
+// replaced branch of this shard is thereby never consumed by its descendants.
+// It is a consistency check only, never evidence of finality.
+func (p *Protocol) validateBackReference(ctx context.Context, history core.ChainStore, h Header, d int, edge shardcap.Edge, ref core.ID) error {
+	l := p.cfg.Shard
+	if edge.Target-edge.Start < l.Delay {
+		return nil // the neighbor references this shard only from Start+K on
+	}
+	back, e := p.cfg.References.BackReference(ctx, edge.Neighbor, edge.Target, ref, l.Shard)
+	if e != nil {
+		if errors.Is(e, shardcap.ErrUnavailable) {
+			return fmt.Errorf("shard %d@%d back reference: %w", edge.Neighbor, edge.Target, e)
+		}
+		return fmt.Errorf("link %d back reference %d@%d invalid: %w", d, edge.Neighbor, edge.Target, e)
+	}
+	// Target−K ≥ Start ≥ own activation, so the local height is defined and,
+	// as K ≥ 1, strictly below h.
+	want, e := ancestorAt(ctx, history, core.ID(string(h.Parent)), h.Height-1, edge.Target-l.Delay-l.Activation[l.Shard])
+	if e != nil {
+		return fmt.Errorf("link %d back reference: own ancestor: %w", d, e)
+	}
+	if back != want {
+		return fmt.Errorf("link %d: shard %d@%d references another branch of this shard at slot %d", d, edge.Neighbor, edge.Target, edge.Target-l.Delay)
+	}
+	return nil
+}
+
+// ancestorAt returns the ancestor at height of the block id at top, using the
+// ledger's height index when it has one and parent links otherwise.
+func ancestorAt(ctx context.Context, history core.ChainStore, id core.ID, top, height uint64) (core.ID, error) {
+	if history == nil {
+		return "", fmt.Errorf("chain history required")
+	}
+	if index, ok := history.(chaincap.AncestorIndex); ok {
+		a, e := index.AncestorAt(ctx, id, height)
+		if !errors.Is(e, chaincap.ErrNoHeightIndex) {
+			return a, e
+		}
+	}
+	for ; top > height; top-- {
+		b, e := history.Block(ctx, id)
+		if e != nil {
+			return "", e
+		}
+		v, e := Unwrap(b)
+		if e != nil {
+			return "", e
+		}
+		id = core.ID(string(v.Header.Parent))
+	}
+	return id, nil
+}
+
 // validateView requires View and Timeout empty unless the rule owns them.
 func (p *Protocol) validateView(h Header) error {
-	if v, ok := p.rule.(ViewRule); ok && v.UsesView() {
+	if _, ok := p.rule.(ViewRule); ok {
 		return nil
 	}
 	if h.View != 0 || len(h.Timeout) != 0 {

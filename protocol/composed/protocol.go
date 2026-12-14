@@ -310,6 +310,14 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 	if b.Header.Timestamp <= old.Header.Timestamp {
 		b.Header.Timestamp = old.Header.Timestamp + 1
 	}
+	if v, ok := p.rule.(ViewRule); ok {
+		if e = v.Position(ctx, old, &b.Header); e != nil {
+			return nil, e
+		}
+		if len(b.Header.Timeout) != 0 {
+			txs = nil // fill blocks carry no user transactions (consensus.md §3.4)
+		}
+	}
 	for _, t := range txs {
 		if e := p.engine.ValidateTransaction(ctx, t); e != nil {
 			return nil, e
@@ -365,7 +373,7 @@ func (p *Protocol) Finalize(ctx context.Context, d core.Block, r core.ExecutionR
 	return Wrap(b)
 }
 func (p *Protocol) ValidateCandidate(ctx context.Context, history core.ChainStore, parent, b core.Block) error {
-	if e := p.common(ctx, parent, b); e != nil {
+	if e := p.common(ctx, history, parent, b); e != nil {
 		return e
 	}
 	if rule, ok := p.rule.(CandidateRule); ok {
@@ -402,12 +410,12 @@ func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, pa
 	if e = p.validateView(v.Header); e != nil {
 		return e
 	}
-	if e = p.validateLinks(ctx, old.Header, v.Header); e != nil {
+	if e = p.validateLinks(ctx, history, old.Header, v.Header); e != nil {
 		return e
 	}
 	return p.rule.Validate(ctx, history, old, v, true)
 }
-func (p *Protocol) common(ctx context.Context, parent, b core.Block) error {
+func (p *Protocol) common(ctx context.Context, history core.ChainStore, parent, b core.Block) error {
 	if e := ctx.Err(); e != nil {
 		return e
 	}
@@ -431,7 +439,7 @@ func (p *Protocol) common(ctx context.Context, parent, b core.Block) error {
 	if e = p.validateView(v.Header); e != nil {
 		return e
 	}
-	if e = p.validateLinks(ctx, old.Header, v.Header); e != nil {
+	if e = p.validateLinks(ctx, history, old.Header, v.Header); e != nil {
 		return e
 	}
 	txs, e := p.Transactions(b)
@@ -458,7 +466,7 @@ func (p *Protocol) validateFinality(ctx context.Context, parent, b Envelope) err
 	return nil
 }
 func (p *Protocol) validate(ctx context.Context, chain core.ChainStore, parent, b core.Block, r core.ExecutionResult, sealed bool) error {
-	if e := p.common(ctx, parent, b); e != nil {
+	if e := p.common(ctx, chain, parent, b); e != nil {
 		return e
 	}
 	old, _ := Unwrap(parent)

@@ -147,7 +147,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.rule, e = New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, EpochSlots: 100, Clock: c.clock}, Deps{Members: members, Verifier: &suite.Verifier{}})
+	n.rule, e = New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Clock: c.clock}, Deps{Members: members, Verifier: &suite.Verifier{}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -185,7 +185,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.voter, e = NewVoter(VoterConfig{LockFile: filepath.Join(n.dir, "vote-lock.json")}, VoterDeps{Choice: n.choice, Ledger: n.store, Router: nopRouter{}, Signer: n.signer})
+	n.voter, e = NewVoter(VoterConfig{LockFile: filepath.Join(n.dir, "vote-lock.json"), Clock: c.clock}, VoterDeps{Choice: n.choice, Ledger: n.store, Router: nopRouter{}, Signer: n.signer, Rules: n.rule, Inputs: n.p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -202,6 +202,17 @@ func (c *cluster) crash(n *clusterNode) {
 
 func (c *cluster) connected(a, b *clusterNode) bool {
 	return a.online && b.online && a.group == b.group
+}
+
+// online returns the first online node.
+func (c *cluster) online() *clusterNode {
+	for _, n := range c.nodes {
+		if n.online {
+			return n
+		}
+	}
+	c.t.Fatal("no node online")
+	return nil
 }
 
 func (c *cluster) head(n *clusterNode) composed.Envelope {
@@ -442,32 +453,14 @@ func (c *cluster) broadcast(out []struct {
 	}
 }
 
-// step advances one slot: the scheduled leader (if online) produces and
-// gossips its block, nodes sync and vote, then invariants are checked.
+// step advances the clock by one slot and runs rounds until quiet: every
+// online node produces when Ready says it is its position (catching up
+// consecutive heights at once), blocks and votes are gossiped, and members
+// time out the next height when its deadline passed, forming timeout
+// certificates that authorize fill blocks. Invariants are checked after.
 func (c *cluster) step() {
 	c.now += clusterSlot
-	slot := uint64((c.now - clusterGenesis) / clusterSlot)
-	leader := c.nodes[(slot-1)%uint64(len(c.nodes))]
-	if leader.online {
-		b, e := c.produce(leader)
-		if e != nil && !errors.Is(e, core.ErrNoProposal) {
-			c.t.Fatalf("slot %d leader m%02d: %v", slot, leader.index, e)
-		}
-		if b != nil {
-			for _, n := range c.nodes {
-				if n != leader && c.connected(n, leader) {
-					c.sync(leader, n)
-					if c.duplicate {
-						if e := c.deliver(n, b); e != nil {
-							c.t.Fatal("duplicate block:", e)
-						}
-					}
-				}
-			}
-		}
-	}
-	c.syncAll()
-	c.vote()
+	c.settle()
 	c.check()
 	for _, n := range c.nodes {
 		if n.online {
@@ -475,6 +468,93 @@ func (c *cluster) step() {
 			break
 		}
 	}
+}
+
+// settle runs production, voting and timeouts until nothing changes.
+func (c *cluster) settle() {
+	for range 256 {
+		progressed := false
+		for _, n := range c.nodes {
+			if !n.online {
+				continue
+			}
+			b, e := c.produce(n)
+			if e != nil && !errors.Is(e, core.ErrNoProposal) {
+				c.t.Fatalf("m%02d produce: %v", n.index, e)
+			}
+			if b == nil {
+				continue
+			}
+			progressed = true
+			for _, m := range c.nodes {
+				if m != n && c.connected(m, n) {
+					c.sync(n, m)
+					if c.duplicate {
+						if e := c.deliver(m, b); e != nil {
+							c.t.Fatal("duplicate block:", e)
+						}
+					}
+				}
+			}
+		}
+		c.syncAll()
+		c.vote()
+		if c.timeouts() {
+			progressed = true
+		}
+		if !progressed {
+			return
+		}
+	}
+	c.t.Fatal("cluster did not settle")
+}
+
+// timeouts lets every online member pace its timeout for the next height
+// and delivers the timeout votes to connected nodes. It reports whether any
+// node pooled a new timeout certificate.
+func (c *cluster) timeouts() bool {
+	pooled := func() string {
+		out := ""
+		for _, n := range c.nodes {
+			n.rule.mu.Lock()
+			out += fmt.Sprint(n.rule.tcs, ";")
+			n.rule.mu.Unlock()
+		}
+		return out
+	}
+	before := pooled()
+	type msg struct {
+		from *clusterNode
+		st   SignedTimeout
+	}
+	var out []msg
+	for _, n := range c.nodes {
+		if !n.online {
+			continue
+		}
+		head, _ := n.store.Head(c.ctx)
+		if e := n.voter.pace(c.ctx, head); e != nil {
+			c.t.Fatal(e)
+		}
+		for len(n.voter.toutbox) > 0 {
+			out = append(out, msg{n, <-n.voter.toutbox})
+		}
+	}
+	for _, m := range out {
+		for _, n := range c.nodes {
+			if n != m.from && c.connected(n, m.from) {
+				if _, e := n.voter.ReceiveTimeout(c.ctx, m.st); e != nil {
+					c.t.Fatal(e)
+				}
+			}
+		}
+	}
+	for _, n := range c.nodes {
+		for len(n.voter.toutbox) > 0 {
+			<-n.voter.toutbox
+		}
+	}
+	return len(out) > 0 || pooled() != before
 }
 
 func (c *cluster) steps(k int) {

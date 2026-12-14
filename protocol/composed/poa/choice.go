@@ -11,8 +11,8 @@
 //     checkpoint as source; it justifies the parent, and finalizes the source
 //     when the parent is the source's direct child.
 //
-// Fork choice prefers the highest justified checkpoint, then height, then the
-// smaller ID. Storage refuses to reorganize below a finalized block. Without
+// Fork choice prefers the highest justified checkpoint, then the view, then
+// height, then the smaller ID. Storage refuses to reorganize below a finalized block. Without
 // voters the choice degrades to height-first selection and never finalizes
 // beyond genesis.
 package poa
@@ -189,8 +189,8 @@ func NewChoice(_ ChoiceConfig, d ChoiceDeps) (*Choice, error) {
 	if d.Members == nil || d.Verifier == nil || d.Members.Identity() == "" {
 		return nil, fmt.Errorf("PoA choice: members and verifier required")
 	}
-	h := sha256.Sum256(append([]byte("gochainkit/poa/finality-choice/v1\x00"), []byte(d.Members.Identity())...))
-	return &Choice{deps: d, id: "justified-height-id/authority-finality/v1/" + hex.EncodeToString(h[:]), certs: map[string]map[string]Certificate{}}, nil
+	h := sha256.Sum256(append([]byte("gochainkit/poa/finality-choice/v2\x00"), []byte(d.Members.Identity())...))
+	return &Choice{deps: d, id: "justified-view-height-id/authority-finality/v2/" + hex.EncodeToString(h[:]), certs: map[string]map[string]Certificate{}}, nil
 }
 
 func (c *Choice) ID() string { return c.id }
@@ -211,14 +211,19 @@ type anchorBlock core.ID
 
 func (a anchorBlock) ID() core.ID { return core.ID(a) }
 
-func encodeScore(justified, height uint64) []byte {
-	return binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, justified), height)
+// The score is (justified height, view, height) (consensus.md §4): a fill
+// block's higher view beats a late normal block unless the latter's branch
+// is justified higher, and a rebuilt branch wins even when shorter.
+func encodeScore(justified, view, height uint64) []byte {
+	out := binary.BigEndian.AppendUint64(nil, justified)
+	out = binary.BigEndian.AppendUint64(out, view)
+	return binary.BigEndian.AppendUint64(out, height)
 }
-func decodeScore(s []byte) (justified, height uint64, e error) {
-	if len(s) != 16 {
-		return 0, 0, fmt.Errorf("invalid finality score")
+func decodeScore(s []byte) (justified, view, height uint64, e error) {
+	if len(s) != 24 {
+		return 0, 0, 0, fmt.Errorf("invalid finality score")
 	}
-	return binary.BigEndian.Uint64(s), binary.BigEndian.Uint64(s[8:]), nil
+	return binary.BigEndian.Uint64(s), binary.BigEndian.Uint64(s[8:]), binary.BigEndian.Uint64(s[16:]), nil
 }
 
 func (c *Choice) Score(ctx context.Context, _ core.ChainStore, b composed.Envelope, parent []byte) ([]byte, error) {
@@ -230,32 +235,34 @@ func (c *Choice) Score(ctx context.Context, _ core.ChainStore, b composed.Envelo
 		return nil, e
 	}
 	if b.Header.Height > 0 {
-		if _, h, e := decodeScore(parent); e != nil || h != b.Header.Height-1 {
+		if _, v, h, e := decodeScore(parent); e != nil || h != b.Header.Height-1 || v > b.Header.View {
 			return nil, fmt.Errorf("invalid parent score")
 		}
 	}
-	return encodeScore(f.Justified.Height, b.Header.Height), nil
+	return encodeScore(f.Justified.Height, b.Header.View, b.Header.Height), nil
 }
 
 func (c *Choice) Prefer(ctx context.Context, _ core.ChainStore, a, b composed.Envelope, x, y []byte) (bool, error) {
 	if e := ctx.Err(); e != nil {
 		return false, e
 	}
-	aj, ah, e := decodeScore(x)
+	aj, av, ah, e := decodeScore(x)
 	if e != nil {
 		return false, e
 	}
-	bj, bh, e := decodeScore(y)
+	bj, bv, bh, e := decodeScore(y)
 	if e != nil {
 		return false, e
 	}
-	if ah != a.Header.Height || bh != b.Header.Height {
+	if ah != a.Header.Height || bh != b.Header.Height || av != a.Header.View || bv != b.Header.View {
 		return false, fmt.Errorf("invalid height score")
 	}
-	if aj != bj {
+	switch {
+	case aj != bj:
 		return bj > aj, nil
-	}
-	if bh != ah {
+	case av != bv:
+		return bv > av, nil
+	case bh != ah:
 		return bh > ah, nil
 	}
 	return bytes.Compare([]byte(b.ID()), []byte(a.ID())) < 0, nil

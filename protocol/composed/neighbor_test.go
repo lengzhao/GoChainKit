@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -58,6 +59,29 @@ func (m outboundCounter) OutboundEnvelopes(rs []core.Receipt) ([]shardcap.Envelo
 type refSource struct {
 	upTo  uint64
 	prevs map[string]core.ID
+	// Back references answer from the registered chain of the asking shard
+	// (its block at slot−K, local height slot−K−act), unless forged.
+	k      uint64
+	chains map[uint32]*neighborChain
+	act    map[uint32]uint64
+	forged map[string]core.ID
+	asked  []string
+}
+
+func (s *refSource) BackReference(_ context.Context, shard uint32, slot uint64, id core.ID, to uint32) (core.ID, error) {
+	key := fmt.Sprint(shard, "@", slot)
+	s.asked = append(s.asked, key)
+	if id != fakeRef(shard, slot) {
+		return "", errors.New("unknown block")
+	}
+	if f, ok := s.forged[key]; ok {
+		return f, nil
+	}
+	c := s.chains[to]
+	if c == nil || slot < s.k+s.act[to] || slot-s.k-s.act[to] >= uint64(len(c.blocks)) {
+		return "", shardcap.ErrUnavailable
+	}
+	return c.blocks[slot-s.k-s.act[to]].ID(), nil
 }
 
 func fakeRef(shard uint32, slot uint64) core.ID {
@@ -225,8 +249,9 @@ func TestLinksAcrossWindow(t *testing.T) {
 	for _, k := range []uint64{1, 30} {
 		t.Run(fmt.Sprint("K=", k), func(t *testing.T) {
 			layout := treeLayout(t, 0xaa, 1, k, nil)
-			src := &refSource{upTo: 1, prevs: map[string]core.ID{}}
+			src := &refSource{upTo: 1, prevs: map[string]core.ID{}, k: k}
 			c := newNeighborChain(t, neighborProtocol(t, layout, src))
+			src.chains = map[uint32]*neighborChain{1: c}
 			// h = 0: three live directions (0, 3, 4) committing empty lists.
 			g := links(c.blocks[0])
 			if len(g) != 3 {
@@ -389,8 +414,9 @@ func TestActivationLinks(t *testing.T) {
 	if before.Genesis[3] != grown.Genesis[3] {
 		t.Fatal("appending shard 7 changed shard 3's genesis")
 	}
-	src := &refSource{upTo: 100, prevs: map[string]core.ID{}}
+	src := &refSource{upTo: 100, prevs: map[string]core.ID{}, k: k, act: map[uint32]uint64{7: e}}
 	old := newNeighborChain(t, neighborProtocol(t, grown, src))
+	src.chains = map[uint32]*neighborChain{3: old}
 	for len(old.blocks) <= e+2*k+1 {
 		old.extend()
 	}
@@ -421,6 +447,7 @@ func TestActivationLinks(t *testing.T) {
 	// The new chain: local height h is slot E+h; its first reference (slot
 	// E+K) is shard 3's ordinary block at slot E, with no predecessor.
 	child := newNeighborChain(t, neighborProtocol(t, treeLayout(t, 0xaa, 7, k, act), src))
+	src.chains[7] = child
 	g := links(child.blocks[0])
 	if g[0] == nil || g[0].Ref != nil || g[1] != nil || !bytes.Equal(g[0].Out, shardcap.OutRoot(grown.Platform, 7, e, 3, nil)) {
 		t.Fatalf("new chain genesis links %+v", g)
@@ -456,8 +483,10 @@ func TestLayoutBindsGenesisAndCodec(t *testing.T) {
 		ids[id] = name
 	}
 	// Two nodes assembling the same layout agree on genesis, encoding and IDs.
-	a := newNeighborChain(t, neighborProtocol(t, treeLayout(t, 0xaa, 1, 1, nil), &refSource{upTo: 5}))
-	b := newNeighborChain(t, neighborProtocol(t, treeLayout(t, 0xaa, 1, 1, nil), &refSource{upTo: 5}))
+	srcA, srcB := &refSource{upTo: 5, k: 1}, &refSource{upTo: 5, k: 1}
+	a := newNeighborChain(t, neighborProtocol(t, treeLayout(t, 0xaa, 1, 1, nil), srcA))
+	b := newNeighborChain(t, neighborProtocol(t, treeLayout(t, 0xaa, 1, 1, nil), srcB))
+	srcA.chains, srcB.chains = map[uint32]*neighborChain{1: a}, map[uint32]*neighborChain{1: b}
 	for i := range 3 {
 		tx := testprotocol.Tx{Label: "hop:4", Body: []byte{byte(i)}}
 		x, y := a.extend(tx), b.extend(tx)
@@ -499,5 +528,69 @@ func TestLayoutBindsGenesisAndCodec(t *testing.T) {
 	r, _ := pow.New(pow.Config{})
 	if _, e := composed.NewPoW(composed.Config{Network: "x", GenesisTime: neighborGenesis, Shard: bad}, outboundCounter{counterModel: counterModel{testprotocol.New("x")}}, r, r); e == nil {
 		t.Fatal("accepted an incomplete layout")
+	}
+}
+
+// TestBackReference: from slot 2K on, A[h] → B[h−K] requires B[h−K]'s
+// reference back to equal A's own ancestor at h−2K (A160 → B130 → A100).
+// Below 2K nothing is asked; a back reference into another branch of A, or
+// one that is unavailable, rejects or defers the block.
+func TestBackReference(t *testing.T) {
+	for _, k := range []uint64{1, 3} {
+		t.Run(fmt.Sprint("K=", k), func(t *testing.T) {
+			layout := treeLayout(t, 0xaa, 1, k, nil)
+			src := &refSource{upTo: 100, prevs: map[string]core.ID{}, k: k}
+			c := newNeighborChain(t, neighborProtocol(t, layout, src))
+			src.chains = map[uint32]*neighborChain{1: c}
+			for uint64(len(c.blocks)) <= 2*k {
+				c.extend()
+			}
+			for _, a := range src.asked {
+				var shard, slot uint64
+				fmt.Sscanf(a, "%d@%d", &shard, &slot)
+				if slot < k {
+					t.Fatalf("back reference asked below 2K: %s", a)
+				}
+			}
+			src.asked = nil
+			// h = 2K−1: no back reference exists yet, even a forged one is not read.
+			src.forged = map[string]core.ID{fmt.Sprint(3, "@", k-1): fakeRef(9, 9)}
+			if e := c.candidate(2*k-1, func(*composed.Header) {}); e != nil {
+				t.Fatalf("h=2K−1: %v", e)
+			}
+			src.forged = nil
+			// h = 2K: every neighbor's slot-K block must point back at A's block at slot 0 (genesis).
+			src.asked = nil
+			if e := c.candidate(2*k, func(*composed.Header) {}); e != nil {
+				t.Fatalf("h=2K: %v", e)
+			}
+			if asked := slices.Compact(slices.Sorted(slices.Values(src.asked))); len(asked) != 3 {
+				t.Fatalf("h=2K asked %v", asked)
+			}
+			// A wrong ancestor: B[K] built on another branch of A.
+			src.forged = map[string]core.ID{fmt.Sprint(3, "@", k): fakeRef(1, 0)}
+			e := c.candidate(2*k, func(*composed.Header) {})
+			if e == nil || errors.Is(e, shardcap.ErrUnavailable) || !strings.Contains(e.Error(), "another branch") {
+				t.Fatalf("wrong ancestor: %v", e)
+			}
+			// h = 2K+1 compares with A's block at slot 1, not the genesis.
+			c.extend()
+			src.forged = map[string]core.ID{fmt.Sprint(0, "@", k+1): c.blocks[0].ID()}
+			if e = c.candidate(2*k+1, func(*composed.Header) {}); e == nil || !strings.Contains(e.Error(), "another branch") {
+				t.Fatalf("stale ancestor at 2K+1: %v", e)
+			}
+			src.forged = nil
+			if e = c.candidate(2*k+1, func(*composed.Header) {}); e != nil {
+				t.Fatal(e)
+			}
+			// Missing back data defers instead of deciding.
+			src.chains = nil
+			if e = c.candidate(2*k+1, func(*composed.Header) {}); !errors.Is(e, shardcap.ErrUnavailable) {
+				t.Fatalf("unavailable back reference: %v", e)
+			}
+			if _, _, e = c.build(); e != nil {
+				t.Fatalf("drafting reads no back references: %v", e)
+			}
+		})
 	}
 }
