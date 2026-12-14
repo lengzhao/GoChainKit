@@ -36,7 +36,8 @@ type header struct {
 	Timestamp int64
 	Producer  string
 	StateRoot string
-	View      uint64 // > 0: a fill block after a timeout certificate (S2)
+	View      uint64 // proposer rotation; blocks after a fill inherit it (S2)
+	Fill      bool   // carries a timeout certificate: proposed after a view change
 }
 
 func decodeHeader(id string, data []byte) (header, error) {
@@ -45,7 +46,7 @@ func decodeHeader(id string, data []byte) (header, error) {
 		return header{}, e
 	}
 	h := env.Header
-	return header{ID: id, Height: h.Height, Parent: hex.EncodeToString(h.Parent), Timestamp: h.Timestamp, Producer: string(h.Producer), StateRoot: hex.EncodeToString(h.StateRoot), View: h.View}, nil
+	return header{ID: id, Height: h.Height, Parent: hex.EncodeToString(h.Parent), Timestamp: h.Timestamp, Producer: string(h.Producer), StateRoot: hex.EncodeToString(h.StateRoot), View: h.View, Fill: len(h.Timeout) > 0}, nil
 }
 
 type client struct{ http *http.Client }
@@ -518,15 +519,13 @@ func (p *probe) analyse(ctx context.Context, rep *Report, end uint64, maxMiss fl
 		}
 		rep.Slots.MaxGapSlots = max(rep.Slots.MaxGapSlots, slot-prevSlot)
 		prevSlot, lastSlot = slot, slot
-		// The proposer of a height rotates with the view a timeout
-		// certificate moved it to (poa.Proposer, S2).
-		exp := p.sh.Members[poa.Proposer(b.Height, b.View, len(p.sh.Members))].ID
+		exp, ok, fill := rotation(p.sh.Members, b)
 		assigned[exp] = true
 		rep.Rotation.Checked++
-		if b.View > 0 {
+		if fill {
 			rep.Rotation.ViewChanged++
 		}
-		if b.Producer != exp {
+		if !ok {
 			rep.Rotation.Wrong++
 		}
 		produced[b.Producer] = true
@@ -810,4 +809,14 @@ func (p *probe) included(ctx context.Context, ids []string) int {
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// rotation returns the member scheduled for b, whether b's producer is that
+// member, and whether b is a fill block. The proposer rotates with the view
+// (poa.Proposer, S2); a view changes only through a timeout certificate in
+// the header, and later blocks keep that view, so only a block carrying the
+// certificate counts as a fill.
+func rotation(members []shard.Member, b header) (expected string, ok, fill bool) {
+	expected = members[poa.Proposer(b.Height, b.View, len(members))].ID
+	return expected, b.Producer == expected, b.Fill
 }
