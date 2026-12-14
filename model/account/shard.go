@@ -9,6 +9,7 @@ import (
 	"strconv"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
@@ -51,11 +52,12 @@ func checkShardConfig(c Config) error {
 	if c.Network != ShardNetwork(s.Platform, s.ID) {
 		return fmt.Errorf("shard network must be %s", ShardNetwork(s.Platform, s.ID))
 	}
-	if c.Verifier == nil {
-		return fmt.Errorf("sharded account model requires a claim verifier")
-	}
 	return nil
 }
+
+// neighbor reports whether the engine follows the neighbor protocol
+// (cross-shard.md D9–D11) rather than the legacy claim flow.
+func (e *Engine) neighbor() bool { return e.shard != nil && e.verifier == nil }
 
 // checkKind applies the stateless chain-selection rules of protocol.md D4–D8
 // so pools, builders and importers reject misdirected transactions alike.
@@ -78,6 +80,9 @@ func (e *Engine) checkKind(t Transaction) error {
 	}
 	if t.DstShard != nil && *t.DstShard >= count {
 		return fmt.Errorf("transaction to unknown shard %d", *t.DstShard)
+	}
+	if t.Kind == KindClaim && e.verifier == nil {
+		return fmt.Errorf("claims are not part of the neighbor protocol: blocks credit inbound transfers themselves")
 	}
 	if t.Kind == KindClaim {
 		msgs := t.Claim.Messages
@@ -407,3 +412,131 @@ func MessageStatus(ctx context.Context, src, dst uint32, seq uint64, srcHead, sr
 	}
 	return shardcap.StatusUnknown, nil
 }
+
+// receiptEnvelope tags the receipt of a cross-shard transfer under the
+// neighbor protocol: the tag, then the encoded first-hop envelope.
+const receiptEnvelope uint8 = 6
+
+// block returns the shard input of the block env executes, nil off sharded
+// chains and for contexts without one (queries, pools of plain chains).
+func (e *Engine) block(env model.ExecutionContext) (*shardcap.Block, error) {
+	c, ok := env.(shardcap.BlockContext)
+	if !ok || env == nil {
+		return nil, nil
+	}
+	b := c.ShardBlock()
+	if b == nil {
+		return nil, nil
+	}
+	if e.shard == nil {
+		// Without shard configuration the engine sends nothing, so only a
+		// credit could reach it.
+		if len(b.Credits) != 0 {
+			return nil, fmt.Errorf("unsharded account engine cannot credit inbound messages")
+		}
+		return nil, nil
+	}
+	if b.Layout == nil || b.Layout.Shard != e.shard.ID || !bytes.Equal(b.Layout.Platform[:], e.shard.Platform) {
+		return nil, fmt.Errorf("block shard input belongs to another chain")
+	}
+	return b, nil
+}
+
+// credit applies the inbound transfers of b before any transaction (D11):
+// each adds its amount to the recipient on this chain, never touching a
+// nonce or charging a fee. It returns the total credited.
+func (e *Engine) credit(ctx context.Context, st store, b *shardcap.Block) (uint64, error) {
+	if b == nil {
+		return 0, nil
+	}
+	var total uint64
+	for _, m := range b.Credits {
+		if m.Dst != e.shard.ID || m.Kind != shardcap.KindTransfer {
+			return 0, fmt.Errorf("inbound message %d/%x is not a transfer to shard %d", m.Origin, m.OriginTx[:4], e.shard.ID)
+		}
+		t, err := shardcap.DecodeTransfer(m.Payload)
+		if err != nil {
+			return 0, err
+		}
+		balance, nonce, err := read(ctx, st, t.To)
+		if err != nil {
+			return 0, err
+		}
+		// Platform supply is below 2^63, so neither sum can wrap on a valid
+		// history; an overflow means corrupt input.
+		if balance, err = asset.Add(balance, t.Amount); err != nil {
+			return 0, fmt.Errorf("inbound credit overflows the recipient balance")
+		}
+		if total, err = asset.Add(total, t.Amount); err != nil {
+			return 0, fmt.Errorf("inbound credits overflow")
+		}
+		if err := st.Set(ctx, key(t.To), encodeAccount(balance, nonce)); err != nil {
+			return 0, err
+		}
+	}
+	return total, nil
+}
+
+// route builds the first-hop envelope of cross-shard transfer t. Until
+// multi-hop forwarding is executed (S6) the destination must be a live
+// neighbor, which then credits it K slots later.
+func (e *Engine) route(tx core.Transaction, sender assetcap.Address, t Transaction, b *shardcap.Block) (shardcap.Envelope, error) {
+	if b == nil {
+		return shardcap.Envelope{}, fmt.Errorf("cross-shard transfer outside a sharded block")
+	}
+	var id [shardcap.HashSize]byte
+	if len(tx.ID()) != len(id) {
+		return shardcap.Envelope{}, fmt.Errorf("transaction ID must be %d bytes", len(id))
+	}
+	copy(id[:], tx.ID())
+	payload := shardcap.Transfer{From: sender, To: t.To, Amount: t.Amount}.Encode()
+	m, err := b.Layout.Route(b.Slot, shardcap.KindTransfer, id, *t.DstShard, payload)
+	if err != nil {
+		return shardcap.Envelope{}, err
+	}
+	if m.NextHop != m.Dst {
+		return shardcap.Envelope{}, fmt.Errorf("shard %d is not a neighbor of shard %d", m.Dst, e.shard.ID)
+	}
+	return m, nil
+}
+
+// admitRules applies the height- and layout-dependent rules a pool can check
+// against the next block: the fee in force and, for a cross-shard transfer,
+// its route.
+func (e *Engine) admitRules(t Transaction, next model.ExecutionContext) error {
+	rule, err := e.feesAt(next)
+	if err != nil {
+		return err
+	}
+	if err := e.checkFee(t, rule); err != nil {
+		return err
+	}
+	b, err := e.block(next)
+	if err != nil || b == nil || t.Kind != KindXTransfer {
+		return err
+	}
+	m, err := b.Layout.Route(b.Slot, shardcap.KindTransfer, [shardcap.HashSize]byte{}, *t.DstShard, shardcap.Transfer{To: t.To, Amount: t.Amount}.Encode())
+	if err == nil && m.NextHop != m.Dst {
+		err = fmt.Errorf("shard %d is not a neighbor of shard %d", m.Dst, e.shard.ID)
+	}
+	return err
+}
+
+// OutboundEnvelopes implements cap/shard.Outbound: the envelopes one block's
+// receipts send, in execution order.
+func (e *Engine) OutboundEnvelopes(receipts []core.Receipt) ([]shardcap.Envelope, error) {
+	var out []shardcap.Envelope
+	for _, r := range receipts {
+		if len(r.Data) == 0 || r.Data[0] != receiptEnvelope {
+			continue
+		}
+		m, err := shardcap.DecodeEnvelope(r.Data[1:])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, m)
+	}
+	return out, nil
+}
+
+var _ shardcap.Outbound = (*Engine)(nil)

@@ -135,9 +135,65 @@ func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64
 		if len(id) != shardcap.HashSize {
 			return nil, fmt.Errorf("shard %d@%d: invalid reference", edge.Neighbor, edge.Target)
 		}
+		// The list must be at hand too: execution consumes it.
+		if _, e := p.cfg.References.List(ctx, edge.Neighbor, id); e != nil {
+			return nil, fmt.Errorf("shard %d block %x list: %w", edge.Neighbor, id, e)
+		}
 		links[d].Ref = []byte(id)
 	}
 	return links, nil
+}
+
+// shardBlock derives the neighbor input of the block with header h from its
+// links alone (cross-shard.md D11), so building, validating, importing and
+// replaying execute the same credits: the complete list every referenced
+// block sends here, validated by Layout.Inbound. Nil without a layout.
+// Errors wrapping shardcap.ErrUnavailable are retryable.
+func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, error) {
+	l := p.cfg.Shard
+	if l == nil {
+		return nil, nil
+	}
+	slot, e := l.Slot(h.Height)
+	if e != nil {
+		return nil, e
+	}
+	if len(h.Links) != shardcap.Directions {
+		return nil, fmt.Errorf("shard header needs %d links", shardcap.Directions)
+	}
+	var lists [shardcap.Directions][]shardcap.Envelope
+	for d, link := range h.Links {
+		edge := l.Edge(slot, d)
+		// Genesis blocks send nothing; validateLinks checked the structure.
+		if edge.State != shardcap.Referencing || link == nil || edge.Target == l.Activation[edge.Neighbor] {
+			continue
+		}
+		if p.cfg.References == nil {
+			return nil, fmt.Errorf("shard %d@%d: %w: no reference source", edge.Neighbor, edge.Target, shardcap.ErrUnavailable)
+		}
+		ref := core.ID(string(link.Ref))
+		items, e := p.cfg.References.List(ctx, edge.Neighbor, ref)
+		if e != nil {
+			return nil, fmt.Errorf("shard %d block %x list: %w", edge.Neighbor, link.Ref, e)
+		}
+		for _, raw := range items {
+			m, e := shardcap.DecodeEnvelope(raw)
+			if e != nil {
+				return nil, fmt.Errorf("shard %d block %x: %w", edge.Neighbor, link.Ref, e)
+			}
+			lists[d] = append(lists[d], m)
+		}
+	}
+	in, e := l.Inbound(slot, lists, nil)
+	if e != nil {
+		return nil, e
+	}
+	// Two-shard delivery (S4): every message's destination is a neighbor of
+	// its origin, which the origin enforces; forwarding comes with S6.
+	if len(in.Forwards) != 0 {
+		return nil, fmt.Errorf("slot %d: %d messages need forwarding, which this protocol version does not perform", slot, len(in.Forwards))
+	}
+	return &shardcap.Block{Layout: l, Slot: slot, Credits: in.Credits}, nil
 }
 
 // NextReady reports whether the next block on parent has every neighbor

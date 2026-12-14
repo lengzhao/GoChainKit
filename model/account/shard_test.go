@@ -25,10 +25,16 @@ func TestShardConfigBinding(t *testing.T) {
 	if _, err := New(ok); err != nil {
 		t.Fatal(err)
 	}
+	// Without a claim verifier the engine follows the neighbor protocol.
+	neighbor := ok
+	neighbor.Verifier = nil
+	if _, err := New(neighbor); err != nil {
+		t.Fatal(err)
+	}
 	bad := []Config{
 		{Network: "x", Verifier: rejectAll{}},
 		{Network: "x", Shard: ok.Shard, Verifier: rejectAll{}},
-		{Network: ok.Network, Shard: ok.Shard},
+		{Network: ok.Network, Shard: ok.Shard, Fees: FeeTable{{From: 1}}},
 		{Network: ShardNetwork(platform, 2), Shard: &ShardConfig{Platform: platform, ID: 2, Count: 2}, Verifier: rejectAll{}},
 		{Network: ok.Network, Shard: ok.Shard, Verifier: rejectAll{}, Allocations: []assetcap.Allocation{{Address: assetcap.Address{}, Amount: 0}}},
 		{Network: ok.Network, Shard: ok.Shard, Verifier: rejectAll{}, Signatures: nil},

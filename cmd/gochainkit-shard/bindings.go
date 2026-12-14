@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"os"
 
@@ -17,12 +16,18 @@ import (
 	"github.com/lengzhao/GoChainKit/storage/journal"
 )
 
-// noSources stands in for the claim verifier while deriving bindings: the
-// genesis binding commits to the model's genesis, never to its verifier.
-type noSources struct{}
-
-func (noSources) VerifySource(context.Context, uint32, []byte) (shardcap.Source, error) {
-	return shardcap.Source{}, errors.New("binding derivation only")
+// feeTable is shard s's model fee table: the manifest entry from height 0,
+// none when the manifest sets no fees. Fees are consensus rules and enter
+// the genesis binding.
+func feeTable(s *shard.Shard) account.FeeTable {
+	if s.Fees == (shard.Fees{}) {
+		return nil
+	}
+	var out account.FeeTable
+	for _, r := range s.FeeTable() {
+		out = append(out, account.FeeRule{From: r.From, Transfer: r.Fees.Transfer, CrossTransfer: r.Fees.CrossTransfer, GasPrice: r.Fees.GasPrice})
+	}
+	return out
 }
 
 // shardConfig is the model/account shard setting; nil for a one-shard
@@ -129,10 +134,7 @@ func contractConfig(mf *shard.Manifest) (*account.ContractConfig, func(), error)
 // genesis composes shard s as a node does and returns its genesis envelope.
 func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contracts *account.ContractConfig) (composed.Envelope, error) {
 	verifier := &gcked.Verifier{}
-	c := account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Signatures: verifier, Shard: shardConfig(mf, s.ID), Contracts: contracts}
-	if c.Shard != nil {
-		c.Verifier = noSources{}
-	}
+	c := account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Signatures: verifier, Shard: shardConfig(mf, s.ID), Contracts: contracts, Fees: feeTable(s)}
 	engine, e := account.New(c)
 	if e != nil {
 		return composed.Envelope{}, e

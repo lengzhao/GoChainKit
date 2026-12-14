@@ -248,7 +248,7 @@ func (c *cluster) produce(n *clusterNode) (core.Block, error) {
 	if e = n.sealer.Ready(ctx, pb); e != nil {
 		return nil, e
 	}
-	txs, e := c.selectTxs(n, parent)
+	txs, e := c.selectTxs(n, pb)
 	if e != nil {
 		return nil, e
 	}
@@ -282,16 +282,25 @@ func (c *cluster) produce(n *clusterNode) (core.Block, error) {
 // selectTxs trial-executes pool entries on top of parent in order, keeping
 // those that execute, leaving deferred ones in the pool and dropping rejected
 // ones, as the block builder does.
-func (c *cluster) selectTxs(n *clusterNode, parent core.ID) ([]core.Transaction, error) {
+func (c *cluster) selectTxs(n *clusterNode, parent core.Block) ([]core.Transaction, error) {
 	if len(c.pool) == 0 {
 		return nil, nil
 	}
-	snap, e := n.store.Snapshot(c.ctx, parent)
+	snap, e := n.store.Snapshot(c.ctx, parent.ID())
 	if e != nil {
 		return nil, e
 	}
 	defer snap.Close()
-	engine := n.p.ExecutionModel()
+	// Trial blocks carry the full execution context, neighbor credits
+	// included, as builder/basic drafts and executes them.
+	trial := func(txs []core.Transaction) error {
+		d, e := n.p.Draft(c.ctx, parent, txs)
+		if e != nil {
+			return e
+		}
+		_, e = n.exec.Execute(c.ctx, snap, d)
+		return e
+	}
 	var chosen, keep []core.Transaction
 	seen := map[core.ID]bool{}
 	for _, t := range c.pool {
@@ -299,7 +308,7 @@ func (c *cluster) selectTxs(n *clusterNode, parent core.ID) ([]core.Transaction,
 			continue
 		}
 		seen[t.ID()] = true
-		_, e := engine.Execute(c.ctx, snap, append(append([]core.Transaction(nil), chosen...), t))
+		e := trial(append(append([]core.Transaction(nil), chosen...), t))
 		var te *core.TransactionError
 		switch {
 		case e == nil:

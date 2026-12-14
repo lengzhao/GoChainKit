@@ -74,3 +74,29 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 		}
 	}
 }
+
+// TestFeesEnterBindings: a chain's manifest fees are model consensus rules,
+// so they change that chain's genesis binding, and the offline derivation
+// agrees with what a node assembles from the generated graph.
+func TestFeesEnterBindings(t *testing.T) {
+	mf := layoutManifest(2)
+	before, e := Bindings(mf)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if feeTable(&mf.Shards[0]) != nil {
+		t.Fatal("a manifest without fees yields a fee table")
+	}
+	mf.Shards[1].Fees = shard.Fees{Transfer: 5, CrossTransfer: 7, GasPrice: 2}
+	got := feeTable(&mf.Shards[1])
+	if len(got) != 1 || got[0].From != 0 || got[0].Transfer != 5 || got[0].CrossTransfer != 7 || got[0].GasPrice != 2 {
+		t.Fatalf("fee table %+v", got)
+	}
+	after, e := Bindings(mf)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if bytes.Equal(before[1].Binding, after[1].Binding) {
+		t.Fatal("fees did not change the binding of their chain")
+	}
+}

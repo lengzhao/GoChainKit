@@ -30,17 +30,19 @@ import (
 //
 //   - Address: vm deployment v1 over (engine network, sender, nonce, salt,
 //     package manifest digest). The network carries the chain and shard
-//     identity, so the same package and nonce differ across shards. On a
-//     sharded chain the address must belong to this shard (protocol.md D6/D7:
-//     wallets search Salt); otherwise the transaction is rejected.
+//     identity, so the same package and nonce differ across shards. No
+//     address belongs to a shard: the signed Shard alone selects the chain
+//     (protocol.md D4–D8).
 //   - Reservation: Fee, which must cover GasLimit*GasPrice, is debited and
 //     the nonce advanced before execution. Too little balance, a nonce gap or
 //     a full block gas budget defers the transaction; nothing is charged.
 //   - Intrinsic gas: CallGas + ByteGas*len(Input) for calls; DeployGas +
 //     ByteGas*len(Code) + StoreByteGas*len(package) for deployments. Intrinsic
 //     gas above GasLimit is OutOfGas.
-//   - Settlement: the charge is GasUsed*GasPrice (GasPrice is a chain rule)
-//     and joins the block fee effect; Fee minus the charge is refunded.
+//   - Settlement: the charge is GasUsed*GasPrice, where GasPrice is the
+//     chain's fee table price at the block height (fees.go), else the gas
+//     schedule's. It joins the block fee effect; Fee minus the charge is
+//     refunded.
 //     OutOfGas uses the whole limit.
 //   - Rollback: the state and events of a Revert/OutOfGas transaction are
 //     discarded, while the nonce and fee stay. A failing nested call fails the
@@ -171,13 +173,15 @@ func (t Transaction) checkShape() error {
 // transaction's whole Fee is reserved).
 func (t Transaction) cost() (uint64, error) { return asset.Add(t.Amount, t.Fee) }
 
-func (c *contracts) validate(t Transaction) error {
-	hi, lo := bits.Mul64(t.GasLimit, c.gas.GasPrice)
+// validate applies the stateless contract rules; price is the gas price when
+// it does not depend on the height, else 0 and execution checks the fee.
+func (c *contracts) validate(t Transaction, price uint64) error {
+	hi, lo := bits.Mul64(t.GasLimit, price)
 	switch {
 	case t.GasLimit > c.gas.MaxGas:
 		return fmt.Errorf("gas limit above %d", c.gas.MaxGas)
 	case hi != 0 || t.Fee < lo:
-		return fmt.Errorf("fee below gas limit times gas price %d", c.gas.GasPrice)
+		return fmt.Errorf("fee below gas limit times gas price %d", price)
 	case len(t.Code) > MaxCodeBytes:
 		return fmt.Errorf("deploy code too large")
 	case len(t.Input) > MaxInputBytes:
@@ -308,7 +312,11 @@ func (h *host) Emit(ctx context.Context, e capcontract.Event) error {
 
 // execute applies one contract transaction on j. blockGas accumulates the
 // GasLimit of the block's contract transactions.
-func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, env model.ExecutionContext, tx core.Transaction, t Transaction, blockGas *uint64) ([]byte, uint64, error) {
+func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, env model.ExecutionContext, tx core.Transaction, t Transaction, blockGas *uint64, rule FeeRule) ([]byte, uint64, error) {
+	if err := e.checkFee(t, rule); err != nil {
+		return nil, 0, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
+	}
+	price := e.gasPrice(rule)
 	sender := asset.AddressOf(t.PublicKey)
 	balance, nonce, err := read(ctx, j, sender)
 	if err != nil {
@@ -363,7 +371,7 @@ func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, 
 
 	// Settle after execution: contracts cannot move native balances, but the
 	// balance is re-read so settlement never depends on that assumption.
-	r.Fee = r.GasUsed * c.gas.GasPrice // <= GasLimit*GasPrice <= t.Fee
+	r.Fee = r.GasUsed * price // <= GasLimit*price <= t.Fee
 	r.Refund = reserve - r.Fee
 	if r.Refund > 0 {
 		balance, nonce, err := read(ctx, j, sender)

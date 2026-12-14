@@ -31,16 +31,21 @@ type Config struct {
 	// Signatures checks transaction signatures (ed25519/gck-domain-v1) under
 	// Domain(chain); required.
 	Signatures signcap.Verifier
-	// Shard enables cross-shard transfers and claims; nil keeps a plain chain.
+	// Shard enables cross-shard transfers; nil keeps a plain chain.
 	Shard *ShardConfig
-	// Verifier checks claim source proofs; required with Shard.
+	// Verifier enables the legacy claim flow (cross-shard-v1.md). Without it
+	// a sharded engine follows the neighbor protocol: blocks credit inbound
+	// transfers from their neighbor input and claims are invalid.
 	Verifier shardcap.SourceVerifier
+	// Fees is this chain's fee table; empty charges no minimum.
+	Fees FeeTable
 	// Contracts enables deploy and call transactions; nil rejects them.
 	Contracts *ContractConfig
 }
 type Engine struct {
 	network     string
 	allocations []assetcap.Allocation
+	fees        FeeTable
 	signatures  signcap.Verifier
 	shard       *ShardConfig
 	verifier    shardcap.SourceVerifier
@@ -249,6 +254,9 @@ func New(c Config) (*Engine, error) {
 	if err := checkShardConfig(c); err != nil {
 		return nil, err
 	}
+	if err := c.Fees.validate(); err != nil {
+		return nil, err
+	}
 	e := &Engine{network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), signatures: c.Signatures, shard: c.Shard, verifier: c.Verifier}
 	if c.Contracts != nil {
 		var err error
@@ -256,6 +264,7 @@ func New(c Config) (*Engine, error) {
 			return nil, err
 		}
 	}
+	e.fees = append(FeeTable(nil), c.Fees...)
 	return e, nil
 }
 
@@ -305,7 +314,7 @@ func (e *Engine) check(ctx context.Context, t Transaction) error {
 		if e.contracts == nil {
 			return fmt.Errorf("contract transactions disabled")
 		}
-		return e.contracts.validate(t)
+		return e.contracts.validate(t, e.staticGasPrice())
 	}
 	return nil
 }
@@ -316,6 +325,9 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 	version := "2"
 	if e.contracts != nil {
 		version += "+contract/" + e.contracts.binding
+	}
+	if len(e.fees) != 0 {
+		version += "+fees/" + e.fees.binding()
 	}
 	return core.ProtocolDescriptor{Name: "account", Version: version, Network: e.network}
 }
@@ -446,6 +458,21 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 	out := model.Transition{}
 	var fees, gas uint64
 	var flow supplyFlow
+	b, err := e.block(env)
+	if err != nil {
+		return model.Transition{}, err
+	}
+	if flow.in, err = e.credit(ctx, st, b); err != nil {
+		return model.Transition{}, err
+	}
+	rule, err := e.feesAt(env)
+	if err != nil {
+		return model.Transition{}, err
+	}
+	var quota *shardcap.Quota
+	if b != nil {
+		quota = b.Layout.Quota()
+	}
 	for _, tx := range txs {
 		if err := e.ValidateTransaction(ctx, tx); err != nil {
 			if ctx.Err() != nil {
@@ -461,6 +488,8 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 			err     error
 		)
 		switch {
+		case t.Kind == KindClaim && b != nil:
+			err = &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("claims are not part of the neighbor protocol")}
 		case t.Kind == KindClaim:
 			var credited uint64
 			if credited, err = e.executeClaim(ctx, st, tx, t); err == nil {
@@ -468,10 +497,10 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 				receipt = []byte{KindClaim}
 			}
 		case t.isContract():
-			receipt, fee, err = e.contracts.execute(ctx, e, journal, env, tx, t, &gas)
+			receipt, fee, err = e.contracts.execute(ctx, e, journal, env, tx, t, &gas, rule)
 		default:
 			var moved uint64
-			receipt, fee, moved, err = e.transfer(ctx, st, tx, t)
+			receipt, fee, moved, err = e.transfer(ctx, st, tx, t, rule, b, quota)
 			// Bounded by the 2^63 genesis supply.
 			flow.out, _ = asset.Add(flow.out, moved)
 		}
@@ -506,14 +535,18 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 }
 
 // RequiresExecutionContext reports whether contracts, which see the block
-// height and time, are enabled.
-func (e *Engine) RequiresExecutionContext() bool { return e.contracts != nil }
+// height and time, a fee table that changes with height or the neighbor
+// protocol, whose blocks carry credits, are enabled.
+func (e *Engine) RequiresExecutionContext() bool {
+	return e.contracts != nil || len(e.fees) > 1 || e.neighbor()
+}
 
 var _ model.ContextualEngine = (*Engine)(nil)
 
 // transfer applies one signed transfer or cross-shard transfer and returns
-// its receipt, fee and the amount sent to another shard.
-func (e *Engine) transfer(ctx context.Context, st store, tx core.Transaction, t Transaction) ([]byte, uint64, uint64, error) {
+// its receipt, fee and the amount sent to another shard. Under the neighbor
+// protocol b and quota are the block's shard input and pair quota.
+func (e *Engine) transfer(ctx context.Context, st store, tx core.Transaction, t Transaction, rule FeeRule, b *shardcap.Block, quota *shardcap.Quota) ([]byte, uint64, uint64, error) {
 	sender := asset.AddressOf(t.PublicKey)
 	balance, nonce, err := read(ctx, st, sender)
 	if err != nil {
@@ -528,13 +561,30 @@ func (e *Engine) transfer(ctx context.Context, st store, tx core.Transaction, t 
 	if t.Nonce != nonce+1 {
 		return reject(core.TransactionDeferred, "nonce predecessor missing")
 	}
+	if err := e.checkFee(t, rule); err != nil {
+		return reject(core.TransactionRejected, err.Error())
+	}
 	cost, _ := t.cost()
 	if balance < cost {
 		return reject(core.TransactionDeferred, "insufficient balance")
 	}
+	var receipt []byte
+	if t.Kind == KindXTransfer && (b != nil || e.neighbor()) {
+		m, err := e.route(tx, sender, t, b)
+		if err != nil {
+			return reject(core.TransactionRejected, err.Error())
+		}
+		if quota.Reserve(m.Dst) != nil {
+			return reject(core.TransactionDeferred, "pair quota of this slot used up")
+		}
+		receipt = append([]byte{receiptEnvelope}, m.Encode()...)
+	}
 	// Apply sender first so a self-transfer debits only the fee.
 	if err := st.Set(ctx, key(sender), encodeAccount(balance-cost, t.Nonce)); err != nil {
 		return nil, 0, 0, err
+	}
+	if receipt != nil {
+		return receipt, t.Fee, t.Amount, nil
 	}
 	if t.Kind == KindXTransfer {
 		msg, err := e.emit(ctx, st, tx, sender, t)
@@ -586,7 +636,7 @@ var _ assetcap.Currency = (*Engine)(nil)
 // CheckAdmission applies the execution nonce and balance rules to one
 // transaction at head: consumed nonces are rejected; a later nonce is deferred
 // with its predecessor gap; the next nonce is deferred until balance covers it.
-func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core.Transaction, _ model.ExecutionContext) (core.Admission, error) {
+func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core.Transaction, execution model.ExecutionContext) (core.Admission, error) {
 	if err := e.ValidateTransaction(ctx, tx); err != nil {
 		return core.Admission{}, err
 	}
@@ -601,6 +651,9 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 	}
 	if a.Nonce == ^uint64(0) || t.Nonce <= a.Nonce {
 		return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("nonce already consumed")}
+	}
+	if err := e.admitRules(t, execution); err != nil {
+		return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 	}
 	out := core.Admission{Sender: string(sender[:]), Gap: t.Nonce - a.Nonce - 1}
 	cost, _ := t.cost()
