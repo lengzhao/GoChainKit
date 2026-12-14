@@ -1,7 +1,7 @@
 # 领域布局与配置迁移（GCK-22）
 
 在 GCK-21 的注册同包规则之上，取消 `plugins/` 并按使用领域归并。
-当前含 Go 代码的顶层目录为 17 个：`core`、`cap`、`protocol`、`model`、`storage`、`replication`、`network`、`mempool`、`builder`、`consensus`、`api`、`node`、`keystore`、`shard`、`cmd`、`tests`、`internal`。`shard` 是分片平台的领域包（平台清单与身份推导，见 [分片协议](sharding/protocol.md)），只依赖 core/cap；生成密钥和节点配置的组合代码在 `cmd/gochainkit-shard`。配置、部署、脚本和文档目录不计入代码目录数。
+当前含 Go 代码的顶层目录为 18 个：`core`、`cap`、`protocol`、`model`、`storage`、`replication`、`network`、`mempool`、`builder`、`consensus`、`api`、`node`、`keystore`、`shard`、`contract`、`cmd`、`tests`、`internal`。`shard` 是分片平台的领域包（平台清单与身份推导，见 [分片协议](sharding/protocol.md)），只依赖 core/cap；生成密钥和节点配置的组合代码在 `cmd/gochainkit-shard`。`contract` 是 Go 合约运行时领域（见 [Go 合约运行时](contract-vm.md)）。配置、部署、脚本和文档目录不计入代码目录数。
 
 - storage 包保留原子提交 owner；后端、管理服务、归档和 journal 是其子包。
 - composed 的 PoW 规则归入 `protocol/composed/pow`；PoA 规则、成员、选链和本地封印归入同一 `protocol/composed/poa` 包，分别使用 `New`、`NewMembers`、`newChoice`、`NewSealer` 构造。通用工作量策略也被 powkv 使用，放在 `protocol/work`。

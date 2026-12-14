@@ -46,6 +46,7 @@
 - [ ] **Gas 及费用策略**：明确 intrinsic gas、执行预算、费用预留/结算/退款、nonce 和失败收费规则。
   - 验收：溢出及上限校验；不重复计费；确定性失败和本地故障采用不同回滚边界。
 - [ ] **真实外部 VM 插件接入**：在最终节点程序注册外部模块，不注册生产占位 VM。
+  - 2026-12-13 分片 05：`contract`（插件 `contract/vm`）接入 lengzhao/vm v0.1.0（wazero、确定性策略、Gas），代码/部署/状态存链状态，`cmd/gochainkit` 已注册；真实部署、调用、Revert、OutOfGas、重开与重放一致性测试通过，见 [Go 合约运行时](docs/contract-vm.md)。部署/调用交易、费用与 processor 待分片 06。
   - 验收：真实部署、调用、Revert、OutOfGas、重开重放及确定性测试通过；完成前不宣称支持合约执行。
 
 ## 第三阶段：长期运行与运维
