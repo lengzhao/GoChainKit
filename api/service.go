@@ -224,6 +224,24 @@ func (s *Service) Head(ctx context.Context) (out HeadView, err error) {
 	return out, err
 }
 func (s *Service) Transaction(ctx context.Context, id core.ID) (TransactionView, error) {
+	// Read the pool before the ledger: imports commit a block before they
+	// remove its transactions from the pool, so a transaction moving from
+	// one to the other is always seen in one of the two reads. In the
+	// opposite order it can be in neither (a spurious 404).
+	candidates, err := s.pool.Candidates(ctx)
+	if err != nil {
+		return TransactionView{}, err
+	}
+	var pending core.Transaction
+	for _, t := range candidates {
+		if err := ctx.Err(); err != nil {
+			return TransactionView{}, err
+		}
+		if t != nil && t.ID() == id {
+			pending = t
+			break
+		}
+	}
 	c, err := s.ledger.Confirmation(ctx, id)
 	if err == nil {
 		if c.Transaction.Transaction == nil || c.Transaction.Transaction.ID() != id {
@@ -238,18 +256,9 @@ func (s *Service) Transaction(ctx context.Context, id core.ID) (TransactionView,
 	if err != core.ErrNotFound {
 		return TransactionView{}, err
 	}
-	candidates, err := s.pool.Candidates(ctx)
-	if err != nil {
-		return TransactionView{}, err
-	}
-	for _, t := range candidates {
-		if err := ctx.Err(); err != nil {
-			return TransactionView{}, err
-		}
-		if t != nil && t.ID() == id {
-			data, e := s.p.EncodeTransaction(t)
-			return TransactionView{ID: id, Data: bytes.Clone(data), Status: query.Accepted}, e
-		}
+	if pending != nil {
+		data, e := s.p.EncodeTransaction(pending)
+		return TransactionView{ID: id, Data: bytes.Clone(data), Status: query.Accepted}, e
 	}
 	return TransactionView{}, core.ErrNotFound
 }
