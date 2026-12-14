@@ -48,7 +48,7 @@ func (f *fakeShard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func gatewayFixture(t *testing.T) (*shard.Manifest, []*fakeShard, *httptest.Server, *httptest.Server) {
 	t.Helper()
-	mf := &shard.Manifest{Version: 1, Name: "gw", ShardCount: 2, GenesisTime: 1700000000}
+	mf := &shard.Manifest{Version: shard.Version, Name: "gw", ShardCount: 2, GenesisTime: 1700000000}
 	for s := range uint32(2) {
 		mf.Shards = append(mf.Shards, shard.Shard{ID: s, Members: []shard.Member{{ID: "s" + itoa(int(s)), Key: shard.Key{Algorithm: shard.KeyAlgorithm, Bytes: bytes.Repeat([]byte{byte(s + 1)}, 32)}}}})
 	}
@@ -115,7 +115,7 @@ func TestGatewayRoutesByShard(t *testing.T) {
 	}
 	// Transactions route by their Shard field.
 	for s := range uint32(2) {
-		raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: s, Nonce: 1, Amount: 1})
+		raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s), Nonce: 1, Amount: 1})
 		body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 		before := fakes[s].hits.Load()
 		status, _, h := call(t, "POST", gw.URL+"/v1/transactions", body)
@@ -123,7 +123,7 @@ func TestGatewayRoutesByShard(t *testing.T) {
 			t.Fatal("submit routing", s, status)
 		}
 	}
-	raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: 5, Nonce: 1, Amount: 1})
+	raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(5), Nonce: 1, Amount: 1})
 	body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 	if status, _, _ = call(t, "POST", gw.URL+"/v1/transactions", body); status != 422 {
 		t.Fatal("shard outside platform", status)
@@ -153,8 +153,10 @@ func TestGatewayRoutesByShard(t *testing.T) {
 	}
 }
 
-func TestGatewayFollowsMisdirected(t *testing.T) {
-	mf := &shard.Manifest{Version: 1, Name: "gw", ShardCount: 2, GenesisTime: 1700000000}
+// TestGatewayNeverReroutes: the signed Shard is final (protocol.md D4–D8);
+// a 421 from the node is passed on, never followed to another shard.
+func TestGatewayNeverReroutes(t *testing.T) {
+	mf := &shard.Manifest{Version: shard.Version, Name: "gw", ShardCount: 2, GenesisTime: 1700000000}
 	var hits [2]atomic.Int64
 	srv := func(s int) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -174,10 +176,16 @@ func TestGatewayFollowsMisdirected(t *testing.T) {
 	g, _ := NewGateway(mf, [][]string{{a.URL}, {b.URL}}, http.DefaultClient)
 	gw := httptest.NewServer(g.Handler())
 	defer gw.Close()
-	raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: 0, Nonce: 1, Amount: 1})
+	raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(0), Nonce: 1, Amount: 1})
 	body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 	status, _, h := call(t, "POST", gw.URL+"/v1/transactions", body)
-	if status != 202 || h.Get("X-Shard") != "1" || hits[0].Load() != 1 || hits[1].Load() != 1 {
+	if status != 421 || h.Get("X-Shard") != "0" || hits[0].Load() != 1 || hits[1].Load() != 0 {
 		t.Fatal(status, h)
+	}
+	// A transaction without Shard is refused, never defaulted to shard 0.
+	raw, _ = json.Marshal(account.Transaction{Kind: account.KindTransfer, Nonce: 1, Amount: 1})
+	body, _ = json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
+	if status, _, _ = call(t, "POST", gw.URL+"/v1/transactions", body); status != 422 || hits[0].Load() != 1 {
+		t.Fatal("missing shard", status)
 	}
 }

@@ -48,7 +48,12 @@ func sign(e *Engine, key ed25519.PrivateKey, raw Transaction) (core.Transaction,
 	if raw.Kind == 0 {
 		raw.Kind = KindTransfer
 	}
-	raw.Shard, _ = e.ShardOf(raw.withKey(key).Sender())
+	if raw.Shard == nil {
+		raw.Shard = ShardID(0)
+		if e.shard != nil {
+			raw.Shard = ShardID(e.shard.ID)
+		}
+	}
 	if err := raw.Sign(context.Background(), gcked.Key(key), e.Chain()); err != nil {
 		return nil, err
 	}

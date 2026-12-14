@@ -10,12 +10,14 @@ import (
 	"fmt"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/protocol/internal/scheme"
 
 	"math"
 	"math/big"
+	"slices"
 	"sort"
 	"time"
 )
@@ -30,6 +32,13 @@ type Config struct {
 	GenesisTime     int64
 	Producer        []byte
 	Clock           func() time.Time
+	// Shard enables the neighbor-reference protocol (docs/sharding/protocol.md
+	// D3): its binding enters the genesis binding, headers carry neighbor
+	// references and Outbox commits complete buckets.
+	Shard *shardcap.Layout
+	// References resolves neighbor references above height K (S3); without
+	// it such blocks can be neither drafted nor validated.
+	References shardcap.ReferenceSource
 }
 type Protocol struct {
 	cfg        Config
@@ -69,6 +78,16 @@ func clone(e Envelope) Envelope {
 	e.Header.Consensus = bytes.Clone(e.Header.Consensus)
 	e.Header.Finality = bytes.Clone(e.Header.Finality)
 	e.Header.Outbox = bytes.Clone(e.Header.Outbox)
+	e.Header.Timeout = bytes.Clone(e.Header.Timeout)
+	if e.Header.Links != nil {
+		links := make([]*Link, len(e.Header.Links))
+		for i, l := range e.Header.Links {
+			if l != nil {
+				links[i] = &Link{Ref: bytes.Clone(l.Ref), Out: bytes.Clone(l.Out)}
+			}
+		}
+		e.Header.Links = links
+	}
 	e.Proof = bytes.Clone(e.Proof)
 	if e.Transactions != nil {
 		txs := make([][]byte, len(e.Transactions))
@@ -132,6 +151,15 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	if c.Clock == nil {
 		c.Clock = time.Now
 	}
+	if c.Shard != nil {
+		layout := *c.Shard
+		layout.Activation = slices.Clone(layout.Activation)
+		layout.Genesis = slices.Clone(layout.Genesis)
+		if e = layout.Validate(); e != nil {
+			return nil, e
+		}
+		c.Shard = &layout
+	}
 	c.Producer = bytes.Clone(c.Producer)
 	sc, e := scheme.Parse(c.StateCommitment)
 	if e != nil {
@@ -163,6 +191,9 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	if sc == scheme.Tree {
 		bindingData = append(bindingData, []byte("/"+scheme.TreeName)...)
 	}
+	if c.Shard != nil {
+		bindingData = append(append(bindingData, '/'), c.Shard.Binding()...)
+	}
 	binding := DoubleHash(bindingData)
 	// Models that sign under the chain identity (account v2) learn it here:
 	// the binding commits to their genesis, so it cannot be a constructor input.
@@ -173,6 +204,13 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	}
 	p := &Protocol{cfg: c, engine: engine, economics: economics, currency: currency, rule: rule, choice: choice, binding: binding, scheme: sc, state: state, descriptor: core.ProtocolDescriptor{Name: "composed", Version: "1/" + hex.EncodeToString(binding), Network: c.Network}}
 	p.genesis = Envelope{Header: Header{Version: 1, Binding: bytes.Clone(binding), Timestamp: c.GenesisTime, StateRoot: root, TransactionsRoot: transactionRoot(nil), ReceiptsRoot: receiptRoot(nil)}}
+	// Genesis sends nothing but commits an empty list on each live edge.
+	if p.genesis.Header.Links, e = p.draftLinks(context.Background(), nil, 0); e != nil {
+		return nil, e
+	}
+	if e = p.finalizeLinks(&p.genesis.Header, nil); e != nil {
+		return nil, e
+	}
 	p.genesis.Header.Consensus, e = rule.Genesis(p.genesis.Header)
 	if e != nil {
 		return nil, e
@@ -285,6 +323,9 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 		}
 	}
 	b.Header.TransactionsRoot = p.bodyRoot(b)
+	if b.Header.Links, e = p.draftLinks(ctx, &old.Header, b.Header.Height); e != nil {
+		return nil, e
+	}
 	if f, ok := p.choice.(FinalityChoice); ok {
 		if b.Header.Finality, e = f.Certificate(ctx, old); e != nil {
 			return nil, e
@@ -310,6 +351,9 @@ func (p *Protocol) Finalize(ctx context.Context, d core.Block, r core.ExecutionR
 	b.Header.StateRoot = []byte(r.StateRoot)
 	b.Header.ReceiptsRoot = receiptRoot(r.Receipts)
 	if b.Header.Outbox, e = p.outboxRoot(r.Receipts); e != nil {
+		return nil, e
+	}
+	if e = p.finalizeLinks(&b.Header, r.Receipts); e != nil {
 		return nil, e
 	}
 	return Wrap(b)
@@ -349,6 +393,12 @@ func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, pa
 	if e = p.validateFinality(ctx, old, v); e != nil {
 		return e
 	}
+	if e = p.validateView(v.Header); e != nil {
+		return e
+	}
+	if e = p.validateLinks(ctx, old.Header, v.Header); e != nil {
+		return e
+	}
 	return p.rule.Validate(ctx, history, old, v, true)
 }
 func (p *Protocol) common(ctx context.Context, parent, b core.Block) error {
@@ -370,6 +420,12 @@ func (p *Protocol) common(ctx context.Context, parent, b core.Block) error {
 		return fmt.Errorf("invalid composed header")
 	}
 	if e = p.validateFinality(ctx, old, v); e != nil {
+		return e
+	}
+	if e = p.validateView(v.Header); e != nil {
+		return e
+	}
+	if e = p.validateLinks(ctx, old.Header, v.Header); e != nil {
 		return e
 	}
 	txs, e := p.Transactions(b)
@@ -410,6 +466,15 @@ func (p *Protocol) validate(ctx context.Context, chain core.ChainStore, parent, 
 	}
 	if !bytes.Equal(v.Header.Outbox, outbox) {
 		return fmt.Errorf("outbox commitment mismatch")
+	}
+	expected := clone(v)
+	if e = p.finalizeLinks(&expected.Header, r.Receipts); e != nil {
+		return e
+	}
+	for i, l := range expected.Header.Links {
+		if l != nil && !bytes.Equal(l.Out, v.Header.Links[i].Out) {
+			return fmt.Errorf("out root %d commitment mismatch", i)
+		}
 	}
 	return p.rule.Validate(ctx, chain, old, v, sealed)
 }

@@ -197,23 +197,14 @@ func (g *Gateway) submit(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, http.StatusBadRequest, "invalid_input", "data must be a canonical account transaction")
 		return
 	}
-	if tx.Shard >= g.mf.ShardCount {
-		gatewayError(w, http.StatusUnprocessableEntity, "invalid_transaction", fmt.Sprintf("shard %d not in platform", tx.Shard))
+	// The signed Shard is the only routing input (protocol.md D4–D8): the
+	// gateway never infers a shard from an address or rewrites a transaction.
+	if tx.Shard == nil || *tx.Shard >= g.mf.ShardCount {
+		gatewayError(w, http.StatusUnprocessableEntity, "invalid_transaction", "transaction needs a shard of this platform")
 		return
 	}
-	s := tx.Shard
+	s := *tx.Shard
 	rep, e := g.do(r.Context(), g.shards[s], "POST", "/v1/transactions", body)
-	if e == nil && rep.status == http.StatusMisdirectedRequest {
-		var wrong struct {
-			Error struct {
-				Expected *uint32 `json:"expected"`
-			} `json:"error"`
-		}
-		if json.Unmarshal(rep.body, &wrong) == nil && wrong.Error.Expected != nil && *wrong.Error.Expected < g.mf.ShardCount && *wrong.Error.Expected != s {
-			s = *wrong.Error.Expected
-			rep, e = g.do(r.Context(), g.shards[s], "POST", "/v1/transactions", body)
-		}
-	}
 	if e != nil {
 		gatewayError(w, http.StatusBadGateway, "shard_unavailable", e.Error())
 		return

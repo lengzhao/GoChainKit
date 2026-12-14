@@ -47,15 +47,12 @@ type platform struct {
 	genesis  map[uint32]uint64
 }
 
+// xsUser is a key funded on shard home; accounts are per chain, so home is
+// only where this test gives it a balance.
 func xsUser(home uint32, tag byte) *user {
-	for i := 0; ; i++ {
-		seed := sha256.Sum256([]byte{tag, byte(i), byte(i >> 8)})
-		key := ed25519.NewKeyFromSeed(seed[:])
-		addr := asset.AddressOf(key.Public().(ed25519.PublicKey))
-		if shardcap.Home(addr, xsShards) == home {
-			return &user{key: key, addr: addr, home: home}
-		}
-	}
+	seed := sha256.Sum256([]byte{tag})
+	key := ed25519.NewKeyFromSeed(seed[:])
+	return &user{key: key, addr: asset.AddressOf(key.Public().(ed25519.PublicKey)), home: home}
 }
 
 func newPlatform(t *testing.T, n int) *platform {
@@ -183,7 +180,7 @@ func (p *platform) balance(name string) uint64 {
 func (p *platform) xtransfer(from, to string, amount, fee uint64) core.Transaction {
 	u, v := p.users[from], p.users[to]
 	u.nonce++
-	raw := account.Transaction{Kind: account.KindXTransfer, Shard: u.home, Nonce: u.nonce, To: v.addr, Amount: amount, Fee: fee}
+	raw := account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(u.home), DstShard: account.ShardID(v.home), Nonce: u.nonce, To: v.addr, Amount: amount, Fee: fee}
 	if e := raw.Sign(p.ctx, suite.Key(u.key), p.chain(u.home)); e != nil {
 		p.t.Fatal(e)
 	}
@@ -576,17 +573,14 @@ func TestCrossShardForgedClaims(t *testing.T) {
 			t.Fatalf("misrouted claim accepted: %v", e)
 		}
 	}
-	// Wrong-kind transfers (T-WS-3).
+	// Transfers with a misplaced destination shard (T-WS-3) never sign.
 	u := p.users["alice"]
-	for _, kind := range []struct {
-		k  uint8
-		to string
-	}{{account.KindTransfer, "bob"}, {account.KindXTransfer, "carol"}} {
-		raw := account.Transaction{Kind: kind.k, Shard: 0, Nonce: u.nonce + 1, To: p.users[kind.to].addr, Amount: 1}
-		_ = raw.Sign(p.ctx, suite.Key(u.key), p.chain(0))
-		tx, _ := account.Wrap(raw, p.chain(0))
-		if e := p.node(0).p.ExecutionModel().ValidateTransaction(p.ctx, tx); e == nil {
-			t.Fatalf("kind %d to %s accepted", kind.k, kind.to)
+	for _, raw := range []account.Transaction{
+		{Kind: account.KindTransfer, Shard: account.ShardID(0), DstShard: account.ShardID(1), Nonce: u.nonce + 1, To: p.users["bob"].addr, Amount: 1},
+		{Kind: account.KindXTransfer, Shard: account.ShardID(0), Nonce: u.nonce + 1, To: p.users["carol"].addr, Amount: 1},
+	} {
+		if e := raw.Sign(p.ctx, suite.Key(u.key), p.chain(0)); e == nil {
+			t.Fatalf("kind %d with destination %v signed", raw.Kind, raw.DstShard)
 		}
 	}
 	p.steps(3)

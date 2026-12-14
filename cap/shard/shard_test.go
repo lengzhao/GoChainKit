@@ -82,7 +82,4 @@ func TestMessageEncodingAndID(t *testing.T) {
 	if _, err := DecodeMessage(m.Encode()[1:]); err == nil {
 		t.Fatal("truncated message decoded")
 	}
-	if Home([32]byte{0, 0, 0, 0, 0, 0, 0, 5}, 3) != 2 {
-		t.Fatal("home")
-	}
 }

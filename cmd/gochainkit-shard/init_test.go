@@ -102,10 +102,10 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 	if len(peers) != 8 {
 		t.Fatal("peer IDs are not unique")
 	}
-	for _, a := range layout.Shards[1].Faucet.Accounts {
-		var addr shard.HexAddress
-		if e = addr.UnmarshalText([]byte(a.Address)); e != nil || mf.Home([32]byte(addr)) != 1 {
-			t.Fatal("test account outside its shard", a, e)
+	// The same faucet accounts are funded independently on every shard.
+	for i, a := range layout.Shards[1].Faucet.Accounts {
+		if b := layout.Shards[0].Faucet.Accounts[i]; a != b || mf.Shards[0].Allocations[i].Address != mf.Shards[1].Allocations[i].Address {
+			t.Fatal("faucet accounts differ between shards", a, b)
 		}
 	}
 	if e = runInit(ctx, []string{"--out", out}); e == nil {
@@ -168,9 +168,8 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint32) {
 	if string(engine.Chain()) != string(bindings[id].Binding) {
 		t.Fatalf("shard %d: assembled chain differs from the derived binding", id)
 	}
-	other := mf.Shards[(id+1)%mf.ShardCount].Allocations[0].Address
-	if home, self := engine.ShardOf([32]byte(other)); home == self || self != id {
-		t.Fatalf("shard mode off: home %d self %d", home, self)
+	if engine.PlatformID() == nil {
+		t.Fatalf("shard %d: model not in shard mode", id)
 	}
 }
 

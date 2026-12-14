@@ -154,6 +154,9 @@ func (c *chain) sign(tx account.Transaction) core.Transaction {
 	c.t.Helper()
 	c.nonce++
 	tx.Nonce = c.nonce
+	if tx.Shard == nil {
+		tx.Shard = account.ShardID(0)
+	}
 	if err := tx.Sign(context.Background(), gcked.Key(c.key), c.engine.Chain()); err != nil {
 		c.t.Fatal(err)
 	}
@@ -509,7 +512,7 @@ func TestDispositions(t *testing.T) {
 		"above max gas":   {Kind: account.KindCall, To: to, Input: in, GasLimit: max + 1, Fee: max + 1},
 		"fee below limit": {Kind: account.KindCall, To: to, Input: in, GasLimit: 1000, Fee: 999},
 	} {
-		tx.Nonce = 9
+		tx.Nonce, tx.Shard = 9, account.ShardID(0)
 		if err := tx.Sign(context.Background(), gcked.Key(c.key), c.engine.Chain()); err != nil {
 			t.Fatal(err)
 		}
@@ -692,22 +695,15 @@ func (rejectSources) VerifySource(context.Context, uint32, []byte) (shardcap.Sou
 	return shardcap.Source{}, context.Canceled
 }
 
-// On a sharded chain (protocol.md D6/D7) contract transactions must originate
-// on the sender's shard, calls must target a local contract and deployments
-// must land on this shard; wallets choose Salt accordingly. Contract fees are
-// burned into the shard supply audit like transfer fees.
+// On a sharded chain (protocol.md D4–D8) contract transactions execute on
+// their signed Shard; any Salt deploys there, since addresses imply no shard.
+// Contract fees are burned into the shard supply audit like transfer fees.
 func TestShardedContractRouting(t *testing.T) {
 	ctx := context.Background()
 	platform := bytes.Repeat([]byte{4}, 32)
 	const count = 2
 	net := account.ShardNetwork(platform, 0)
-	var key ed25519.PrivateKey
-	for i := byte(0); ; i++ {
-		key = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{i}, 32))
-		if shardcap.Home(asset.AddressOf(key.Public().(ed25519.PublicKey)), count) == 0 {
-			break
-		}
-	}
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	sender := asset.AddressOf(key.Public().(ed25519.PublicKey))
 	rt, err := contract.Open(ctx, contract.Config{CacheDir: t.TempDir()})
 	if err != nil {
@@ -736,55 +732,34 @@ func TestShardedContractRouting(t *testing.T) {
 		}
 		return w
 	}
-	// Salts placing the deployment on shard 0 and on shard 1.
-	salts := map[uint32][32]byte{}
-	for i := 0; len(salts) < 2; i++ {
-		salt := [32]byte{byte(i)}
-		a, err := contract.Address(counterPackage(t), account.Deployment(net, sender, 1, salt))
+	code, _ := account.CompressCode(counterPackage(t))
+	misdeclared := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(1), Nonce: 1, Code: code, GasLimit: 11_000_000, Fee: 11_000_000})
+	var wrong *account.WrongShardError
+	if err := e.ValidateTransaction(ctx, misdeclared); !errors.As(err, &wrong) || wrong.Expected != 1 {
+		t.Fatalf("deploy for another shard: %v", err)
+	}
+	for i, salt := range [][32]byte{{1}, {2}} {
+		tx := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(0), Nonce: uint64(i + 1), Code: code, Salt: salt[:], GasLimit: 11_000_000, Fee: 11_000_000})
+		out, err := e.ExecuteInContext(ctx, core.NewMapState(state, ""), []core.Transaction{tx}, execContext{1})
 		if err != nil {
 			t.Fatal(err)
 		}
-		to, _ := account.ContractAddress(a)
-		if _, ok := salts[shardcap.Home(to, count)]; !ok {
-			salts[shardcap.Home(to, count)] = salt
+		r, _ := account.DecodeReceipt(out.Receipts[0].Data)
+		if r.Status != account.StatusSuccess {
+			t.Fatalf("deployment with salt %x: %+v", salt[:1], r)
+		}
+		if state, err = core.ApplyStateChanges(ctx, state, out.Writes, out.Deletes); err != nil {
+			t.Fatal(err)
+		}
+		supply, err := account.ReadSupply(ctx, core.NewMapState(state, ""))
+		if err != nil || supply.Burned < r.Fee {
+			t.Fatalf("supply %+v, fee %d: %v", supply, r.Fee, err)
 		}
 	}
-	code, _ := account.CompressCode(counterPackage(t))
-	deploy := func(salt [32]byte) core.Transaction {
-		return sign(account.Transaction{Kind: account.KindDeploy, Nonce: 1, Code: code, Salt: salt[:], GasLimit: 11_000_000, Fee: 11_000_000})
-	}
-	misdeclared := sign(account.Transaction{Kind: account.KindDeploy, Shard: 1, Nonce: 1, Code: code, GasLimit: 11_000_000, Fee: 11_000_000})
-	if err := e.ValidateTransaction(ctx, misdeclared); !errors.Is(err, core.ErrInvalidTransaction) || !strings.Contains(err.Error(), "home shard") {
-		t.Fatalf("incorrect deploy shard: %v", err)
-	}
-	var d *core.TransactionError
-	if _, err := e.ExecuteInContext(ctx, core.NewMapState(state, ""), []core.Transaction{deploy(salts[1])}, execContext{1}); !errors.As(err, &d) || d.Disposition != core.TransactionRejected || !strings.Contains(err.Error(), "wrong shard") {
-		t.Fatalf("foreign deployment address: %v", err)
-	}
-	out, err := e.ExecuteInContext(ctx, core.NewMapState(state, ""), []core.Transaction{deploy(salts[0])}, execContext{1})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, _ := account.DecodeReceipt(out.Receipts[0].Data)
-	if r.Status != account.StatusSuccess {
-		t.Fatalf("local deployment %+v", r)
-	}
-	if state, err = core.ApplyStateChanges(ctx, state, out.Writes, out.Deletes); err != nil {
-		t.Fatal(err)
-	}
-	supply, err := account.ReadSupply(ctx, core.NewMapState(state, ""))
-	if err != nil || supply.Burned != r.Fee {
-		t.Fatalf("supply %+v, fee %d: %v", supply, r.Fee, err)
-	}
-
-	// A call to a contract address homed on the other shard is misrouted.
-	var foreign assetcap.Address
-	for i := byte(1); shardcap.Home(foreign, count) != 1; i++ {
-		foreign[7] = i // Home reads the first 8 bytes big-endian
-	}
 	in, _ := contract.EncodeCall("Count")
-	if err := e.ValidateTransaction(ctx, sign(account.Transaction{Kind: account.KindCall, Nonce: 2, To: foreign, Input: in, GasLimit: 1_000_000, Fee: 1_000_000})); !errors.Is(err, core.ErrInvalidTransaction) || !strings.Contains(err.Error(), "wrong shard") {
-		t.Fatalf("misrouted call: %v", err)
+	call := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(0), DstShard: account.ShardID(1), Nonce: 3, To: sender, Input: in, GasLimit: 1_000_000, Fee: 1_000_000}
+	if err := call.Sign(ctx, gcked.Key(key), e.Chain()); err == nil {
+		t.Fatal("signed a call with a destination shard")
 	}
 }
 
