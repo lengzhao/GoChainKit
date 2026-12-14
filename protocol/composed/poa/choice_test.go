@@ -330,3 +330,41 @@ func TestSealerSlotRecordPersists(t *testing.T) {
 		t.Fatal("corrupt slot record must stop the sealer")
 	}
 }
+
+// finality-liveness.md V2: certificates apply in order from the parent's
+// justified checkpoint; each source must already be justified, targets
+// strictly increase, stay at or below the parent and on its chain; a
+// target that is its source's child finalizes the source.
+func TestCertificateChainStructure(t *testing.T) {
+	cp := func(h uint64, tag byte) Checkpoint { return Checkpoint{h, bytes.Repeat([]byte{tag}, 32)} }
+	j := cp(10, 1)
+	raw, _ := json.Marshal(Finality{Justified: j, Finalized: cp(9, 2)})
+	parent := composed.Envelope{Header: composed.Header{Version: 1, Height: 20, Finality: raw}}
+	self := checkpointOf(parent)
+	chain := map[uint64]Checkpoint{11: cp(11, 3), 15: cp(15, 4), 16: cp(16, 5)}
+	on := func(c Checkpoint) (bool, error) { want, ok := chain[c.Height]; return ok && want.equal(c), nil }
+	cert := func(s, t Checkpoint) Certificate { return Certificate{Vote: Vote{Source: s, Target: t}} }
+	f, e := next(parent, []Certificate{cert(j, chain[11]), cert(j, chain[15]), cert(chain[15], chain[16]), cert(chain[16], self)}, on)
+	if e != nil || !f.Justified.equal(self) || !f.Finalized.equal(chain[15]) {
+		t.Fatalf("valid chain: %+v %v", f, e)
+	}
+	long := make([]Certificate, MaxChain+1)
+	for name, c := range map[string][]Certificate{
+		"source not justified":         {cert(chain[11], chain[15])},
+		"targets decrease":             {cert(j, chain[15]), cert(j, chain[11])},
+		"off this chain":               {cert(j, cp(15, 9))},
+		"above the parent":             {cert(j, cp(21, 6))},
+		"other block at parent height": {cert(j, cp(20, 7))},
+		"too many":                     long,
+	} {
+		if _, e := next(parent, c, on); e == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if _, e := next(parent, []Certificate{cert(j, chain[15])}, nil); e == nil {
+		t.Error("ancestor target accepted without chain history")
+	}
+	if f, e := next(parent, []Certificate{cert(j, self)}, nil); e != nil || !f.Justified.equal(self) {
+		t.Errorf("parent target without history: %v", e)
+	}
+}

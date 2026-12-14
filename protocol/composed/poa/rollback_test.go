@@ -247,6 +247,7 @@ func TestLinkedRollbackAcrossThreeShards(t *testing.T) {
 	if _, e := m.store.Rewind(ctx, n.atHeight(shardB, n.finalized(shardB)-1)); !errors.Is(e, chaincap.ErrBelowFinality) {
 		t.Fatalf("rewind below finality: %v", e)
 	}
+	n.noEvidence()
 	// Equal to a full replay of every new branch from the archive alone.
 	for s := range n.shards {
 		n.replay(s, 215)
@@ -366,6 +367,7 @@ func TestNeighborUnavailableWaitsAndCatchesUp(t *testing.T) {
 	if g0 < f0+3 || g1 < f1+3 {
 		t.Fatalf("finality does not advance after the outage: %d/%d → %d/%d", f0, f1, g0, g1)
 	}
+	n.noEvidence()
 	n.replay(1, 30)
 }
 
@@ -397,6 +399,20 @@ func TestFinalityRecoversAfterOutageLongerThanK(t *testing.T) {
 		t.Logf("shard %d: finalized %d (%d at the end of the outage), head %d", s, f, stalled[s], head)
 		if head != 130 || f+3 < head {
 			t.Fatalf("shard %d did not recover: finalized %d head %d", s, f, head)
+		}
+	}
+	n.noEvidence()
+}
+
+// noEvidence asserts that no member saw a double or surround vote from any
+// other member: the ancestor votes keep every FFG locking rule.
+func (n *neighborNet) noEvidence() {
+	n.t.Helper()
+	for s, c := range n.shards {
+		for _, m := range c.nodes {
+			if m.online && len(m.voter.Evidence()) != 0 {
+				n.t.Fatalf("shard %d member %d recorded vote evidence: %+v", s, m.index, m.voter.Evidence())
+			}
 		}
 	}
 }
