@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -298,6 +299,12 @@ type gatewayStub struct {
 	// "spent" credits it and the recipient spends it in the same block.
 	creditMode string
 	confirmed  map[string]bool // submitted IDs reported confirmed
+	// transfers, when set, serves GET /v1/transfers (an S6 gateway): one
+	// view per request, the last repeating. Unset, the route is absent and
+	// answers the mux's plain 404 like a pre-S6 gateway.
+	transfers []TransferStatus
+	reads     int
+	foreign   bool // answer with the views' own origin/tx (another transfer)
 }
 
 func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -320,6 +327,20 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var s uint32
 		fmt.Sscanf(r.URL.Query().Get("shard"), "%d", &s)
 		json.NewEncoder(w).Encode(map[string]any{"shard": s, "from": 0, "fees": g.f.platform.Shards[s].Fees})
+	case strings.HasPrefix(r.URL.Path, "/v1/transfers/"):
+		if g.transfers == nil {
+			w.Header().Del("Content-Type")
+			http.NotFound(w, r)
+			return
+		}
+		v := g.transfers[min(g.reads, len(g.transfers)-1)]
+		g.reads++
+		if !g.foreign { // answer for the requested transfer
+			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/transfers/"), "/")
+			o, _ := strconv.ParseUint(parts[0], 10, 32)
+			v.Origin, v.Tx = uint32(o), parts[1]
+		}
+		json.NewEncoder(w).Encode(v)
 	case strings.HasPrefix(r.URL.Path, "/v1/transactions/"):
 		id := strings.TrimPrefix(r.URL.Path, "/v1/transactions/")
 		if !g.confirmed[id] {

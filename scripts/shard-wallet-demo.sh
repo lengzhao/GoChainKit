@@ -23,6 +23,11 @@
 # Every step prints the wallet command and its output; the run fails on the
 # first unexpected result. Report: $DIR/reports/wallet-demo.json
 #
+# Two separate budgets for cross-shard --wait: WAIT_TIMEOUT (default 2m)
+# covers submission and the source chain's confirmation; OBSERVE_TIMEOUT
+# (default 10m) covers tracking afterwards (each hop adds K slots: 4 hops at
+# K=30 x 2 s = 240 s before finality).
+#
 # Environment: DEMO_DIR (default data/wallet-demo), SHARDS (2), VALIDATORS (4),
 # GATEWAY_LISTEN (127.0.0.1:28999), P2P_PORT/API_PORT bases, KEEP=1 leaves
 # the network running.
@@ -36,6 +41,8 @@ SHARDS=2 # the fee and transfer checks below are written for two chains
 VALIDATORS=${VALIDATORS:-4}
 GATEWAY_LISTEN=${GATEWAY_LISTEN:-127.0.0.1:28999}
 GATEWAY="http://$GATEWAY_LISTEN"
+WAIT_TIMEOUT=${WAIT_TIMEOUT:-2m}
+OBSERVE_TIMEOUT=${OBSERVE_TIMEOUT:-10m}
 export GOCHAINKIT_KEYSTORE_PASSWORD=${GOCHAINKIT_KEYSTORE_PASSWORD:-development-only-change-me}
 export SHARDNET_DIR=$NETDIR SHARDNET_BIN=$BIN
 NET="$ROOT/scripts/shardnet.sh"
@@ -196,7 +203,8 @@ echo; echo "== 5. cross-shard to oneself both ways (neighbor credit, explicit ch
 for leg in "0 1 50 3" "1 0 20 5"; do
 	set -- $leg; src=$1 dst=$2 amount=$3 fee=$4
 	bal; sb=$(field "$OUT" $src.balance); sn=$(field "$OUT" $src.nonce); db=$(field "$OUT" $dst.balance); dn=$(field "$OUT" $dst.nonce)
-	wallet transfer --shard "$src" --dst-shard "$dst" --key "$A" --to "$AADDR" --amount "$amount" --wait
+	wallet transfer --shard "$src" --dst-shard "$dst" --key "$A" --to "$AADDR" --amount "$amount" --wait \
+		--timeout "$WAIT_TIMEOUT" --observe-timeout "$OBSERVE_TIMEOUT"
 	[ "$(field "$OUT" submitted.kind)" = xtransfer ] && [ "$(field "$OUT" submitted.dstShard)" = "$dst" ] && [ "$(field "$OUT" submitted.fee)" = "$fee" ] || die "$src->$dst transaction"
 	# Until S6 the wallet only reports an unverified balance change.
 	[ "$(field "$OUT" destination.observation)" = balance_increase_observed ] && [ "$(field "$OUT" destination.verified)" = False ] && [ "$(field "$OUT" destination.amount)" = "$amount" ] || die "$src->$dst destination observation"
