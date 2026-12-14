@@ -182,14 +182,21 @@ func TestOutputsAndVerifyList(t *testing.T) {
 			t.Errorf("%s accepted", name)
 		}
 	}
+	// Edge 3–1 carries 6 messages per slot with a pair quota of 1: one for
+	// each destination. The pair quota is what keeps every edge in budget.
 	tight := tree7(3, 30)
-	tight.PairMessages = 1 // edge 3–1 carries 6 messages per slot
-	over := make([]Envelope, 7)
-	for i := range over {
-		over[i] = envelope(3, 0, 1, uint64(i+1))
+	tight.PairMessages = 1
+	full := make([]Envelope, 0, 6)
+	for dst := range uint32(7) {
+		if dst != 3 {
+			full = append(full, envelope(3, dst, 1, uint64(dst+1)))
+		}
 	}
-	if _, e := tight.Outputs(100, over); e == nil || !strings.Contains(e.Error(), "exceed 6") {
-		t.Fatalf("limit: %v", e)
+	if outs, e := tight.Outputs(100, full); e != nil || uint64(len(outs[Parent])) != tight.Edge(100, Parent).Limit {
+		t.Fatalf("full edge: %v", e)
+	}
+	if _, e := tight.Outputs(100, append(full, envelope(3, 0, 1, 99))); e == nil || !strings.Contains(e.Error(), "pair 3→0 exceeds 1") {
+		t.Fatalf("pair quota: %v", e)
 	}
 	root := OutRoot(l.Platform, 1, 100, 3, outs[Left])
 	if e := VerifyList(l.Platform, 1, 100, 3, root, outs[Left]); e != nil {

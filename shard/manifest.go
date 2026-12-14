@@ -447,19 +447,6 @@ func (m *Manifest) subtree(id uint32) uint64 {
 	return size
 }
 
-// NextHop is the neighbor of src on the unique tree path to dst (src ≠ dst,
-// both in the platform): the child whose subtree holds dst, else the parent.
-func (m *Manifest) NextHop(src, dst uint32) uint32 {
-	for x := uint64(dst); x > uint64(src); {
-		p := (x - 1) / 2
-		if p == uint64(src) {
-			return uint32(x)
-		}
-		x = p
-	}
-	return (src - 1) / 2
-}
-
 // EdgeLimit is the worst-case transfers per block on the edge from to to
 // (neighbors): PairMessages for every (origin, destination) pair routed over
 // it. Saturates at MaxUint64.
