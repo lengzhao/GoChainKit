@@ -221,6 +221,14 @@ func (s *Service) BackReference(ctx context.Context, shard uint32, slot uint64, 
 	return y.BackReference(ctx, shard, slot, id, to)
 }
 
+func (s *Service) List(ctx context.Context, shard uint32, id core.ID) ([][]byte, error) {
+	y, e := s.open(ctx)
+	if e != nil {
+		return nil, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+	}
+	return y.List(ctx, shard, id)
+}
+
 var _ shardcap.ReferenceSource = (*Service)(nil)
 
 // ServerConfig names the shard the node serves.

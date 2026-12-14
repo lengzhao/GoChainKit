@@ -15,8 +15,11 @@ func init() { pluginkit.Register("model/account", newFactory) }
 // newFactory defers network-bound construction to the composed protocol.
 type pluginConfig struct {
 	Allocations []assetcap.Allocation
-	// Shard enables cross-shard transfers; it requires the verifier dependency.
+	// Shard enables cross-shard transfers: under the neighbor protocol
+	// without the verifier dependency, else through legacy claims.
 	Shard *ShardConfig `json:",omitempty"`
+	// Fees is the chain's fee table (fees.go); empty charges no minimum.
+	Fees FeeTable `json:"fees,omitempty"`
 	// Gas is the contract gas schedule; zero fields take the defaults.
 	Gas GasSchedule `json:"gas,omitempty"`
 }
@@ -41,7 +44,7 @@ func newFactory(c pluginConfig, d pluginDeps) (model.Factory, error) {
 		}
 	}
 	return func(network string) (model.Engine, error) {
-		cfg := Config{Network: network, Allocations: c.Allocations, Signatures: d.Signatures, Shard: c.Shard, Verifier: d.Verifier, Contracts: contracts}
+		cfg := Config{Network: network, Allocations: c.Allocations, Signatures: d.Signatures, Shard: c.Shard, Verifier: d.Verifier, Contracts: contracts, Fees: c.Fees}
 		return New(cfg)
 	}, nil
 }

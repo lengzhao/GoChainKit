@@ -204,6 +204,28 @@ type ReferenceSource interface {
 	// holds toward shard to (protocol.md 双向校验). Callers ask only when that
 	// link is in its reference period; id was verified by VerifyReference.
 	BackReference(ctx context.Context, shard uint32, slot uint64, id core.ID, to uint32) (core.ID, error)
+	// List returns the complete encoded list block id of shard sends to this
+	// shard, verified against that block's out root; nil for a genesis block.
+	// Callers ask only for a reference VerifyReference accepted.
+	List(ctx context.Context, shard uint32, id core.ID) ([][]byte, error)
+}
+
+// Block is the neighbor input of one block of a sharded chain (cross-shard.md
+// D11): its layout and global slot and the verified messages it must credit,
+// in execution order (ascending neighbor ID, then list order). Builders,
+// validators, importers and replay derive it from the same header links.
+type Block struct {
+	Layout  *Layout
+	Slot    uint64
+	Credits []Envelope
+}
+
+// BlockContext is implemented by execution contexts of sharded blocks. Models
+// credit every Credits entry before the block's own transactions, also in
+// blocks without transactions, and route their outbound messages with Layout
+// at Slot.
+type BlockContext interface {
+	ShardBlock() *Block
 }
 
 // Message envelope (cross-shard.md D9).

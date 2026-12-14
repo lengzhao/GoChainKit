@@ -7,6 +7,7 @@ import (
 	"fmt"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"sort"
@@ -29,8 +30,20 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 		if err != nil {
 			return core.ExecutionResult{}, err
 		}
+		if execution.block, err = p.shardBlock(ctx, v.Header); err != nil {
+			return core.ExecutionResult{}, err
+		}
 		transition, e = contextual.ExecuteInContext(ctx, s, txs, execution)
 	} else {
+		// Neighbor lists are checked even when the model has nothing to
+		// credit them with; any credit then makes the block unexecutable.
+		block, err := p.shardBlock(ctx, v.Header)
+		if err != nil {
+			return core.ExecutionResult{}, err
+		}
+		if block != nil && len(block.Credits) != 0 {
+			return core.ExecutionResult{}, fmt.Errorf("model cannot credit %d inbound messages without execution context", len(block.Credits))
+		}
 		transition, e = p.engine.Execute(ctx, s, txs)
 	}
 	if e != nil {
@@ -99,10 +112,11 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 	return r, nil
 }
 
-// contextual reports whether the engine executes with block context.
+// contextual reports whether the engine executes with block context. Sharded
+// chains always do: every block carries its neighbor input.
 func (p *Protocol) contextual() (model.ContextualEngine, bool) {
 	contextual, useContext := p.engine.(model.ContextualEngine)
-	if requirement, ok := p.engine.(model.ContextRequirement); ok {
+	if requirement, ok := p.engine.(model.ContextRequirement); ok && p.cfg.Shard == nil {
 		useContext = useContext && requirement.RequiresExecutionContext()
 	}
 	return contextual, useContext
@@ -179,7 +193,11 @@ type executionContext struct {
 	parent, candidate core.Block
 	history           model.BlockHistory
 	protocol          *Protocol
+	block             *shardcap.Block
 }
+
+// ShardBlock implements cap/shard.BlockContext; nil off sharded chains.
+func (e executionContext) ShardBlock() *shardcap.Block { return e.block }
 
 func (e executionContext) Parent() core.Block          { return e.parent }
 func (e executionContext) Candidate() core.Block       { return e.candidate }

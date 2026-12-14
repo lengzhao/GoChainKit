@@ -66,6 +66,7 @@ type refSource struct {
 	act    map[uint32]uint64
 	forged map[string]core.ID
 	asked  []string
+	lists  map[core.ID][][]byte
 }
 
 func (s *refSource) BackReference(_ context.Context, shard uint32, slot uint64, id core.ID, to uint32) (core.ID, error) {
@@ -82,6 +83,11 @@ func (s *refSource) BackReference(_ context.Context, shard uint32, slot uint64, 
 		return "", shardcap.ErrUnavailable
 	}
 	return c.blocks[slot-s.k-s.act[to]].ID(), nil
+}
+
+// List answers the registered list of a fake reference, none otherwise.
+func (s *refSource) List(_ context.Context, _ uint32, id core.ID) ([][]byte, error) {
+	return s.lists[id], nil
 }
 
 func fakeRef(shard uint32, slot uint64) core.ID {

@@ -30,24 +30,6 @@ import (
 
 const nbrK = 3
 
-// outboundModel turns every receipt into one transfer envelope to the other
-// shard, so blocks with transactions carry non-empty lists.
-type outboundModel struct {
-	*account.Engine
-	self, other uint32
-	platform    [32]byte
-}
-
-func (m outboundModel) OutboundEnvelopes(rs []core.Receipt) ([]shardcap.Envelope, error) {
-	var out []shardcap.Envelope
-	for _, r := range rs {
-		tx := sha256.Sum256([]byte(r.TransactionID))
-		out = append(out, shardcap.Envelope{Version: shardcap.EnvelopeVersion, Kind: shardcap.KindTransfer, Platform: m.platform,
-			Origin: m.self, OriginTx: tx, Dst: m.other, NextHop: m.other, Payload: shardcap.Transfer{From: tx, To: tx, Amount: 1}.Encode()})
-	}
-	return out, nil
-}
-
 // clusterServing serves the current ledger of a cluster's first member.
 type clusterServing struct{ c *cluster }
 
@@ -87,6 +69,7 @@ func (s clusterServing) Outbox(ctx context.Context, id core.ID, hop uint32) ([][
 type neighborNet struct {
 	t       *testing.T
 	ctx     context.Context
+	k       uint64
 	layouts [2]*shardcap.Layout
 	shards  [2]*cluster
 	syncs   [2]*neighbor.Sync
@@ -98,23 +81,38 @@ type neighborNet struct {
 }
 
 func newNeighborNet(t *testing.T) *neighborNet {
+	return newNeighborNetWith(t, neighborSpec{k: nbrK, balances: [2]uint64{1_000_000, 0}})
+}
+
+// neighborSpec configures a neighborNet: K, the user's genesis balance on
+// each shard (the same address on both chains) and each chain's fee table.
+type neighborSpec struct {
+	k        uint64
+	balances [2]uint64
+	fees     [2]account.FeeTable
+}
+
+// newNeighborNetWith builds two sharded account chains under the neighbor
+// protocol: cross-shard transfers are credited K slots later from the
+// neighbor input, without claims.
+func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 	ctx := context.Background()
 	platform := sha256.Sum256([]byte("neighbor test platform"))
-	net := &neighborNet{t: t, ctx: ctx, user: xsUser(0, 'n')}
+	net := &neighborNet{t: t, ctx: ctx, k: spec.k, user: xsUser(0, 'n')}
 	var raws [2][]byte
 	ids := make([]core.ID, 2)
 	for s := range uint32(2) {
-		l := &shardcap.Layout{Platform: platform, Shard: s, Delay: nbrK, PairMessages: 8, Activation: []uint64{0, 0}, Genesis: []core.ID{core.ID(make([]byte, 32)), core.ID(make([]byte, 32))}}
+		l := &shardcap.Layout{Platform: platform, Shard: s, Delay: spec.k, PairMessages: 8, Activation: []uint64{0, 0}, Genesis: []core.ID{core.ID(make([]byte, 32)), core.ID(make([]byte, 32))}}
 		c := newClusterSpec(t, 4, byte(s+1))
 		c.network = account.ShardNetwork(platform[:], s)
 		var alloc []assetcap.Allocation
-		if s == 0 {
-			alloc = []assetcap.Allocation{{Address: net.user.addr, Amount: 1_000_000}}
+		if b := spec.balances[s]; b != 0 {
+			alloc = []assetcap.Allocation{{Address: net.user.addr, Amount: b}}
 		}
-		self, other := s, 1-s
+		self, fees := s, spec.fees[s]
 		c.model = func() (cmodel.Engine, error) {
-			e, err := account.New(account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc})
-			return outboundModel{Engine: e, self: self, other: other, platform: platform}, err
+			return account.New(account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc, Fees: fees,
+				Shard: &account.ShardConfig{Platform: platform[:], ID: self, Count: 2}})
 		}
 		c.layout = l
 		engine, e := c.model()
@@ -198,19 +196,26 @@ func (n *neighborNet) open(s int, online bool) *neighbor.Sync {
 	return sync
 }
 
+// transfer submits one cross-shard transfer of 1 from the user on shard 0 to
+// the same address on shard 1.
 func (n *neighborNet) transfer() {
-	u := n.user
-	u.nonce++
-	raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(0), Nonce: u.nonce, To: u.addr, Amount: 1, Fee: 1}
-	chain := n.shards[0].nodes[0].p.ExecutionModel().(outboundModel).Chain()
-	if e := raw.Sign(n.ctx, suite.Key(u.key), chain); e != nil {
+	n.user.nonce++
+	n.submit(0, account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(0), DstShard: account.ShardID(1), Nonce: n.user.nonce, To: n.user.addr, Amount: 1, Fee: 1})
+}
+
+// submit signs raw with the user's key for shard s and pools it there.
+func (n *neighborNet) submit(s int, raw account.Transaction) core.Transaction {
+	n.t.Helper()
+	chain := n.shards[s].nodes[0].p.ExecutionModel().(*account.Engine).Chain()
+	if e := raw.Sign(n.ctx, suite.Key(n.user.key), chain); e != nil {
 		n.t.Fatal(e)
 	}
 	tx, e := account.Wrap(raw, chain)
 	if e != nil {
 		n.t.Fatal(e)
 	}
-	n.shards[0].pool = append(n.shards[0].pool, tx)
+	n.shards[s].pool = append(n.shards[s].pool, tx)
+	return tx
 }
 
 // step advances both shards one slot; each first prefetches its neighbor.

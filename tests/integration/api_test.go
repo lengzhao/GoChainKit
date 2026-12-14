@@ -67,6 +67,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -143,21 +144,40 @@ func startAPIGraph(t *testing.T, graph map[string]any) (string, *build.Result, f
 		})
 	}
 	t.Cleanup(stop)
-	deadline := time.Now().Add(5 * time.Second)
-	for len(server.Addresses()) == 0 {
+	waitStarted(t, "API", func() bool { return len(server.Addresses()) != 0 }, done, &runErr, stop)
+	return server.Addresses()[0], result, stop
+}
+
+// startTimeout bounds node startup until a listener is bound. It is not a
+// latency budget: starting runs every resource in order, including the
+// encrypted keystore's scrypt derivations of node keys (128 MiB each, not
+// cancellable), which take seconds apiece under -race on a shared CI runner.
+// Consensus intervals and slot timing are unaffected.
+const startTimeout = 60 * time.Second
+
+// waitStarted polls ready until it holds, the node exits or startTimeout
+// passes. A timeout logs the elapsed time and every goroutine's stack, which
+// shows the resource still starting, before stopping the node.
+func waitStarted(t *testing.T, what string, ready func() bool, done <-chan struct{}, runErr *error, stop func()) {
+	t.Helper()
+	start := time.Now()
+	for !ready() {
 		select {
 		case <-done:
-			cancel()
-			t.Fatalf("node exited: %v", runErr)
+			t.Fatalf("node exited before %s started: %v", what, *runErr)
 		default:
 		}
-		if time.Now().After(deadline) {
+		if time.Since(start) > startTimeout {
+			buf := make([]byte, 1<<20)
+			t.Logf("%s not started after %v; goroutines:\n%s", what, time.Since(start), buf[:runtime.Stack(buf, true)])
 			stop()
-			t.Fatal("API start timeout")
+			t.Fatalf("%s start timeout", what)
 		}
-		time.Sleep(time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
 	}
-	return server.Addresses()[0], result, stop
+	if d := time.Since(start); d > 5*time.Second {
+		t.Logf("%s started after %v", what, d)
+	}
 }
 func addAPI(graph map[string]any, ledger string) {
 	graph["api-query"] = config.PluginUse{Use: "api/query", Deps: map[string]any{"protocol": "protocol", "ledger": ledger, "pool": "pool"}}
