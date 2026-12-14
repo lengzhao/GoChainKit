@@ -608,7 +608,7 @@ func TestReorgInvalidatesCanonicalMapping(t *testing.T) {
 	if e != nil || in[0].Block != b2 || len(in[0].Items) != 1 || string(in[0].Items[0]) != "new" {
 		t.Fatalf("after reorg: %+v %v", in, e)
 	}
-	if e := s.VerifyReference(ctx, nbr, 2, old[0].Block, ""); !errors.Is(e, ErrNotCanonical) || !errors.Is(e, ErrUnavailable) {
+	if e := s.VerifyReference(ctx, nbr, 2, old[0].Block, ""); !errors.Is(e, ErrNotCanonical) || !errors.Is(e, ErrUnavailable) || !errors.Is(e, chaincap.ErrDependency) {
 		t.Fatalf("old reference still canonical, or judged before the view settles: %v", e)
 	}
 	// A chain whose previous reference was replaced waits for its own

@@ -16,8 +16,11 @@ import (
 
 // ErrNotCanonical reports a reference to a verified neighbor block that the
 // local view of that neighbor does not select. It is revocable: a later
-// neighbor reorg can make the block canonical again (consensus.md §4).
-var ErrNotCanonical = errors.New("neighbor block is not canonical")
+// neighbor reorg can make the block canonical again (consensus.md §4). It
+// is a chain.ErrDependency: a block holding such a reference is intact local
+// data that linked rollback removes, never a local failure that stops the
+// node (a producer whose own block races a neighbor reorg retries).
+var ErrNotCanonical = fmt.Errorf("neighbor block is not canonical: %w", chaincap.ErrDependency)
 
 // Candidate answers a height query: block IDs the provider has at Height (its
 // canonical one first, none above its head) and its head. It only guides
