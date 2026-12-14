@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	accountapi "github.com/lengzhao/GoChainKit/api/http/account"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/shard"
@@ -67,6 +68,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/fees", g.fees)
 	mux.HandleFunc("POST /v1/transactions", g.submit)
 	mux.HandleFunc("GET /v1/transactions/{id}", g.transaction)
+	mux.HandleFunc("GET /v1/transfers/{origin}/{tx}", g.transfer)
 	return mux
 }
 
@@ -394,4 +396,103 @@ func runGateway(ctx context.Context, args []string) error {
 		return e
 	}
 	return nil
+}
+
+// TransferHop is one shard of a tracked cross-shard message.
+type TransferHop struct {
+	Shard uint32 `json:"shard"`
+	// Slot is when the shard processes the message on the schedule:
+	// origin slot + i×K for hop i.
+	Slot  uint64 `json:"slot,string"`
+	Found bool   `json:"found"`
+	Role  string `json:"role,omitempty"`
+	At    string `json:"at,omitempty"`
+	Error string `json:"error,omitempty"`
+}
+
+// TransferStatus is the gateway's per-hop view of a cross-shard message.
+type TransferStatus struct {
+	Origin uint32        `json:"origin"`
+	Tx     string        `json:"tx"`
+	Dst    uint32        `json:"dst"`
+	Amount uint64        `json:"amount,string"`
+	Status string        `json:"status"` // unknown, in_flight or credited
+	Hops   []TransferHop `json:"hops"`
+}
+
+// transfer tracks message (origin, tx) along its route (cross-shard.md
+// D10/D12): the origin's record gives the signed destination and the send
+// slot, the tree path and K give every hop and its slot, and each shard
+// answers from its own canonical state. The gateway decides nothing; a
+// shard that cannot be reached is reported on its hop.
+func (g *Gateway) transfer(w http.ResponseWriter, r *http.Request) {
+	origin, ok := g.shardID(w, r.PathValue("origin"))
+	if !ok {
+		return
+	}
+	tx := r.PathValue("tx")
+	if raw, e := hex.DecodeString(tx); e != nil || len(raw) != 32 {
+		gatewayError(w, http.StatusBadRequest, "invalid_input", "transaction ID must be 64 hex digits")
+		return
+	}
+	path := "/v1/transfers/" + strconv.FormatUint(uint64(origin), 10) + "/" + tx
+	first, e := g.hop(r.Context(), origin, path)
+	if e != nil {
+		gatewayError(w, http.StatusBadGateway, "shard_unavailable", e.Error())
+		return
+	}
+	out := TransferStatus{Origin: origin, Tx: tx, Status: "unknown", Hops: []TransferHop{{Shard: origin, Found: false, At: first.At}}}
+	if !first.Found || first.Role != "sent" || first.Dst >= g.mf.ShardCount {
+		writeJSON(w, out)
+		return
+	}
+	layout, e := g.mf.Layout(origin)
+	if e != nil {
+		gatewayError(w, http.StatusInternalServerError, "internal", e.Error())
+		return
+	}
+	hops, e := layout.Hops(origin, first.Dst, first.Slot)
+	if e != nil {
+		gatewayError(w, http.StatusInternalServerError, "internal", e.Error())
+		return
+	}
+	out.Dst, out.Amount, out.Status, out.Hops = first.Dst, first.Amount, "in_flight", nil
+	for i, h := range hops {
+		hop := TransferHop{Shard: h.Shard, Slot: h.Slot}
+		v := first
+		if i > 0 {
+			if v, e = g.hop(r.Context(), h.Shard, path); e != nil {
+				hop.Error = e.Error()
+				out.Hops = append(out.Hops, hop)
+				continue
+			}
+		}
+		hop.Found, hop.Role, hop.At = v.Found, v.Role, v.At
+		if i == len(hops)-1 && v.Found && v.Role == "credited" {
+			out.Status = "credited"
+		}
+		out.Hops = append(out.Hops, hop)
+	}
+	writeJSON(w, out)
+}
+
+// hop reads one shard's record of a message.
+func (g *Gateway) hop(ctx context.Context, s uint32, path string) (accountapi.TransferView, error) {
+	var v accountapi.TransferView
+	rep, e := g.do(ctx, g.shards[s], "GET", path, nil)
+	if e != nil {
+		return v, e
+	}
+	if rep.status != http.StatusOK {
+		return v, fmt.Errorf("shard %d answered %d: %s", s, rep.status, bytes.TrimSpace(rep.body))
+	}
+	if e := json.Unmarshal(rep.body, &v); e != nil {
+		return v, fmt.Errorf("shard %d: %w", s, e)
+	}
+	return v, nil
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
 }

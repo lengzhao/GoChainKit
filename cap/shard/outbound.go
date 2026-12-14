@@ -239,19 +239,22 @@ type Revalidator interface {
 }
 
 // Block is the neighbor input of one block of a sharded chain (cross-shard.md
-// D11): its layout and global slot and the verified messages it must credit,
-// in execution order (ascending neighbor ID, then list order). Builders,
-// validators, importers and replay derive it from the same header links.
+// D11): its layout and global slot, the verified messages it must credit and
+// the ones it must forward (NextHop already rewritten), each in execution
+// order (ascending neighbor ID, then list order). Builders, validators,
+// importers and replay derive it from the same header links.
 type Block struct {
-	Layout  *Layout
-	Slot    uint64
-	Credits []Envelope
+	Layout   *Layout
+	Slot     uint64
+	Credits  []Envelope
+	Forwards []Envelope
 }
 
 // BlockContext is implemented by execution contexts of sharded blocks. Models
-// credit every Credits entry before the block's own transactions, also in
-// blocks without transactions, and route their outbound messages with Layout
-// at Slot.
+// process every Credits and Forwards entry before the block's own
+// transactions, also in blocks without transactions, and route their
+// outbound messages with Layout at Slot. The protocol emits the forwards
+// itself, ahead of the messages of the block's own transactions.
 type BlockContext interface {
 	ShardBlock() *Block
 }

@@ -209,7 +209,7 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	if p.genesis.Header.Links, e = p.draftLinks(context.Background(), nil, 0); e != nil {
 		return nil, e
 	}
-	if e = p.finalizeLinks(&p.genesis.Header, nil); e != nil {
+	if e = p.finalizeLinks(context.Background(), &p.genesis.Header, nil); e != nil {
 		return nil, e
 	}
 	p.genesis.Header.Consensus, e = rule.Genesis(p.genesis.Header)
@@ -367,7 +367,7 @@ func (p *Protocol) Finalize(ctx context.Context, d core.Block, r core.ExecutionR
 	if b.Header.Outbox, e = p.outboxRoot(r.Receipts); e != nil {
 		return nil, e
 	}
-	if e = p.finalizeLinks(&b.Header, r.Receipts); e != nil {
+	if e = p.finalizeLinks(ctx, &b.Header, r.Receipts); e != nil {
 		return nil, e
 	}
 	return Wrap(b)
@@ -482,7 +482,7 @@ func (p *Protocol) validate(ctx context.Context, chain core.ChainStore, parent, 
 		return fmt.Errorf("outbox commitment mismatch")
 	}
 	expected := clone(v)
-	if e = p.finalizeLinks(&expected.Header, r.Receipts); e != nil {
+	if e = p.finalizeLinks(ctx, &expected.Header, r.Receipts); e != nil {
 		return e
 	}
 	for i, l := range expected.Header.Links {

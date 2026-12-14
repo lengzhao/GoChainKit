@@ -12,6 +12,7 @@ import (
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	"github.com/lengzhao/GoChainKit/core"
 	"net/http"
+	"strconv"
 )
 
 type Config struct{}
@@ -20,8 +21,9 @@ type Deps struct {
 	Query    *api.Service      `json:"query"`
 }
 type Routes struct {
-	query  *api.Service
-	engine query.AccountReader
+	query     *api.Service
+	engine    query.AccountReader
+	transfers query.TransferReader // nil when the model keeps no hop records
 }
 
 func New(_ Config, d Deps) (*Routes, error) {
@@ -35,13 +37,71 @@ func New(_ Config, d Deps) (*Routes, error) {
 	if !ok || capability.IsNil(engine) {
 		return nil, fmt.Errorf("account API requires active account engine")
 	}
-	return &Routes{d.Query, engine}, nil
+	transfers, _ := d.Protocol.ExecutionModel().(query.TransferReader)
+	return &Routes{query: d.Query, engine: engine, transfers: transfers}, nil
 }
 func (r *Routes) Protocol() core.ProtocolDescriptor { return r.query.Protocol() }
 func (r *Routes) LedgerID() *core.LedgerIdentity    { return r.query.LedgerID() }
 func (r *Routes) Routes() []httpcap.Route {
-	return []httpcap.Route{{Pattern: "GET /v1/accounts/{address}", Handler: http.HandlerFunc(r.read)}}
+	out := []httpcap.Route{{Pattern: "GET /v1/accounts/{address}", Handler: http.HandlerFunc(r.read)}}
+	if r.transfers != nil {
+		out = append(out, httpcap.Route{Pattern: "GET /v1/transfers/{origin}/{tx}", Handler: http.HandlerFunc(r.transfer)})
+	}
+	return out
 }
+
+// transfer reads this chain's record of cross-shard message (origin, tx)
+// (cross-shard.md D10) at head or ?at=: what the chain did with it and in
+// which slot. Records live in state, so a reorg removes replaced ones; a
+// finalized answer is read at a finalized block.
+func (r *Routes) transfer(w http.ResponseWriter, req *http.Request) {
+	origin, err := strconv.ParseUint(req.PathValue("origin"), 10, 32)
+	if err != nil || req.PathValue("origin") != strconv.FormatUint(origin, 10) {
+		wire.WriteError(w, api.ErrInvalidInput)
+		return
+	}
+	id, err := wire.ParseID(req.PathValue("tx"), 32)
+	if err != nil || len(id) != 32 {
+		wire.WriteError(w, api.ErrInvalidInput)
+		return
+	}
+	var tx [32]byte
+	copy(tx[:], []byte(id))
+	at, err := wire.At(req, 4096)
+	if err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	if err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	rec, found, readErr := r.transfers.ReadTransfer(req.Context(), s, uint32(origin), tx)
+	if err = errors.Join(readErr, s.Close()); err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	out := TransferView{At: wire.Hex(anchor), Origin: uint32(origin), Tx: wire.Hex(id), Found: found}
+	if found {
+		out.Role, out.Dst, out.NextHop, out.Slot, out.Amount = rec.Role.String(), rec.Dst, rec.NextHop, rec.Slot, rec.Amount
+	}
+	wire.WriteJSON(w, 200, out)
+}
+
+// TransferView is the JSON answer of GET /v1/transfers/{origin}/{tx}.
+type TransferView struct {
+	At      string `json:"at"`
+	Origin  uint32 `json:"origin"`
+	Tx      string `json:"tx"`
+	Found   bool   `json:"found"`
+	Role    string `json:"role,omitempty"`
+	Dst     uint32 `json:"dst"`
+	NextHop uint32 `json:"nextHop"`
+	Slot    uint64 `json:"slot,string"`
+	Amount  uint64 `json:"amount,string"`
+}
+
 func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 	id, err := wire.ParseID(req.PathValue("address"), 32)
 	if err != nil || len(id) != 32 {

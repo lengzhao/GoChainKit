@@ -66,25 +66,37 @@ func (p *Protocol) Outbox(b core.Block, receipts []core.Receipt) ([]shardcap.Mes
 	return msgs, ids, nil
 }
 
-// Outputs returns the complete per-direction lists block height emits given
-// its receipts. Models without shardcap.Outbound emit nothing.
-func (p *Protocol) Outputs(height uint64, receipts []core.Receipt) ([shardcap.Directions][]shardcap.Envelope, error) {
+// Outputs returns the complete per-direction lists the block with header h
+// emits given its receipts: first the messages it forwards, derived from its
+// links like its credits, then those of its own transactions. Models without
+// shardcap.Outbound send nothing of their own.
+func (p *Protocol) Outputs(ctx context.Context, h Header, receipts []core.Receipt) ([shardcap.Directions][]shardcap.Envelope, error) {
+	var none [shardcap.Directions][]shardcap.Envelope
 	l := p.cfg.Shard
 	if l == nil {
-		return [shardcap.Directions][]shardcap.Envelope{}, fmt.Errorf("protocol has no shard layout")
+		return none, fmt.Errorf("protocol has no shard layout")
 	}
-	slot, e := l.Slot(height)
+	slot, e := l.Slot(h.Height)
 	if e != nil {
-		return [shardcap.Directions][]shardcap.Envelope{}, e
+		return none, e
 	}
 	var msgs []shardcap.Envelope
-	if o, ok := p.engine.(shardcap.Outbound); ok {
-		if msgs, e = o.OutboundEnvelopes(receipts); e != nil {
-			return [shardcap.Directions][]shardcap.Envelope{}, fmt.Errorf("outbound: %w", e)
+	if h.Height > 0 {
+		in, e := p.shardBlock(ctx, h)
+		if e != nil {
+			return none, e
 		}
+		msgs = in.Forwards
 	}
-	if height == 0 && len(msgs) != 0 {
-		return [shardcap.Directions][]shardcap.Envelope{}, fmt.Errorf("genesis sends no messages")
+	if o, ok := p.engine.(shardcap.Outbound); ok {
+		own, e := o.OutboundEnvelopes(receipts)
+		if e != nil {
+			return none, fmt.Errorf("outbound: %w", e)
+		}
+		if h.Height == 0 && len(own) != 0 {
+			return none, fmt.Errorf("genesis sends no messages")
+		}
+		msgs = append(msgs, own...)
 	}
 	return l.Outputs(slot, msgs)
 }
@@ -196,16 +208,13 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 			lists[d] = append(lists[d], m)
 		}
 	}
+	// Duplicates across blocks are the model's to reject: it keeps the
+	// per-message records in state, which rolls back with the chain.
 	in, e := l.Inbound(slot, lists, nil)
 	if e != nil {
 		return nil, e
 	}
-	// Two-shard delivery (S4): every message's destination is a neighbor of
-	// its origin, which the origin enforces; forwarding comes with S6.
-	if len(in.Forwards) != 0 {
-		return nil, fmt.Errorf("slot %d: %d messages need forwarding, which this protocol version does not perform", slot, len(in.Forwards))
-	}
-	return &shardcap.Block{Layout: l, Slot: slot, Credits: in.Credits}, nil
+	return &shardcap.Block{Layout: l, Slot: slot, Credits: in.Credits, Forwards: in.Forwards}, nil
 }
 
 // NextReady reports whether the next block on parent, read with chain, has
@@ -239,7 +248,7 @@ func (p *Protocol) NextReady(ctx context.Context, chain core.ChainStore, parent 
 }
 
 // finalizeLinks sets the out root of every live direction of h.
-func (p *Protocol) finalizeLinks(h *Header, receipts []core.Receipt) error {
+func (p *Protocol) finalizeLinks(ctx context.Context, h *Header, receipts []core.Receipt) error {
 	l := p.cfg.Shard
 	if l == nil {
 		return nil
@@ -247,7 +256,7 @@ func (p *Protocol) finalizeLinks(h *Header, receipts []core.Receipt) error {
 	if len(h.Links) != shardcap.Directions {
 		return fmt.Errorf("shard header needs %d links", shardcap.Directions)
 	}
-	outs, e := p.Outputs(h.Height, receipts)
+	outs, e := p.Outputs(ctx, *h, receipts)
 	if e != nil {
 		return e
 	}
