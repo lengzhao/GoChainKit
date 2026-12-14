@@ -14,7 +14,9 @@
 #      node (421), a signature under another chain's ID;
 #   5. cross-shard transfers to oneself 0 -> 1 and 1 -> 0 (S4 neighbor
 #      credit: no relay, claim or second signature; only the source chain
-#      charges and advances its nonce; the full amount arrives);
+#      charges and advances its nonce; the destination balance grows by the
+#      full amount; the wallet reports this as an unverified observation,
+#      per-transaction arrival comes with S6);
 #   6. Go contract: compile, deploy the same package on chains 0 and 1
 #      (independent addresses, no salt search, fee = gas used × that chain's
 #      gas price), independent calls, reverted call leaves no state, receipts.
@@ -196,11 +198,13 @@ for leg in "0 1 50 3" "1 0 20 5"; do
 	bal; sb=$(field "$OUT" $src.balance); sn=$(field "$OUT" $src.nonce); db=$(field "$OUT" $dst.balance); dn=$(field "$OUT" $dst.nonce)
 	wallet transfer --shard "$src" --dst-shard "$dst" --key "$A" --to "$AADDR" --amount "$amount" --wait
 	[ "$(field "$OUT" submitted.kind)" = xtransfer ] && [ "$(field "$OUT" submitted.dstShard)" = "$dst" ] && [ "$(field "$OUT" submitted.fee)" = "$fee" ] || die "$src->$dst transaction"
-	[ "$(field "$OUT" arrival.status)" = credited ] && [ "$(field "$OUT" arrival.amount)" = "$amount" ] || die "$src->$dst arrival"
+	# Until S6 the wallet only reports an unverified balance change.
+	[ "$(field "$OUT" destination.observation)" = balance_increase_observed ] && [ "$(field "$OUT" destination.verified)" = False ] && [ "$(field "$OUT" destination.amount)" = "$amount" ] || die "$src->$dst destination observation"
+	grep -q credited <<<"$OUT" && die "$src->$dst claims arrival before S6"
 	bal
 	[ "$(field "$OUT" $src.balance)" = $((sb - amount - fee)) ] && [ "$(field "$OUT" $src.nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
 	[ "$(field "$OUT" $dst.balance)" = $((db + amount)) ] && [ "$(field "$OUT" $dst.nonce)" = "$dn" ] || die "$src->$dst destination credit/nonce"
-	pass "chain $src -> chain $dst: $amount arrived in full, fee $fee only on chain $src, only chain $src's nonce advanced"
+	pass "chain $src -> chain $dst: destination balance +$amount observed (unverified until S6), fee $fee only on chain $src, only chain $src's nonce advanced"
 done
 
 echo; echo "== 6. the same contract on two chains"

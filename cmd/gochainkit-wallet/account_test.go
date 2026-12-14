@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
@@ -291,7 +292,12 @@ type gatewayStub struct {
 	accountReads []uint32
 	hits         int
 	credits      map[uint32]uint64 // cross-shard amounts credited per chain
-	confirmed    map[string]bool   // submitted IDs reported confirmed
+	// creditMode shapes the destination after a cross-shard submission:
+	// "" credits the transfer; "none" leaves it in flight; "unrelated"
+	// leaves it in flight while another transfer credits the same amount;
+	// "spent" credits it and the recipient spends it in the same block.
+	creditMode string
+	confirmed  map[string]bool // submitted IDs reported confirmed
 }
 
 func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -346,11 +352,15 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.confirmed = map[string]bool{}
 		}
 		g.confirmed[hex.EncodeToString([]byte(wrapped.ID()))] = true
-		if tx.DstShard != nil { // the neighbor credits the full amount
+		if tx.DstShard != nil {
 			if g.credits == nil {
 				g.credits = map[uint32]uint64{}
 			}
-			g.credits[*tx.DstShard] += tx.Amount
+			switch g.creditMode {
+			case "", "unrelated": // this transfer, or another of the same amount
+				g.credits[*tx.DstShard] += tx.Amount
+			case "none", "spent": // in flight; or credited and spent at once
+			}
 		}
 		code := 202
 		if g.status == "confirmed" {
@@ -616,8 +626,8 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 		t.Fatalf("underpriced transactions submitted (%d requests)", stub.hits-hits)
 	}
 
-	// Same address both ways; arrival shows the full amount on the
-	// destination while only the source charges.
+	// Same address both ways: only the source charges; the destination
+	// balance change is reported, unverified, never as this transfer's arrival.
 	me, err := run("address")
 	if err != nil {
 		t.Fatal(err)
@@ -630,16 +640,88 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 			t.Fatal(err)
 		}
 		var res struct {
-			Submitted Signed
-			Arrival   Arrival
+			Submitted   Signed
+			Destination DestinationObservation
 		}
 		if err = json.Unmarshal([]byte(out), &res); err != nil {
 			t.Fatal(out, err)
 		}
-		src, dst := res.Submitted.Shard, res.Arrival.Shard
+		src, d := res.Submitted.Shard, res.Destination
 		want := map[uint32]uint64{0: 3, 1: 5}[src]
-		if res.Arrival.Status != "credited" || res.Arrival.Amount != 40 || res.Arrival.BalanceAfter-res.Arrival.BalanceBefore != 40 || res.Submitted.Fee != want || fmt.Sprint(dst) != dir[1] || res.Arrival.To != who.Address {
+		if d.Observation != BalanceIncreaseObserved || d.Verified || d.Amount != 40 || d.Increase != "40" || res.Submitted.Fee != want || fmt.Sprint(d.Shard) != dir[1] || d.To != who.Address {
 			t.Fatalf("%v: %s", dir, out)
 		}
+		if strings.Contains(out, "credited") {
+			t.Fatalf("%v: claims arrival before S6: %s", dir, out)
+		}
+	}
+}
+
+// TestDestinationObservationNeverClaimsArrival: before S6 a balance change
+// is reported as an unverified observation. An unrelated same-amount credit
+// while this transfer is in flight, a credit spent in the same block, and an
+// observation window that ends with nothing visible are all reported
+// faithfully, and none of them is "credited" or verified.
+func TestDestinationObservationNeverClaimsArrival(t *testing.T) {
+	old := observeInterval
+	observeInterval = 10 * time.Millisecond
+	defer func() { observeInterval = old }()
+	f := newFixture(t, 2)
+	dir, _ := keystoreWith(t, "erin")
+	to := hex.EncodeToString(bytes.Repeat([]byte{6}, 32))
+	for _, c := range []struct {
+		mode, observation, increase string
+	}{
+		{"unrelated", BalanceIncreaseObserved, "25"},
+		{"spent", NoIncreaseObserved, "0"},
+		{"none", NoIncreaseObserved, "0"},
+	} {
+		stub := &gatewayStub{f: f, status: "pending", creditMode: c.mode}
+		srv := httptest.NewServer(stub)
+		var out bytes.Buffer
+		start := time.Now()
+		err := runAccount([]string{"transfer", "--shard", "0", "--dst-shard", "1", "--to", to, "--amount", "25", "--wait", "--observe-timeout", "300ms", "--api", srv.URL, "--keystore", dir, "--key", "erin"}, &out, strings.NewReader(""))
+		srv.Close()
+		if err != nil {
+			t.Fatalf("%s: %v", c.mode, err)
+		}
+		var res struct{ Destination map[string]any }
+		if err = json.Unmarshal(out.Bytes(), &res); err != nil {
+			t.Fatal(out.String(), err)
+		}
+		d := res.Destination
+		if d["observation"] != c.observation || d["increase"] != c.increase || d["verified"] != false || !strings.Contains(fmt.Sprint(d["note"]), "S6") {
+			t.Fatalf("%s: %s", c.mode, out.String())
+		}
+		if strings.Contains(out.String(), "credited") {
+			t.Fatalf("%s: claims arrival: %s", c.mode, out.String())
+		}
+		if c.observation == NoIncreaseObserved && time.Since(start) < 300*time.Millisecond {
+			t.Fatalf("%s: stopped observing before the window ended", c.mode)
+		}
+	}
+	// A balance that fell is reported as a negative change.
+	o := newObservation(1, assetcap.Address{1}, 10, 100)
+	o.sample(90)
+	if o.Increase != "-10" || o.Observation != NoIncreaseObserved || o.Verified {
+		t.Fatalf("%+v", o)
+	}
+}
+
+// TestQuoteRejectsUnknownShard: a shard outside the platform is an error,
+// never an index panic.
+func TestQuoteRejectsUnknownShard(t *testing.T) {
+	f := newFixture(t, 2)
+	for _, s := range []uint32{2, 1 << 31, ^uint32(0)} {
+		if _, err := f.platform.Quote(s, account.Transaction{Kind: account.KindTransfer}); err == nil {
+			t.Fatalf("shard %d quoted", s)
+		}
+	}
+	if q, err := f.platform.Quote(0, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err != nil || q != ^uint64(0) {
+		t.Fatal(q, err)
+	}
+	f.platform.Shards[0].Fees.GasPrice = 2
+	if _, err := f.platform.Quote(0, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err == nil {
+		t.Fatal("gas × price overflow quoted")
 	}
 }

@@ -48,13 +48,20 @@
 
 通用参数：`--keystore`、`--key`、`--api`（网关地址）、`--wait`、`--timeout`。
 
-**`--wait`**：等待执行链确认，并打印回执。对跨片转账，提交前先记下目的链上收款方的余额，源链确认后再观察该余额，直到增加满 `amount`。输出中的 `arrival` 字段包括：
-- 目的链和收款方；
-- 到账金额，即全额 `amount`；
-- 入账前后余额；
-- `status`：`credited` 表示已观察到入账，`pending` 表示 3 分钟内未观察到。
+**`--wait`**：等待执行链确认，并打印回执。
 
-这是 S6 提供按交易查询之前的观察方式：同一窗口内如有其他转入，判断只是近似。
+对跨片转账，钱包在 S6 之前**不判定到账**，只报告目的链余额的变化。提交前记下目的链上收款方的余额，源链确认后在 `--observe-timeout`（默认 3 分钟）内采样，输出 `destination` 字段：
+- 目的链、收款方，以及到账时应入账的全额 `amount`；
+- 采样前后余额 `balanceBefore`、`balanceAfter`，以及差值 `increase`（可为负）；
+- `observation`：`balance_increase_observed` 表示余额至少增加了 `amount`，`no_increase_observed` 表示窗口内没有看到；
+- `verified` 恒为 `false`，`note` 说明这是未与交易绑定的余额变化。
+
+余额不与交易绑定，所以这只是观察，不是这笔交易的到账结论：
+- 本笔仍在途或已被回滚时，另一笔同额转入也会表现为余额增加；
+- 到账后同块支出会让增加不可见；
+- 窗口结束也不代表未到账。
+
+S6 提供按交易 ID 绑定规范块的查询后，钱包才会给出“已包含 / 已到账 / 已终局”。
 
 **离线签名**：`transfer|deploy|call --offline --platform platform.json --shard k --nonce n` 只签名、打印已签交易，不访问网络。之后可在联网机器上执行 `submit --file`。不加 `--offline` 时，nonce 取网关返回的该链账户 nonce + 1。
 
@@ -72,7 +79,7 @@ scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_
 
 所有测试账户使用同一组密钥，在每条链上都有创世余额。报告写到 `$DEMO_DIR/reports/wallet-demo.json`。
 
-2026-12-14 在本机（main 9816926 + 本分支，2 链 × 1 节点）一次跑通，10 项检查全部通过：
+2026-12-14 在本机（main 9816926 + 本分支，2 链 × 1 节点）一次跑通，10 项检查全部通过（跨片一项按修正后的“未验证观察”口径复跑）：
 
 | 检查 | 结果 |
 | --- | --- |
@@ -83,8 +90,8 @@ scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_
 | 重复提交已确认交易；复用 nonce | 钱包报 `duplicate transaction`；链返回 422 |
 | 签名后改 `Shard`、删 `Shard`、改 `DstShard`；用链 1 的 ID 签链 0 的交易 | 直接发给网关，均为 4xx，由链拒绝 |
 | 链 0 的交易直接投给链 1 节点 | 421 `{"code":"wrong_shard","expected":0}` |
-| 跨片转给自己，链 0 → 链 1，50 | 链 0 收费 3、扣 53、nonce +1；链 1 全额到账 50、nonce 不变；`arrival.status` = credited |
-| 跨片转给自己，链 1 → 链 0，20（显式目的链 0） | 链 1 收费 5、扣 25、nonce +1；链 0 全额到账 20、nonce 不变 |
+| 跨片转给自己，链 0 → 链 1，50 | 链 0 收费 3、扣 53、nonce +1；链 1 余额 +50、nonce 不变；钱包输出 `observation` = balance_increase_observed、`verified` = false |
+| 跨片转给自己，链 1 → 链 0，20（显式目的链 0） | 链 1 收费 5、扣 25、nonce +1；链 0 余额 +20、nonce 不变 |
 | 同一合约部署到两条链 | 地址不同，都与钱包预先算出的一致；费用上限分别为 gas×1、gas×2，回执 fee = gasUsed × 该链 gasPrice |
 | 两链独立调用 | 链 0 `Incr(5)`、链 1 `Incr(7)`；链 0 `Fail(99)` revert；之后链 0 `Count`=5、链 1 `Count`=7；在链 1 调用链 0 的合约失败 |
 
@@ -93,7 +100,9 @@ scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_
 - 改 `Shard`、删 `Shard`、改或删 `DstShard`、用他链 ID 签名都被拒；跨片转给自己可接受；
 - 同一包在两条链得到不同地址，与节点派生一致，指定 Salt 会改变地址；
 - 片号按是否出现判断（`TestChainFlagsByPresence`）；
-- 按执行链报价（`TestFeesQuotedByExecutingChain`）：链内、跨片、合约在两链的不同报价；显式费用不低于报价时照用，低于报价时在签名前拒绝、不提交；同一地址双向跨片的到账金额与收费；
+- 按执行链报价（`TestFeesQuotedByExecutingChain`）：链内、跨片、合约在两链的不同报价；显式费用不低于报价时照用，低于报价时在签名前拒绝、不提交；同一地址双向跨片时只收源链费用；
+- 目的链观察不误报（`TestDestinationObservationNeverClaimsArrival`）：本笔在途时的无关同额转入、到账后同块支出、观察窗口超时，三种情况都如实报告余额变化，`verified` 为 false，从不输出 credited；余额下降报为负值；
+- `Quote` 对平台外片号返回错误、不 panic，Gas 乘价格溢出报错（`TestQuoteRejectsUnknownShard`）；
 - `balance --all`、离线签名零请求、重复提交报错。
 
 `go test ./cmd/gochainkit-shard` 的 `TestInitFees` 覆盖：`--fee` 写入清单和节点配置、进入链绑定，以及格式错误、重复、越界的取值在生成任何文件前被拒。
@@ -110,5 +119,5 @@ scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_
 
 ## 与目标的差距（依赖 S6）
 
-- **逐跳状态**：按源链和原交易 ID 查询各跳块哈希，区分已包含、已到账、已终局，以及重组撤销旧到账、重放后状态更新。这些需要 S6 的查询接口。接口就绪后，`tx` 和 `receipt` 将展示逐跳状态，`arrival` 将改为按交易 ID 精确判定，示例中补充多跳和重组演练。
+- **逐跳状态**：按源链和原交易 ID 查询各跳块哈希，区分已包含、已到账、已终局，以及重组撤销旧到账、重放后状态更新。这些需要 S6 的查询接口。接口就绪后，`tx` 和 `receipt` 将展示逐跳状态，并按交易 ID 绑定规范块给出“已到账”；示例中补充多跳和重组演练。
 - **多跳**：S4 只允许发往直接邻片。2 链平台上两链互为邻片，多跳转发由 S6 提供。

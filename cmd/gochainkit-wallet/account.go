@@ -62,7 +62,8 @@ Fees are quoted by the executing chain: without --fee the wallet pays the
 chain's minimum (contracts: gas × the chain's gas price); an explicit --fee
 below it is refused before signing. A cross-shard transfer charges only the
 executing chain and credits the full amount on --dst-shard; with --wait the
-wallet also watches the destination account for the credit.
+wallet also samples the recipient's destination balance and reports the
+change as unverified (it is not bound to the transaction until S6).
 
 transfer, deploy and call with --offline only sign: they need --platform and
 --nonce, print the signed transaction and send nothing. --wait waits for
@@ -104,6 +105,9 @@ func (f ChainFees) gasPrice() uint64 {
 // Quote is the minimum Fee of t on chain shard: the chain's transfer or
 // cross-shard minimum, or GasLimit × gas price for contracts.
 func (p *Platform) Quote(shard uint32, t account.Transaction) (uint64, error) {
+	if int(shard) >= len(p.Shards) {
+		return 0, fmt.Errorf("shard %d not in platform (shards 0..%d)", shard, len(p.Shards)-1)
+	}
 	f := p.Shards[shard].Fees
 	switch t.Kind {
 	case account.KindTransfer:
@@ -534,6 +538,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	nonce := f.Uint64("nonce", 0, "nonce (default: account nonce + 1 from the gateway)")
 	wait := f.Bool("wait", false, "wait for confirmation and print the receipt")
 	timeout := f.Duration("timeout", 2*time.Minute, "overall timeout")
+	observe := f.Duration("observe-timeout", 3*time.Minute, "cross-shard --wait: how long to sample the destination balance (unverified until S6)")
 	address := f.String("address", "", "account to query (balance)")
 	to := f.String("to", "", "recipient address (transfer)")
 	amount := f.Uint64("amount", 0, "amount in base units (transfer)")
@@ -810,7 +815,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if *offline {
 			return print(signed)
 		}
-		return submit(ctx, gw, signed, *wait, *result, print)
+		return submit(ctx, gw, signed, *wait, *observe, *result, print)
 	case "submit":
 		var r io.Reader = stdin
 		if *file != "-" {
@@ -825,7 +830,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e := json.NewDecoder(io.LimitReader(r, 8<<20)).Decode(&signed); e != nil {
 			return fmt.Errorf("signed transaction: %w", e)
 		}
-		return submit(ctx, gw, signed, *wait, *result, print)
+		return submit(ctx, gw, signed, *wait, *observe, *result, print)
 	case "tx", "receipt":
 		if _, e := hex.DecodeString(*id); e != nil || len(*id) != 64 {
 			return errors.New("--id must be 64 hex characters")
@@ -863,19 +868,19 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	return fmt.Errorf("unknown account command %q\n%s", command, accountUsage)
 }
 
-func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, result string, print func(any) error) error {
+func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, observe time.Duration, result string, print func(any) error) error {
 	// The signed bytes, not the summary fields, say where value goes.
 	t, e := signed.transaction()
 	if e != nil {
 		return e
 	}
-	var arrival *Arrival
+	var dst *DestinationObservation
 	if wait && t.DstShard != nil {
 		st, e := gw.Account(ctx, *t.DstShard, t.To)
 		if e != nil {
 			return fmt.Errorf("destination shard %d: %w", *t.DstShard, e)
 		}
-		arrival = &Arrival{Shard: *t.DstShard, To: hex.EncodeToString(t.To[:]), Amount: t.Amount, BalanceBefore: st.Balance, Status: "pending"}
+		dst = newObservation(*t.DstShard, t.To, t.Amount, st.Balance)
 	}
 	a, e := gw.Submit(ctx, signed)
 	if e != nil {
@@ -892,49 +897,86 @@ func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, result s
 		return e
 	}
 	out := map[string]any{"submitted": signed, "receipt": r}
-	if arrival != nil {
-		gw.watchArrival(ctx, arrival)
-		out["arrival"] = arrival
+	if dst != nil {
+		gw.observeDestination(ctx, dst, observe)
+		out["destination"] = dst
 	}
 	return print(out)
 }
 
-// Arrival is the destination side of a cross-shard transfer. Until S6's
-// per-transaction query, the wallet observes it as the recipient's balance on
-// the destination chain growing by at least Amount after the source block;
-// other credits to the same account in the window make this approximate.
-type Arrival struct {
-	Shard         uint32 `json:"shard"`
-	To            string `json:"to"`
-	Amount        uint64 `json:"amount,string"` // credited in full: only the source chain charges
+// Observation values of a DestinationObservation. Neither says the transfer
+// arrived: a balance is not bound to a transaction.
+const (
+	BalanceIncreaseObserved = "balance_increase_observed"
+	NoIncreaseObserved      = "no_increase_observed"
+)
+
+// DestinationObservation is what the wallet can see of a cross-shard
+// transfer's destination before S6: the recipient's balance on the
+// destination chain, sampled before submission and after the source block.
+// It is never a verdict on this transaction (Verified is always false): an
+// unrelated credit of the same amount can raise the balance while this
+// transfer is still in flight or was rolled back, and a spend right after the
+// credit can hide it. Per-transaction arrival comes with S6, bound by
+// transaction ID to a canonical destination block.
+type DestinationObservation struct {
+	Shard  uint32 `json:"shard"`
+	To     string `json:"to"`
+	Amount uint64 `json:"amount,string"` // credited in full when it arrives: only the source chain charges
+	// BalanceBefore and BalanceAfter are the recipient's balance before
+	// submission and at the last sample; Increase is their difference
+	// (negative when the balance fell).
 	BalanceBefore uint64 `json:"balanceBefore,string"`
 	BalanceAfter  uint64 `json:"balanceAfter,string"`
-	Status        string `json:"status"` // "credited" when observed, else "pending"
+	Increase      string `json:"increase"`
+	Observation   string `json:"observation"`
+	Verified      bool   `json:"verified"`
+	Note          string `json:"note"`
 }
 
-// arrivalWindow bounds the wait for a destination credit after the source
-// block; the neighbor delay (K slots) is far shorter on default manifests.
-const arrivalWindow = 3 * time.Minute
+const observationNote = "unverified balance change, not bound to this transaction; per-transaction arrival needs S6"
 
-func (g *Gateway) watchArrival(ctx context.Context, a *Arrival) {
-	ctx, cancel := context.WithTimeout(ctx, arrivalWindow)
+func newObservation(shard uint32, to assetcap.Address, amount, before uint64) *DestinationObservation {
+	return &DestinationObservation{Shard: shard, To: hex.EncodeToString(to[:]), Amount: amount, BalanceBefore: before, BalanceAfter: before, Increase: "0", Observation: NoIncreaseObserved, Note: observationNote}
+}
+
+// sample records balance as the latest observation.
+func (o *DestinationObservation) sample(balance uint64) {
+	o.BalanceAfter = balance
+	if balance >= o.BalanceBefore {
+		o.Increase = strconv.FormatUint(balance-o.BalanceBefore, 10)
+	} else {
+		o.Increase = "-" + strconv.FormatUint(o.BalanceBefore-balance, 10)
+	}
+	o.Observation = NoIncreaseObserved
+	if balance >= o.BalanceBefore && balance-o.BalanceBefore >= o.Amount {
+		o.Observation = BalanceIncreaseObserved
+	}
+}
+
+// observeDestination samples the recipient's destination balance until it
+// has grown by at least Amount or window ends.
+func (g *Gateway) observeDestination(ctx context.Context, o *DestinationObservation, window time.Duration) {
+	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
-	to, _ := wallet.ParseAddress(a.To)
+	to, _ := wallet.ParseAddress(o.To)
 	for {
-		if st, e := g.Account(ctx, a.Shard, to); e == nil {
-			a.BalanceAfter = st.Balance
-			if st.Balance >= a.BalanceBefore && st.Balance-a.BalanceBefore >= a.Amount {
-				a.Status = "credited"
+		if st, e := g.Account(ctx, o.Shard, to); e == nil {
+			o.sample(st.Balance)
+			if o.Observation == BalanceIncreaseObserved {
 				return
 			}
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(time.Second):
+		case <-time.After(observeInterval):
 		}
 	}
 }
+
+// observeInterval is the destination sampling period.
+var observeInterval = time.Second
 
 // transaction decodes the signed transaction.
 func (s Signed) transaction() (account.Transaction, error) {
