@@ -56,6 +56,8 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   call       sign and submit a contract call on --shard (--contract --function [--arg type:value]... --gas [--fee])
   submit     submit a transaction signed with --offline (--file, - for stdin)
   tx         transaction status (--id [--shard])
+  track      cross-shard transfer by origin chain and transaction ID, hop by hop
+             (--origin k --id tx [--wait --until included|arrived|final])
   receipt    receipt of a confirmed transaction (--id --shard)
 
 Fees are quoted by the executing chain: without --fee the wallet pays the
@@ -538,7 +540,9 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	nonce := f.Uint64("nonce", 0, "nonce (default: account nonce + 1 from the gateway)")
 	wait := f.Bool("wait", false, "wait for confirmation and print the receipt")
 	timeout := f.Duration("timeout", 2*time.Minute, "overall timeout")
-	observe := f.Duration("observe-timeout", 3*time.Minute, "cross-shard --wait: how long to sample the destination balance (unverified until S6)")
+	observe := f.Duration("observe-timeout", 3*time.Minute, "cross-shard --wait / track --wait: how long to follow the transfer after the source block")
+	originFlag := f.Int("origin", 0, "origin chain of a tracked transfer (track; required)")
+	until := f.String("until", "arrived", "track --wait / cross-shard --wait: stop at included, arrived or final")
 	address := f.String("address", "", "account to query (balance)")
 	to := f.String("to", "", "recipient address (transfer)")
 	amount := f.Uint64("amount", 0, "amount in base units (transfer)")
@@ -569,7 +573,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	given := map[string]bool{}
 	f.Visit(func(fl *flag.Flag) { given[fl.Name] = true })
 	hasShard, hasDst := given["shard"], given["dst-shard"]
-	for name, v := range map[string]int{"shard": *shardFlag, "dst-shard": *dstFlag} {
+	for name, v := range map[string]int{"shard": *shardFlag, "dst-shard": *dstFlag, "origin": *originFlag} {
 		if given[name] && v < 0 {
 			return fmt.Errorf("--%s %d: shard numbers are non-negative", name, v)
 		}
@@ -815,7 +819,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if *offline {
 			return print(signed)
 		}
-		return submit(ctx, gw, signed, *wait, *observe, *result, print)
+		return submit(ctx, gw, signed, *wait, *observe, *until, *result, print)
 	case "submit":
 		var r io.Reader = stdin
 		if *file != "-" {
@@ -830,7 +834,23 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e := json.NewDecoder(io.LimitReader(r, 8<<20)).Decode(&signed); e != nil {
 			return fmt.Errorf("signed transaction: %w", e)
 		}
-		return submit(ctx, gw, signed, *wait, *observe, *result, print)
+		return submit(ctx, gw, signed, *wait, *observe, *until, *result, print)
+	case "track":
+		if !given["origin"] {
+			return errors.New("--origin required: a transfer is identified by its origin chain and transaction ID")
+		}
+		if _, e := hex.DecodeString(*id); e != nil || len(*id) != 64 {
+			return errors.New("--id must be 64 hex characters")
+		}
+		mode := ""
+		if *wait {
+			mode = *until
+		}
+		t, e := gw.Track(ctx, uint32(*originFlag), strings.ToLower(*id), mode, *observe)
+		if e != nil {
+			return e
+		}
+		return print(t)
 	case "tx", "receipt":
 		if _, e := hex.DecodeString(*id); e != nil || len(*id) != 64 {
 			return errors.New("--id must be 64 hex characters")
@@ -868,7 +888,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	return fmt.Errorf("unknown account command %q\n%s", command, accountUsage)
 }
 
-func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, observe time.Duration, result string, print func(any) error) error {
+func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, observe time.Duration, until, result string, print func(any) error) error {
 	// The signed bytes, not the summary fields, say where value goes.
 	t, e := signed.transaction()
 	if e != nil {
@@ -898,8 +918,18 @@ func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, observe 
 	}
 	out := map[string]any{"submitted": signed, "receipt": r}
 	if dst != nil {
-		gw.observeDestination(ctx, dst, observe)
-		out["destination"] = dst
+		// S6: follow the transfer by origin and transaction ID. A gateway
+		// without the endpoint gets the unverified balance observation.
+		t, e := gw.Track(ctx, signed.Shard, signed.ID, until, observe)
+		switch {
+		case errors.Is(e, ErrNoTransferQuery):
+			gw.observeDestination(ctx, dst, observe)
+			out["destination"] = dst
+		case e != nil:
+			return fmt.Errorf("track transfer: %w", e)
+		default:
+			out["transfer"] = t
+		}
 	}
 	return print(out)
 }
