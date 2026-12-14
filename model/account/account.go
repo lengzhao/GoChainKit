@@ -238,6 +238,9 @@ func New(c Config) (*Engine, error) {
 	if c.Signatures == nil {
 		return nil, fmt.Errorf("account signature verifier required")
 	}
+	if err := c.Fees.validate(); err != nil {
+		return nil, err
+	}
 	seen := map[assetcap.Address]bool{}
 	var supply uint64
 	for _, a := range c.Allocations {
@@ -252,9 +255,6 @@ func New(c Config) (*Engine, error) {
 		}
 	}
 	if err := checkShardConfig(c); err != nil {
-		return nil, err
-	}
-	if err := c.Fees.validate(); err != nil {
 		return nil, err
 	}
 	e := &Engine{network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), signatures: c.Signatures, shard: c.Shard, verifier: c.Verifier}
