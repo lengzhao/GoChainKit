@@ -12,6 +12,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"runtime"
@@ -213,10 +214,16 @@ func runBench(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
+	if int(*id) >= len(layout.Shards) {
+		return fmt.Errorf("shard %d not in %s", *id, *layoutPath)
+	}
 	sl := layout.Shards[*id]
 	n := *nAcc
 	if n <= 0 {
 		n = min(int(*rate), len(sl.Faucet.Accounts))
+	}
+	if e = benchParams(*rate, n, *duration, *warmup, *settle, len(sl.Nodes)); e != nil {
+		return e
 	}
 	fmt.Fprintf(os.Stderr, "bench: loading %d test keys\n", n)
 	keys, e := benchKeys(ctx, layout.PlatformID, sh.ID, sl.Faucet, *cache, n)
@@ -240,44 +247,7 @@ func runBench(ctx context.Context, args []string) error {
 		errMu.Unlock()
 	}
 
-	// Head watcher: first time each block was a head anywhere we poll, and
-	// first time a head's header finalized each height.
-	var hmu sync.Mutex
-	seenAt := map[string]time.Time{}
-	finAt := map[uint64]time.Time{}
-	var finHeight uint64
-	watch := func(ctx context.Context) {
-		t := time.NewTicker(100 * time.Millisecond)
-		defer t.Stop()
-		for i := 0; ; i++ {
-			api := nodes[i%len(nodes)].API
-			var r headReply
-			if c.get(ctx, api+"/v1/chain/head", &r) == nil {
-				var env composed.Envelope
-				if json.Unmarshal(r.Data, &env) == nil {
-					now := time.Now()
-					fin, ferr := poa.HeaderFinality(env)
-					hmu.Lock()
-					if _, ok := seenAt[r.ID]; !ok {
-						seenAt[r.ID] = now
-					}
-					if ferr == nil {
-						for h := finHeight + 1; h <= fin.Finalized.Height; h++ {
-							finAt[h] = now
-						}
-						finHeight = max(finHeight, fin.Finalized.Height)
-					}
-					hmu.Unlock()
-				}
-			}
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-			}
-		}
-	}
-
+	w := newFinWatch(c, nodes)
 	var txMu sync.Mutex
 	sent := map[string]*benchTx{}
 	var submitted, submitErr atomic.Int64
@@ -303,8 +273,9 @@ func runBench(ctx context.Context, args []string) error {
 	}()
 
 	watchCtx, stopWatch := context.WithCancel(ctx)
-	defer stopWatch()
-	go watch(watchCtx)
+	watched := make(chan struct{})
+	go func() { defer close(watched); w.run(watchCtx) }()
+	defer func() { stopWatch(); <-watched }()
 
 	rep.Started = time.Now()
 	load, stopLoad := context.WithTimeout(ctx, *duration)
@@ -327,13 +298,9 @@ func runBench(ctx context.Context, args []string) error {
 			var pendingID string
 			for {
 				if pending == nil {
+					// Accounts are per chain: any address is a valid recipient.
 					var to assetcap.Address
-					for {
-						_, _ = rand.Read(to[:])
-						if mf.Home(to) == sh.ID {
-							break
-						}
-					}
+					_, _ = rand.Read(to[:])
 					raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(sh.ID), Nonce: s.nonce + 1, To: to, Amount: 1}
 					if e := raw.Sign(load, gcked.Key(s.key), chain); e != nil {
 						note(e)
@@ -379,7 +346,9 @@ func runBench(ctx context.Context, args []string) error {
 		return ctx.Err()
 	case <-time.After(*settle):
 	}
+	// Join the watcher before reading what it recorded.
 	stopWatch()
+	<-watched
 	rep.Submitted, rep.SubmitErrors = submitted.Load(), submitErr.Load()
 
 	// Walk the canonical chain of node 0 down from its head.
@@ -390,13 +359,7 @@ func runBench(ctx context.Context, args []string) error {
 	slotStart := func(ts int64) time.Time { return time.Unix(ts, 0) }
 	winStart, winEnd := rep.Started.Add(*warmup), rep.Ended
 	rep.Window = [2]time.Time{winStart, winEnd}
-	type blk struct {
-		height uint64
-		id     string
-		at     time.Time
-		txs    []string
-	}
-	var blocks []blk
+	var blocks []benchBlock
 	for cur := head; ; {
 		var env composed.Envelope
 		if e = json.Unmarshal(cur.Data, &env); e != nil {
@@ -406,7 +369,7 @@ func runBench(ctx context.Context, args []string) error {
 		if env.Header.Height == 0 || at.Before(rep.Started) {
 			break
 		}
-		b := blk{height: env.Header.Height, id: cur.ID, at: at}
+		b := benchBlock{height: env.Header.Height, id: cur.ID, at: at}
 		for _, d := range env.Transactions {
 			var t account.Transaction
 			if json.Unmarshal(d, &t) != nil {
@@ -428,11 +391,20 @@ func runBench(ctx context.Context, args []string) error {
 		cur = next
 	}
 	slices.Reverse(blocks)
-	rep.FinalizedHead = finHeight
+	// Only blocks on the counted chain at or below a finalized checkpoint
+	// observed with this block ID are final; a checkpoint at the same height
+	// on another branch finalizes nothing here.
+	finAt := finalTimes(blocks, w.finalized)
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if _, ok := finAt[i]; ok {
+			rep.FinalizedHead = blocks[i].height
+			break
+		}
+	}
 	counted := map[string]bool{}
 	var finLat, incLat []int64
 	sumTx := 0
-	for _, b := range blocks {
+	for i, b := range blocks {
 		if b.at.Before(winStart) || !b.at.Before(winEnd) {
 			continue
 		}
@@ -446,8 +418,8 @@ func runBench(ctx context.Context, args []string) error {
 		}
 		rep.MaxBlockTxs = max(rep.MaxBlockTxs, len(b.txs))
 		sumTx += len(b.txs)
-		fat, final := finAt[b.height]
-		if !final || b.height > finHeight {
+		fat, final := finAt[i]
+		if !final {
 			continue // not finalized: excluded
 		}
 		for _, id := range b.txs {
@@ -463,7 +435,7 @@ func runBench(ctx context.Context, args []string) error {
 			counted[id] = true
 			rep.Finalized++
 			finLat = append(finLat, fat.Sub(t.sent).Milliseconds())
-			if s, ok := seenAt[b.id]; ok {
+			if s, ok := w.seen[b.id]; ok {
 				incLat = append(incLat, s.Sub(t.sent).Milliseconds())
 			}
 		}
@@ -481,8 +453,8 @@ func runBench(ctx context.Context, args []string) error {
 	rep.FinalLatency, rep.IncludeLatency = dist(finLat), dist(incLat)
 	// Offered load, backlog and loss over transfers sent inside the window.
 	finalizedAll := map[string]time.Time{}
-	for _, b := range blocks {
-		if at, ok := finAt[b.height]; ok && b.height <= finHeight {
+	for i, b := range blocks {
+		if at, ok := finAt[i]; ok {
 			for _, id := range b.txs {
 				finalizedAll[id] = at
 			}
@@ -539,4 +511,97 @@ func benchSubmit(ctx context.Context, c client, api string, data []byte) error {
 		return fmt.Errorf("%d %s", r.StatusCode, b)
 	}
 	return nil
+}
+
+// benchParams rejects settings that would divide by zero, tick at a
+// non-positive interval or leave an empty measurement window.
+func benchParams(rate float64, accounts int, duration, warmup, settle time.Duration, nodes int) error {
+	switch {
+	case !(rate > 0) || math.IsInf(rate, 0):
+		return fmt.Errorf("rate must be positive, got %v", rate)
+	case accounts <= 0:
+		return fmt.Errorf("no sending accounts (network has no funded test accounts?)")
+	case nodes == 0:
+		return fmt.Errorf("shard has no nodes")
+	case warmup < 0 || settle < 0:
+		return fmt.Errorf("warmup and settle must not be negative")
+	case duration <= warmup:
+		return fmt.Errorf("duration %s must exceed warmup %s", duration, warmup)
+	case float64(time.Second)*float64(accounts)/rate < float64(time.Microsecond):
+		return fmt.Errorf("rate %.0f/s over %d accounts needs a sub-microsecond tick", rate, accounts)
+	}
+	return nil
+}
+
+type benchBlock struct {
+	height uint64
+	id     string
+	at     time.Time
+	txs    []string
+}
+
+// finalTimes maps the index of each final block of chain (ascending, one
+// canonical branch) to when it was first known final: the earliest time a
+// head finalized it or one of its descendants on this chain. A checkpoint is
+// matched by block ID, so a finalized block of another branch at the same
+// height marks nothing on this chain.
+func finalTimes(chain []benchBlock, finalized map[string]time.Time) map[int]time.Time {
+	out := map[int]time.Time{}
+	var earliest time.Time
+	for i := len(chain) - 1; i >= 0; i-- {
+		if at, ok := finalized[chain[i].id]; ok && (earliest.IsZero() || at.Before(earliest)) {
+			earliest = at
+		}
+		if !earliest.IsZero() {
+			out[i] = earliest
+		}
+	}
+	return out
+}
+
+// finWatch polls node heads round robin and records when each block was
+// first seen as a head and when each finalized checkpoint (by block ID) was
+// first named by a head. run returns once ctx ends, including any request in
+// flight; read the maps only after it returned.
+type finWatch struct {
+	c         client
+	nodes     []NodeLayout
+	seen      map[string]time.Time
+	finalized map[string]time.Time
+}
+
+func newFinWatch(c client, nodes []NodeLayout) *finWatch {
+	return &finWatch{c: c, nodes: nodes, seen: map[string]time.Time{}, finalized: map[string]time.Time{}}
+}
+
+func (w *finWatch) run(ctx context.Context) {
+	t := time.NewTicker(100 * time.Millisecond)
+	defer t.Stop()
+	for i := 0; ; i++ {
+		var r headReply
+		if w.c.get(ctx, w.nodes[i%len(w.nodes)].API+"/v1/chain/head", &r) == nil {
+			w.observe(r, time.Now())
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+func (w *finWatch) observe(r headReply, now time.Time) {
+	var env composed.Envelope
+	if json.Unmarshal(r.Data, &env) != nil {
+		return
+	}
+	if _, ok := w.seen[r.ID]; !ok {
+		w.seen[r.ID] = now
+	}
+	if fin, e := poa.HeaderFinality(env); e == nil && fin.Finalized.Height > 0 {
+		id := hex.EncodeToString(fin.Finalized.ID)
+		if _, ok := w.finalized[id]; !ok {
+			w.finalized[id] = now
+		}
+	}
 }
