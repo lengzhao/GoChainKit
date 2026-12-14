@@ -10,7 +10,8 @@
 #   scripts/shardnet.sh status                pid, height and head of every member
 #   scripts/shardnet.sh probe [probe flags]   gochainkit-shard probe against this network
 #
-# Environment: SHARDNET_DIR (default data/shardnet), SHARDNET_BIN (default
+# Environment: SHARDNET_DIR (default data/shardnet), SHARDNET_PPROF_BASE
+# (optional pprof port base), SHARDNET_BIN (default
 # $SHARDNET_DIR/../shardnet-bin), GOCHAINKIT_KEYSTORE_PASSWORD (required for
 # init/start/probe with --tx-rate; development default below).
 set -euo pipefail
@@ -55,7 +56,13 @@ cmd_start() {
 	local n=0
 	while read -r m d c a; do
 		if pid=$(pid_of "$d"); then echo "$m already running ($pid)"; continue; fi
-		nohup "$BIN/gochainkit" --config "$c" >>"$d/node.log" 2>&1 &
+		local pprof=
+		# SHARDNET_PPROF_BASE=<port>: member k of shard s serves pprof on base+100·s+k.
+		if [ -n "${SHARDNET_PPROF_BASE:-}" ]; then
+			local s=${m#s}; s=${s%%-*}; local k=${m##*-v}
+			pprof=127.0.0.1:$((SHARDNET_PPROF_BASE + 100 * 10#$s + 10#$k))
+		fi
+		GOCHAINKIT_PPROF=$pprof nohup "$BIN/gochainkit" --config "$c" >>"$d/node.log" 2>&1 &
 		echo $! >"$d/node.pid"
 		n=$((n + 1))
 	done < <(selected "$@")

@@ -72,6 +72,7 @@ type entry struct {
 	head     core.ID
 	deferred bool
 	sender   string
+	gap      uint64    // missing predecessors at head (Admission.Gap)
 	since    time.Time // when the entry last became deferred
 	checked  uint64    // classification sequence; lower was checked earlier
 }
@@ -205,6 +206,14 @@ func (p *pool) add(ctx context.Context, t core.Transaction) error {
 	if t == nil || t.ID() == "" {
 		return core.ErrInvalidTransaction
 	}
+	// Each transaction reaches a member from up to every peer; a pooled ID
+	// was fully checked on entry, so repeats skip validation and refresh.
+	p.mu.Lock()
+	known := p.ids[t.ID()]
+	p.mu.Unlock()
+	if known {
+		return nil
+	}
 	if err := p.protocol.ValidateTransaction(ctx, t); err != nil {
 		return fmt.Errorf("%w: %v", core.ErrInvalidTransaction, err)
 	}
@@ -241,7 +250,7 @@ func (p *pool) add(ctx context.Context, t core.Transaction) error {
 		if err != nil {
 			return err
 		}
-		e.head, e.deferred, e.sender = h.id, a.Deferred, a.Sender
+		e.head, e.deferred, e.sender, e.gap = h.id, a.Deferred, a.Sender, a.Gap
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -399,7 +408,7 @@ func (p *pool) refresh(ctx context.Context) error {
 		if r.a.Deferred && !e.deferred {
 			e.since = now
 		}
-		e.head, e.deferred, e.sender = h.id, r.a.Deferred, r.a.Sender
+		e.head, e.deferred, e.sender, e.gap = h.id, r.a.Deferred, r.a.Sender, r.a.Gap
 		p.seq++
 		e.checked = p.seq
 		p.account(*e, 1)
@@ -409,12 +418,20 @@ func (p *pool) refresh(ctx context.Context) error {
 	return nil
 }
 
+// Candidates lists every entry in an order that executes: entries executable
+// at head first, then each sender's pooled successors by distance from the
+// head nonce, then the remaining entries (deferred for other reasons, or
+// classified against an older head) in arrival order. Arrival order alone put
+// deferred entries amid executable ones, and the builder re-executed its
+// draft once per deferred entry until it ran out of its slot (shard 04).
 func (p *pool) Candidates(ctx context.Context) ([]core.Transaction, error) {
 	return p.list(ctx, false)
 }
 
-// Executable lists entries whose latest classification is executable, for
-// propagation; deferred entries stay local.
+// Executable lists, for propagation, the leading part of Candidates that can
+// execute: a peer can include a pooled successor once it has the
+// predecessors, which it receives in the same listing. Entries not yet
+// reclassified at head are listed when they were executable before.
 func (p *pool) Executable(ctx context.Context) ([]core.Transaction, error) {
 	return p.list(ctx, true)
 }
@@ -430,20 +447,86 @@ func (p *pool) list(ctx context.Context, executable bool) ([]core.Transaction, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if p.checker != nil {
-		if err := p.refresh(ctx); err != nil {
-			return nil, err
+	if p.checker == nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		out := make([]core.Transaction, len(p.entries))
+		for i, e := range p.entries {
+			out[i] = e.tx
 		}
+		return out, nil
+	}
+	if err := p.refresh(ctx); err != nil {
+		return nil, err
+	}
+	head, err := p.ledger.Head(ctx)
+	if err != nil {
+		return nil, err
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	var out []core.Transaction
+	ready := p.chains(head)
+	var current, rest []entry
 	for _, e := range p.entries {
-		if !executable || !e.deferred {
+		if e.head == head && (!e.deferred || e.sender != "" && e.gap > 0 && e.gap < ready[e.sender]) {
+			current = append(current, e)
+		} else {
+			rest = append(rest, e)
+		}
+	}
+	// Stable: arrival order within one distance from the head nonce.
+	slices.SortStableFunc(current, func(a, b entry) int {
+		ga, gb := a.gap, b.gap
+		if !a.deferred {
+			ga = 0
+		}
+		if !b.deferred {
+			gb = 0
+		}
+		return cmp.Compare(ga, gb)
+	})
+	out := make([]core.Transaction, 0, len(current)+len(rest))
+	for _, e := range current {
+		out = append(out, e.tx)
+	}
+	for _, e := range rest {
+		if !executable || e.head != head && !e.deferred {
 			out = append(out, e.tx)
 		}
 	}
 	return out, nil
+}
+
+// chains returns, per sender, how many consecutive transactions starting at
+// the head nonce this pool holds (classified at head, the first executable).
+// A deferred entry whose missing predecessors are all pooled becomes
+// executable once they are included, so propagation lists it too: otherwise
+// only the receiving member can include a sender's second transaction of a
+// slot and every other producer takes one per sender per block (shard 04).
+// Entries deferred for another reason (balance) at gap 0 start no chain.
+// Callers hold mu.
+func (p *pool) chains(head core.ID) map[string]uint64 {
+	gaps := map[string]map[uint64]bool{}
+	for _, e := range p.entries {
+		if e.head != head || e.sender == "" || e.gap == 0 && e.deferred {
+			continue
+		}
+		if gaps[e.sender] == nil {
+			gaps[e.sender] = map[uint64]bool{}
+		}
+		gaps[e.sender][e.gap] = true
+	}
+	out := make(map[string]uint64, len(gaps))
+	for sender, g := range gaps {
+		n := uint64(0)
+		for g[n] {
+			n++
+		}
+		if n > 0 {
+			out[sender] = n
+		}
+	}
+	return out
 }
 func (p *pool) Remove(ctx context.Context, ids []core.ID) error {
 	if err := ctx.Err(); err != nil {
