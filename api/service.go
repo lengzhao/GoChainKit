@@ -224,19 +224,8 @@ func (s *Service) Head(ctx context.Context) (out HeadView, err error) {
 	return out, err
 }
 func (s *Service) Transaction(ctx context.Context, id core.ID) (TransactionView, error) {
-	c, err := s.ledger.Confirmation(ctx, id)
-	if err == nil {
-		if c.Transaction.Transaction == nil || c.Transaction.Transaction.ID() != id {
-			return TransactionView{}, fmt.Errorf("transaction identity mismatch")
-		}
-		data, e := s.p.EncodeTransaction(c.Transaction.Transaction)
-		if e != nil {
-			return TransactionView{}, e
-		}
-		return TransactionView{ID: id, Data: bytes.Clone(data), Status: query.Confirmed, BlockID: c.Transaction.BlockID, Index: c.Transaction.Index, Head: c.Head}, nil
-	}
-	if err != core.ErrNotFound {
-		return TransactionView{}, err
+	if v, err := s.confirmed(ctx, id); err != core.ErrNotFound {
+		return v, err
 	}
 	candidates, err := s.pool.Candidates(ctx)
 	if err != nil {
@@ -251,7 +240,26 @@ func (s *Service) Transaction(ctx context.Context, id core.ID) (TransactionView,
 			return TransactionView{ID: id, Data: bytes.Clone(data), Status: query.Accepted}, e
 		}
 	}
-	return TransactionView{}, core.ErrNotFound
+	// Imports commit a block before removing its transactions from the
+	// pool: one confirmed after the first ledger read has left the pool by
+	// now and is in the ledger, so read it again before answering 404.
+	return s.confirmed(ctx, id)
+}
+
+// confirmed returns the confirmed view of id, core.ErrNotFound if none.
+func (s *Service) confirmed(ctx context.Context, id core.ID) (TransactionView, error) {
+	c, err := s.ledger.Confirmation(ctx, id)
+	if err != nil {
+		return TransactionView{}, err
+	}
+	if c.Transaction.Transaction == nil || c.Transaction.Transaction.ID() != id {
+		return TransactionView{}, fmt.Errorf("transaction identity mismatch")
+	}
+	data, e := s.p.EncodeTransaction(c.Transaction.Transaction)
+	if e != nil {
+		return TransactionView{}, e
+	}
+	return TransactionView{ID: id, Data: bytes.Clone(data), Status: query.Confirmed, BlockID: c.Transaction.BlockID, Index: c.Transaction.Index, Head: c.Head}, nil
 }
 
 // Receipt returns a confirmed view even if this protocol omits receipts.
