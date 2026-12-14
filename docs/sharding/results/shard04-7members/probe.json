@@ -1,0 +1,103 @@
+{
+  "platformId": "0b40fb918433fa2ca38231875426bf642e0d6403ada8a2b1b28f0f3c1339a98c",
+  "shard": 0,
+  "members": 7,
+  "slotSeconds": 2,
+  "started": "2026-12-14T21:06:17.320659+08:00",
+  "ended": "2026-12-14T21:18:53.329951+08:00",
+  "pollInterval": "100ms",
+  "heights": [
+    11,
+    385
+  ],
+  "slots": {
+    "range": [
+      11,
+      385
+    ],
+    "total": 375,
+    "produced": 375,
+    "missed": 0,
+    "missRate": 0,
+    "orphaned": 0,
+    "maxGapSlots": 1,
+    "meanIntervalSeconds": 2
+  },
+  "drift": {
+    "samples": 375,
+    "timestampSkewMaxSeconds": 0,
+    "firstSeenMs": {
+      "p50": 125,
+      "p95": 229,
+      "p99": 244,
+      "max": 256
+    },
+    "allSeenMs": {
+      "p50": 324,
+      "p95": 426,
+      "p99": 528,
+      "max": 627
+    }
+  },
+  "rotation": {
+    "checked": 375,
+    "wrong": 0,
+    "viewChanged": 0,
+    "distinctProducers": 7,
+    "silentMembers": null
+  },
+  "consistency": {
+    "commonHeight": 388,
+    "heightsChecked": 379,
+    "forkedHeights": 0,
+    "stateRootSamples": 52541,
+    "stateRootMismatches": 0
+  },
+  "nodes": [
+    {
+      "member": "s0-v00",
+      "height": 388,
+      "lag": 0,
+      "reachable": true
+    },
+    {
+      "member": "s0-v01",
+      "height": 388,
+      "lag": 0,
+      "reachable": true
+    },
+    {
+      "member": "s0-v02",
+      "height": 388,
+      "lag": 0,
+      "reachable": true
+    },
+    {
+      "member": "s0-v03",
+      "height": 388,
+      "lag": 0,
+      "reachable": true
+    },
+    {
+      "member": "s0-v04",
+      "height": 388,
+      "lag": 0,
+      "reachable": true
+    },
+    {
+      "member": "s0-v05",
+      "height": 388,
+      "lag": 0,
+      "reachable": true
+    },
+    {
+      "member": "s0-v06",
+      "height": 388,
+      "lag": 0,
+      "reachable": true
+    }
+  ],
+  "pass": true,
+  "failures": [],
+  "missedSlots": null
+}

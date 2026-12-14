@@ -1,0 +1,2 @@
+heights 52..351 on 7 members: same block IDs; finalized up to 412; 36004 transactions in range; 22 blocks byte-compared on every member
+PASS
