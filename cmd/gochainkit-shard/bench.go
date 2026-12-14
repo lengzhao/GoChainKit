@@ -295,7 +295,7 @@ func runBench(ctx context.Context, args []string) error {
 							break
 						}
 					}
-					raw := account.Transaction{Kind: account.KindTransfer, Shard: sh.ID, Nonce: s.nonce + 1, To: to, Amount: 1}
+					raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(sh.ID), Nonce: s.nonce + 1, To: to, Amount: 1}
 					if e := raw.Sign(load, gcked.Key(s.key), chain); e != nil {
 						note(e)
 						return
