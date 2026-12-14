@@ -79,12 +79,12 @@ func (l *Layout) Route(slot uint64, kind Kind, originTx [HashSize]byte, dst uint
 	if dst == l.Shard {
 		return Envelope{}, fmt.Errorf("destination is the origin shard")
 	}
-	if !l.active(uint64(dst), slot) {
-		return Envelope{}, fmt.Errorf("destination shard %d is not active at slot %d", dst, slot)
-	}
 	m := Envelope{Version: EnvelopeVersion, Kind: kind, Platform: l.Platform, Origin: l.Shard, OriginTx: originTx,
 		Dst: dst, NextHop: NextHop(l.Shard, dst), Payload: payload}
 	if e := m.Validate(); e != nil {
+		return Envelope{}, e
+	}
+	if e := l.checkHop(m, l.Shard, m.NextHop, slot); e != nil {
 		return Envelope{}, e
 	}
 	if !l.live(slot, m.NextHop) {
@@ -135,14 +135,35 @@ func (q *Quota) Release(dst uint32) {
 // pair is an ordered (origin, final destination) pair.
 type pair struct{ origin, dst uint32 }
 
-// checkHop verifies that a message emitted by from toward to follows its
-// route: from lies on the path origin→dst and to is the next shard after it.
-// It rejects detours, send-backs and forged next hops.
-func checkHop(m Envelope, from, to uint32) error {
+// checkHop verifies that a message emitted by from at global slot toward to
+// follows its route: from lies on the path origin→dst and to is the next
+// shard after it, which rejects detours, send-backs and forged next hops.
+// From from's position i it derives the origin slot slot−i×K and requires
+// both ends to exist and be active at that slot, and every shard of the path
+// to be active at the slot it processes the message.
+func (l *Layout) checkHop(m Envelope, from, to uint32, slot uint64) error {
 	path := Path(m.Origin, m.Dst)
 	i := slices.Index(path, from)
 	if i < 0 || i+1 >= len(path) || path[i+1] != to || m.NextHop != to {
 		return fmt.Errorf("message %d→%d off its route at hop %d→%d", m.Origin, m.Dst, from, to)
+	}
+	hi, back := bits.Mul64(uint64(i), l.Delay)
+	if hi != 0 || back > slot {
+		return fmt.Errorf("message %d→%d at hop %d, slot %d predates the origin's first slot", m.Origin, m.Dst, from, slot)
+	}
+	origin := slot - back
+	if !l.active(uint64(m.Origin), origin) || !l.active(uint64(m.Dst), origin) {
+		return fmt.Errorf("message %d→%d: origin or destination not active at origin slot %d", m.Origin, m.Dst, origin)
+	}
+	for j, s := range path {
+		hi, d := bits.Mul64(uint64(j), l.Delay)
+		at, carry := bits.Add64(origin, d, 0)
+		if hi != 0 || carry != 0 {
+			return fmt.Errorf("message %d→%d schedule overflows", m.Origin, m.Dst)
+		}
+		if !l.active(uint64(s), at) {
+			return fmt.Errorf("message %d→%d: hop %d not active at slot %d", m.Origin, m.Dst, s, at)
+		}
 	}
 	return nil
 }
@@ -197,7 +218,7 @@ func (l *Layout) Inbound(slot uint64, lists [Directions][]Envelope, seen Seen) (
 			if m.Platform != l.Platform {
 				return Inbound{}, fmt.Errorf("envelope of another platform")
 			}
-			if err := checkHop(m, e.Neighbor, l.Shard); err != nil {
+			if err := l.checkHop(m, e.Neighbor, l.Shard, e.Target); err != nil {
 				return Inbound{}, err
 			}
 			if err := countPair(counts, m, l.PairMessages); err != nil {

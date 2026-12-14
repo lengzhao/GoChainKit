@@ -394,3 +394,85 @@ func TestHotspotLoad(t *testing.T) {
 		t.Fatalf("in-flight %d after drain", out-in)
 	}
 }
+
+// TestRouteActivation: hops are checked against the activation table at the
+// origin slot derived from the hop's position, inbound and outbound alike.
+func TestRouteActivation(t *testing.T) {
+	list := func(d int, ms ...Envelope) (out [Directions][]Envelope) { out[d] = ms; return }
+	l := tree7(1, 30) // N=7: shards 0..6
+	for name, c := range map[string]struct {
+		slot  uint64
+		lists [Directions][]Envelope
+		want  string
+	}{
+		// Path 7→3→1 is a valid tree path, but shard 7 does not exist.
+		"missing origin": {130, list(Left, envelope(7, 1, 1, 1)), "not active at origin slot 70"},
+		// Path 2→0→1→3→7: shard 1 would forward to a shard that does not exist.
+		"missing destination": {130, list(Parent, envelope(2, 7, 1, 1)), "not active at origin slot 70"},
+		// Shard 1 at 40 reads parent slot 10; 6 sits two hops before 0, so the
+		// origin slot would be 10−60.
+		"slot underflow": {40, list(Parent, envelope(6, 1, 1, 1)), "predates"},
+	} {
+		if _, e := l.Inbound(c.slot, c.lists, nil); e == nil || !strings.Contains(e.Error(), c.want) {
+			t.Errorf("%s: %v", name, e)
+		}
+	}
+	if _, e := l.Outputs(130, []Envelope{envelope(2, 7, 3, 1)}); e == nil || !strings.Contains(e.Error(), "not active at origin slot 70") {
+		t.Error("outputs forwarded toward a missing shard")
+	}
+	if _, e := l.Outputs(130, []Envelope{envelope(7, 0, 0, 1)}); e == nil || !strings.Contains(e.Error(), "not active at origin slot 70") {
+		t.Error("outputs forwarded from a missing shard")
+	}
+	if _, e := tree7(0, 30).Outputs(30, []Envelope{envelope(6, 1, 1, 1)}); e == nil || !strings.Contains(e.Error(), "predates") {
+		t.Error("outputs accepted a forward older than the origin's first slot")
+	}
+
+	// Shard 3 activates at 150, in flight for a transfer 6@100 → 3@220
+	// (6→2→0→1→3): shard 1 must not forward it at 190, inbound or outbound.
+	late := tree7(1, 30)
+	late.Activation[3] = 150
+	msg := envelope(6, 3, 1, 1)
+	if _, e := late.Inbound(190, list(Parent, msg), nil); e == nil || !strings.Contains(e.Error(), "origin slot 100") {
+		t.Fatalf("in-flight activation inbound: %v", e)
+	}
+	fwd := msg
+	fwd.NextHop = 3
+	if _, e := late.Outputs(190, []Envelope{fwd}); e == nil || !strings.Contains(e.Error(), "origin slot 100") {
+		t.Fatal("in-flight activation outbound accepted")
+	}
+	// The same transfer sent at 150 or later is fine at every hop.
+	in, e := late.Inbound(240, list(Parent, msg), nil)
+	if e != nil || len(in.Forwards) != 1 {
+		t.Fatalf("transfer after activation: %v", e)
+	}
+	if _, e := late.Outputs(240, in.Forwards); e != nil {
+		t.Fatal(e)
+	}
+	src := tree7(6, 30)
+	src.Activation[3] = 150
+	if _, e := src.Route(149, KindTransfer, fill(9), 3, msg.Payload); e == nil {
+		t.Fatal("route to a shard before it activates")
+	}
+	if _, e := src.Route(150, KindTransfer, fill(9), 3, msg.Payload); e != nil {
+		t.Fatal(e)
+	}
+}
+
+// TestFourHopTransferLateLeaf: the regular four-hop transfer still works on a
+// tree where an unrelated leaf (5) activates mid-flight.
+func TestFourHopTransferLateLeaf(t *testing.T) {
+	a := fill(0x33)
+	w := newNet(t, 7, 30, 16, map[[32]byte]uint64{a: 1000})
+	for _, l := range w.layouts {
+		l.Activation[5] = 150
+	}
+	for slot := uint64(0); slot <= 230; slot++ {
+		if slot == 100 {
+			w.pending[3] = append(w.pending[3], order{dst: 6, from: a, to: a, amount: 100})
+		}
+		w.step(slot)
+	}
+	if w.bal[6][a] != 1100 || w.bal[3][a] != 899 || w.bal[0][a] != 1000 {
+		t.Fatalf("balances 3=%d 0=%d 6=%d", w.bal[3][a], w.bal[0][a], w.bal[6][a])
+	}
+}
