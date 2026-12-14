@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
@@ -332,6 +333,11 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 	}
 	b.Header.TransactionsRoot = p.bodyRoot(b)
 	if b.Header.Links, e = p.draftLinks(ctx, &old.Header, b.Header.Height); e != nil {
+		if errors.Is(e, shardcap.ErrUnavailable) {
+			// Waiting for neighbor data is not a fault (consensus.md
+			// WaitDeps): no proposal now, the producer retries next tick.
+			return nil, fmt.Errorf("%w: %v", core.ErrNoProposal, e)
+		}
 		return nil, e
 	}
 	if f, ok := p.choice.(FinalityChoice); ok {

@@ -50,7 +50,7 @@ type Transaction struct {
 2. **构块**：`Execute` 对无效交易返回 `TransactionError{Rejected}`，`builder/basic` 把它丢弃后继续构块；`composed.Draft` 也会拒绝。
 3. **导入**：区块体里的每笔交易都经 `DecodeTransaction` 解码，含错片交易的区块在解码阶段即失败，不会执行或落盘。
 
-按片查询同样隔离：`GET /v1/accounts/{addr}` 在非归属分片返回 421 和 `expected`，而不是返回一个看似为空的账户。
+按片查询同样隔离：账户按链独立，`GET /v1/accounts/{addr}` 读取本链账户；网关要求显式 `?shard=`，不按地址推导片号（S3）。
 
 ## 3. 隔离
 
@@ -69,12 +69,13 @@ type Transaction struct {
 | 路由 | 行为 |
 | --- | --- |
 | `POST /v1/transactions` | 解析交易的 `Shard` 字段并转发给该片成员；节点若仍返回 421（例如钱包用了旧清单），按 `expected` 重路由一次 |
-| `GET /v1/accounts/{addr}` | 转发给 `home(addr)` 所在分片 |
+| `GET /v1/accounts/{addr}?shard=k` | 账户按链独立（protocol.md D4）：必须带 `shard`，缺省、空值或非十进制返回 400 `shard_required`/`invalid_input`，不默认 0；未知片 404。同一地址在不同片是不同账户，余额与 nonce 互不推断 |
+| `GET /v1/fees?shard=k` | 返回该片清单中的初始费表 `{"shard","from":0,"fees":{"transfer","crossTransfer","gasPrice"}}`，同样必须显式指定片号 |
 | `GET /v1/transactions/{id}` | 交易 ID 不含分片信息：带 `?shard=k` 时只查 k，否则并发查询所有分片，返回第一个 200 |
 | `GET /v1/shards` | 每片的 network、ShardChainID、可达性和链头 |
 | `GET /v1/shards/{id}/{path...}` | 按片查询：原样转发到该片的 `/v1/{path}`，例如 `/v1/shards/1/receipts/<id>` |
 
-提交请求体上限为 5 MiB，可容纳 base64 编码后最大 3 MiB 的合约部署交易，超出时返回 413，不转发。同一分片内只在传输失败时切换到下一个成员，并记住上次可用的成员；节点的 HTTP 应答（含 4xx）原样透传，响应头 `X-Shard` 标明处理的分片。整片不可达时该片请求返回 502 `shard_unavailable`，其他分片不受影响。钱包也可以不经网关、按 `home(sender)` 直接连接对应分片（分片 07）。
+提交请求体上限为 5 MiB，可容纳 base64 编码后最大 3 MiB 的合约部署交易，超出时返回 413，不转发。同一分片内只在传输失败时切换到下一个成员，并记住上次可用的成员；节点的 HTTP 应答（含 4xx）原样透传，响应头 `X-Shard` 标明处理的分片。整片不可达时该片请求返回 502 `shard_unavailable`，其他分片不受影响。钱包也可以不经网关、按交易签名的 `Shard` 直接连接对应分片（分片 07）。
 
 ## 5. 验收工具
 
