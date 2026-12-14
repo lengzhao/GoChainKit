@@ -41,7 +41,9 @@ type upstream struct {
 	next  atomic.Uint32 // member to try first
 }
 
-const maxGatewayBody = 64 << 10
+// maxGatewayBody fits a base64 deploy transaction of
+// account.MaxContractTransactionBytes.
+const maxGatewayBody = 5 << 20
 
 func NewGateway(mf *shard.Manifest, endpoints [][]string, c *http.Client) (*Gateway, error) {
 	if int(mf.ShardCount) != len(endpoints) {

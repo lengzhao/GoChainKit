@@ -80,7 +80,12 @@ type Limits struct {
 	MaxInboundMessages int `yaml:"maxInboundMessages" json:"maxInboundMessages"`
 }
 
-// Contracts is carried for the contract tasks; the manifest only fixes it.
+// ContractRuntime is the only contract runtime a manifest may name.
+const ContractRuntime = "contract/vm"
+
+// Contracts enables contract transactions on every shard when Runtime is
+// ContractRuntime; empty leaves contracts off. It is part of the platform
+// identity, so all shards agree.
 type Contracts struct {
 	Runtime           string `yaml:"runtime,omitempty" json:"runtime,omitempty"`
 	DeterminismPolicy string `yaml:"determinismPolicy,omitempty" json:"determinismPolicy,omitempty"`
@@ -269,6 +274,9 @@ func (m *Manifest) Validate() error {
 		if load := m.inbound(id); load > uint64(m.Limits.MaxInboundMessages) {
 			return fail("shard %d worst-case inbound %d transfers per block exceeds maxInboundMessages %d", id, load, m.Limits.MaxInboundMessages)
 		}
+	}
+	if r := m.Contracts.Runtime; r != "" && r != ContractRuntime {
+		return fail("contracts.runtime must be empty or %q", ContractRuntime)
 	}
 	n := len(m.Shards[0].Members)
 	if n == 0 {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/shard"
 	"gopkg.in/yaml.v3"
@@ -121,6 +122,22 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 			return nil, e
 		}
 	}
+	// Contracts (contract-vm.md): deploy and call transactions run in
+	// contract/vm against the block journal. Requests and pool entries must
+	// fit a compressed deploy package.
+	if mf.Contracts.Runtime == shard.ContractRuntime {
+		model := p["model"].(map[string]any)
+		deps := map[string]any{}
+		for k, v := range model["deps"].(map[string]string) {
+			deps[k] = v
+		}
+		deps["contracts"], deps["journals"] = "contracts", "journals"
+		model["deps"] = deps
+		p["contracts"] = plugin("contract/vm", map[string]any{"cacheDir": filepath.Join(n.Directory, "contract-cache")}, nil)
+		p["journals"] = plugin("storage/journal", nil, nil)
+		p["api-query"].(map[string]any)["config"] = map[string]any{"maxTransactionBytes": account.MaxContractTransactionBytes}
+		p["api"].(map[string]any)["config"].(map[string]any)["maxRequestBytes"] = 5 << 20
+	}
 	sources := []string{"ledger", "pool", "importer", "replication", "producer", "api"}
 	p["capability-snapshot"] = plugin("node/capabilities", map[string]any{"names": sources}, map[string]any{"sources": sources})
 	p["main"] = plugin("node/application", nil, map[string]any{"capabilities": "api-ops", "node": "node", "apis": []string{"api"}, "networks": []string{"network"}})
@@ -172,9 +189,14 @@ func neighborIdentities(mf *shard.Manifest) ([]*shardcap.Layout, [][]byte, error
 	if e != nil {
 		return nil, nil, e
 	}
+	contracts, done, e := contractConfig(mf)
+	if e != nil {
+		return nil, nil, e
+	}
+	defer done()
 	raws := make([][]byte, len(layouts))
 	for i, l := range layouts {
-		g, e := genesis(mf, &mf.Shards[i], l)
+		g, e := genesis(mf, &mf.Shards[i], l, contracts)
 		if e != nil {
 			return nil, nil, e
 		}

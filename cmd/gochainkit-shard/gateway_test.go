@@ -207,3 +207,28 @@ func TestGatewayNeverReroutes(t *testing.T) {
 		t.Fatal("missing shard", status)
 	}
 }
+
+// TestGatewayCarriesDeployTransactions: a contract deployment (up to
+// account.MaxContractTransactionBytes, base64 in the body) passes the
+// gateway; bodies above the limit are refused before routing.
+func TestGatewayCarriesDeployTransactions(t *testing.T) {
+	_, fakes, gw, _ := gatewayFixture(t)
+	deploy := func(code int) []byte {
+		raw, _ := json.Marshal(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(1), Nonce: 1, Code: bytes.Repeat([]byte{7}, code), GasLimit: 1, Fee: 1})
+		body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
+		return body
+	}
+	body := deploy(account.MaxCodeBytes)
+	if len(body) <= 64<<10 {
+		t.Fatal("test body does not exceed the old 64 KiB limit")
+	}
+	before := fakes[1].hits.Load()
+	if status, _, h := call(t, "POST", gw.URL+"/v1/transactions", body); status != 200 || h.Get("X-Shard") != "1" || fakes[1].hits.Load() != before+1 {
+		t.Fatalf("deploy of %d bytes: status %d", len(body), status)
+	}
+	big := deploy(maxGatewayBody)
+	before = fakes[1].hits.Load()
+	if status, _, _ := call(t, "POST", gw.URL+"/v1/transactions", big); status != 413 || fakes[1].hits.Load() != before {
+		t.Fatalf("oversized body: status %d", status)
+	}
+}
