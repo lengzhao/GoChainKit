@@ -1,6 +1,7 @@
 package poa
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -121,7 +122,7 @@ func newNeighborNet(t *testing.T) *neighborNet {
 			t.Fatal(e)
 		}
 		members, _ := NewMembers(MembersConfig{Members: c.members})
-		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, EpochSlots: 100}, Deps{Members: members, Verifier: &suite.Verifier{}})
+		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot}, Deps{Members: members, Verifier: &suite.Verifier{}})
 		choice, _ := NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
 		p, e := composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, StateCommitment: "state-tree/v1", Shard: l}, engine, rule, choice)
 		if e != nil {
@@ -142,7 +143,7 @@ func newNeighborNet(t *testing.T) *neighborNet {
 	}
 	for s := range 2 {
 		o := 1 - s
-		v, e := NewNeighborVerifier(NeighborVerifierConfig{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, EpochSlots: 100,
+		v, e := NewNeighborVerifier(NeighborVerifierConfig{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot,
 			Shards: []NeighborShard{{Layout: net.layouts[o], Members: net.shards[o].members, Genesis: raws[o]}}}, NeighborVerifierDeps{Verifier: &suite.Verifier{}})
 		if e != nil {
 			t.Fatal(e)
@@ -370,4 +371,166 @@ func (n *neighborNet) atHeight(s int, h uint64) core.ID {
 		n.t.Fatalf("shard %d height %d: %v", s, h, e)
 	}
 	return c.IDs[0]
+}
+
+// verified returns shard 0's verified neighbor header at h on shard 1's
+// verifier, checking the chain from genesis.
+func (n *neighborNet) verified(h uint64) (shardcap.NeighborHeader, []byte) {
+	n.t.Helper()
+	v := n.vs[1]
+	head, e := v.Genesis(0)
+	if e != nil {
+		n.t.Fatal(e)
+	}
+	var raw []byte
+	for i := uint64(1); i <= h; i++ {
+		if raw, e = (clusterServing{n.shards[0]}).Block(n.ctx, n.atHeight(0, i)); e != nil {
+			n.t.Fatal(e)
+		}
+		if head, e = v.Verify(n.ctx, 0, raw, head); e != nil {
+			n.t.Fatalf("verify shard 0@%d: %v", i, e)
+		}
+	}
+	return head, raw
+}
+
+// A shard-0 proposer goes offline: shard 0 fills its height under a timeout
+// certificate in the next view, shard 1's neighbor verifier accepts the view
+// change and rejects a missing or forged certificate, and shard 1 keeps
+// referencing shard 0 at h−K across the fill. With shard 0 then stalled (no
+// quorum), shard 1 waits at the first height whose reference is missing,
+// signs no timeouts and never substitutes an empty list; once shard 0
+// recovers, both catch up with the slot clock.
+func TestNeighborViewChangeAndRecovery(t *testing.T) {
+	n := newNeighborNet(t)
+	ctx := n.ctx
+	for range 4 {
+		n.step()
+	}
+	s0 := n.shards[0]
+	h0 := s0.head(s0.nodes[0])
+	gone := s0.nodes[Proposer(h0.Header.Height+1, h0.Header.View, len(s0.nodes))]
+	s0.crash(gone)
+	for range 3 {
+		n.step()
+	}
+	s0.start(gone)
+	for range 2 {
+		n.step()
+	}
+	fill := n.shards[0].block(s0.nodes[0], n.atHeight(0, h0.Header.Height+1))
+	if len(fill.Header.Timeout) == 0 || fill.Header.View != h0.Header.View+1 || len(fill.Transactions) != 0 {
+		t.Fatalf("height %d not filled under a certificate: view %d", fill.Header.Height, fill.Header.View)
+	}
+	hf := fill.Header.Height
+	// Legal view change, then the following block in the same view.
+	parent, _ := n.verified(hf - 1)
+	raw, _ := clusterServing{s0}.Block(ctx, fill.ID())
+	fh, e := n.vs[1].Verify(ctx, 0, raw, parent)
+	if e != nil || fh.Score.View != fill.Header.View {
+		t.Fatalf("legal view change rejected: %v", e)
+	}
+	nextRaw, _ := clusterServing{s0}.Block(ctx, n.atHeight(0, hf+1))
+	if _, e = n.vs[1].Verify(ctx, 0, nextRaw, fh); e != nil {
+		t.Fatalf("block after the fill: %v", e)
+	}
+	tc, _ := DecodeTimeoutCertificate(fill.Header.Timeout)
+	encode := func(c TimeoutCertificate) []byte {
+		b, err := c.Encode()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	short := tc
+	short.Signatures = tc.Signatures[1:]
+	short.Signers = bytes.Clone(tc.Signers)
+	first := tc.Indices()[0]
+	short.Signers[first/8] &^= 0x80 >> (first % 8)
+	for len(short.Signers) > 1 && short.Signers[len(short.Signers)-1] == 0 {
+		short.Signers = short.Signers[:len(short.Signers)-1]
+	}
+	badSig := tc
+	badSig.Signatures = append([][]byte(nil), tc.Signatures...)
+	badSig.Signatures[0] = bytes.Clone(tc.Signatures[0])
+	badSig.Signatures[0][0] ^= 1
+	otherHeight := tc
+	otherHeight.Height++
+	for name, mutate := range map[string]func(*composed.Envelope){
+		"missing certificate": func(e *composed.Envelope) { e.Header.Timeout = nil },
+		"view skips":          func(e *composed.Envelope) { e.Header.View++ },
+		"below quorum":        func(e *composed.Envelope) { e.Header.Timeout = encode(short) },
+		"forged signature":    func(e *composed.Envelope) { e.Header.Timeout = encode(badSig) },
+		"other height":        func(e *composed.Envelope) { e.Header.Timeout = encode(otherHeight) },
+		"garbage":             func(e *composed.Envelope) { e.Header.Timeout = []byte{1, 2, 3} },
+	} {
+		forged, _ := composed.DecodeNeighbor(raw)
+		mutate(&forged)
+		fr, err := composed.EncodeNeighbor(forged)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, e := n.vs[1].Verify(ctx, 0, fr, parent); e == nil {
+			t.Fatalf("%s accepted", name)
+		}
+	}
+	regress, _ := composed.DecodeNeighbor(nextRaw)
+	regress.Header.View = h0.Header.View
+	if rr, _ := composed.EncodeNeighbor(regress); func() error { _, e := n.vs[1].Verify(ctx, 0, rr, fh); return e }() == nil {
+		t.Fatal("view regression after the fill accepted")
+	}
+	// Shard 1 referenced the fill at hf+K.
+	s1 := n.shards[1]
+	if b := s1.block(s1.nodes[0], n.atHeight(1, hf+nbrK)); core.ID(string(b.Header.Links[shardcap.Parent].Ref)) != fill.ID() {
+		t.Fatal("shard 1 did not reference the fill block")
+	}
+	// Shard 0 loses its quorum: it stops at an offline proposer's height.
+	h0 = s0.head(s0.nodes[0])
+	var down []*clusterNode
+	for i := range 2 {
+		down = append(down, s0.nodes[Proposer(h0.Header.Height+1+uint64(i), h0.Header.View, len(s0.nodes))])
+	}
+	for _, d := range down {
+		s0.crash(d)
+	}
+	for range 3 * nbrK {
+		n.step()
+	}
+	stall := s0.head(s0.online()).Header.Height
+	if stall != h0.Header.Height {
+		t.Fatalf("shard 0 advanced to %d without quorum (from %d)", stall, h0.Header.Height)
+	}
+	h1 := s1.head(s1.nodes[0]).Header.Height
+	if h1 != stall+nbrK {
+		t.Fatalf("shard 1 at %d, want to wait at %d (shard 0 stalled at %d)", h1, stall+nbrK, stall)
+	}
+	if s1.fills() != 0 {
+		t.Fatal("shard 1 filled a height while waiting for neighbor data")
+	}
+	for _, m := range s1.nodes {
+		m.voter.mu.Lock()
+		waiting := len(m.voter.tvotes)
+		m.voter.mu.Unlock()
+		if waiting != 0 {
+			t.Fatal("shard 1 member signed a timeout while waiting for neighbor data")
+		}
+	}
+	for _, d := range down {
+		s0.start(d)
+	}
+	for range 8 {
+		n.step()
+	}
+	slot := uint64((s0.now - clusterGenesis) / clusterSlot)
+	for s, c := range n.shards {
+		if h := c.head(c.nodes[0]).Header.Height; h != slot {
+			t.Fatalf("shard %d at %d after recovery, slot %d", s, h, slot)
+		}
+	}
+	for h := uint64(nbrK + 1); h <= slot; h++ {
+		b := s1.block(s1.nodes[0], n.atHeight(1, h))
+		if core.ID(string(b.Header.Links[shardcap.Parent].Ref)) != n.atHeight(0, h-nbrK) {
+			t.Fatalf("shard 1@%d references a non-canonical shard 0 block", h)
+		}
+	}
 }

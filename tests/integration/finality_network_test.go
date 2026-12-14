@@ -116,6 +116,13 @@ func TestAuthorityFinalityOverNetwork(t *testing.T) {
 					return false
 				}
 			}
+			// With a quorum live, the next proposer must hold the head's
+			// certificate before the slot ends, as the 03 step did.
+			next := poa.Proposer(h.Header.Height+1, h.Header.View, len(nodes))
+			if len(ns) >= poa.Quorum(len(nodes)) && online[next] && !nodes[next].choice.Certified(core.ID(h.ID())) {
+				stable = 0
+				return false
+			}
 			if h.ID() != last {
 				last, stable = h.ID(), 0
 				return false

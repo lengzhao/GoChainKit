@@ -185,7 +185,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.voter, e = NewVoter(VoterConfig{LockFile: filepath.Join(n.dir, "vote-lock.json"), Clock: c.clock}, VoterDeps{Choice: n.choice, Ledger: n.store, Router: nopRouter{}, Signer: n.signer, Rules: n.rule})
+	n.voter, e = NewVoter(VoterConfig{LockFile: filepath.Join(n.dir, "vote-lock.json"), Clock: c.clock}, VoterDeps{Choice: n.choice, Ledger: n.store, Router: nopRouter{}, Signer: n.signer, Rules: n.rule, Inputs: n.p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -202,6 +202,17 @@ func (c *cluster) crash(n *clusterNode) {
 
 func (c *cluster) connected(a, b *clusterNode) bool {
 	return a.online && b.online && a.group == b.group
+}
+
+// online returns the first online node.
+func (c *cluster) online() *clusterNode {
+	for _, n := range c.nodes {
+		if n.online {
+			return n
+		}
+	}
+	c.t.Fatal("no node online")
+	return nil
 }
 
 func (c *cluster) head(n *clusterNode) composed.Envelope {

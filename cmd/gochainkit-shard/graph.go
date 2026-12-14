@@ -170,7 +170,7 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) erro
 	proto := p["protocol"].(map[string]any)
 	proto["config"].(map[string]any)["shard"] = self
 	proto["deps"].(map[string]string)["references"] = "neighbors"
-	p["neighbor-verifier"] = plugin("protocol/composed/poa/neighbor-verifier", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "epochSlots": mf.EpochSlots, "shards": shards}, m("verifier", "verifier"))
+	p["neighbor-verifier"] = plugin("protocol/composed/poa/neighbor-verifier", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "shards": shards}, m("verifier", "verifier"))
 	p["neighbor-backend"] = plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(n.Directory, "neighbor.db")}, nil)
 	p["neighbors"] = plugin("replication/neighbor", map[string]any{"layout": self, "endpoints": endpoints}, m("verifier", "neighbor-verifier", "backend", "neighbor-backend"))
 	p["api-height"] = plugin("api/height", nil, m("protocol", "protocol", "ledger", "ledger"))
