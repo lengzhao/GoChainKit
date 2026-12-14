@@ -20,6 +20,8 @@ test:
 
 race:
 	go test -race ./...
+	# Skipped under -race (minutes of Wasm compilation); run it plainly.
+	go test -count=1 -run TestContractNode ./tests/integration
 
 fmt:
 	@out=$$(gofmt -l $$(git ls-files '*.go')); if [ -n "$$out" ]; then echo "gofmt needed:"; echo "$$out"; exit 1; fi

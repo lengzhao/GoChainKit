@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"github.com/lengzhao/pluginkit/build"
-	capdeployment "github.com/lengzhao/vm/cap/deployment"
 
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/cap/model"
@@ -163,13 +162,13 @@ func input(t *testing.T, fn string, args ...any) []byte {
 	return in
 }
 
-func deployInput(nonce uint64) capdeployment.DeploymentInput {
-	return capdeployment.DeploymentInput{ChainID: "gck-test/shard-0", Sender: "alice", Nonce: nonce}
+func deployInput(nonce uint64) capcontract.Deployment {
+	return capcontract.Deployment{Network: "gck-test/shard-0", Sender: "alice", Nonce: nonce}
 }
 
-func call(t *testing.T, rt *contract.Runtime, h *host, address string, budget uint64, fn string, args ...any) capcontract.Result {
+func call(t *testing.T, rt *contract.Runtime, h *host, address core.ID, budget uint64, fn string, args ...any) capcontract.Result {
 	t.Helper()
-	res, err := rt.Execute(context.Background(), capcontract.Request{Caller: "alice", Contract: core.ID(address), Input: input(t, fn, args...), Budget: budget}, h)
+	res, err := rt.Execute(context.Background(), capcontract.Request{Caller: "alice", Contract: address, Input: input(t, fn, args...), Budget: budget}, h)
 	if err != nil {
 		t.Fatalf("%s: %v", fn, err)
 	}
@@ -258,7 +257,7 @@ func TestFailuresRollBackInvocation(t *testing.T) {
 	if r := call(t, rt, h, address, 1_000_000, "Missing"); r.Status != capcontract.Revert {
 		t.Fatalf("unknown function: %+v", r)
 	}
-	if r := call(t, rt, h, "contract_00", 1_000_000, "Count"); r.Status != capcontract.Revert {
+	if r := call(t, rt, h, core.ID("contract_00"), 1_000_000, "Count"); r.Status != capcontract.Revert {
 		t.Fatalf("undeployed: %+v", r)
 	}
 	if r := call(t, rt, h, address, 0, "Count"); r.Status != capcontract.OutOfGas || r.Used != 0 {
@@ -266,21 +265,21 @@ func TestFailuresRollBackInvocation(t *testing.T) {
 	}
 	// Nested call whose callee succeeds is still undone by the caller's revert
 	// only when the caller fails; a successful relay commits both.
-	if r := call(t, rt, h, address, 2_000_000, "Relay", address, int64(4)); r.Status != capcontract.Revert {
+	if r := call(t, rt, h, address, 2_000_000, "Relay", string(address), int64(4)); r.Status != capcontract.Revert {
 		t.Fatalf("reentrant relay: %+v", r)
 	}
 	peer, err := rt.Deploy(ctx, h.j, counterPackage(t), deployInput(1))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := decode[int64](t, call(t, rt, h, address, 2_000_000, "Relay", peer, int64(4))); got != 4 {
+	if got := decode[int64](t, call(t, rt, h, address, 2_000_000, "Relay", string(peer), int64(4))); got != 4 {
 		t.Fatalf("Relay = %d", got)
 	}
 	nonCanonical := append(input(t, "Count"), ' ')
-	if r, err := rt.Execute(ctx, capcontract.Request{Caller: "alice", Contract: core.ID(address), Input: nonCanonical, Budget: 1000}, h); err != nil || r.Status != capcontract.Revert {
+	if r, err := rt.Execute(ctx, capcontract.Request{Caller: "alice", Contract: address, Input: nonCanonical, Budget: 1000}, h); err != nil || r.Status != capcontract.Revert {
 		t.Fatalf("non-canonical input: %+v %v", r, err)
 	}
-	if r, err := rt.Execute(ctx, capcontract.Request{Caller: "alice", Contract: core.ID(address), Code: "00", Input: input(t, "Count"), Budget: 1000}, h); err != nil || r.Status != capcontract.Revert {
+	if r, err := rt.Execute(ctx, capcontract.Request{Caller: "alice", Contract: address, Code: "00", Input: input(t, "Count"), Budget: 1000}, h); err != nil || r.Status != capcontract.Revert {
 		t.Fatalf("code mismatch: %+v %v", r, err)
 	}
 
@@ -309,7 +308,7 @@ func TestLocalFaultLeavesJournalUnchanged(t *testing.T) {
 	before, _ := h.j.Changes(context.Background())
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := rt.Execute(ctx, capcontract.Request{Caller: "alice", Contract: core.ID(address), Input: input(t, "Incr", int64(1)), Budget: 1_000_000}, h); err == nil {
+	if _, err := rt.Execute(ctx, capcontract.Request{Caller: "alice", Contract: address, Input: input(t, "Incr", int64(1)), Budget: 1_000_000}, h); err == nil {
 		t.Fatal("canceled execution must be a local fault, not an agreed result")
 	}
 	after, _ := h.j.Changes(context.Background())
@@ -341,7 +340,7 @@ func TestDeployRejections(t *testing.T) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
-	if _, err := rt.Deploy(ctx, h.j, p, capdeployment.DeploymentInput{Sender: "alice"}); !errors.Is(err, contract.ErrRejected) {
+	if _, err := rt.Deploy(ctx, h.j, p, capcontract.Deployment{Sender: "alice"}); !errors.Is(err, contract.ErrRejected) {
 		t.Fatalf("missing chain ID: %v", err)
 	}
 	after, _ := h.j.Changes(ctx)
@@ -354,7 +353,7 @@ func TestDeployRejections(t *testing.T) {
 // runtimes with independent caches and requires identical results and state.
 func TestReplayIsDeterministic(t *testing.T) {
 	type outcome struct {
-		Address string
+		Address core.ID
 		Results []capcontract.Result
 		Events  []capcontract.Event
 		Changes capstate.Changes
@@ -376,7 +375,7 @@ func TestReplayIsDeterministic(t *testing.T) {
 			fn     string
 			budget uint64
 			args   []any
-		}{{"Incr", 1_000_000, []any{int64(2)}}, {"Fail", 1_000_000, []any{int64(9)}}, {"Burn", 150_000, nil}, {"Relay", 2_000_000, []any{peer, int64(3)}}, {"Count", 1_000_000, nil}} {
+		}{{"Incr", 1_000_000, []any{int64(2)}}, {"Fail", 1_000_000, []any{int64(9)}}, {"Burn", 150_000, nil}, {"Relay", 2_000_000, []any{string(peer), int64(3)}}, {"Count", 1_000_000, nil}} {
 			results = append(results, call(t, rt, h, address, step.budget, step.fn, step.args...))
 		}
 		ch, err := h.j.Changes(ctx)
@@ -398,7 +397,7 @@ func TestPluginAssembly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rt.Identity() != contract.RuntimeID || len(result.Instances) != 1 {
+	if rt.Identity() != contract.RuntimeID+"/maxGas=1000000/memoryMB=64/maxCallDepth=8" || len(result.Instances) != 1 {
 		t.Fatalf("identity %q", rt.Identity())
 	}
 	if err := rt.(*contract.Runtime).Stop(context.Background()); err != nil {
@@ -407,3 +406,20 @@ func TestPluginAssembly(t *testing.T) {
 }
 
 func osMkdirTemp() (string, error) { return os.MkdirTemp("", "contract-compile-") }
+
+func TestAddressMatchesDeploy(t *testing.T) {
+	rt := open(t)
+	h := newHost(t, map[string][]byte{}, 1)
+	want, err := contract.Address(counterPackage(t), deployInput(3))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := rt.Deploy(context.Background(), h.j, counterPackage(t), deployInput(3))
+	if err != nil || got != want {
+		t.Fatalf("Deploy = %q %v, Address = %q", got, err, want)
+	}
+	other, _ := contract.Address(counterPackage(t), capcontract.Deployment{Network: "gck-test/shard-1", Sender: "alice", Nonce: 3})
+	if other == want {
+		t.Fatal("address must bind the network (chain and shard)")
+	}
+}

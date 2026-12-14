@@ -12,6 +12,7 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
+	capstate "github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
@@ -21,16 +22,32 @@ import (
 type Config struct {
 	Network     string
 	Allocations []assetcap.Allocation
+	// Contracts enables contract transactions; nil accepts transfers only.
+	Contracts *ContractConfig
 }
 type Engine struct {
 	network     string
 	allocations []assetcap.Allocation
+	contracts   *contracts
 }
+
+// Transaction is a transfer, a deployment (Code set) or a contract call
+// (Input set, To the contract). Contract fields are omitted from transfer
+// encodings, so transfer bytes, signatures and IDs do not depend on contract
+// support. A contract transaction moves no Amount; Fee caps what it pays,
+// GasUsed times the chain gas price (see contract.go).
 type Transaction struct {
-	Network              string
-	Nonce                uint64
-	To                   assetcap.Address
-	Amount, Fee          uint64
+	Network     string
+	Nonce       uint64
+	To          assetcap.Address
+	Amount, Fee uint64
+	// Code is a deploy package compressed with CompressCode; Salt (empty or
+	// 32 bytes) enters the deployment address.
+	Code []byte `json:",omitempty"`
+	Salt []byte `json:",omitempty"`
+	// Input is the EncodeCall input of a call to contract To.
+	Input                []byte `json:",omitempty"`
+	GasLimit             uint64 `json:",omitempty"`
 	PublicKey, Signature []byte
 }
 type transaction struct {
@@ -42,13 +59,16 @@ func (t *transaction) ID() core.ID { return t.id }
 func (t Transaction) clone() Transaction {
 	t.PublicKey = bytes.Clone(t.PublicKey)
 	t.Signature = bytes.Clone(t.Signature)
+	t.Code = bytes.Clone(t.Code)
+	t.Salt = bytes.Clone(t.Salt)
+	t.Input = bytes.Clone(t.Input)
 	return t
 }
 func (t Transaction) payload() ([]byte, error) {
-	if t.Network == "" || len(t.Network) > 128 || t.Nonce == 0 || t.Amount == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
+	if t.Network == "" || len(t.Network) > 128 || t.Nonce == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("invalid account transaction")
 	}
-	if _, err := asset.Add(t.Amount, t.Fee); err != nil {
+	if err := t.checkShape(); err != nil {
 		return nil, err
 	}
 	t.Signature = nil
@@ -115,16 +135,30 @@ func New(c Config) (*Engine, error) {
 			return nil, err
 		}
 	}
-	return &Engine{c.Network, append([]assetcap.Allocation(nil), c.Allocations...)}, nil
+	e := &Engine{network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...)}
+	if c.Contracts != nil {
+		var err error
+		if e.contracts, err = newContracts(*c.Contracts); err != nil {
+			return nil, err
+		}
+	}
+	return e, nil
 }
+
+// Protocol binds contract support: the runtime identity and gas schedule are
+// consensus rules, so they enter the version and thereby the genesis binding.
 func (e *Engine) Protocol() core.ProtocolDescriptor {
-	return core.ProtocolDescriptor{Name: "account", Version: "1", Network: e.network}
+	version := "1"
+	if e.contracts != nil {
+		version += "+contract/" + e.contracts.binding
+	}
+	return core.ProtocolDescriptor{Name: "account", Version: version, Network: e.network}
 }
 func key(address assetcap.Address) string { return "model/account/address/" + string(address[:]) }
 func encodeAccount(balance, nonce uint64) []byte {
 	return binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, balance), nonce)
 }
-func read(ctx context.Context, state *view.View, address assetcap.Address) (uint64, uint64, error) {
+func read(ctx context.Context, state getter, address assetcap.Address) (uint64, uint64, error) {
 	data, ok, err := state.Get(ctx, key(address))
 	if err != nil || !ok {
 		return 0, 0, err
@@ -176,13 +210,13 @@ func (e *Engine) EncodeTransaction(tx core.Transaction) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := verify(t, e.network); err != nil {
+	if err := e.validate(t); err != nil {
 		return nil, err
 	}
 	return json.Marshal(t)
 }
 func (e *Engine) DecodeTransaction(data []byte) (core.Transaction, error) {
-	if len(data) > 4096 {
+	if len(data) > maxTransferBytes && (e.contracts == nil || len(data) > MaxTransactionBytes) {
 		return nil, fmt.Errorf("account transaction too large")
 	}
 	var t Transaction
@@ -194,7 +228,7 @@ func (e *Engine) DecodeTransaction(data []byte) (core.Transaction, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := verify(t, e.network); err != nil {
+	if err := e.validate(t); err != nil {
 		return nil, err
 	}
 
@@ -206,61 +240,135 @@ func (e *Engine) ValidateTransaction(ctx context.Context, tx core.Transaction) e
 	}
 	t, err := Unwrap(tx)
 	if err == nil {
-		err = verify(t, e.network)
+		err = e.validate(t)
 	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", core.ErrInvalidTransaction, err)
 	}
 	return nil
 }
+
+// validate applies signature, network and engine limits to one transaction.
+func (e *Engine) validate(t Transaction) error {
+	if err := verify(t, e.network); err != nil {
+		return err
+	}
+	if t.isContract() {
+		if e.contracts == nil {
+			return fmt.Errorf("contract transactions disabled")
+		}
+		return e.contracts.validate(t)
+	}
+	return nil
+}
 func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []core.Transaction) (model.Transition, error) {
-	state := view.New(parent)
-	out := model.Transition{Writes: map[string][]byte{}}
-	var fees uint64
+	return e.ExecuteInContext(ctx, parent, txs, nil)
+}
+
+// ExecuteInContext runs a batch in order. Transfer-only batches use a plain
+// read-through view; a batch with a contract transaction runs on one journal so
+// each contract transaction can be rolled back on its own.
+func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, txs []core.Transaction, env model.ExecutionContext) (model.Transition, error) {
+	var (
+		st      store
+		journal capstate.Journal
+		v       *view.View
+	)
+	if e.contracts != nil && hasContract(txs) {
+		var err error
+		if journal, err = e.contracts.journals.New(ctx, stateReader{parent}); err != nil {
+			return model.Transition{}, err
+		}
+		st = journal
+	} else {
+		v = view.New(parent)
+		st = viewStore{v}
+	}
+	out := model.Transition{}
+	var fees, gas uint64
 	for _, tx := range txs {
 		if err := e.ValidateTransaction(ctx, tx); err != nil {
 			return model.Transition{}, err
 		}
 		t, _ := Unwrap(tx)
-		sender := asset.AddressOf(t.PublicKey)
-		balance, nonce, err := read(ctx, state, sender)
+		var (
+			receipt []byte
+			fee     uint64
+			err     error
+		)
+		if t.isContract() {
+			receipt, fee, err = e.contracts.execute(ctx, e.network, journal, env, tx, t, &gas)
+		} else {
+			receipt, fee, err = transfer(ctx, st, tx, t)
+		}
 		if err != nil {
 			return model.Transition{}, err
 		}
-		reject := func(disposition core.TransactionDisposition, cause string) (model.Transition, error) {
-			return model.Transition{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: disposition, Cause: fmt.Errorf("%s", cause)}
+		if fees, err = asset.Add(fees, fee); err != nil {
+			return model.Transition{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("fee total overflow")}
 		}
-		if nonce == ^uint64(0) || t.Nonce <= nonce {
-			return reject(core.TransactionRejected, "nonce already consumed")
-		}
-		if t.Nonce != nonce+1 {
-			return reject(core.TransactionDeferred, "nonce predecessor missing")
-		}
-		cost, _ := asset.Add(t.Amount, t.Fee)
-		if balance < cost {
-			return reject(core.TransactionDeferred, "insufficient balance")
-		}
-		// Apply sender first so a self-transfer debits only the fee.
-		state.Set(key(sender), encodeAccount(balance-cost, t.Nonce))
-		receiverBalance, receiverNonce, err := read(ctx, state, t.To)
-		if err != nil {
-			return model.Transition{}, err
-		}
-		receiverBalance, err = asset.Add(receiverBalance, t.Amount)
-		if err != nil {
-			return reject(core.TransactionRejected, "recipient balance overflow")
-		}
-		state.Set(key(t.To), encodeAccount(receiverBalance, receiverNonce))
-		fees, err = asset.Add(fees, t.Fee)
-		if err != nil {
-			return reject(core.TransactionRejected, "fee total overflow")
-		}
-		out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: []byte{1}})
+		out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: receipt})
 	}
-	out.Writes, _ = state.Changes()
+	if journal != nil {
+		changes, err := journal.Changes(ctx)
+		if err != nil {
+			return model.Transition{}, err
+		}
+		out.Writes, out.Deletes = changes.Writes, changes.Deletes
+	} else {
+		out.Writes, _ = v.Changes()
+	}
+	if out.Writes == nil {
+		out.Writes = map[string][]byte{}
+	}
 	out.Effects = []model.Effect{asset.Fee(fees)}
 	return out, nil
 }
+
+// RequiresExecutionContext reports whether contracts, which see the block
+// height and time, are enabled.
+func (e *Engine) RequiresExecutionContext() bool { return e.contracts != nil }
+
+var _ model.ContextualEngine = (*Engine)(nil)
+
+// transfer applies one signed transfer and returns its receipt and fee.
+func transfer(ctx context.Context, st store, tx core.Transaction, t Transaction) ([]byte, uint64, error) {
+	sender := asset.AddressOf(t.PublicKey)
+	balance, nonce, err := read(ctx, st, sender)
+	if err != nil {
+		return nil, 0, err
+	}
+	reject := func(disposition core.TransactionDisposition, cause string) ([]byte, uint64, error) {
+		return nil, 0, &core.TransactionError{TransactionID: tx.ID(), Disposition: disposition, Cause: fmt.Errorf("%s", cause)}
+	}
+	if nonce == ^uint64(0) || t.Nonce <= nonce {
+		return reject(core.TransactionRejected, "nonce already consumed")
+	}
+	if t.Nonce != nonce+1 {
+		return reject(core.TransactionDeferred, "nonce predecessor missing")
+	}
+	cost, _ := t.cost()
+	if balance < cost {
+		return reject(core.TransactionDeferred, "insufficient balance")
+	}
+	// Apply sender first so a self-transfer debits only the fee.
+	if err := st.Set(ctx, key(sender), encodeAccount(balance-cost, t.Nonce)); err != nil {
+		return nil, 0, err
+	}
+	receiverBalance, receiverNonce, err := read(ctx, st, t.To)
+	if err != nil {
+		return nil, 0, err
+	}
+	receiverBalance, err = asset.Add(receiverBalance, t.Amount)
+	if err != nil {
+		return reject(core.TransactionRejected, "recipient balance overflow")
+	}
+	if err := st.Set(ctx, key(t.To), encodeAccount(receiverBalance, receiverNonce)); err != nil {
+		return nil, 0, err
+	}
+	return []byte{1}, t.Fee, nil
+}
+
 func (e *Engine) Credit(ctx context.Context, parent core.StateReader, mint assetcap.Mint) (model.Transition, error) {
 	if err := ctx.Err(); err != nil {
 		return model.Transition{}, err
@@ -305,7 +413,7 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 		return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("nonce already consumed")}
 	}
 	out := core.Admission{Sender: string(sender[:]), Gap: t.Nonce - a.Nonce - 1}
-	cost, _ := asset.Add(t.Amount, t.Fee)
+	cost, _ := t.cost()
 	out.Deferred = out.Gap != 0 || a.Balance < cost
 	return out, nil
 }
