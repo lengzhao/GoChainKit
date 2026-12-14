@@ -5,9 +5,11 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	"github.com/lengzhao/GoChainKit/internal/testprotocol"
@@ -167,5 +169,98 @@ func TestRewindKeepsObservedFinality(t *testing.T) {
 	// The chain still grows on top of the bound.
 	if next := build(b128, "b129'"); head() != next {
 		t.Fatal("chain does not extend above the bound")
+	}
+}
+
+// The floor is never silently dropped: a corrupt record stops imports,
+// switches, rewinds and start-up without moving the head, and a floor that
+// is not an ancestor of the head refuses start-up.
+func TestFinalityFloorFailuresStopTheLedger(t *testing.T) {
+	ctx := context.Background()
+	p := linearFormat{testprotocol.New("floor-failures")}
+	policy := delayedFinalityPolicy{heightPolicy{p: p}}
+	path := filepath.Join(t.TempDir(), "floor.db")
+	open := func() (*KVStore, error) {
+		v, e := NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p, Policy: policy})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return v, v.Start(ctx)
+	}
+	s, e := open()
+	if e != nil {
+		t.Fatal(e)
+	}
+	block := func(parent core.ID, label string) (core.Block, core.ExecutionResult) {
+		pb, _ := s.Block(ctx, parent)
+		d, _ := p.Draft(ctx, pb, []core.Transaction{testprotocol.Tx{Label: label}})
+		snap, _ := s.Snapshot(ctx, parent)
+		r, e := (testprotocol.Executor{P: p}).Execute(ctx, snap, d)
+		snap.Close()
+		if e != nil {
+			t.Fatal(e)
+		}
+		b, _ := p.Finalize(ctx, d, r)
+		r.BlockID = b.ID()
+		return b, r
+	}
+	build := func(parent core.ID, label string) core.ID {
+		b, r := block(parent, label)
+		if _, e := s.Import(ctx, parent, b, r); e != nil {
+			t.Fatal(e)
+		}
+		return b.ID()
+	}
+	g, _ := s.Head(ctx)
+	b1 := build(g, "b1")
+	b2 := build(b1, "b2")
+	b3 := build(b2, "b3")
+	b4 := build(b3, "certify") // finalizes b2
+	build(b4, "b5")
+	side := build(b1, "side") // lower score: stays a side block
+	if _, e := s.Rewind(ctx, b3); e != nil {
+		t.Fatal(e)
+	}
+	setFloor := func(raw []byte) {
+		t.Helper()
+		if e := s.db.Update(ctx, func(tx capstorage.Writer) error { return tx.Put("meta", []byte(floorKey), raw) }); e != nil {
+			t.Fatal(e)
+		}
+	}
+	head := func() core.ID { h, _ := s.Head(ctx); return h }
+	// Corrupt record: nothing moves.
+	setFloor([]byte{0xff, 0x01})
+	if b, r := block(b3, "b4'"); func() error { _, e := s.Import(ctx, b3, b, r); return e }() == nil {
+		t.Fatal("import with an unreadable floor accepted")
+	}
+	if _, e := s.Rewind(ctx, b2); e == nil {
+		t.Fatal("rewind with an unreadable floor accepted")
+	}
+	if head() != b3 {
+		t.Fatal("head moved while the floor was unreadable")
+	}
+	s.Stop(ctx)
+	if s, e = open(); e == nil {
+		s.Stop(ctx)
+		t.Fatal("start-up with an unreadable floor accepted")
+	}
+	// A floor off the head's chain.
+	raw, e := encode(side)
+	if e != nil {
+		t.Fatal(e)
+	}
+	db, e := testbackend.Bolt(t, path).Open(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = db.Update(ctx, func(tx capstorage.Writer) error { return tx.Put("meta", []byte(floorKey), raw) }); e != nil {
+		t.Fatal(e)
+	}
+	db.Close()
+	if s, e = open(); e == nil || !strings.Contains(e.Error(), "not an ancestor") {
+		if e == nil {
+			s.Stop(ctx)
+		}
+		t.Fatalf("start-up with a non-ancestor floor: %v", e)
 	}
 }

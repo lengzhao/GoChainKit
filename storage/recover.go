@@ -87,6 +87,9 @@ func (s *KVStore) verifyOpened(ctx context.Context, database capstorage.Database
 		}
 	}
 	if e == nil && s.policy != nil {
+		e = reader.checkFloor(ctx, head)
+	}
+	if e == nil && s.policy != nil {
 		var sides map[core.ID]core.ID
 		sides, e = reader.validateBranches(ctx, wp, g, s.fullCheck)
 		if e == nil {

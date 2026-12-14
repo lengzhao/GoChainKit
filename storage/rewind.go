@@ -42,6 +42,9 @@ func (s *KVStore) Rewind(ctx context.Context, to core.ID) (chaincap.BranchChange
 	// block whose certificate proved it is removed: the highest finalized
 	// block becomes a persisted floor that fork choice, further rewinds and
 	// restart validation enforce (to's own record may finalize less).
+	if v.floorErr != nil {
+		return chaincap.BranchChange{}, v.floorErr
+	}
 	floor := v.floor
 	for _, f := range []core.ID{v.floor, hl.Finalized} {
 		if f == "" {
@@ -136,5 +139,37 @@ func (s *KVStore) Rewind(ctx context.Context, to core.ID) (chaincap.BranchChange
 
 // floorKey names the persisted finality floor in the meta namespace.
 const floorKey = "finalityFloor"
+
+// finalityFloor reads the persisted floor; "" when none was ever written.
+// Any other read or decode failure is returned: the floor protects
+// finality, so it is never silently treated as absent.
+func (s *KVStore) finalityFloor(ctx context.Context) (core.ID, error) {
+	var floor core.ID
+	e := s.view(ctx, func(tx capstorage.Reader) error { return get(tx, "meta", []byte(floorKey), &floor) })
+	if errors.Is(e, core.ErrNotFound) {
+		return "", nil
+	}
+	if e != nil {
+		return "", fmt.Errorf("finality floor: %w", e)
+	}
+	return floor, nil
+}
+
+// checkFloor verifies at start-up that a persisted floor is the head or one
+// of its ancestors.
+func (s *KVStore) checkFloor(ctx context.Context, head core.ID) error {
+	floor, e := s.finalityFloor(ctx)
+	if e != nil || floor == "" {
+		return e
+	}
+	ok, e := s.storedView(ctx).isAncestor(floor, head)
+	if e != nil {
+		return fmt.Errorf("finality floor: %w", e)
+	}
+	if !ok {
+		return fmt.Errorf("finality floor %x is not an ancestor of the head", []byte(floor))
+	}
+	return nil
+}
 
 var _ chaincap.Rewinder = (*KVStore)(nil)
