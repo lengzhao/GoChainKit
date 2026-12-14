@@ -9,6 +9,7 @@ import (
 	pool "github.com/lengzhao/GoChainKit/mempool"
 	store "github.com/lengzhao/GoChainKit/storage"
 	"testing"
+	"time"
 )
 
 type failingExecutor struct {
@@ -165,5 +166,55 @@ func TestBuildCapsTransactionCount(t *testing.T) {
 	}
 	if n := len(block.(testprotocol.Frame).Records); n != 2 {
 		t.Fatalf("selected %d transactions, want 2", n)
+	}
+}
+
+type slowExecutor struct {
+	deferringExecutor
+	delay time.Duration
+}
+
+func (e slowExecutor) Execute(ctx context.Context, s core.StateReader, b core.Block) (core.ExecutionResult, error) {
+	time.Sleep(e.delay)
+	return e.deferringExecutor.Execute(ctx, s, b)
+}
+
+// A slot-based producer must seal inside its slot: once the build budget is
+// spent, retries stop skipping one candidate at a time (shard 04).
+func TestBuildRespectsTimeBudget(t *testing.T) {
+	ctx := context.Background()
+	protocol := testprotocol.New("budget")
+	s, _ := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: protocol})
+	p, _ := pool.NewMemory(pool.MemoryConfig{MaxTransactions: 100, MaxBytes: 1 << 20}, pool.Deps{Protocol: protocol})
+	if err := p.Add(ctx, testprotocol.Tx{Label: "good", Body: []byte("first")}); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 50 {
+		if err := p.Add(ctx, testprotocol.Tx{Label: "junk", Body: []byte{byte(i)}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selection, _ := selector.NewFIFO(selector.FIFOConfig{}, selector.Deps{Protocol: protocol})
+	calls := 0
+	deps := Deps{Protocol: protocol, Pool: p, Ledger: s, Selector: selection, Executor: slowExecutor{deferringExecutor{testprotocol.Executor{P: protocol}, &calls}, 20 * time.Millisecond}}
+	b, err := NewBasic(BasicConfig{MaxTransactionBytes: 1 << 20, MaxSkips: 32, MaxBuildTime: "50ms"}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _ := s.Head(ctx)
+	start := time.Now()
+	block, _, err := b.Build(ctx, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Without the budget this takes 33 executions (≈ 660 ms).
+	if took := time.Since(start); calls > 4 || took > 200*time.Millisecond {
+		t.Fatalf("build ran %d executions in %s", calls, took)
+	}
+	if records := block.(testprotocol.Frame).Records; len(records) != 1 || records[0].Label != "good" {
+		t.Fatalf("executable prefix not kept: %v", records)
+	}
+	if _, err = NewBasic(BasicConfig{MaxTransactionBytes: 1, MaxBuildTime: "soon"}, deps); err == nil {
+		t.Fatal("invalid maxBuildTime accepted")
 	}
 }

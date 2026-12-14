@@ -1,0 +1,503 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"runtime"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
+	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	"github.com/lengzhao/GoChainKit/shard"
+)
+
+// BenchReport is the throughput result of `bench`: only transfers it signed
+// itself and found in finalized canonical blocks count. A transfer that fails
+// execution invalidates its whole block (model/account), so every included
+// transfer succeeded. Empty blocks, claims and other transactions add nothing.
+type BenchReport struct {
+	Platform    string    `json:"platformId"`
+	Shard       uint32    `json:"shard"`
+	Members     int       `json:"members"`
+	SlotSeconds int64     `json:"slotSeconds"`
+	Host        BenchHost `json:"host"`
+	Rate        float64   `json:"targetRate"`
+	Accounts    int       `json:"accounts"`
+	Started     time.Time `json:"started"`
+	Ended       time.Time `json:"ended"`
+	// Window is the stable measurement window: blocks whose slot starts in
+	// [Started+warmup, Ended) are counted.
+	Window      [2]time.Time `json:"window"`
+	WindowSlots int          `json:"windowSlots"`
+	Heights     [2]uint64    `json:"windowHeights"`
+
+	Submitted    int64   `json:"submitted"`      // accepted by a node (202/200)
+	SubmitErrors int64   `json:"submitErrors"`   // rejected or transport errors (retried)
+	SubmitRate   float64 `json:"submitRatePerS"` // achieved offered load in the window
+
+	// Finalized counts own transfers (deduplicated by ID) in finalized blocks
+	// of the window; TPS divides it by the window length.
+	Finalized      int     `json:"finalized"`
+	TPS            float64 `json:"finalizedTps"`
+	Blocks         int     `json:"blocks"`
+	EmptyBlocks    int     `json:"emptyBlocks"`
+	MaxBlockTxs    int     `json:"maxBlockTransactions"`
+	MeanBlockTxs   float64 `json:"meanBlockTransactions"`
+	Duplicates     int     `json:"duplicates"` // own IDs seen in more than one canonical block (must be 0)
+	ForeignTxs     int     `json:"foreignTransactions"`
+	FinalLatency   Dist    `json:"finalityLatencyMs"`  // submit → first head whose header finalizes the block
+	IncludeLatency Dist    `json:"inclusionLatencyMs"` // submit → block first seen as head
+	// Backlog is own transfers submitted in the window and not finalized
+	// when the window closed; Unfinalized those still missing after settle.
+	Backlog       int      `json:"backlogAtWindowEnd"`
+	Unfinalized   int      `json:"unfinalizedAfterSettle"`
+	FailureRate   float64  `json:"failureRate"` // (submit errors + unfinalized) / attempts
+	FinalizedHead uint64   `json:"finalizedHeight"`
+	Errors        []string `json:"errors,omitempty"`
+}
+type BenchHost struct {
+	OS     string `json:"os"`
+	Arch   string `json:"arch"`
+	CPUs   int    `json:"cpus"`
+	Go     string `json:"go"`
+	Commit string `json:"commit,omitempty"`
+}
+
+type benchTx struct {
+	id      string
+	sent    time.Time
+	account int
+}
+
+type benchKey struct {
+	Address string `json:"address"`
+	Key     string `json:"key"` // hex ed25519 private key
+}
+
+// benchKeys returns the faucet's private keys. Each keystore read pays scrypt
+// (128 MiB); the decrypted test keys are cached in plain text (0600) so a
+// stepped benchmark decrypts once. Test accounts only.
+func benchKeys(ctx context.Context, f Faucet, cache string, n int) ([]benchKey, error) {
+	if raw, e := os.ReadFile(cache); e == nil {
+		var keys []benchKey
+		if e = json.Unmarshal(raw, &keys); e != nil {
+			return nil, fmt.Errorf("key cache %s: %w", cache, e)
+		}
+		if len(keys) >= n {
+			return keys[:n], nil
+		}
+	}
+	if n > len(f.Accounts) {
+		return nil, fmt.Errorf("need %d accounts, network has %d", n, len(f.Accounts))
+	}
+	store, e := openStore(f.Keystore)
+	if e != nil {
+		return nil, e
+	}
+	keys := make([]benchKey, n)
+	errs := make([]error, n)
+	sem := make(chan struct{}, max(1, runtime.NumCPU()/2))
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			raw, e := store.Get(ctx, keycap.ID(f.Accounts[i].Key))
+			keys[i], errs[i] = benchKey{Address: f.Accounts[i].Address, Key: hex.EncodeToString(raw)}, e
+		}()
+	}
+	wg.Wait()
+	if e = errors.Join(errs...); e != nil {
+		return nil, e
+	}
+	raw, _ := json.Marshal(keys)
+	if cache != "" {
+		if e = os.WriteFile(cache, raw, 0o600); e != nil {
+			return nil, e
+		}
+	}
+	return keys, nil
+}
+
+func runBench(ctx context.Context, args []string) error {
+	f := flag.NewFlagSet("bench", flag.ContinueOnError)
+	layoutPath := f.String("network", "data/shardnet/network.json", "network.json from init")
+	id := f.Uint("shard", 0, "shard to load")
+	rate := f.Float64("rate", 1000, "offered transfers per second")
+	nAcc := f.Int("accounts", 0, "sending accounts (default: rate, at most the funded accounts)")
+	duration := f.Duration("duration", 3*time.Minute, "load time")
+	warmup := f.Duration("warmup", 30*time.Second, "excluded from the start of the window")
+	settle := f.Duration("settle", 20*time.Second, "after load, wait for the window's blocks to finalize")
+	cache := f.String("key-cache", "", "plain-text test key cache (default <network dir>/bench-keys.json)")
+	out := f.String("report", "", "write the JSON report here")
+	minTPS := f.Float64("min-tps", 0, "fail when finalized TPS is below this")
+	commit := f.String("commit", "", "source version recorded in the report")
+	if e := f.Parse(args); e != nil {
+		return e
+	}
+	raw, e := os.ReadFile(*layoutPath)
+	if e != nil {
+		return e
+	}
+	var layout Layout
+	if e = json.Unmarshal(raw, &layout); e != nil {
+		return e
+	}
+	mf, e := shard.Load(layout.Manifest)
+	if e != nil {
+		return e
+	}
+	sh, e := mf.Shard(uint32(*id))
+	if e != nil {
+		return e
+	}
+	sl := layout.Shards[*id]
+	if *cache == "" {
+		*cache = fmt.Sprintf("%s.bench-keys.json", *layoutPath)
+	}
+	n := *nAcc
+	if n <= 0 {
+		n = min(int(*rate), len(sl.Faucet.Accounts))
+	}
+	fmt.Fprintf(os.Stderr, "bench: loading %d test keys\n", n)
+	keys, e := benchKeys(ctx, sl.Faucet, *cache, n)
+	if e != nil {
+		return e
+	}
+	c := client{&http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{MaxIdleConns: 4096, MaxIdleConnsPerHost: 512}}}
+	nodes := sl.Nodes
+	chain, e := c.chain(ctx, nodes[0].API, mf.Network(sh.ID))
+	if e != nil {
+		return e
+	}
+	rep := BenchReport{Platform: layout.PlatformID, Shard: sh.ID, Members: len(sh.Members), SlotSeconds: mf.SlotSeconds, Rate: *rate, Accounts: n,
+		Host: BenchHost{OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), Go: runtime.Version(), Commit: *commit}}
+	var errMu sync.Mutex
+	note := func(e error) {
+		errMu.Lock()
+		if len(rep.Errors) < 20 {
+			rep.Errors = append(rep.Errors, e.Error())
+		}
+		errMu.Unlock()
+	}
+
+	// Head watcher: first time each block was a head anywhere we poll, and
+	// first time a head's header finalized each height.
+	var hmu sync.Mutex
+	seenAt := map[string]time.Time{}
+	finAt := map[uint64]time.Time{}
+	var finHeight uint64
+	watch := func(ctx context.Context) {
+		t := time.NewTicker(100 * time.Millisecond)
+		defer t.Stop()
+		for i := 0; ; i++ {
+			api := nodes[i%len(nodes)].API
+			var r headReply
+			if c.get(ctx, api+"/v1/chain/head", &r) == nil {
+				var env composed.Envelope
+				if json.Unmarshal(r.Data, &env) == nil {
+					now := time.Now()
+					fin, ferr := poa.HeaderFinality(env)
+					hmu.Lock()
+					if _, ok := seenAt[r.ID]; !ok {
+						seenAt[r.ID] = now
+					}
+					if ferr == nil {
+						for h := finHeight + 1; h <= fin.Finalized.Height; h++ {
+							finAt[h] = now
+						}
+						finHeight = max(finHeight, fin.Finalized.Height)
+					}
+					hmu.Unlock()
+				}
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+			}
+		}
+	}
+
+	var txMu sync.Mutex
+	sent := map[string]*benchTx{}
+	var submitted, submitErr atomic.Int64
+
+	senders := make([]*sender, n)
+	for i, k := range keys {
+		b, e := hex.DecodeString(k.Key)
+		if e != nil || len(b) != ed25519.PrivateKeySize {
+			return fmt.Errorf("bad cached key %d", i)
+		}
+		var acct struct {
+			Nonce uint64 `json:"nonce,string"`
+		}
+		if e = c.get(ctx, nodes[i%len(nodes)].API+"/v1/accounts/"+k.Address, &acct); e != nil {
+			return e
+		}
+		senders[i] = &sender{key: ed25519.PrivateKey(b), address: k.Address, nonce: acct.Nonce, node: i % len(nodes)}
+	}
+	defer func() {
+		for _, s := range senders {
+			clear(s.key)
+		}
+	}()
+
+	watchCtx, stopWatch := context.WithCancel(ctx)
+	defer stopWatch()
+	go watch(watchCtx)
+
+	rep.Started = time.Now()
+	load, stopLoad := context.WithTimeout(ctx, *duration)
+	defer stopLoad()
+	per := time.Duration(float64(time.Second) * float64(n) / *rate)
+	var wg sync.WaitGroup
+	for i, s := range senders {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			// Spread start times so the offered load is smooth.
+			select {
+			case <-load.Done():
+				return
+			case <-time.After(per * time.Duration(i) / time.Duration(n)):
+			}
+			t := time.NewTicker(per)
+			defer t.Stop()
+			var pending []byte
+			var pendingID string
+			for {
+				if pending == nil {
+					var to assetcap.Address
+					for {
+						_, _ = rand.Read(to[:])
+						if mf.Home(to) == sh.ID {
+							break
+						}
+					}
+					raw := account.Transaction{Kind: account.KindTransfer, Shard: sh.ID, Nonce: s.nonce + 1, To: to, Amount: 1}
+					if e := raw.Sign(load, gcked.Key(s.key), chain); e != nil {
+						note(e)
+						return
+					}
+					tx, e := account.Wrap(raw, chain)
+					if e != nil {
+						note(e)
+						return
+					}
+					pending, _ = json.Marshal(raw)
+					pendingID = string(tx.ID())
+				}
+				now := time.Now()
+				if e := benchSubmit(load, c, nodes[s.node].API, pending); e != nil {
+					if load.Err() != nil {
+						return
+					}
+					submitErr.Add(1)
+					note(fmt.Errorf("%s: %w", nodes[s.node].Member, e))
+					s.node = (s.node + 1) % len(nodes) // retry the same nonce elsewhere
+				} else {
+					txMu.Lock()
+					sent[pendingID] = &benchTx{id: pendingID, sent: now, account: i}
+					txMu.Unlock()
+					submitted.Add(1)
+					s.nonce++
+					pending = nil
+				}
+				select {
+				case <-load.Done():
+					return
+				case <-t.C:
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	rep.Ended = time.Now()
+	fmt.Fprintf(os.Stderr, "bench: load done (%d submitted, %d errors); settling %s\n", submitted.Load(), submitErr.Load(), *settle)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(*settle):
+	}
+	stopWatch()
+	rep.Submitted, rep.SubmitErrors = submitted.Load(), submitErr.Load()
+
+	// Walk the canonical chain of node 0 down from its head.
+	var head headReply
+	if e = c.get(ctx, nodes[0].API+"/v1/chain/head", &head); e != nil {
+		return e
+	}
+	slotStart := func(ts int64) time.Time { return time.Unix(ts, 0) }
+	winStart, winEnd := rep.Started.Add(*warmup), rep.Ended
+	rep.Window = [2]time.Time{winStart, winEnd}
+	type blk struct {
+		height uint64
+		id     string
+		at     time.Time
+		txs    []string
+	}
+	var blocks []blk
+	for cur := head; ; {
+		var env composed.Envelope
+		if e = json.Unmarshal(cur.Data, &env); e != nil {
+			return e
+		}
+		at := slotStart(env.Header.Timestamp)
+		if env.Header.Height == 0 || at.Before(rep.Started) {
+			break
+		}
+		b := blk{height: env.Header.Height, id: cur.ID, at: at}
+		for _, d := range env.Transactions {
+			var t account.Transaction
+			if json.Unmarshal(d, &t) != nil {
+				b.txs = append(b.txs, "")
+				continue
+			}
+			w, e := account.Wrap(t, chain)
+			if e != nil {
+				b.txs = append(b.txs, "")
+				continue
+			}
+			b.txs = append(b.txs, string(w.ID()))
+		}
+		blocks = append(blocks, b)
+		var next headReply
+		if e = c.get(ctx, nodes[0].API+"/v1/blocks/"+hex.EncodeToString(env.Header.Parent), &next); e != nil {
+			return e
+		}
+		cur = next
+	}
+	slices.Reverse(blocks)
+	rep.FinalizedHead = finHeight
+	counted := map[string]bool{}
+	var finLat, incLat []int64
+	sumTx := 0
+	for _, b := range blocks {
+		if b.at.Before(winStart) || !b.at.Before(winEnd) {
+			continue
+		}
+		if rep.Heights[0] == 0 {
+			rep.Heights[0] = b.height
+		}
+		rep.Heights[1] = b.height
+		rep.Blocks++
+		if len(b.txs) == 0 {
+			rep.EmptyBlocks++
+		}
+		rep.MaxBlockTxs = max(rep.MaxBlockTxs, len(b.txs))
+		sumTx += len(b.txs)
+		fat, final := finAt[b.height]
+		if !final || b.height > finHeight {
+			continue // not finalized: excluded
+		}
+		for _, id := range b.txs {
+			t, own := sent[id]
+			if !own {
+				rep.ForeignTxs++
+				continue
+			}
+			if counted[id] {
+				rep.Duplicates++
+				continue
+			}
+			counted[id] = true
+			rep.Finalized++
+			finLat = append(finLat, fat.Sub(t.sent).Milliseconds())
+			if s, ok := seenAt[b.id]; ok {
+				incLat = append(incLat, s.Sub(t.sent).Milliseconds())
+			}
+		}
+	}
+	rep.WindowSlots = int(winEnd.Sub(winStart) / (time.Duration(mf.SlotSeconds) * time.Second))
+	secs := winEnd.Sub(winStart).Seconds()
+	if secs > 0 {
+		rep.TPS = float64(rep.Finalized) / secs
+	}
+	if rep.Blocks > 0 {
+		rep.MeanBlockTxs = float64(sumTx) / float64(rep.Blocks)
+	}
+	slices.Sort(finLat)
+	slices.Sort(incLat)
+	rep.FinalLatency, rep.IncludeLatency = dist(finLat), dist(incLat)
+	// Offered load, backlog and loss over transfers sent inside the window.
+	finalizedAll := map[string]time.Time{}
+	for _, b := range blocks {
+		if at, ok := finAt[b.height]; ok && b.height <= finHeight {
+			for _, id := range b.txs {
+				finalizedAll[id] = at
+			}
+		}
+	}
+	inWin := 0
+	for id, t := range sent {
+		if t.sent.Before(winStart) {
+			continue
+		}
+		inWin++
+		at, ok := finalizedAll[id]
+		if !ok {
+			rep.Unfinalized++
+		}
+		if !ok || at.After(winEnd) {
+			rep.Backlog++
+		}
+	}
+	rep.SubmitRate = float64(inWin) / secs
+	if attempts := float64(rep.Submitted + rep.SubmitErrors); attempts > 0 {
+		rep.FailureRate = float64(rep.SubmitErrors+int64(rep.Unfinalized)) / attempts
+	}
+	fmt.Printf("bench: shard %d, %d members, target %.0f/s with %d accounts, window %s (%d blocks, heights %d..%d)\n",
+		rep.Shard, rep.Members, rep.Rate, rep.Accounts, winEnd.Sub(winStart).Round(time.Second), rep.Blocks, rep.Heights[0], rep.Heights[1])
+	fmt.Printf("offered %.1f/s; finalized %d own transfers = %.1f TPS; blocks mean %.0f max %d tx, %d empty; duplicates %d\n",
+		rep.SubmitRate, rep.Finalized, rep.TPS, rep.MeanBlockTxs, rep.MaxBlockTxs, rep.EmptyBlocks, rep.Duplicates)
+	fmt.Printf("latency ms: inclusion p50 %d p95 %d p99 %d; finality p50 %d p95 %d p99 %d max %d\n",
+		rep.IncludeLatency.P50, rep.IncludeLatency.P95, rep.IncludeLatency.P99, rep.FinalLatency.P50, rep.FinalLatency.P95, rep.FinalLatency.P99, rep.FinalLatency.Max)
+	fmt.Printf("backlog at window end %d, unfinalized after settle %d, submit errors %d, failure rate %.4f\n", rep.Backlog, rep.Unfinalized, rep.SubmitErrors, rep.FailureRate)
+	if *out != "" {
+		b, _ := json.MarshalIndent(rep, "", "  ")
+		if e = os.WriteFile(*out, b, 0o644); e != nil {
+			return e
+		}
+	}
+	if *minTPS > 0 && rep.TPS < *minTPS {
+		return fmt.Errorf("finalized TPS %.1f below %.0f", rep.TPS, *minTPS)
+	}
+	return nil
+}
+
+func benchSubmit(ctx context.Context, c client, api string, data []byte) error {
+	body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(data)})
+	req, _ := http.NewRequestWithContext(ctx, "POST", api+"/v1/transactions", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	r, e := c.http.Do(req)
+	if e != nil {
+		return e
+	}
+	b, _ := io.ReadAll(io.LimitReader(r.Body, 512))
+	r.Body.Close()
+	if r.StatusCode != 202 && r.StatusCode != 200 {
+		return fmt.Errorf("%d %s", r.StatusCode, b)
+	}
+	return nil
+}

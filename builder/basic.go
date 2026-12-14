@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
+
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"
@@ -22,6 +24,12 @@ type BasicConfig struct {
 	// re-executes the whole proposal, so unbounded retries let a pool full of
 	// never-executable transactions cost O(n^2) work per block. Zero selects 32.
 	MaxSkips int `json:"maxSkips"`
+	// MaxBuildTime bounds one Build (Go duration; empty: unbounded). Slot-based
+	// producers must seal inside their slot: once half the budget is spent
+	// validating candidates the proposal keeps the prefix validated so far, and
+	// a retry after the budget is spent proposes an empty block. Without it a
+	// backlog makes every producer overrun its slot and the chain stalls.
+	MaxBuildTime string `json:"maxBuildTime,omitempty"`
 }
 
 // MaxSkipsLimit is the largest accepted MaxSkips.
@@ -35,8 +43,9 @@ type Deps struct {
 	Selector core.TransactionSelector `json:"selector"`
 }
 type builder struct {
-	cfg  BasicConfig
-	deps Deps
+	cfg    BasicConfig
+	deps   Deps
+	budget time.Duration
 }
 
 func init() { pluginkit.Register("builder/basic", NewBasic) }
@@ -59,12 +68,22 @@ func NewBasic(cfg BasicConfig, d Deps) (core.BlockBuilder, error) {
 	if err := core.RequireCompatible(d.Protocol.Protocol(), d.Pool, d.Ledger, d.Executor, d.Selector); err != nil {
 		return nil, err
 	}
-	return &builder{cfg, d}, nil
+	var budget time.Duration
+	if cfg.MaxBuildTime != "" {
+		v, err := time.ParseDuration(cfg.MaxBuildTime)
+		if err != nil || v <= 0 {
+			return nil, fmt.Errorf("builder/basic: invalid maxBuildTime %q", cfg.MaxBuildTime)
+		}
+		budget = v
+	}
+	return &builder{cfg, d, budget}, nil
 }
 func (b *builder) Protocol() core.ProtocolDescriptor { return b.deps.Protocol.Protocol() }
 func (b *builder) LedgerID() *core.LedgerIdentity    { return b.deps.Ledger.LedgerID() }
 func (b *builder) Build(ctx context.Context, head core.ID) (core.Block, core.ExecutionResult, error) {
 	fail := func(err error) (core.Block, core.ExecutionResult, error) { return nil, core.ExecutionResult{}, err }
+	start := time.Now()
+	over := func(d time.Duration) bool { return b.budget > 0 && time.Since(start) > d }
 	if err := ctx.Err(); err != nil {
 		return fail(err)
 	}
@@ -89,6 +108,10 @@ func (b *builder) Build(ctx context.Context, head core.ID) (core.Block, core.Exe
 	txs := make([]core.Transaction, len(selected))
 	budget := b.cfg.MaxTransactionBytes
 	for i, t := range selected {
+		if i > 0 && i%64 == 0 && over(b.budget/2) {
+			txs = txs[:i]
+			break
+		}
 		if t == nil || t.ID() == "" {
 			return fail(core.ErrInvalidTransaction)
 		}
@@ -155,9 +178,9 @@ func (b *builder) Build(ctx context.Context, head core.ID) (core.Block, core.Exe
 			}
 			skips++
 			switch {
-			case skips > 2*b.cfg.MaxSkips:
+			case skips > 2*b.cfg.MaxSkips || over(b.budget):
 				txs = nil
-			case skips > b.cfg.MaxSkips:
+			case skips > b.cfg.MaxSkips || over(b.budget/2):
 				txs = txs[:index]
 			default:
 				txs = append(txs[:index], txs[index+1:]...)
