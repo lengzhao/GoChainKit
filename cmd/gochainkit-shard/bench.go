@@ -92,21 +92,44 @@ type benchKey struct {
 	Key     string `json:"key"` // hex ed25519 private key
 }
 
-// benchKeys returns the faucet's private keys. Each keystore read pays scrypt
-// (128 MiB); the decrypted test keys are cached in plain text (0600) so a
-// stepped benchmark decrypts once. Test accounts only.
-func benchKeys(ctx context.Context, f Faucet, cache string, n int) ([]benchKey, error) {
-	if raw, e := os.ReadFile(cache); e == nil {
-		var keys []benchKey
-		if e = json.Unmarshal(raw, &keys); e != nil {
-			return nil, fmt.Errorf("key cache %s: %w", cache, e)
-		}
-		if len(keys) >= n {
-			return keys[:n], nil
-		}
-	}
+// keyCache is the optional plain-text cache of decrypted test keys, bound to
+// the network it was made for.
+type keyCache struct {
+	Platform string     `json:"platformId"`
+	Shard    uint32     `json:"shard"`
+	Keys     []benchKey `json:"keys"`
+}
+
+// benchKeys returns the private keys of the first n faucet accounts. Each
+// keystore read pays scrypt (128 MiB), so keys are decrypted in parallel and
+// by default kept in memory only. With cache set, decrypted test keys are
+// also written there (0600) for stepped runs; a cache is used only when it
+// names this platform and shard and every key derives its account's
+// address, so a cache from another network is refused, never used.
+func benchKeys(ctx context.Context, platform string, shardID uint32, f Faucet, cache string, n int) ([]benchKey, error) {
 	if n > len(f.Accounts) {
 		return nil, fmt.Errorf("need %d accounts, network has %d", n, len(f.Accounts))
+	}
+	if cache != "" {
+		raw, e := os.ReadFile(cache)
+		switch {
+		case e == nil:
+			var c keyCache
+			if e = json.Unmarshal(raw, &c); e != nil {
+				return nil, fmt.Errorf("key cache %s: %w", cache, e)
+			}
+			if c.Platform != platform || c.Shard != shardID {
+				return nil, fmt.Errorf("key cache %s belongs to platform %s shard %d, not %s shard %d; remove it", cache, c.Platform, c.Shard, platform, shardID)
+			}
+			if len(c.Keys) >= n {
+				if e = checkKeys(f, c.Keys[:n]); e != nil {
+					return nil, fmt.Errorf("key cache %s: %w; remove it", cache, e)
+				}
+				return c.Keys[:n], nil
+			}
+		case !os.IsNotExist(e):
+			return nil, e
+		}
 	}
 	store, e := openStore(f.Keystore)
 	if e != nil {
@@ -130,13 +153,32 @@ func benchKeys(ctx context.Context, f Faucet, cache string, n int) ([]benchKey, 
 	if e = errors.Join(errs...); e != nil {
 		return nil, e
 	}
-	raw, _ := json.Marshal(keys)
+	if e = checkKeys(f, keys); e != nil {
+		return nil, e
+	}
 	if cache != "" {
+		raw, _ := json.Marshal(keyCache{Platform: platform, Shard: shardID, Keys: keys})
 		if e = os.WriteFile(cache, raw, 0o600); e != nil {
 			return nil, e
 		}
 	}
 	return keys, nil
+}
+
+// checkKeys requires key i to be the private key of faucet account i.
+func checkKeys(f Faucet, keys []benchKey) error {
+	for i, k := range keys {
+		b, e := hex.DecodeString(k.Key)
+		if e != nil || len(b) != ed25519.PrivateKeySize {
+			return fmt.Errorf("key %d is not an ed25519 private key", i)
+		}
+		t := account.Transaction{PublicKey: ed25519.PrivateKey(b).Public().(ed25519.PublicKey)}
+		addr := t.Sender()
+		if got := hex.EncodeToString(addr[:]); got != f.Accounts[i].Address || k.Address != got {
+			return fmt.Errorf("key %d derives %s, account is %s", i, got, f.Accounts[i].Address)
+		}
+	}
+	return nil
 }
 
 func runBench(ctx context.Context, args []string) error {
@@ -148,7 +190,7 @@ func runBench(ctx context.Context, args []string) error {
 	duration := f.Duration("duration", 3*time.Minute, "load time")
 	warmup := f.Duration("warmup", 30*time.Second, "excluded from the start of the window")
 	settle := f.Duration("settle", 20*time.Second, "after load, wait for the window's blocks to finalize")
-	cache := f.String("key-cache", "", "plain-text test key cache (default <network dir>/bench-keys.json)")
+	cache := f.String("key-cache", "", "optional plain-text cache of the decrypted test keys (0600; default: memory only)")
 	out := f.String("report", "", "write the JSON report here")
 	minTPS := f.Float64("min-tps", 0, "fail when finalized TPS is below this")
 	commit := f.String("commit", "", "source version recorded in the report")
@@ -172,15 +214,12 @@ func runBench(ctx context.Context, args []string) error {
 		return e
 	}
 	sl := layout.Shards[*id]
-	if *cache == "" {
-		*cache = fmt.Sprintf("%s.bench-keys.json", *layoutPath)
-	}
 	n := *nAcc
 	if n <= 0 {
 		n = min(int(*rate), len(sl.Faucet.Accounts))
 	}
 	fmt.Fprintf(os.Stderr, "bench: loading %d test keys\n", n)
-	keys, e := benchKeys(ctx, sl.Faucet, *cache, n)
+	keys, e := benchKeys(ctx, layout.PlatformID, sh.ID, sl.Faucet, *cache, n)
 	if e != nil {
 		return e
 	}
