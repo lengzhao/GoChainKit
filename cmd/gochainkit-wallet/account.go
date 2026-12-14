@@ -88,10 +88,15 @@ func (p *Platform) check() error {
 	return nil
 }
 
-// shard checks a --shard / --dst-shard value; negative means not given.
-func (p *Platform) shard(flag string, v int) (uint32, error) {
-	if v < 0 {
+// shard checks a --shard / --dst-shard value. Presence is decided by whether
+// the flag was given, never by its value: an absent flag is an error, and an
+// explicit negative value is rejected rather than read as "not given".
+func (p *Platform) shard(flag string, given bool, v int) (uint32, error) {
+	if !given {
 		return 0, fmt.Errorf("--%s required: every transaction names its chain explicitly", flag)
+	}
+	if v < 0 {
+		return 0, fmt.Errorf("--%s %d: shard numbers are non-negative", flag, v)
 	}
 	if v >= int(p.ShardCount) {
 		return 0, fmt.Errorf("--%s %d: platform has shards 0..%d", flag, v, p.ShardCount-1)
@@ -487,8 +492,8 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	f.Var(&callArgs, "arg", "call argument type:value, repeatable (int64|uint64|string|bool|bytes)")
 	file := f.String("file", "-", "signed transaction file (submit)")
 	id := f.String("id", "", "transaction ID (tx, receipt)")
-	shardFlag := f.Int("shard", -1, "executing chain (required for balance, transfer, deploy, call, receipt; never defaults to 0)")
-	dstFlag := f.Int("dst-shard", -1, "destination chain of a cross-shard transfer")
+	shardFlag := f.Int("shard", 0, "executing chain (required for balance, transfer, deploy, call, receipt; never defaults to 0)")
+	dstFlag := f.Int("dst-shard", 0, "destination chain of a cross-shard transfer (only when given)")
 	all := f.Bool("all", false, "balance on every chain")
 	saltHex := f.String("salt", "", "32-byte hex deployment salt (deploy; default none)")
 	if e := f.Parse(args[1:]); e != nil {
@@ -496,6 +501,19 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	}
 	if f.NArg() != 0 {
 		return fmt.Errorf("unexpected arguments %v", f.Args())
+	}
+	// Chain flags count when given, whatever their value; reject bad ones
+	// before any request, signature or broadcast.
+	given := map[string]bool{}
+	f.Visit(func(fl *flag.Flag) { given[fl.Name] = true })
+	hasShard, hasDst := given["shard"], given["dst-shard"]
+	for name, v := range map[string]int{"shard": *shardFlag, "dst-shard": *dstFlag} {
+		if given[name] && v < 0 {
+			return fmt.Errorf("--%s %d: shard numbers are non-negative", name, v)
+		}
+	}
+	if hasDst && command != "transfer" {
+		return errors.New("--dst-shard applies to transfers only")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
@@ -590,7 +608,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			}
 			return print(rows)
 		}
-		s, e := p.shard("shard", *shardFlag)
+		s, e := p.shard("shard", hasShard, *shardFlag)
 		if e != nil {
 			return e
 		}
@@ -625,16 +643,13 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e != nil {
 			return e
 		}
-		shard, e := p.shard("shard", *shardFlag)
+		shard, e := p.shard("shard", hasShard, *shardFlag)
 		if e != nil {
 			return e
 		}
 		var dst *uint32
-		if *dstFlag >= 0 {
-			if command != "transfer" {
-				return errors.New("--dst-shard applies to transfers only")
-			}
-			d, e := p.shard("dst-shard", *dstFlag)
+		if hasDst {
+			d, e := p.shard("dst-shard", true, *dstFlag)
 			if e != nil {
 				return e
 			}
@@ -738,14 +753,14 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if _, e := hex.DecodeString(*id); e != nil || len(*id) != 64 {
 			return errors.New("--id must be 64 hex characters")
 		}
-		if command == "tx" && *shardFlag < 0 {
+		if command == "tx" && !hasShard {
 			var st map[string]any
 			if e := gw.do(ctx, "GET", "/v1/transactions/"+strings.ToLower(*id), nil, &st); e != nil {
 				return e
 			}
 			return print(st)
 		}
-		if *shardFlag < 0 {
+		if !hasShard {
 			return errors.New("--shard required")
 		}
 		if command == "tx" {

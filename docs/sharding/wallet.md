@@ -6,7 +6,7 @@
 
 - **私钥不离开钱包**：密钥保存在加密 keystore 中，口令通过 `GOCHAINKIT_KEYSTORE_PASSWORD` 提供。签名经 `keystore/signer` 完成：每次签名时临时解密，签完即清除。CLI 不提供导出私钥的命令，输出中也不含私钥。
 - **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "3"}`。签名覆盖 `Shard` 和 `DstShard`：签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，都会被拒绝。
-- **片号必须显式给出**：`balance`、`transfer`、`deploy`、`call`、`receipt` 缺少 `--shard` 时直接报错，从不默认为 0；超出平台范围的片号同样报错。`--dst-shard` 只用于转账，且必须不同于 `--shard`；目的地址可以是自己。
+- **片号必须显式给出**：`balance`、`transfer`、`deploy`、`call`、`receipt` 缺少 `--shard` 时直接报错，从不默认为 0；超出平台范围的片号同样报错。是否跨片只看参数是否出现，不看取值：不给 `--dst-shard` 就是链内转账，给出 `--dst-shard 0` 就是以链 0 为目的链。显式负值（如 `--shard -1`、`--dst-shard -2`）一律拒绝，`deploy`、`call` 带 `--dst-shard` 也拒绝，这些检查都在任何请求、签名或广播之前完成。`--dst-shard` 必须不同于 `--shard`；目的地址可以是自己。
 
 ## 命令
 
@@ -57,6 +57,7 @@ scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo SHARDS=2 VALIDATORS
 - 改 `Shard`、删 `Shard`、改或删 `DstShard`、用他链 ID 签名都会被拒；跨片转给自己能被接受；
 - 同一包在两条链得到不同地址，与节点派生一致，指定 Salt 会改变地址；
 - CLI 缺片号报错，目的链与执行链相同报错，片号越界报错；
+- 片号按是否出现判断：不给 `--dst-shard` 不签 DstShard；显式 0 会被签入；`--shard`、`--dst-shard` 为 -1 或 -2，以及合约命令带 `--dst-shard`，都在发出任何请求、签名或广播之前报错（`TestChainFlagsByPresence`）；
 - `balance --all` 读取所有链；离线签名不发任何请求；重复提交报错；在线签名取所选链的 nonce。
 
 ## 已知问题

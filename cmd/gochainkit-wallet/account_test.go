@@ -289,9 +289,11 @@ type gatewayStub struct {
 	status       string
 	nonce        uint64
 	accountReads []uint32
+	hits         int
 }
 
 func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.hits++
 	w.Header().Set("Content-Type", "application/json")
 	switch {
 	case r.URL.Path == "/v1/shards":
@@ -421,4 +423,96 @@ func TestCLIExplicitChains(t *testing.T) {
 	if err = json.Unmarshal([]byte(out), &res); err != nil || res.Submitted.Nonce != 5 || res.Submitted.Shard != 0 || stub.accountReads[len(stub.accountReads)-1] != 0 {
 		t.Fatal(out, err)
 	}
+}
+
+// TestChainFlagsByPresence: --dst-shard counts when given, not by value.
+// Omitted means a plain transfer, an explicit 0 is chain 0, and explicit
+// negative --shard / --dst-shard values, or a destination on a contract
+// transaction, fail before any request, signature or broadcast.
+func TestChainFlagsByPresence(t *testing.T) {
+	f := newFixture(t, 2)
+	dir, _ := keystoreWith(t, "carol")
+	stub := &gatewayStub{f: f, status: "pending", nonce: 0}
+	srv := httptest.NewServer(stub)
+	defer srv.Close()
+	platformFile := filepath.Join(t.TempDir(), "platform.json")
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := runAccount(append(args, "--api", srv.URL, "--keystore", dir, "--key", "carol"), &out, strings.NewReader(""))
+		return out.String(), err
+	}
+	if _, err := run("platform", "--out", platformFile); err != nil {
+		t.Fatal(err)
+	}
+	to := hex.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	sign := func(extra ...string) (Signed, error) {
+		out, err := run(append([]string{"transfer", "--offline", "--platform", platformFile, "--nonce", "1", "--to", to, "--amount", "2"}, extra...)...)
+		var s Signed
+		if err == nil {
+			err = json.Unmarshal([]byte(out), &s)
+		}
+		return s, err
+	}
+	// Omitted: plain transfer on the named chain, no destination signed.
+	s, err := sign("--shard", "1")
+	if err != nil || s.Kind != "transfer" || s.DstShard != nil || s.Shard != 1 {
+		t.Fatalf("omitted --dst-shard: %+v %v", s, err)
+	}
+	if _, ok := mustTx(t, s)["DstShard"]; ok {
+		t.Fatal("DstShard signed without --dst-shard")
+	}
+	// Explicit 0 is chain 0, for both flags.
+	s, err = sign("--shard", "1", "--dst-shard", "0")
+	if err != nil || s.Kind != "xtransfer" || s.DstShard == nil || *s.DstShard != 0 {
+		t.Fatalf("--dst-shard 0: %+v %v", s, err)
+	}
+	if v, ok := mustTx(t, s)["DstShard"]; !ok || v != float64(0) {
+		t.Fatal("explicit --dst-shard 0 not signed", v)
+	}
+	if s, err = sign("--shard", "0"); err != nil || s.Shard != 0 || s.Kind != "transfer" {
+		t.Fatalf("--shard 0: %+v %v", s, err)
+	}
+	if _, err = sign("--shard", "0", "--dst-shard", "0"); err == nil {
+		t.Fatal("--dst-shard equal to --shard 0 accepted")
+	}
+
+	// Rejected before any request, signature or broadcast (online mode, so
+	// a silent fallback would fetch the nonce and submit).
+	hits := stub.hits
+	for _, args := range [][]string{
+		{"transfer", "--shard", "0", "--dst-shard", "-1", "--to", to, "--amount", "2"},
+		{"transfer", "--shard", "0", "--dst-shard", "-2", "--to", to, "--amount", "2"},
+		{"transfer", "--shard", "-1", "--to", to, "--amount", "2"},
+		{"transfer", "--shard", "-2", "--dst-shard", "1", "--to", to, "--amount", "2"},
+		{"balance", "--shard", "-1"},
+		{"receipt", "--shard", "-1", "--id", strings.Repeat("ab", 32)},
+		{"deploy", "--shard", "0", "--dst-shard", "1", "--package", "x", "--gas", "1"},
+		{"deploy", "--shard", "0", "--dst-shard", "0", "--package", "x", "--gas", "1"},
+		{"call", "--shard", "0", "--dst-shard", "1", "--contract", to, "--function", "F", "--gas", "1"},
+		{"call", "--shard", "1", "--dst-shard", "0", "--contract", to, "--function", "F", "--gas", "1"},
+	} {
+		out, err := run(args...)
+		if err == nil || out != "" {
+			t.Fatalf("%v: accepted (%q)", args, out)
+		}
+		if !strings.Contains(err.Error(), "non-negative") && !strings.Contains(err.Error(), "transfers only") {
+			t.Fatalf("%v: unexpected error %v", args, err)
+		}
+	}
+	if stub.hits != hits || len(stub.submitted) != 0 {
+		t.Fatalf("rejected commands reached the gateway: %d requests, %d submissions", stub.hits-hits, len(stub.submitted))
+	}
+	// Offline negative values sign nothing either.
+	if _, err = sign("--shard", "1", "--dst-shard", "-1"); err == nil {
+		t.Fatal("offline --dst-shard -1 signed")
+	}
+}
+
+func mustTx(t *testing.T, s Signed) map[string]any {
+	t.Helper()
+	var tx map[string]any
+	if err := json.Unmarshal(decodeSigned(t, s), &tx); err != nil {
+		t.Fatal(err)
+	}
+	return tx
 }
