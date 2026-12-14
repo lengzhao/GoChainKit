@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -194,6 +195,9 @@ func (s *Sync) replay(ctx context.Context, shard uint32) error {
 		queue = queue[1:]
 		for _, raw := range children[id] {
 			h, e := s.verify(ctx, shard, raw, false)
+			if errors.Is(e, ErrSafetyHalt) {
+				continue // archived conflict evidence: the shard stays halted
+			}
 			if e != nil {
 				return fmt.Errorf("neighbor archive shard %d: %w", shard, e)
 			}
@@ -231,9 +235,14 @@ func (s *Sync) verify(ctx context.Context, shard uint32, raw []byte, archive boo
 	if moved && !c.descends(c.best, old) {
 		s.stats.Reorgs++
 	}
+	evidence := c.conflict[1].ID == h.ID
 	s.mu.Unlock()
 	if e != nil {
 		if errors.Is(e, ErrSafetyHalt) {
+			// Archive the conflicting header so a restart halts again.
+			if archive && evidence {
+				return Header{}, errors.Join(e, s.store.putHeader(ctx, h))
+			}
 			return Header{}, e
 		}
 		return Header{}, fmt.Errorf("%w: %v", ErrProvider, e)
@@ -499,20 +508,77 @@ func (s *Sync) VerifyReference(ctx context.Context, shard uint32, slot uint64, i
 		return fmt.Errorf("shard %d block %x is not at slot %d", shard, id, slot)
 	}
 	if prev != "" && h.Parent != prev {
+		// When prev itself left the canonical chain, the referencing chain
+		// is the stale side and rolls back (consensus.md §6.2): wait. A
+		// break against a canonical prev is invalid (CV-18).
+		if p, ok := c.headers[prev]; ok {
+			if got, ok := c.canonical(p.Height); (!ok || got != prev) && c.replaceable(prev) {
+				return fmt.Errorf("%w: shard %d previous reference %x left the canonical chain", shardcap.ErrDiverged, shard, prev)
+			}
+		}
 		return fmt.Errorf("shard %d block %x does not extend the previous reference %x", shard, id, prev)
 	}
 	if got, ok := c.canonical(h.Height); !ok || got != id {
-		return fmt.Errorf("%w: shard %d slot %d", ErrNotCanonical, shard, slot)
+		if c.replaceable(id) {
+			// The local view may still move back to it: wait, do not judge.
+			return fmt.Errorf("%w: %w: shard %d slot %d", shardcap.ErrDiverged, ErrNotCanonical, shard, slot)
+		}
+		return fmt.Errorf("%w: shard %d slot %d conflicts with its finality", ErrNotCanonical, shard, slot)
 	}
 	return nil
 }
 
-// Finalized reports whether shard's block id has verified finality evidence.
-func (s *Sync) Finalized(shard uint32, id core.ID) bool {
+// Fork reports whether shard's verified block id has left the local
+// canonical chain and the global slot of its lowest non-canonical ancestor
+// (cap/shard ReferenceSource). An unknown block is fetched first.
+func (s *Sync) Fork(ctx context.Context, shard uint32, id core.ID) (uint64, bool, error) {
+	if _, e := s.Header(ctx, shard, id); e != nil {
+		return 0, false, e
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, ok := s.chains[shard]
-	return ok && c.halted == nil && c.finalized(id)
+	c, p, _ := s.chain(shard)
+	if c.halted != nil {
+		return 0, false, c.halted
+	}
+	h, forked := c.fork(id)
+	return h + p.Activation, forked, nil
+}
+
+// Finalized reports whether shard's block id has verified finality evidence.
+// A halted shard reports its halt: nothing depending on it may be voted.
+func (s *Sync) Finalized(_ context.Context, shard uint32, id core.ID) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, _, e := s.chain(shard)
+	if e != nil {
+		return false, e
+	}
+	if c.halted != nil {
+		return false, c.halted
+	}
+	return c.finalized(id), nil
+}
+
+// Halt is the SafetyHalt evidence of one neighbor (consensus.md §6.2): the
+// raw headers whose verified finality records contradict each other.
+type Halt struct {
+	Shard uint32
+	Err   string
+	A, B  []byte
+}
+
+// Halts returns the evidence of every halted neighbor, by ascending ID.
+func (s *Sync) Halts() []Halt {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Halt
+	for _, p := range s.c.Neighbors {
+		if c := s.chains[p.Shard]; c.halted != nil {
+			out = append(out, Halt{Shard: p.Shard, Err: c.halted.Error(), A: bytes.Clone(c.conflict[0].Raw), B: bytes.Clone(c.conflict[1].Raw)})
+		}
+	}
+	return out
 }
 
 // List returns the verified complete list shard's block id sends to Self,

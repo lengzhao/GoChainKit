@@ -34,6 +34,31 @@ type BranchChange struct {
 	OldHead, NewHead   core.ID
 	Detached, Attached []core.Block
 }
+
+// ErrDependency marks a block check that failed only because external data
+// the block depends on is not confirmed locally (yet, or any more), such as
+// a sharded block's neighbor reference. It never means corrupt records:
+// ledger recovery accepts a stored head failing with it, and the protocol's
+// dependency rollback (Rewinder) resolves it.
+var ErrDependency = errors.New("block dependency not confirmed")
+
+// ErrBelowFinality is returned by a Rewinder asked to drop a finalized block.
+var ErrBelowFinality = errors.New("rewind below the finalized block")
+
+// Rewinder is an optional BranchLedger capability for dependency
+// invalidation (docs/sharding/consensus.md §6.2): a block whose external
+// dependencies were replaced is invalid although it was valid when stored.
+// Rewind makes to, an ancestor of the head or the head itself, the head and
+// deletes every stored block descending from it, atomically; the caller has
+// proven the first of them invalid. Fork choice therefore cannot return to
+// them, also after a restart, and a re-delivered copy is validated again.
+// The returned change lists the detached blocks (old tip first) so their
+// transactions can return to the pool. Rewinding below the finalized block
+// fails with ErrBelowFinality.
+type Rewinder interface {
+	Rewind(ctx context.Context, to core.ID) (BranchChange, error)
+}
+
 type BranchLedger interface {
 	core.Ledger
 	Import(context.Context, core.ID, core.Block, core.ExecutionResult) (BranchChange, error)

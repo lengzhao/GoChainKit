@@ -5,10 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math/bits"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -19,7 +19,7 @@ import (
 
 // ErrUnavailable marks neighbor data that is not (yet) obtainable. A block
 // failing with it must be retried later, never rejected permanently.
-var ErrUnavailable = errors.New("neighbor data unavailable")
+var ErrUnavailable = fmt.Errorf("neighbor data unavailable: %w", chaincap.ErrDependency)
 
 // Directions of the binary tree, in header order.
 const (
@@ -208,6 +208,34 @@ type ReferenceSource interface {
 	// shard, verified against that block's out root; nil for a genesis block.
 	// Callers ask only for a reference VerifyReference accepted.
 	List(ctx context.Context, shard uint32, id core.ID) ([][]byte, error)
+	// Fork reports whether the verified block id of shard has left the local
+	// canonical chain of that shard and, if so, the global slot of its
+	// lowest ancestor that is no longer canonical (consensus.md §6.2: blocks
+	// of this shard from that slot + K on reference a replaced branch).
+	Fork(ctx context.Context, shard uint32, id core.ID) (slot uint64, forked bool, err error)
+	// Finalized reports whether block id of shard has verified finality
+	// evidence (consensus.md §7). Members vote only for heads whose
+	// references all have it (§5.1).
+	Finalized(ctx context.Context, shard uint32, id core.ID) (bool, error)
+}
+
+// ErrDiverged wraps ErrUnavailable: this shard's chain and the local view of
+// a neighbor disagree (a reference left the neighbor's canonical chain, or
+// the neighbor's block references another branch of this shard). It is
+// transient: the linked rollback of one side resolves it (consensus.md
+// §6.2), so producers and timeout votes wait.
+var ErrDiverged = fmt.Errorf("%w: neighbor view diverged", ErrUnavailable)
+
+// Revalidator is implemented by sharded protocols for linked rollback
+// (consensus.md §5.1, §6.2).
+type Revalidator interface {
+	// Stale returns the lowest block on the chain ending at head that
+	// references a neighbor block the local view no longer selects, or ""
+	// when every reference is canonical. Blocks above it are stale too.
+	Stale(ctx context.Context, chain core.ChainStore, head core.ID) (core.ID, error)
+	// Settled returns nil when every neighbor reference of b is finalized
+	// in its shard; otherwise members must not vote for b yet.
+	Settled(ctx context.Context, b core.Block) error
 }
 
 // Block is the neighbor input of one block of a sharded chain (cross-shard.md

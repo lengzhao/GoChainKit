@@ -36,7 +36,7 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	_ "github.com/lengzhao/GoChainKit/replication"
-	_ "github.com/lengzhao/GoChainKit/replication/neighbor"
+	"github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/shard"
 	_ "github.com/lengzhao/GoChainKit/storage"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
@@ -164,6 +164,12 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint32) {
 	p, e := build.RequireByID[*composed.Protocol](result, "protocol", "protocol")
 	if e != nil {
 		t.Fatal(e)
+	}
+	// Multi-shard nodes run the linked rollback worker (consensus.md §6.2).
+	if len(mf.Shards) > 1 {
+		if _, e = build.RequireByID[*neighbor.Rollback](result, "linked rollback", "rollback"); e != nil {
+			t.Fatal(e)
+		}
 	}
 	if got := p.Protocol().Network; got != mf.Network(id) {
 		t.Fatalf("assembled network %q, want %q", got, mf.Network(id))

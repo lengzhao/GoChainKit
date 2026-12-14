@@ -50,7 +50,7 @@ func (n *neighborNet) supply(s int, id core.ID) account.Supply {
 func (n *neighborNet) conserved(genesis uint64, addrs ...assetcap.Address) {
 	n.t.Helper()
 	var total, in uint64
-	for s := range 2 {
+	for s := range n.shards {
 		head := n.atHeight(s, n.shards[s].head(n.shards[s].nodes[0]).Header.Height)
 		for _, a := range addrs {
 			total += n.account(s, head, a).Balance
@@ -130,7 +130,7 @@ func TestNeighborCreditAfterK(t *testing.T) {
 		t.Skip("150 slots on two PoA shards")
 	}
 	const k = 30
-	n := newNeighborNetWith(t, neighborSpec{k: k, balances: [2]uint64{100, 7}, fees: [2]account.FeeTable{
+	n := newNeighborNetWith(t, neighborSpec{k: k, balances: []uint64{100, 7}, fees: []account.FeeTable{
 		{{Transfer: 2, CrossTransfer: 2}},
 		{{Transfer: 5, CrossTransfer: 5}},
 	}})
@@ -214,7 +214,7 @@ func TestNeighborCreditAfterK(t *testing.T) {
 // in full after it (nothing is charged in flight); replay of B's history
 // charges each block the fees of its own height.
 func TestNeighborFeesByHeight(t *testing.T) {
-	n := newNeighborNetWith(t, neighborSpec{k: nbrK, balances: [2]uint64{100, 10}, fees: [2]account.FeeTable{
+	n := newNeighborNetWith(t, neighborSpec{k: nbrK, balances: []uint64{100, 10}, fees: []account.FeeTable{
 		{{CrossTransfer: 2}},
 		{{Transfer: 5}, {From: 20, Transfer: 9}},
 	}})

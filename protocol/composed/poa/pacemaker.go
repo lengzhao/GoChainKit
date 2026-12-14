@@ -144,7 +144,7 @@ func (v *Voter) pace(ctx context.Context, head core.ID) error {
 		return nil
 	}
 	if v.deps.Inputs != nil {
-		if v.deps.Inputs.NextReady(ctx, b) != nil {
+		if v.deps.Inputs.NextReady(ctx, v.deps.Ledger, b) != nil {
 			return nil // WaitDeps: a fill block would lack the same inputs
 		}
 	}

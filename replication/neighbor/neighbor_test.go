@@ -8,12 +8,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
 
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/testbackend"
 )
 
 // fakeHeader is the test header encoding; Sig and Cert stand in for the
@@ -585,6 +589,7 @@ func TestReorgInvalidatesCanonicalMapping(t *testing.T) {
 	if e != nil || old[0].Block != f.a.canon[2] {
 		t.Fatal(e)
 	}
+	oldA1 := f.a.canon[1]
 	if e := s.Prefetch(ctx); e != nil {
 		t.Fatal(e)
 	}
@@ -602,8 +607,24 @@ func TestReorgInvalidatesCanonicalMapping(t *testing.T) {
 	if e != nil || in[0].Block != b2 || len(in[0].Items) != 1 || string(in[0].Items[0]) != "new" {
 		t.Fatalf("after reorg: %+v %v", in, e)
 	}
-	if e := s.VerifyReference(ctx, nbr, 2, old[0].Block, ""); !errors.Is(e, ErrNotCanonical) {
-		t.Fatalf("old reference still canonical: %v", e)
+	if e := s.VerifyReference(ctx, nbr, 2, old[0].Block, ""); !errors.Is(e, ErrNotCanonical) || !errors.Is(e, ErrUnavailable) {
+		t.Fatalf("old reference still canonical, or judged before the view settles: %v", e)
+	}
+	// A chain whose previous reference was replaced waits for its own
+	// rollback instead of judging the next reference invalid: building on
+	// it must not stop the node (07: members exited on this).
+	if e := s.VerifyReference(ctx, nbr, 2, b2, oldA1); !errors.Is(e, shardcap.ErrDiverged) {
+		t.Fatalf("stale previous reference: %v", e)
+	}
+	// Linked rollback locates the change by hash: A2's branch left the
+	// canonical chain at A1 (slot 1), A2' is canonical, A1 below it too.
+	if slot, forked, e := s.Fork(ctx, nbr, old[0].Block); e != nil || !forked || slot != 1 {
+		t.Fatalf("fork of old A2: %d %v %v", slot, forked, e)
+	}
+	for _, id := range []core.ID{b2, f.a.canon[0]} {
+		if _, forked, e := s.Fork(ctx, nbr, id); e != nil || forked {
+			t.Fatalf("canonical %x reported forked: %v", id, e)
+		}
 	}
 	if s.Stats().Reorgs != 1 {
 		t.Fatalf("reorgs %+v", s.Stats())
@@ -644,7 +665,7 @@ func TestFinalityEvidence(t *testing.T) {
 		if e := s.Prefetch(ctx); e != nil {
 			t.Fatal(e)
 		}
-		if !s.Finalized(nbr, f.a.canon[1]) || !s.Finalized(nbr, f.a.canon[2]) || s.Finalized(nbr, f.a.canon[3]) {
+		if !fin(s, f.a.canon[1]) || !fin(s, f.a.canon[2]) || fin(s, f.a.canon[3]) {
 			t.Fatal("finality evidence wrong")
 		}
 	})
@@ -653,7 +674,7 @@ func TestFinalityEvidence(t *testing.T) {
 		f.a.add(f.a.canon[3], msgs(4), blockOpt{fin: f.a.canon[3], finHeight: 3, badCert: true, canonical: true})
 		s := f.sync(t, nil, f.honest("a"))
 		_ = s.Prefetch(ctx)
-		if s.Finalized(nbr, f.a.canon[3]) || s.Stats().Faults == 0 {
+		if fin(s, f.a.canon[3]) || s.Stats().Faults == 0 {
 			t.Fatal("forged finality accepted")
 		}
 		if h, _ := s.Head(nbr); h.Height != 3 {
@@ -673,6 +694,10 @@ func TestFinalityEvidence(t *testing.T) {
 		if id, _ := s.Reference(ctx, nbr, 2); id != f.a.canon[2] {
 			t.Fatal("canonical chain dropped a finalized block")
 		}
+		// A reference to it is permanently invalid, not a wait.
+		if e := s.VerifyReference(ctx, nbr, 2, side, f.a.canon[1]); !errors.Is(e, ErrNotCanonical) || errors.Is(e, ErrUnavailable) {
+			t.Fatalf("reference conflicting with finality: %v", e)
+		}
 	})
 	t.Run("CV-20 conflicting finality halts", func(t *testing.T) {
 		f := newFixture(2)
@@ -691,6 +716,76 @@ func TestFinalityEvidence(t *testing.T) {
 			t.Fatalf("run continues after a halt: %v", e)
 		}
 	})
+}
+
+// CV-20 isolation alert: the evidence of a SafetyHalt names both
+// conflicting headers, stops everything that would let this shard vote on or
+// rebuild over the neighbor, is written to the evidence file while the node
+// stays up, and survives a restart from the archive.
+func TestSafetyHaltEvidence(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(2)
+	tip := f.a.add(f.a.canon[2], msgs(3), blockOpt{fin: f.a.canon[2], finHeight: 2, canonical: true})
+	side := f.a.add(f.a.canon[1], msgs(2), blockOpt{salt: "side"})
+	sideTip := f.a.add(side, msgs(3), blockOpt{fin: side, finHeight: 2})
+	path := filepath.Join(t.TempDir(), "neighbor.db")
+	db, e := testbackend.Bolt(t, path).Open(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	s := f.sync(t, db, f.honest("a"))
+	_ = s.Prefetch(ctx)
+	if _, e := s.Header(ctx, nbr, sideTip); !errors.Is(e, ErrSafetyHalt) {
+		t.Fatalf("conflict not detected: %v", e)
+	}
+	halts := s.Halts()
+	if len(halts) != 1 || halts[0].Shard != nbr {
+		t.Fatalf("halts %+v", halts)
+	}
+	ids := map[core.ID]bool{}
+	for _, raw := range [][]byte{halts[0].A, halts[0].B} {
+		id, _, e := f.v.Link(nbr, raw)
+		if e != nil {
+			t.Fatal(e)
+		}
+		ids[id] = true
+	}
+	if !ids[tip] || !ids[sideTip] {
+		t.Fatal("evidence does not name both finalizing headers")
+	}
+	if ok, e := s.Finalized(ctx, nbr, f.a.canon[1]); ok || !errors.Is(e, ErrSafetyHalt) {
+		t.Fatalf("votes not stopped: %v %v", ok, e)
+	}
+	if _, _, e := s.Fork(ctx, nbr, f.a.canon[1]); !errors.Is(e, ErrSafetyHalt) {
+		t.Fatalf("rollback not stopped: %v", e)
+	}
+	file := filepath.Join(t.TempDir(), "halt.jsonl")
+	svc := &Service{sync: s, started: make(chan struct{}), evidence: file}
+	close(svc.started)
+	rctx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	if e := svc.Run(rctx); e != nil {
+		t.Fatalf("service stopped the node: %v", e)
+	}
+	raw, e := os.ReadFile(file)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var got Halt
+	if e := json.Unmarshal(bytes.TrimSpace(raw), &got); e != nil || got.Shard != nbr || !bytes.Equal(got.B, halts[0].B) {
+		t.Fatalf("evidence file %q: %v", raw, e)
+	}
+	if e := db.Close(); e != nil {
+		t.Fatal(e)
+	}
+	db, e = testbackend.Bolt(t, path).Open(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer db.Close()
+	if again := f.sync(t, db).Halts(); len(again) != 1 {
+		t.Fatalf("restart forgot the halt: %+v", again)
+	}
 }
 
 func TestNeighborStallBoundsProgress(t *testing.T) {
@@ -774,4 +869,10 @@ func TestConfigValidation(t *testing.T) {
 	if _, e := New(context.Background(), f.cfg, nil, st); e == nil {
 		t.Fatal("nil verifier accepted")
 	}
+}
+
+// fin is Finalized without context or error, failing on neither.
+func fin(s *Sync, id core.ID) bool {
+	ok, e := s.Finalized(context.Background(), nbr, id)
+	return ok && e == nil
 }

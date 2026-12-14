@@ -78,14 +78,22 @@ type VoterDeps struct {
 	// schedules this member's own timeout votes.
 	Rules *Rules `json:"rules"`
 	// Inputs, if set, gates timeout votes on holding every input of the next
-	// block (neighbor references); without them a member waits instead.
+	// block (neighbor references); without them a member waits instead. It
+	// also gates votes on the head's references being final.
 	Inputs Inputs `json:"inputs,omitempty"`
 }
 
-// Inputs reports whether the next block on parent can be built and checked
-// locally; an error means waiting for dependencies (consensus.md WaitDeps).
+// Inputs reports the neighbor dependencies of blocks (consensus.md §3.2,
+// §5.1); an error means waiting for them.
 type Inputs interface {
-	NextReady(ctx context.Context, parent core.Block) error
+	// NextReady reports whether the next block on parent can be built and
+	// checked locally (WaitDeps).
+	NextReady(ctx context.Context, chain core.ChainStore, parent core.Block) error
+	// Settled reports whether every neighbor reference of b is finalized
+	// in its shard. Members vote for a head only then: a justified block can
+	// never be invalidated by an ordinary neighbor reorg, and a SafetyHalt
+	// of a neighbor stops votes. Members never vote for an ancestor instead.
+	Settled(ctx context.Context, b core.Block) error
 }
 
 type voteLock struct{ Target, Source uint64 }
@@ -109,6 +117,9 @@ type Voter struct {
 	reported  map[string]bool
 	finalized uint64
 	head      uint64
+	// unsettled is the head last skipped because its references were not
+	// final yet; Run asks again for it.
+	unsettled core.ID
 	outbox    chan SignedVote
 	used      bool
 	pacer
@@ -213,7 +224,10 @@ func (v *Voter) Run(ctx context.Context) error {
 				}
 				return e
 			}
-			if head != last {
+			v.mu.Lock()
+			waiting := v.unsettled == head
+			v.mu.Unlock()
+			if head != last || waiting {
 				if e = v.onHead(ctx, head); e != nil {
 					if ctx.Err() != nil {
 						return ctx.Err()
@@ -270,6 +284,17 @@ func (v *Voter) onHead(ctx context.Context, head core.ID) error {
 	if self < 0 {
 		return nil
 	}
+	if v.deps.Inputs != nil {
+		if e := v.deps.Inputs.Settled(ctx, b); e != nil {
+			v.mu.Lock()
+			v.unsettled = head
+			v.mu.Unlock()
+			return nil // retried by Run until the neighbors finalize
+		}
+	}
+	v.mu.Lock()
+	v.unsettled = ""
+	v.mu.Unlock()
 	vote := Vote{Source: f.Justified, Target: checkpointOf(t)}
 	domain, payload, e := VoteSigning(t.Header.Binding, vote)
 	if e != nil {

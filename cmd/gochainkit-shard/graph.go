@@ -173,14 +173,18 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) erro
 	proto["deps"].(map[string]string)["references"] = "neighbors"
 	p["neighbor-verifier"] = plugin("protocol/composed/poa/neighbor-verifier", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "shards": shards}, m("verifier", "verifier"))
 	p["neighbor-backend"] = plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(n.Directory, "neighbor.db")}, nil)
-	p["neighbors"] = plugin("replication/neighbor", map[string]any{"layout": self, "endpoints": endpoints}, m("verifier", "neighbor-verifier", "backend", "neighbor-backend"))
+	p["neighbors"] = plugin("replication/neighbor", map[string]any{"layout": self, "endpoints": endpoints, "evidenceFile": filepath.Join(n.Directory, "neighbor-halt.jsonl")}, m("verifier", "neighbor-verifier", "backend", "neighbor-backend"))
+	// Linked rollback (consensus.md §6.2): rewinds the ledger when a
+	// neighbor replaces a referenced branch and re-pools displaced
+	// transactions; rebuilding is ordinary production under timeouts.
+	p["rollback"] = plugin("replication/neighbor/rollback", nil, m("protocol", "protocol", "ledger", "ledger", "pool", "pool", "observer", "metrics"))
 	p["api-height"] = plugin("api/height", nil, m("protocol", "protocol", "ledger", "ledger"))
 	p["api-neighbor"] = plugin("replication/neighbor/server", map[string]any{"shard": id}, m("protocol", "protocol", "ledger", "ledger", "heights", "api-height", "neighbors", "neighbors"))
 	api := p["api"].(map[string]any)["deps"].(map[string]any)
 	api["modules"] = append(api["modules"].([]string), "api-neighbor")
 	node := p["node"].(map[string]any)["deps"].(map[string]any)
 	node["resources"] = append([]string{"neighbors"}, node["resources"].([]string)...)
-	node["workers"] = append(node["workers"].([]string), "neighbors")
+	node["workers"] = append(node["workers"].([]string), "neighbors", "rollback")
 	return nil
 }
 

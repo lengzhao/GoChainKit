@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	heightapi "github.com/lengzhao/GoChainKit/api/height"
@@ -30,10 +32,17 @@ import (
 
 const nbrK = 3
 
-// clusterServing serves the current ledger of a cluster's first member.
-type clusterServing struct{ c *cluster }
+// clusterServing serves the current ledger of a cluster's first member,
+// unavailable while down is set.
+type clusterServing struct {
+	c    *cluster
+	down *atomic.Bool
+}
 
 func (s clusterServing) local() (*neighbor.Local, error) {
+	if s.down != nil && s.down.Load() {
+		return nil, fmt.Errorf("%w: shard offline", shardcap.ErrUnavailable)
+	}
 	n := s.c.nodes[0]
 	idx, e := heightapi.New(heightapi.Config{}, heightapi.Deps{Protocol: n.p, Ledger: n.store})
 	if e != nil {
@@ -70,26 +79,44 @@ type neighborNet struct {
 	t       *testing.T
 	ctx     context.Context
 	k       uint64
-	layouts [2]*shardcap.Layout
-	shards  [2]*cluster
-	syncs   [2]*neighbor.Sync
-	vs      [2]*NeighborVerifier
-	dbs     [2]string
-	open_   [2]storagecap.Database
+	layouts []*shardcap.Layout
+	shards  []*cluster
+	syncs   []*neighbor.Sync
+	vs      []*NeighborVerifier
+	dbs     []string
+	open_   []storagecap.Database
 	user    *user
-	urls    [2]string
+	urls    []string
+	// down makes shard s's neighbor API unavailable to its neighbors.
+	down []*atomic.Bool
 }
 
 func newNeighborNet(t *testing.T) *neighborNet {
-	return newNeighborNetWith(t, neighborSpec{k: nbrK, balances: [2]uint64{1_000_000, 0}})
+	return newNeighborNetWith(t, neighborSpec{k: nbrK, balances: []uint64{1_000_000, 0}})
 }
 
-// neighborSpec configures a neighborNet: K, the user's genesis balance on
-// each shard (the same address on both chains) and each chain's fee table.
+// neighborSpec configures a neighborNet: K, the number of shards of the
+// 0-rooted binary tree (default 2), the user's genesis balance on each shard
+// (the same address on every chain) and each chain's fee table.
 type neighborSpec struct {
 	k        uint64
-	balances [2]uint64
-	fees     [2]account.FeeTable
+	shards   int
+	balances []uint64
+	fees     []account.FeeTable
+}
+
+// treeNeighbors lists the neighbors of shard s in a tree of n shards.
+func treeNeighbors(s, n int) []int {
+	var out []int
+	if s > 0 {
+		out = append(out, (s-1)/2)
+	}
+	for _, c := range []int{2*s + 1, 2*s + 2} {
+		if c < n {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // newNeighborNetWith builds two sharded account chains under the neighbor
@@ -98,21 +125,34 @@ type neighborSpec struct {
 func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 	ctx := context.Background()
 	platform := sha256.Sum256([]byte("neighbor test platform"))
-	net := &neighborNet{t: t, ctx: ctx, k: spec.k, user: xsUser(0, 'n')}
-	var raws [2][]byte
-	ids := make([]core.ID, 2)
-	for s := range uint32(2) {
-		l := &shardcap.Layout{Platform: platform, Shard: s, Delay: spec.k, PairMessages: 8, Activation: []uint64{0, 0}, Genesis: []core.ID{core.ID(make([]byte, 32)), core.ID(make([]byte, 32))}}
+	count := max(spec.shards, 2)
+	net := &neighborNet{t: t, ctx: ctx, k: spec.k, user: xsUser(0, 'n'),
+		layouts: make([]*shardcap.Layout, count), shards: make([]*cluster, count), syncs: make([]*neighbor.Sync, count), vs: make([]*NeighborVerifier, count),
+		dbs: make([]string, count), open_: make([]storagecap.Database, count), urls: make([]string, count)}
+	for range count {
+		net.down = append(net.down, new(atomic.Bool))
+	}
+	raws := make([][]byte, count)
+	ids := make([]core.ID, count)
+	for s := range uint32(count) {
+		l := &shardcap.Layout{Platform: platform, Shard: s, Delay: spec.k, PairMessages: 8, Activation: make([]uint64, count)}
+		for range count {
+			l.Genesis = append(l.Genesis, core.ID(make([]byte, 32)))
+		}
 		c := newClusterSpec(t, 4, byte(s+1))
 		c.network = account.ShardNetwork(platform[:], s)
 		var alloc []assetcap.Allocation
-		if b := spec.balances[s]; b != 0 {
-			alloc = []assetcap.Allocation{{Address: net.user.addr, Amount: b}}
+		if int(s) < len(spec.balances) && spec.balances[s] != 0 {
+			alloc = []assetcap.Allocation{{Address: net.user.addr, Amount: spec.balances[s]}}
 		}
-		self, fees := s, spec.fees[s]
+		var fees account.FeeTable
+		if int(s) < len(spec.fees) {
+			fees = spec.fees[s]
+		}
+		self := s
 		c.model = func() (cmodel.Engine, error) {
 			return account.New(account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc, Fees: fees,
-				Shard: &account.ShardConfig{Platform: platform[:], ID: self, Count: 2}})
+				Shard: &account.ShardConfig{Platform: platform[:], ID: self, Count: uint32(count)}})
 		}
 		c.layout = l
 		engine, e := c.model()
@@ -139,15 +179,19 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 	for _, l := range net.layouts {
 		copy(l.Genesis, ids)
 	}
-	for s := range 2 {
-		o := 1 - s
-		v, e := NewNeighborVerifier(NeighborVerifierConfig{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot,
-			Shards: []NeighborShard{{Layout: net.layouts[o], Members: net.shards[o].members, Genesis: raws[o]}}}, NeighborVerifierDeps{Verifier: &suite.Verifier{}})
+	for s := range count {
+		var shards []NeighborShard
+		serving := map[uint32]neighbor.Serving{}
+		for _, o := range treeNeighbors(s, count) {
+			shards = append(shards, NeighborShard{Layout: net.layouts[o], Members: net.shards[o].members, Genesis: raws[o]})
+			serving[uint32(o)] = clusterServing{c: net.shards[o], down: net.down[o]}
+		}
+		v, e := NewNeighborVerifier(NeighborVerifierConfig{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Shards: shards}, NeighborVerifierDeps{Verifier: &suite.Verifier{}})
 		if e != nil {
 			t.Fatal(e)
 		}
 		net.vs[s] = v
-		srv := httptest.NewServer(neighbor.Handler(neighbor.Static(map[uint32]neighbor.Serving{uint32(o): clusterServing{net.shards[o]}}), 2))
+		srv := httptest.NewServer(neighbor.Handler(neighbor.Static(serving), 2))
 		t.Cleanup(srv.Close)
 		net.urls[s] = srv.URL
 		net.dbs[s] = filepath.Join(t.TempDir(), "neighbor.db")
@@ -273,7 +317,7 @@ func TestNeighborSyncBetweenPoAShards(t *testing.T) {
 	}
 	// Finality evidence from shard 0's own certificates.
 	f, _ := HeaderFinality(heads[0])
-	if f.Finalized.Height == 0 || !n.syncs[1].Finalized(0, core.ID(string(f.Finalized.ID))) {
+	if f.Finalized.Height == 0 || !func() bool { ok, _ := n.syncs[1].Finalized(n.ctx, 0, core.ID(string(f.Finalized.ID))); return ok }() {
 		t.Fatalf("finalized %d not proven to the neighbor", f.Finalized.Height)
 	}
 	// Restart offline: every fetched slot replays from the archive.
@@ -303,14 +347,14 @@ func TestNeighborVerifierRejectsForgery(t *testing.T) {
 	}
 	v, ctx := n.vs[1], n.ctx
 	parentID := n.atHeight(0, 4)
-	parentRaw, e := clusterServing{n.shards[0]}.Block(ctx, parentID)
+	parentRaw, e := clusterServing{c: n.shards[0]}.Block(ctx, parentID)
 	if e != nil {
 		t.Fatal(e)
 	}
 	g, _ := v.Genesis(0)
 	parent := g
 	for h := uint64(1); h <= 4; h++ {
-		raw, _ := clusterServing{n.shards[0]}.Block(ctx, n.atHeight(0, h))
+		raw, _ := clusterServing{c: n.shards[0]}.Block(ctx, n.atHeight(0, h))
 		if parent, e = v.Verify(ctx, 0, raw, parent); e != nil {
 			t.Fatal(e)
 		}
@@ -318,7 +362,7 @@ func TestNeighborVerifierRejectsForgery(t *testing.T) {
 	if string(parent.Raw) != string(parentRaw) {
 		t.Fatal("verified chain mismatch")
 	}
-	raw, _ := clusterServing{n.shards[0]}.Block(ctx, n.atHeight(0, 5))
+	raw, _ := clusterServing{c: n.shards[0]}.Block(ctx, n.atHeight(0, 5))
 	if _, e := v.Verify(ctx, 0, raw, parent); e != nil {
 		t.Fatal(e)
 	}
@@ -346,7 +390,7 @@ func TestNeighborVerifierRejectsForgery(t *testing.T) {
 	}
 	// Out roots: the verifier recomputes the root of the committed list.
 	h5, _ := v.Verify(ctx, 0, raw, parent)
-	items, e := clusterServing{n.shards[0]}.Outbox(ctx, h5.ID, 1)
+	items, e := clusterServing{c: n.shards[0]}.Outbox(ctx, h5.ID, 1)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -371,7 +415,7 @@ func cloneEnv(e composed.Envelope) composed.Envelope {
 
 // atHeight is shard s's canonical block ID at h on its first member.
 func (n *neighborNet) atHeight(s int, h uint64) core.ID {
-	c, e := clusterServing{n.shards[s]}.Height(n.ctx, h)
+	c, e := clusterServing{c: n.shards[s]}.Height(n.ctx, h)
 	if e != nil || len(c.IDs) == 0 {
 		n.t.Fatalf("shard %d height %d: %v", s, h, e)
 	}
@@ -389,7 +433,7 @@ func (n *neighborNet) verified(h uint64) (shardcap.NeighborHeader, []byte) {
 	}
 	var raw []byte
 	for i := uint64(1); i <= h; i++ {
-		if raw, e = (clusterServing{n.shards[0]}).Block(n.ctx, n.atHeight(0, i)); e != nil {
+		if raw, e = (clusterServing{c: n.shards[0]}).Block(n.ctx, n.atHeight(0, i)); e != nil {
 			n.t.Fatal(e)
 		}
 		if head, e = v.Verify(n.ctx, 0, raw, head); e != nil {
@@ -430,12 +474,12 @@ func TestNeighborViewChangeAndRecovery(t *testing.T) {
 	hf := fill.Header.Height
 	// Legal view change, then the following block in the same view.
 	parent, _ := n.verified(hf - 1)
-	raw, _ := clusterServing{s0}.Block(ctx, fill.ID())
+	raw, _ := clusterServing{c: s0}.Block(ctx, fill.ID())
 	fh, e := n.vs[1].Verify(ctx, 0, raw, parent)
 	if e != nil || fh.Score.View != fill.Header.View {
 		t.Fatalf("legal view change rejected: %v", e)
 	}
-	nextRaw, _ := clusterServing{s0}.Block(ctx, n.atHeight(0, hf+1))
+	nextRaw, _ := clusterServing{c: s0}.Block(ctx, n.atHeight(0, hf+1))
 	if _, e = n.vs[1].Verify(ctx, 0, nextRaw, fh); e != nil {
 		t.Fatalf("block after the fill: %v", e)
 	}

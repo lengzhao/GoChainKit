@@ -18,6 +18,7 @@ import (
 	custody "github.com/lengzhao/GoChainKit/keystore/signer"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
+	"github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/storage"
 	"path/filepath"
 	"testing"
@@ -88,9 +89,16 @@ type cluster struct {
 	pool []core.Transaction
 	// genesis is the genesis block ID shared by all members.
 	genesis core.ID
-	// layout and refs enable the neighbor-reference protocol.
+	// layout and refs enable the neighbor-reference protocol; members then
+	// also run the linked rollback check every round.
 	layout *shardcap.Layout
 	refs   shardcap.ReferenceSource
+	// mute suppresses every vote (a shard that keeps producing but cannot
+	// finalize, so its recent blocks stay replaceable).
+	mute bool
+	// rewinds counts linked rollbacks per member index and the deepest one.
+	rewinds map[int]int
+	deepest int
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -236,11 +244,16 @@ func (c *cluster) block(n *clusterNode, id core.ID) composed.Envelope {
 
 // produce builds, seals and locally imports the next block of n.
 func (c *cluster) produce(n *clusterNode) (core.Block, error) {
-	ctx := c.ctx
-	parent, e := n.store.Head(ctx)
+	parent, e := n.store.Head(c.ctx)
 	if e != nil {
 		return nil, e
 	}
+	return c.produceOn(n, parent)
+}
+
+// produceOn builds, seals and locally imports a child of parent by n.
+func (c *cluster) produceOn(n *clusterNode, parent core.ID) (core.Block, error) {
+	ctx := c.ctx
 	pb, e := n.store.Block(ctx, parent)
 	if e != nil {
 		return nil, e
@@ -409,6 +422,9 @@ func (c *cluster) syncAll() {
 // vote lets every online node vote for its head and delivers all votes to
 // connected nodes (twice when duplicate delivery is on).
 func (c *cluster) vote() {
+	if c.mute {
+		return
+	}
 	var out []struct {
 		from *clusterNode
 		sv   SignedVote
@@ -482,7 +498,7 @@ func (c *cluster) step() {
 // settle runs production, voting and timeouts until nothing changes.
 func (c *cluster) settle() {
 	for range 256 {
-		progressed := false
+		progressed := c.rollback()
 		for _, n := range c.nodes {
 			if !n.online {
 				continue
@@ -518,6 +534,43 @@ func (c *cluster) settle() {
 	c.t.Fatal("cluster did not settle")
 }
 
+// rollback runs the linked rollback check (replication/neighbor Rollback)
+// on every online member of a sharded cluster and returns the displaced
+// user transactions to the gossiped pool. It reports whether any rewound.
+func (c *cluster) rollback() bool {
+	if c.layout == nil || c.refs == nil {
+		return false
+	}
+	rewound := false
+	for _, n := range c.nodes {
+		if !n.online {
+			continue
+		}
+		change, e := neighbor.Rewind(c.ctx, n.p, n.store)
+		if errors.Is(e, shardcap.ErrUnavailable) {
+			continue
+		}
+		if e != nil {
+			c.t.Fatalf("m%02d rollback: %v", n.index, e)
+		}
+		if len(change.Detached) == 0 {
+			continue
+		}
+		rewound = true
+		if c.rewinds == nil {
+			c.rewinds = map[int]int{}
+		}
+		c.rewinds[n.index]++
+		c.deepest = max(c.deepest, len(change.Detached))
+		txs, e := neighbor.Displaced(n.p, change)
+		if e != nil {
+			c.t.Fatal(e)
+		}
+		c.pool = append(c.pool, txs...)
+	}
+	return rewound
+}
+
 // timeouts lets every online member pace its timeout for the next height
 // and delivers the timeout votes to connected nodes. It reports whether any
 // node pooled a new timeout certificate.
@@ -537,6 +590,7 @@ func (c *cluster) timeouts() bool {
 		st   SignedTimeout
 	}
 	var out []msg
+	fresh := false
 	for _, n := range c.nodes {
 		if !n.online {
 			continue
@@ -546,7 +600,12 @@ func (c *cluster) timeouts() bool {
 			c.t.Fatal(e)
 		}
 		for len(n.voter.toutbox) > 0 {
-			out = append(out, msg{n, <-n.voter.toutbox})
+			out, fresh = append(out, msg{n, <-n.voter.toutbox}), true
+		}
+		// Voter.Run rebroadcasts the latest own timeout periodically, so
+		// members that were offline when it was first sent still get it.
+		if own := n.voter.ownTimeout(); own != nil {
+			out = append(out, msg{n, *own})
 		}
 	}
 	for _, m := range out {
@@ -563,7 +622,7 @@ func (c *cluster) timeouts() bool {
 			<-n.voter.toutbox
 		}
 	}
-	return len(out) > 0 || pooled() != before
+	return fresh || pooled() != before
 }
 
 func (c *cluster) steps(k int) {

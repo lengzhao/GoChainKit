@@ -53,13 +53,16 @@ type chain struct {
 	best    core.ID
 	canon   []core.ID // canon[i] is the canonical ID at height i; nil when stale
 	// final is the highest finality checkpoint seen; all checkpoints must lie
-	// on one chain.
-	final  Header
-	halted error
+	// on one chain. finalBy is the header whose finality record proved it.
+	final, finalBy Header
+	halted         error
+	// conflict holds the two headers whose finality records contradict each
+	// other once halted (consensus.md §6.2 SafetyHalt evidence).
+	conflict [2]Header
 }
 
 func newChain(g Header) *chain {
-	return &chain{shard: g.Shard, genesis: g, headers: map[core.ID]Header{g.ID: g}, best: g.ID, final: g}
+	return &chain{shard: g.Shard, genesis: g, headers: map[core.ID]Header{g.ID: g}, best: g.ID, final: g, finalBy: g}
 }
 
 // ancestor returns the ancestor of id at height, false if unknown.
@@ -99,16 +102,22 @@ func (c *chain) add(h Header) (bool, error) {
 		switch {
 		case f.Height > c.final.Height:
 			if !c.descends(f.ID, c.final) {
-				c.halted = fmt.Errorf("%w: shard %d finalized %x at %d and %x at %d", ErrSafetyHalt, c.shard, c.final.ID, c.final.Height, f.ID, f.Height)
-				return false, c.halted
+				return false, c.halt(h, f)
 			}
-			c.final = f
+			c.final, c.finalBy = f, h
 		case !c.descends(c.final.ID, f):
-			c.halted = fmt.Errorf("%w: shard %d finalized %x at %d and %x at %d", ErrSafetyHalt, c.shard, c.final.ID, c.final.Height, f.ID, f.Height)
-			return false, c.halted
+			return false, c.halt(h, f)
 		}
 	}
 	return c.choose(h), nil
+}
+
+// halt records that header by finalizes f, contradicting the checkpoint
+// proved earlier, and stops the chain: nothing may depend on it any more.
+func (c *chain) halt(by, f Header) error {
+	c.halted = fmt.Errorf("%w: shard %d finalized %x at %d and %x at %d", ErrSafetyHalt, c.shard, c.final.ID, c.final.Height, f.ID, f.Height)
+	c.conflict = [2]Header{c.finalBy.Clone(), by.Clone()}
+	return c.halted
 }
 
 func better(a, b Header) bool {
@@ -158,6 +167,29 @@ func (c *chain) canonical(height uint64) (core.ID, bool) {
 		return "", false
 	}
 	return c.canon[height], true
+}
+
+// fork returns the height of the lowest ancestor of known header id that is
+// not canonical; false when id itself is canonical. Genesis always is.
+func (c *chain) fork(id core.ID) (uint64, bool) {
+	h := c.headers[id]
+	if got, ok := c.canonical(h.Height); ok && got == id {
+		return 0, false
+	}
+	for {
+		p := c.headers[h.Parent]
+		if got, ok := c.canonical(p.Height); ok && got == p.ID {
+			return h.Height, true
+		}
+		h = p
+	}
+}
+
+// replaceable reports whether a known header that is not canonical may still
+// become canonical: only blocks descending from the finality checkpoint can.
+// Others are permanently invalid as references (consensus.md §4).
+func (c *chain) replaceable(id core.ID) bool {
+	return c.descends(id, c.final)
 }
 
 // finalized reports whether id is at or below the highest finality

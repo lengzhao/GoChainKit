@@ -573,10 +573,12 @@ func TestBackReference(t *testing.T) {
 			if asked := slices.Compact(slices.Sorted(slices.Values(src.asked))); len(asked) != 3 {
 				t.Fatalf("h=2K asked %v", asked)
 			}
-			// A wrong ancestor: B[K] built on another branch of A.
+			// A wrong ancestor: B[K] built on another branch of A. One of
+			// the two chains rolls back (consensus.md §6.2), so the block
+			// waits as diverged instead of being judged (S5).
 			src.forged = map[string]core.ID{fmt.Sprint(3, "@", k): fakeRef(1, 0)}
 			e := c.candidate(2*k, func(*composed.Header) {})
-			if e == nil || errors.Is(e, shardcap.ErrUnavailable) || !strings.Contains(e.Error(), "another branch") {
+			if e == nil || !errors.Is(e, shardcap.ErrDiverged) || !strings.Contains(e.Error(), "another branch") {
 				t.Fatalf("wrong ancestor: %v", e)
 			}
 			// h = 2K+1 compares with A's block at slot 1, not the genesis.
@@ -600,3 +602,11 @@ func TestBackReference(t *testing.T) {
 		})
 	}
 }
+
+// Fork reports every fake reference canonical; the fake view never reorgs.
+func (s *refSource) Fork(context.Context, uint32, core.ID) (uint64, bool, error) {
+	return 0, false, nil
+}
+
+// Finalized reports every fake reference final.
+func (s *refSource) Finalized(context.Context, uint32, core.ID) (bool, error) { return true, nil }

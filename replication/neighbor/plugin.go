@@ -2,9 +2,11 @@ package neighbor
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strconv"
 	"sync"
 	"time"
@@ -29,6 +31,9 @@ type ServiceConfig struct {
 	Endpoints map[string][]string `json:"endpoints"`
 	Interval  string              `json:"interval,omitempty"`
 	Timeout   string              `json:"timeout,omitempty"`
+	// EvidenceFile, if set, receives one JSON Halt per line when a neighbor
+	// shows conflicting finality (consensus.md §6.2 SafetyHalt alert).
+	EvidenceFile string `json:"evidenceFile,omitempty"`
 }
 
 // ServiceDeps: the protocol's neighbor verifier and the archive backend.
@@ -49,6 +54,7 @@ type Service struct {
 	sync      *Sync
 	db        storagecap.Database
 	started   chan struct{}
+	evidence  string
 }
 
 func duration(s string, def time.Duration) (time.Duration, error) {
@@ -77,7 +83,7 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 	if cfg.Timeout, e = duration(c.Timeout, 3*time.Second); e != nil {
 		return nil, e
 	}
-	s := &Service{cfg: cfg, v: d.Verifier, backend: d.Backend, started: make(chan struct{})}
+	s := &Service{cfg: cfg, v: d.Verifier, backend: d.Backend, started: make(chan struct{}), evidence: c.EvidenceFile}
 	known := map[uint32]bool{}
 	for _, p := range cfg.Neighbors {
 		known[p.Shard] = true
@@ -180,14 +186,46 @@ func (s *Service) Stop(context.Context) error {
 	return e
 }
 
-// Run prefetches until ctx ends (node worker).
+// Run prefetches until ctx ends (node worker). On a SafetyHalt it writes
+// the conflict evidence, stops prefetching and keeps the node up: every
+// block of this shard references all neighbors, so production, timeout
+// votes and votes stop through the halted references, while the read-only
+// interfaces stay available for diagnosis. Recovery is manual (new manifest
+// or genesis).
 func (s *Service) Run(ctx context.Context) error {
 	select {
 	case <-ctx.Done():
 		return nil
 	case <-s.started:
 	}
-	return s.Sync().Run(ctx)
+	y := s.Sync()
+	e := y.Run(ctx)
+	if !errors.Is(e, ErrSafetyHalt) {
+		return e
+	}
+	if e := s.alert(y.Halts()); e != nil {
+		return e
+	}
+	<-ctx.Done()
+	return nil
+}
+
+// alert appends each halt's evidence to the evidence file.
+func (s *Service) alert(halts []Halt) error {
+	if s.evidence == "" || len(halts) == 0 {
+		return nil
+	}
+	f, e := os.OpenFile(s.evidence, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
+	if e != nil {
+		return fmt.Errorf("neighbor halt evidence: %w", e)
+	}
+	for _, h := range halts {
+		line, _ := json.Marshal(h)
+		if _, e = f.Write(append(line, '\n')); e != nil {
+			break
+		}
+	}
+	return errors.Join(e, f.Sync(), f.Close())
 }
 
 // Sync returns the running Sync, nil before Start.
@@ -227,6 +265,22 @@ func (s *Service) List(ctx context.Context, shard uint32, id core.ID) ([][]byte,
 		return nil, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
 	}
 	return y.List(ctx, shard, id)
+}
+
+func (s *Service) Fork(ctx context.Context, shard uint32, id core.ID) (uint64, bool, error) {
+	y, e := s.open(ctx)
+	if e != nil {
+		return 0, false, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+	}
+	return y.Fork(ctx, shard, id)
+}
+
+func (s *Service) Finalized(ctx context.Context, shard uint32, id core.ID) (bool, error) {
+	y, e := s.open(ctx)
+	if e != nil {
+		return false, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+	}
+	return y.Finalized(ctx, shard, id)
 }
 
 var _ shardcap.ReferenceSource = (*Service)(nil)

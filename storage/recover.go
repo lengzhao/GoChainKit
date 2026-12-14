@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -67,6 +68,11 @@ func (s *KVStore) verifyOpened(ctx context.Context, database capstorage.Database
 			}
 			if e == nil {
 				e = s.p.ValidateBlock(ctx, reader, parent, block, result)
+				// A head whose external dependencies are not confirmed now
+				// is still an intact record; the protocol rolls it back.
+				if errors.Is(e, chaincap.ErrDependency) {
+					e = nil
+				}
 			}
 			if e == nil {
 				var snap core.StateReader

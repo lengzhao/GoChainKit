@@ -135,6 +135,18 @@ func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64
 		if len(id) != shardcap.HashSize {
 			return nil, fmt.Errorf("shard %d@%d: invalid reference", edge.Neighbor, edge.Target)
 		}
+		// The parent may still reference a branch the neighbor replaced;
+		// then this chain rolls back first (consensus.md §6.2) and nothing
+		// is built on it meanwhile.
+		if parent != nil && edge.Target != edge.Start && len(parent.Links) == shardcap.Directions && parent.Links[d] != nil {
+			prev := core.ID(string(parent.Links[d].Ref))
+			if e := p.cfg.References.VerifyReference(ctx, edge.Neighbor, edge.Target, id, prev); e != nil {
+				if errors.Is(e, shardcap.ErrUnavailable) {
+					return nil, fmt.Errorf("shard %d@%d: %w", edge.Neighbor, edge.Target, e)
+				}
+				return nil, fmt.Errorf("shard %d@%d: %w: %v", edge.Neighbor, edge.Target, shardcap.ErrDiverged, e)
+			}
+		}
 		// The list must be at hand too: execution consumes it.
 		if _, e := p.cfg.References.List(ctx, edge.Neighbor, id); e != nil {
 			return nil, fmt.Errorf("shard %d block %x list: %w", edge.Neighbor, id, e)
@@ -196,17 +208,34 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 	return &shardcap.Block{Layout: l, Slot: slot, Credits: in.Credits}, nil
 }
 
-// NextReady reports whether the next block on parent has every neighbor
-// input locally: an error wrapping shardcap.ErrUnavailable means waiting.
-// Members gate timeout votes on it (consensus.md §3.2: no fill block can
-// replace missing data).
-func (p *Protocol) NextReady(ctx context.Context, parent core.Block) error {
+// NextReady reports whether the next block on parent, read with chain, has
+// every neighbor input locally and agrees with each neighbor's reference
+// back to this chain: an error wrapping shardcap.ErrUnavailable means
+// waiting. Members gate timeout votes on it (consensus.md §3.2: no fill
+// block can replace missing data or a neighbor that has not rolled back).
+func (p *Protocol) NextReady(ctx context.Context, chain core.ChainStore, parent core.Block) error {
 	old, e := Unwrap(parent)
 	if e != nil {
 		return e
 	}
-	_, e = p.draftLinks(ctx, &old.Header, old.Header.Height+1)
-	return e
+	h := Header{Parent: []byte(parent.ID()), Height: old.Header.Height + 1}
+	if h.Links, e = p.draftLinks(ctx, &old.Header, h.Height); e != nil || p.cfg.Shard == nil {
+		return e
+	}
+	slot, e := p.cfg.Shard.Slot(h.Height)
+	if e != nil {
+		return e
+	}
+	for d, link := range h.Links {
+		edge := p.cfg.Shard.Edge(slot, d)
+		if edge.State != shardcap.Referencing || link == nil || edge.Target == p.cfg.Shard.Activation[edge.Neighbor] {
+			continue
+		}
+		if e := p.validateBackReference(ctx, chain, h, d, edge, core.ID(string(link.Ref))); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 // finalizeLinks sets the out root of every live direction of h.
@@ -334,7 +363,8 @@ func (p *Protocol) validateBackReference(ctx context.Context, history core.Chain
 		return fmt.Errorf("link %d back reference: own ancestor: %w", d, e)
 	}
 	if back != want {
-		return fmt.Errorf("link %d: shard %d@%d references another branch of this shard at slot %d", d, edge.Neighbor, edge.Target, edge.Target-l.Delay)
+		// Either side may still roll back (consensus.md §6.2): wait.
+		return fmt.Errorf("link %d: shard %d@%d references another branch of this shard at slot %d: %w", d, edge.Neighbor, edge.Target, edge.Target-l.Delay, shardcap.ErrDiverged)
 	}
 	return nil
 }

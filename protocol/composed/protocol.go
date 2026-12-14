@@ -496,7 +496,13 @@ func (p *Protocol) ValidateBlock(ctx context.Context, chain core.ChainStore, par
 	return p.validate(ctx, chain, parent, b, r, true)
 }
 func (p *Protocol) ValidateProposal(ctx context.Context, chain core.ChainStore, parent, b core.Block, r core.ExecutionResult) error {
-	return p.validate(ctx, chain, parent, b, r, false)
+	e := p.validate(ctx, chain, parent, b, r, false)
+	if errors.Is(e, shardcap.ErrUnavailable) {
+		// A neighbor view that diverged from this chain while drafting is
+		// waiting, not a fault (consensus.md §6.2): no proposal now.
+		return fmt.Errorf("%w: %v", core.ErrNoProposal, e)
+	}
+	return e
 }
 
 // CommitState follows the bound scheme: flat/v1 rehashes the full state
