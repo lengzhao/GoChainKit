@@ -152,6 +152,7 @@ func runInit(ctx context.Context, args []string) error {
 	shards := f.Uint("shards", 1, "number of shards")
 	validators := f.Int("validators", 21, "members per shard")
 	slot := f.Int64("slot-seconds", shard.DefaultSlotSeconds, "slot length")
+	refDelay := f.Int64("delay-seconds", shard.DefaultDelaySeconds, "neighbor reference delay D, a multiple of slot-seconds (K = D / slot)")
 	genesis := f.Int64("genesis-time", 0, "genesis Unix time (default: now + genesis-delay)")
 	delay := f.Duration("genesis-delay", 30*time.Second, "genesis offset from now when genesis-time is 0")
 	host := f.String("host", "127.0.0.1", "IPv4 address the nodes listen and dial on")
@@ -178,7 +179,7 @@ func runInit(ctx context.Context, args []string) error {
 	if e = newDir(root); e != nil {
 		return e
 	}
-	mf := shard.Manifest{Version: 1, Name: *name, ShardCount: uint32(*shards), GenesisTime: *genesis, SlotSeconds: *slot, EpochSlots: shard.DefaultEpochSlots}
+	mf := shard.Manifest{Version: shard.Version, Name: *name, ShardCount: uint32(*shards), GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay, EpochSlots: shard.DefaultEpochSlots}
 	layout := Layout{Manifest: filepath.Join(root, "platform.yaml")}
 	faucetDir := filepath.Join(root, "faucet")
 	if *accounts < 0 || *accounts > 4096 || *accounts > 0 && *balance == 0 {

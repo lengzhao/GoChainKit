@@ -1,0 +1,65 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"testing"
+
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+	"github.com/lengzhao/GoChainKit/shard"
+)
+
+func layoutManifest(n uint32) *shard.Manifest {
+	mf := &shard.Manifest{Version: shard.Version, Name: "layouts", ShardCount: n, GenesisTime: 1700000000}
+	for s := range n {
+		mf.Shards = append(mf.Shards, shard.Shard{ID: s, Members: []shard.Member{{ID: fmt.Sprint("s", s), Key: shard.Key{Algorithm: shard.KeyAlgorithm, Bytes: bytes.Repeat([]byte{byte(s + 1)}, 32)}}}})
+	}
+	mf.Normalize()
+	return mf
+}
+
+// TestLayoutsAgreeWithNeighborGenesis: every reference at height K that a
+// shard expects is the genesis its neighbor actually builds, and the layout
+// changes the shard binding.
+func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
+	for _, n := range []uint32{1, 2, 7} {
+		mf := layoutManifest(n)
+		if e := mf.Validate(); e != nil {
+			t.Fatal(e)
+		}
+		layouts, e := Layouts(mf)
+		if e != nil {
+			t.Fatal(e)
+		}
+		plain, e := Bindings(mf)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for i, l := range layouts {
+			if e = l.Validate(); e != nil || l.Delay != 30 || fmt.Sprint(l.Neighbors) != fmt.Sprint(mf.Neighbors(uint32(i))) {
+				t.Fatalf("N=%d shard %d layout %+v: %v", n, i, l, e)
+			}
+			own, e := genesis(mf, &mf.Shards[i], l)
+			if e != nil {
+				t.Fatal(e)
+			}
+			if bytes.Equal(own.Header.Binding, plain[i].Binding) {
+				t.Fatalf("N=%d shard %d: layout outside the binding", n, i)
+			}
+			b, _ := composed.Wrap(own)
+			for _, other := range layouts {
+				if j := other.Index(uint32(i)); j >= 0 && other.Genesis[j] != b.ID() {
+					t.Fatalf("N=%d shard %d expects another genesis of %d", n, other.Shard, i)
+				}
+			}
+		}
+	}
+	// A second derivation (another node) yields identical layouts.
+	a, _ := Layouts(layoutManifest(7))
+	b, _ := Layouts(layoutManifest(7))
+	for i := range a {
+		if fmt.Sprint(a[i]) != fmt.Sprint(b[i]) {
+			t.Fatal("layout derivation not deterministic")
+		}
+	}
+}

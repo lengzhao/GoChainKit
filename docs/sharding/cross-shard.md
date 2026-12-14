@@ -15,7 +15,18 @@ bucket = H(domainBucket, platform, self, height, nextHop, count, orderedMessageR
 outbox = MerkleRoot(buckets in neighbor order)
 ```
 
-域分离、长度前缀、空根、奇数叶处理、整数端序和最大长度须有跨实现测试向量。验证者按清单确定桶的位置和桶总数，重算完整列表的数量和根，再校验桶到 Header.Outbox 的路径。缺一条、增一条、换序、换目的片或伪造空桶都应失败。桶中不放本块哈希，避免哈希自引用。
+S1 已冻结编码（`cap/shard/outbound.go`，测试向量见 `outbound_test.go`，另有独立 Python 实现核对）：
+
+| 项 | 编码 |
+| --- | --- |
+| Transfer | 定长 116 字节，大端：`u32 origin ‖ originTx[32] ‖ from[32] ‖ to[32] ‖ u32 dst ‖ u64 amount ‖ u32 nextHop`。身份为 (origin, originTx) |
+| 消息 ID | `sha256("gochainkit/shard/transfer/v2\0" ‖ platform ‖ Transfer)` |
+| 桶内根 | 消息 ID 按执行顺序的 Merkle 根：叶 `sha256(0x00‖id)`，节点 `sha256(0x01‖L‖R)`，奇数末节点原样上提；空桶为 `sha256("gochainkit/shard/empty/v2\0")` |
+| 桶哈希 | `sha256("gochainkit/shard/bucket/v2\0" ‖ platform ‖ u32 self ‖ u64 height ‖ u32 nextHop ‖ u32 count ‖ root)` |
+| Header.Outbox | 按邻片 ID 升序的桶哈希的 Merkle 根（同上叶/节点规则）；无邻片（N=1）时为空。创世也承诺全空桶 |
+| 桶上限 | 每条边每块 ≤ 清单推导的最坏负载（`pairMessages` × 经过该边的有序片对数），超限不能出块 |
+
+验证者按清单确定桶的位置和桶总数，重算完整列表的数量和根，再校验桶到 Header.Outbox 的路径。缺一条、增一条、换序、换目的片或伪造空桶都应失败。桶中不放本块哈希，避免哈希自引用。
 
 ## D10 邻片只读接口
 

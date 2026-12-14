@@ -48,7 +48,7 @@ func (f *fakeShard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func gatewayFixture(t *testing.T) (*shard.Manifest, []*fakeShard, *httptest.Server, *httptest.Server) {
 	t.Helper()
-	mf := &shard.Manifest{Version: 1, Name: "gw", ShardCount: 2, GenesisTime: 1700000000}
+	mf := &shard.Manifest{Version: shard.Version, Name: "gw", ShardCount: 2, GenesisTime: 1700000000}
 	for s := range uint32(2) {
 		mf.Shards = append(mf.Shards, shard.Shard{ID: s, Members: []shard.Member{{ID: "s" + itoa(int(s)), Key: shard.Key{Algorithm: shard.KeyAlgorithm, Bytes: bytes.Repeat([]byte{byte(s + 1)}, 32)}}}})
 	}
@@ -154,7 +154,7 @@ func TestGatewayRoutesByShard(t *testing.T) {
 }
 
 func TestGatewayFollowsMisdirected(t *testing.T) {
-	mf := &shard.Manifest{Version: 1, Name: "gw", ShardCount: 2, GenesisTime: 1700000000}
+	mf := &shard.Manifest{Version: shard.Version, Name: "gw", ShardCount: 2, GenesisTime: 1700000000}
 	var hits [2]atomic.Int64
 	srv := func(s int) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

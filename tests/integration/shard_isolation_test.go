@@ -67,7 +67,7 @@ func TestShardIsolationAndRouting(t *testing.T) {
 	now.Store(authorityGenesis)
 	clock := func() time.Time { return time.Unix(now.Load(), 0) }
 	memberKeys := [2][]ed25519.PrivateKey{}
-	mf := &shard.Manifest{Version: 1, Name: "isolation", ShardCount: 2, GenesisTime: authorityGenesis, SlotSeconds: 1}
+	mf := &shard.Manifest{Version: shard.Version, Name: "isolation", ShardCount: 2, GenesisTime: authorityGenesis, SlotSeconds: 1}
 	for s := range uint32(2) {
 		k := make([]byte, 32)
 		k[0], k[1] = 0x5a, byte(s+1)

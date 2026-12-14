@@ -23,8 +23,14 @@ type Header struct {
 	Finality []byte `json:",omitempty"`
 	// Outbox is the Merkle root of the cross-shard messages emitted by this
 	// block (cap/shard), derived from its receipts. Empty without messages,
-	// keeping IDs of unsharded chains stable.
+	// keeping IDs of unsharded chains stable. Under a shard layout it commits
+	// every neighbor bucket, empty ones included (shard.Layout.OutboxRoot).
 	Outbox []byte `json:",omitempty"`
+	// Neighbors are the block IDs referenced under a shard layout: from
+	// height K one entry per neighbor in ascending shard order, the
+	// neighbor's canonical block at height−K. Empty below K and without a
+	// layout.
+	Neighbors [][]byte `json:",omitempty"`
 }
 type Envelope struct {
 	Header       Header

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
@@ -37,42 +38,80 @@ func shardConfig(mf *shard.Manifest, id uint32) *account.ShardConfig {
 // other shards without trusting those peers.
 func Bindings(mf *shard.Manifest) ([]poa.SourceShard, error) {
 	out := make([]poa.SourceShard, mf.ShardCount)
-	verifier := &gcked.Verifier{}
 	for i := range mf.Shards {
 		s := &mf.Shards[i]
-		c := account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Signatures: verifier, Shard: shardConfig(mf, s.ID)}
-		if c.Shard != nil {
-			c.Verifier = noSources{}
-		}
-		engine, e := account.New(c)
+		g, e := genesis(mf, s, nil)
 		if e != nil {
 			return nil, e
 		}
-		members, e := poa.NewMembers(poa.MembersConfig{Members: s.Validators()})
-		if e != nil {
-			return nil, e
-		}
-		rule, e := poa.New(poa.Config{GenesisTime: mf.GenesisTime, SlotSeconds: mf.SlotSeconds, EpochSlots: mf.EpochSlots}, poa.Deps{Members: members, Verifier: verifier})
-		if e != nil {
-			return nil, e
-		}
-		choice, e := poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: members, Verifier: verifier})
-		if e != nil {
-			return nil, e
-		}
-		p, e := composed.New(composed.Config{Network: mf.Network(s.ID), GenesisTime: mf.GenesisTime, StateCommitment: mf.StateCommitment}, engine, rule, choice)
-		if e != nil {
-			return nil, fmt.Errorf("shard %d: %w", s.ID, e)
-		}
-		g, _, e := p.Genesis(context.Background())
-		if e != nil {
-			return nil, e
-		}
-		env, e := composed.Unwrap(g)
-		if e != nil {
-			return nil, e
-		}
-		out[i] = poa.SourceShard{Shard: s.ID, Binding: env.Header.Binding, Members: s.Validators()}
+		out[i] = poa.SourceShard{Shard: s.ID, Binding: g.Header.Binding, Members: s.Validators()}
 	}
 	return out, nil
+}
+
+// Layouts derives every shard's neighbor layout (protocol.md D3), filling
+// each neighbor's genesis ID from the neighbor's own layout-bound genesis.
+// Genesis IDs never depend on neighbor genesis IDs, so one pass suffices.
+func Layouts(mf *shard.Manifest) ([]*shardcap.Layout, error) {
+	out := make([]*shardcap.Layout, mf.ShardCount)
+	ids := make([]core.ID, mf.ShardCount)
+	for i := range mf.Shards {
+		l, e := mf.Layout(uint32(i))
+		if e != nil {
+			return nil, e
+		}
+		// Placeholders satisfy Layout.Validate; they stay out of the binding.
+		for range l.Neighbors {
+			l.Genesis = append(l.Genesis, core.ID(make([]byte, shardcap.HashSize)))
+		}
+		g, e := genesis(mf, &mf.Shards[i], l)
+		if e != nil {
+			return nil, e
+		}
+		b, e := composed.Wrap(g)
+		if e != nil {
+			return nil, e
+		}
+		out[i], ids[i] = l, b.ID()
+	}
+	for _, l := range out {
+		for j, n := range l.Neighbors {
+			l.Genesis[j] = ids[n]
+		}
+	}
+	return out, nil
+}
+
+// genesis composes shard s as a node does and returns its genesis envelope.
+func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout) (composed.Envelope, error) {
+	verifier := &gcked.Verifier{}
+	c := account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Signatures: verifier, Shard: shardConfig(mf, s.ID)}
+	if c.Shard != nil {
+		c.Verifier = noSources{}
+	}
+	engine, e := account.New(c)
+	if e != nil {
+		return composed.Envelope{}, e
+	}
+	members, e := poa.NewMembers(poa.MembersConfig{Members: s.Validators()})
+	if e != nil {
+		return composed.Envelope{}, e
+	}
+	rule, e := poa.New(poa.Config{GenesisTime: mf.GenesisTime, SlotSeconds: mf.SlotSeconds, EpochSlots: mf.EpochSlots}, poa.Deps{Members: members, Verifier: verifier})
+	if e != nil {
+		return composed.Envelope{}, e
+	}
+	choice, e := poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: members, Verifier: verifier})
+	if e != nil {
+		return composed.Envelope{}, e
+	}
+	p, e := composed.New(composed.Config{Network: mf.Network(s.ID), GenesisTime: mf.GenesisTime, StateCommitment: mf.StateCommitment, Shard: layout}, engine, rule, choice)
+	if e != nil {
+		return composed.Envelope{}, fmt.Errorf("shard %d: %w", s.ID, e)
+	}
+	g, _, e := p.Genesis(context.Background())
+	if e != nil {
+		return composed.Envelope{}, e
+	}
+	return composed.Unwrap(g)
 }

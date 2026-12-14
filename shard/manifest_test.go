@@ -3,6 +3,7 @@ package shard
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,7 +13,7 @@ import (
 
 // sample builds a valid platform of shards × n members.
 func sample(shards uint32, n int) *Manifest {
-	m := &Manifest{Version: 1, Name: "test", ShardCount: shards, GenesisTime: 1700000000}
+	m := &Manifest{Version: Version, Name: "test", ShardCount: shards, GenesisTime: 1700000000}
 	for s := range shards {
 		sh := Shard{ID: s}
 		for i := range n {
@@ -86,6 +87,11 @@ func TestPlatformIdentity(t *testing.T) {
 		"balance":  func(m *Manifest) { m.Shards[0].Allocations[0].Amount++ },
 		"limits":   func(m *Manifest) { m.Limits.MaxBlockTransactions = 1 },
 		"contract": func(m *Manifest) { m.Contracts.Runtime = "wasi" },
+		"delay":    func(m *Manifest) { m.DelaySeconds = 30 },
+		"pairs":    func(m *Manifest) { m.Limits.PairMessages = 1 },
+		"inbound":  func(m *Manifest) { m.Limits.MaxInboundMessages = 100 },
+		"topology": func(m *Manifest) { m.Topology = "" },
+		"version":  func(m *Manifest) { m.Version = 1 },
 	} {
 		m := sample(2, 4)
 		change(m)
@@ -104,7 +110,14 @@ func TestValidateRejects(t *testing.T) {
 		change func(*Manifest)
 		want   string
 	}{
-		"version":       {func(m *Manifest) { m.Version = 2 }, "version"},
+		"version 1":     {func(m *Manifest) { m.Version = 1 }, "version 1 unsupported"},
+		"version 3":     {func(m *Manifest) { m.Version = 3 }, "version 3 unsupported"},
+		"delay":         {func(m *Manifest) { m.DelaySeconds = 61 }, "delaySeconds"},
+		"neg delay":     {func(m *Manifest) { m.DelaySeconds = -2 }, "delaySeconds"},
+		"long delay":    {func(m *Manifest) { m.DelaySeconds = 86402 }, "delaySeconds"},
+		"topology":      {func(m *Manifest) { m.Topology = "ring/v1" }, "topology"},
+		"pair quota":    {func(m *Manifest) { m.Limits.PairMessages = -1 }, "limits"},
+		"inbound":       {func(m *Manifest) { m.Limits.MaxInboundMessages = 15 }, "worst-case inbound 16"},
 		"shard count":   {func(m *Manifest) { m.ShardCount = 3 }, "shardCount"},
 		"shard order":   {func(m *Manifest) { m.Shards[0].ID, m.Shards[1].ID = 1, 0 }, "ordered"},
 		"member count":  {func(m *Manifest) { m.Shards[1].Members = m.Shards[1].Members[:3] }, "members"},
@@ -159,3 +172,178 @@ func TestHomeRotationAndSlots(t *testing.T) {
 		t.Fatal("found a member of another shard")
 	}
 }
+
+// TestPlatformIDVector pins the canonical manifest encoding: any change to
+// field names, order, defaults or the domain changes every shard binding and
+// must be deliberate.
+func TestPlatformIDVector(t *testing.T) {
+	id := sample(2, 4).PlatformID()
+	if got := hex.EncodeToString(id[:]); got != platformVector {
+		t.Fatalf("platform ID %s, want %s", got, platformVector)
+	}
+}
+
+func TestDelayAndSlotClock(t *testing.T) {
+	for _, c := range []struct {
+		slot, delay int64
+		k           uint64
+	}{{2, 2, 1}, {2, 60, 30}, {1, 1, 1}, {3, 60, 20}} {
+		m := sample(2, 4)
+		m.SlotSeconds, m.DelaySeconds = c.slot, c.delay
+		if e := m.Validate(); e != nil {
+			t.Fatal(e)
+		}
+		k := m.Delay()
+		if k != c.k {
+			t.Fatalf("K=%d, want %d", k, c.k)
+		}
+		for _, h := range []uint64{0, k - 1, k, k + 1} {
+			ref, ok := m.ReferenceHeight(h)
+			if want := h >= k; ok != want || ok && ref != h-k {
+				t.Fatalf("K=%d h=%d: ref=%d ok=%v", k, h, ref, ok)
+			}
+			l, _ := m.Layout(0)
+			if lref, lok := l.ReferenceHeight(h); lref != ref || lok != ok {
+				t.Fatalf("layout disagrees with manifest at h=%d", h)
+			}
+		}
+	}
+	m := sample(2, 4)
+	if m.Delay() != 30 || m.DelaySeconds != 60 || m.Topology != TopologyBinaryTree {
+		t.Fatalf("defaults: %+v", m)
+	}
+	for h, want := range map[uint64]int64{0: m.GenesisTime, 1: m.GenesisTime + 2, 30: m.GenesisTime + 60} {
+		if got, e := m.SlotTime(h); e != nil || got != want {
+			t.Fatalf("SlotTime(%d)=%d,%v want %d", h, got, e, want)
+		}
+	}
+	for _, h := range []uint64{^uint64(0), 1 << 63, (1<<63-1-uint64(m.GenesisTime))/2 + 1} {
+		if _, e := m.SlotTime(h); e == nil {
+			t.Fatalf("SlotTime(%d) did not overflow", h)
+		}
+	}
+	if _, e := m.SlotTime((1<<63 - 1 - uint64(m.GenesisTime)) / 2); e != nil {
+		t.Fatal("largest height rejected", e)
+	}
+}
+
+func TestBinaryTreeTopology(t *testing.T) {
+	cases := map[uint32]map[uint32][]uint32{
+		1: {0: nil},
+		2: {0: {1}, 1: {0}},
+		7: {0: {1, 2}, 1: {0, 3, 4}, 2: {0, 5, 6}, 3: {1}, 4: {1}, 5: {2}, 6: {2}},
+	}
+	for n, want := range cases {
+		m := sample(n, 1)
+		for id, w := range want {
+			if got := m.Neighbors(id); fmt.Sprint(got) != fmt.Sprint(w) {
+				t.Fatalf("N=%d neighbors(%d)=%v want %v", n, id, got, w)
+			}
+		}
+	}
+	for n := uint32(1); n <= 64; n++ {
+		m := sample(n, 1)
+		edges := 0
+		for id := range n {
+			nb := m.Neighbors(id)
+			for i, x := range nb {
+				if x == id || x >= n || i > 0 && x <= nb[i-1] {
+					t.Fatalf("N=%d neighbors(%d)=%v", n, id, nb)
+				}
+				if !containsID(m.Neighbors(x), id) {
+					t.Fatalf("N=%d edge %d-%d not symmetric", n, id, x)
+				}
+				if m.EdgeLimit(id, x) != m.EdgeLimit(x, id) || m.EdgeLimit(id, x) == 0 {
+					t.Fatalf("N=%d edge %d-%d limits", n, id, x)
+				}
+			}
+			edges += len(nb)
+			// Every destination is reached along neighbors in tree distance.
+			for dst := range n {
+				if dst == id {
+					continue
+				}
+				x, hops := id, 0
+				for x != dst && hops <= 64 {
+					next := m.NextHop(x, dst)
+					if !containsID(m.Neighbors(x), next) {
+						t.Fatalf("N=%d NextHop(%d,%d)=%d not a neighbor", n, x, dst, next)
+					}
+					x, hops = next, hops+1
+				}
+				if x != dst || hops != treeDistance(id, dst) {
+					t.Fatalf("N=%d route %d→%d took %d hops", n, id, dst, hops)
+				}
+			}
+		}
+		if edges != 2*int(n-1) {
+			t.Fatalf("N=%d has %d directed edges, a tree has %d", n, edges, 2*(n-1))
+		}
+	}
+	// Documented route 3→1→0→2→6.
+	m := sample(7, 1)
+	if r := []uint32{m.NextHop(3, 6), m.NextHop(1, 6), m.NextHop(0, 6), m.NextHop(2, 6)}; fmt.Sprint(r) != "[1 0 2 6]" {
+		t.Fatalf("route 3→6: %v", r)
+	}
+	// Worst-case loads with the default quota of 16 per pair.
+	if m.EdgeLimit(1, 0) != 3*4*16 || m.EdgeLimit(3, 1) != 1*6*16 || m.inbound(0) != 2*192 || m.inbound(3) != 96 {
+		t.Fatalf("edge loads %d %d %d", m.EdgeLimit(1, 0), m.EdgeLimit(3, 1), m.inbound(0))
+	}
+	if l := sample(2, 1); l.EdgeLimit(0, 1) != 16 {
+		t.Fatal("two-shard edge")
+	}
+}
+
+func TestCapacityRejectsOverloadedPlatforms(t *testing.T) {
+	m := sample(64, 1)
+	if e := m.Validate(); e == nil || !strings.Contains(e.Error(), "maxInboundMessages") {
+		t.Fatalf("64 shards at 16/pair accepted: %v", e)
+	}
+	m.Limits.PairMessages, m.Limits.MaxInboundMessages = 1, 2527
+	if e := m.Validate(); e != nil {
+		t.Fatal(e)
+	}
+	l, e := m.Layout(0)
+	if e != nil || fmt.Sprint(l.Neighbors) != "[1 2]" || l.BucketLimits[0] != 32*32 || l.Delay != 30 || l.Platform != m.PlatformID() {
+		t.Fatalf("layout %+v %v", l, e)
+	}
+	if _, e = m.Layout(64); e == nil {
+		t.Fatal("layout of a missing shard")
+	}
+	m.Limits.PairMessages = 1 << 62
+	if m.EdgeLimit(0, 1) != ^uint64(0) || m.inbound(0) != ^uint64(0) {
+		t.Fatal("edge load did not saturate")
+	}
+	if _, e = m.Layout(1); e == nil {
+		t.Fatal("layout accepted a bucket limit above 2^32")
+	}
+	big := &Manifest{Version: Version, Name: "big", ShardCount: MaxShards + 1, GenesisTime: 1}
+	big.Normalize()
+	if e := big.Validate(); e == nil || !strings.Contains(e.Error(), "shardCount") {
+		t.Fatalf("accepted %d shards: %v", big.ShardCount, e)
+	}
+}
+
+func containsID(s []uint32, x uint32) bool {
+	for _, v := range s {
+		if v == x {
+			return true
+		}
+	}
+	return false
+}
+
+func treeDistance(a, b uint32) int {
+	d := 0
+	for a != b {
+		if a > b {
+			a = (a - 1) / 2
+		} else {
+			b = (b - 1) / 2
+		}
+		d++
+	}
+	return d
+}
+
+const platformVector = "975b5956181875a05c81c99481f50e9481003d716bff142432f249c1fb4f2314"
