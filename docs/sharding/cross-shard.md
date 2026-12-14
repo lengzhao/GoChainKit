@@ -13,7 +13,7 @@
 | `model/account` | 交易种类 `Kind`（0 transfer、2 xtransfer、5 claim），状态 `shard/outbox/<dst>`、`shard/inbox/<src>`、`shard/supply`，claim 的执行与准入，`NextOutbound`/`NextInbound`/`ReadSupply`/`MessageStatus`/`ClaimTransaction` |
 | `protocol/composed/poa` | `SourceVerifier`（插件 `protocol/composed/poa/source-verifier`）、`SourceProof`、`Outbound`（无状态中继的取数函数） |
 
-`model/account` 的分片模式由 `Config.Shard{Platform, ID, Count}` 和 `Config.Verifier` 开启。插件配置为 `shard`，依赖为 `verifier`。`Network` 必须等于 `gck-shard/<hex(PlatformID)>/<ID>`，因此分片参数已经被创世 binding 覆盖。交易 v2 的完整改造（签名域、`Shard` 字段、HTTP 421）仍归分片 08，本任务只**新增**字段，v1 交易的编码和 ID 不变。
+`model/account` 的分片模式由 `Config.Shard{Platform, ID, Count}` 和 `Config.Verifier` 开启。插件配置为 `shard`，依赖为 `verifier`。`Network` 必须等于 `gck-shard/<hex(PlatformID)>/<ID>`，因此分片参数已经被创世 binding 覆盖。交易 v2（签名域、`Shard` 字段、HTTP 421）已由分片 08 完成，见 [routing.md](routing.md)；claim 交易的 `Shard` 为目标片，`ClaimTransaction` 改为接收目标片的链 ID。
 
 ## 2. 协议
 
@@ -100,7 +100,7 @@
 
 ## 5. 尚未覆盖，留给其他任务
 
-- **节点装配（08）**：`cmd/gochainkit-shard` 生成的节点图还没有启用分片模式。需要用平台清单推导各片的 binding 和成员集，配置 `source-verifier`，并给 `model/account` 传入 `shard` 配置和 `verifier` 依赖。需要的 binding 由各片创世推导，分片模式的 binding 本身不依赖 verifier。
+- **节点装配（08，已完成）**：`cmd/gochainkit-shard` 生成的节点图在分片数 ≥ 2 时启用分片模式并配置 `source-verifier`，见 [routing.md](routing.md)。多进程网络上的终局投票者与中继插件仍待 10 接入。
 - **HTTP 接口（08 / 10）**：`GET /v1/shard/outbox`、`/v1/shard/status` 和内置的 `shard/relay` 插件，可以直接包装 `poa.Outbound` 与 `account.MessageStatus`。v1 中继目前以库函数形式提供。
 - **E 层级（10）**：多进程网络上复跑本矩阵，加上跨片比例 10% 的压测（T-PF-2）。
 - `Outbound` 从源片终局块向前回溯；如果源片从未向某个 dst 发过消息，会扫描到创世。生产中继应当从 inbox 进度对应的位置开始，或者补充高度索引。
