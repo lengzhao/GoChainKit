@@ -164,6 +164,13 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 		bindingData = append(bindingData, []byte("/"+scheme.TreeName)...)
 	}
 	binding := DoubleHash(bindingData)
+	// Models that sign under the chain identity (account v2) learn it here:
+	// the binding commits to their genesis, so it cannot be a constructor input.
+	if b, ok := engine.(interface{ BindChain(core.ID) error }); ok {
+		if e = b.BindChain(core.ID(string(binding))); e != nil {
+			return nil, e
+		}
+	}
 	p := &Protocol{cfg: c, engine: engine, economics: economics, currency: currency, rule: rule, choice: choice, binding: binding, scheme: sc, state: state, descriptor: core.ProtocolDescriptor{Name: "composed", Version: "1/" + hex.EncodeToString(binding), Network: c.Network}}
 	p.genesis = Envelope{Header: Header{Version: 1, Binding: bytes.Clone(binding), Timestamp: c.GenesisTime, StateRoot: root, TransactionsRoot: transactionRoot(nil), ReceiptsRoot: receiptRoot(nil)}}
 	p.genesis.Header.Consensus, e = rule.Genesis(p.genesis.Header)

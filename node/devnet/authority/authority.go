@@ -95,7 +95,7 @@ func Configuration(dir string, genesis int64, member valcap.Member) map[string]a
 		return out
 	}
 	p := map[string]any{
-		"model":       plugin("model/account", map[string]any{}, nil),
+		"model":       plugin("model/account", map[string]any{}, m("signatures", "verifier")),
 		"members":     plugin("protocol/composed/poa/members", map[string]any{"members": []valcap.Member{member}}, nil),
 		"verifier":    plugin("keystore/ed25519/verifier", nil, nil),
 		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": genesis, "slotSeconds": 2, "epochSlots": 100}, m("members", "members", "verifier", "verifier")),

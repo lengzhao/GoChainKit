@@ -3,6 +3,7 @@ package pow
 import (
 	"bytes"
 	"context"
+	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	storage "github.com/lengzhao/GoChainKit/storage"
@@ -19,7 +20,7 @@ func TestHistoricalDifficultyTimeAndRetarget(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	m, _ := account.New(account.Config{Network: "retarget"})
+	m, _ := account.New(account.Config{Signatures: gcked.Verifier{}, Network: "retarget"})
 	p, e := composed.NewPoW(composed.Config{Network: "retarget", GenesisTime: now, Clock: clock}, m, r, r)
 	if e != nil {
 		t.Fatal(e)

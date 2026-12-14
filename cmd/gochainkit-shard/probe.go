@@ -11,14 +11,18 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
+	"github.com/lengzhao/GoChainKit/core"
+	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/shard"
@@ -61,6 +65,31 @@ func (c client) get(ctx context.Context, url string, out any) error {
 		return fmt.Errorf("GET %s: %d %s", url, r.StatusCode, b)
 	}
 	return json.NewDecoder(r.Body).Decode(out)
+}
+
+// chain reads a node's genesis binding (ShardChainID), the signing domain of
+// account transactions, from /v1/node: composed protocols publish version
+// "1/<hex binding>". The node must serve network.
+func (c client) chain(ctx context.Context, api, network string) (core.ID, error) {
+	var r struct {
+		Protocol struct{ Name, Version, Network string } `json:"protocol"`
+	}
+	if e := c.get(ctx, api+"/v1/node", &r); e != nil {
+		return "", e
+	}
+	if r.Protocol.Network != network {
+		return "", fmt.Errorf("%s serves network %q, want %q", api, r.Protocol.Network, network)
+	}
+	return parseChain(r.Protocol.Version)
+}
+
+func parseChain(version string) (core.ID, error) {
+	raw, ok := strings.CutPrefix(version, "1/")
+	b, e := hex.DecodeString(raw)
+	if !ok || e != nil || len(b) != 32 {
+		return "", fmt.Errorf("protocol version %q carries no chain binding", version)
+	}
+	return core.ID(string(b)), nil
 }
 
 type headReply struct {
@@ -598,14 +627,25 @@ func (p *probe) load(ctx context.Context, f Faucet, rate float64, st *TxStats) [
 		note(e)
 		return nil
 	}
+	// One transfer per sender per second keeps every sender far inside the
+	// pool's nonce window; loading only those keys bounds the KDF cost. The
+	// last account stays free for `isolation`.
+	if need := max(8, int(math.Ceil(rate))); need < len(f.Accounts)-1 {
+		f.Accounts = f.Accounts[:need]
+	}
 	senders := make([]*sender, len(f.Accounts))
 	errs := make([]error, len(f.Accounts))
 	var wg sync.WaitGroup
+	// Each read pays the keystore KDF (scrypt, 128 MiB): unbounded, 32 at
+	// once swap a host that also runs 42 nodes.
+	kdf := make(chan struct{}, 4)
 	for i, a := range f.Accounts {
 		wg.Add(1)
-		go func() { // each read pays the keystore KDF
+		go func() {
 			defer wg.Done()
+			kdf <- struct{}{}
 			raw, e := store.Get(ctx, keycap.ID(a.Key))
+			<-kdf
 			if e != nil {
 				errs[i] = e
 				return
@@ -632,7 +672,11 @@ func (p *probe) load(ctx context.Context, f Faucet, rate float64, st *TxStats) [
 			return nil
 		}
 	}
-	network := p.mf.Network(p.sh.ID)
+	chain, e := p.c.chain(ctx, p.nodes[0].API, p.mf.Network(p.sh.ID))
+	if e != nil {
+		note(e)
+		return nil
+	}
 	var ids []string
 	t := time.NewTicker(time.Duration(float64(time.Second) / rate))
 	defer t.Stop()
@@ -653,12 +697,12 @@ func (p *probe) load(ctx context.Context, f Faucet, rate float64, st *TxStats) [
 				break
 			}
 		}
-		raw := account.Transaction{Network: network, Nonce: s.nonce + 1, To: to, Amount: 1}
-		if e = raw.Sign(s.key); e != nil {
+		raw := account.Transaction{Kind: account.KindTransfer, Shard: p.sh.ID, Nonce: s.nonce + 1, To: to, Amount: 1}
+		if e = raw.Sign(ctx, gcked.Key(s.key), chain); e != nil {
 			note(e)
 			return ids
 		}
-		tx, e := account.Wrap(raw)
+		tx, e := account.Wrap(raw, chain)
 		if e != nil {
 			note(e)
 			return ids

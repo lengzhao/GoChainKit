@@ -17,22 +17,12 @@ func TestTransferFeesRewardsAndReplay(t *testing.T) {
 	sender := asset.AddressOf(key.Public().(ed25519.PublicKey))
 	recipient := assetcap.Address{1}
 	miner := assetcap.Address{2}
-	e, err := New(Config{Network: "accounts", Allocations: []assetcap.Allocation{{Address: sender, Amount: 100}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	e := testEngine(t, "accounts", assetcap.Allocation{Address: sender, Amount: 100})
 	state, err := e.Genesis(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw := Transaction{Network: "accounts", Nonce: 1, To: recipient, Amount: 30, Fee: 2}
-	if err := raw.Sign(key); err != nil {
-		t.Fatal(err)
-	}
-	tx, err := Wrap(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
+	tx := signed(t, e, key, Transaction{Nonce: 1, To: recipient, Amount: 30, Fee: 2})
 	result, err := e.Execute(ctx, modeltest.Reader(state), []core.Transaction{tx})
 	if err != nil {
 		t.Fatal(err)
@@ -83,7 +73,7 @@ func TestTransferFeesRewardsAndReplay(t *testing.T) {
 
 func TestMintNamespaceCannotOverlapAccountAddress(t *testing.T) {
 	ctx := context.Background()
-	e, _ := New(Config{Network: "namespace"})
+	e := testEngine(t, "namespace")
 	state, _ := e.Genesis(ctx)
 	id := core.ID("123456789012345678901234567")
 	var recipient assetcap.Address
@@ -106,11 +96,10 @@ func TestSelfTransferAndInvalidStateTransitions(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	owner := asset.AddressOf(key.Public().(ed25519.PublicKey))
-	e, _ := New(Config{Network: "self", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
+	e := testEngine(t, "self", assetcap.Allocation{Address: owner, Amount: 100})
 	state, _ := e.Genesis(ctx)
-	raw := Transaction{Network: "self", Nonce: 1, To: owner, Amount: 50, Fee: 3}
-	raw.Sign(key)
-	tx, _ := Wrap(raw)
+	raw := Transaction{Nonce: 1, To: owner, Amount: 50, Fee: 3}
+	tx := signed(t, e, key, raw)
 	result, err := e.Execute(ctx, modeltest.Reader(state), []core.Transaction{tx})
 	if err != nil {
 		t.Fatal(err)
@@ -124,25 +113,23 @@ func TestSelfTransferAndInvalidStateTransitions(t *testing.T) {
 	}
 	raw.Nonce = 2
 	raw.Amount = 100
-	raw.Sign(key)
-	unfunded, _ := Wrap(raw)
+	unfunded := signed(t, e, key, raw)
 	if _, err := e.Execute(ctx, modeltest.Reader(next), []core.Transaction{unfunded}); !errors.Is(err, core.ErrDeferredTransaction) {
 		t.Fatal("insufficient funds accepted", err)
 	}
 	raw.Nonce = 3
 	raw.Amount = 1
-	raw.Sign(key)
-	gap, _ := Wrap(raw)
+	gap := signed(t, e, key, raw)
 	if _, err := e.Execute(ctx, modeltest.Reader(next), []core.Transaction{gap}); !errors.Is(err, core.ErrDeferredTransaction) {
 		t.Fatal("nonce gap accepted", err)
 	}
-	other, _ := New(Config{Network: "other"})
+	other := testEngine(t, "other")
 	if err := other.ValidateTransaction(ctx, tx); !errors.Is(err, core.ErrInvalidTransaction) {
 		t.Fatal("cross network tx accepted")
 	}
 	raw.Amount = ^uint64(0)
 	raw.Fee = 1
-	if err := raw.Sign(key); err == nil {
+	if _, err := sign(e, key, raw); err == nil {
 		t.Fatal("overflow accepted")
 	}
 }

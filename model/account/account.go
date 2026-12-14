@@ -1,4 +1,5 @@
-// Package account implements signed balance/nonce transfers independently of consensus.
+// Package account implements signed balance/nonce transfers independently of
+// consensus, with the shard routing rules of docs/sharding/protocol.md D4–D6.
 package account
 
 import (
@@ -8,11 +9,15 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"sync/atomic"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
@@ -22,6 +27,9 @@ import (
 type Config struct {
 	Network     string
 	Allocations []assetcap.Allocation
+	// Signatures checks transaction signatures (ed25519/gck-domain-v1) under
+	// Domain(chain); required.
+	Signatures signcap.Verifier
 	// Shard enables cross-shard transfers and claims; nil keeps a plain chain.
 	Shard *ShardConfig
 	// Verifier checks claim source proofs; required with Shard.
@@ -30,8 +38,10 @@ type Config struct {
 type Engine struct {
 	network     string
 	allocations []assetcap.Allocation
+	signatures  signcap.Verifier
 	shard       *ShardConfig
 	verifier    shardcap.SourceVerifier
+	chain       atomic.Pointer[core.ID]
 }
 
 // Transaction kinds (protocol.md D4). Zero is the plain transfer.
@@ -41,9 +51,17 @@ const (
 	KindClaim     uint8 = 5
 )
 
+// KeyAlgorithm is the only account key suite; the address is sha256(key).
+const KeyAlgorithm = "ed25519/gck-domain-v1"
+
+// Transaction v2 (protocol.md D4). Signed kinds sign the canonical JSON
+// without Signature under Domain(chain), where chain is the shard's genesis
+// binding, so a transaction never verifies on another shard or platform.
+// Shard is the executing shard: home(sender) for signed kinds, the
+// destination for claims, 0 on an unsharded chain.
 type Transaction struct {
-	Network              string
 	Kind                 uint8 `json:",omitempty"`
+	Shard                uint32
 	Nonce                uint64
 	To                   assetcap.Address
 	Amount, Fee          uint64
@@ -56,6 +74,24 @@ type transaction struct {
 	id    core.ID
 }
 
+// WrongShardError reports a transaction or address that belongs to another
+// shard (D6). It is invalid everywhere except shard Expected, so it matches
+// core.ErrInvalidTransaction; HTTP maps it to 421 Misdirected Request.
+type WrongShardError struct{ Shard, Expected uint32 }
+
+func (e *WrongShardError) Error() string {
+	return fmt.Sprintf("wrong shard: belongs to shard %d, this is shard %d", e.Expected, e.Shard)
+}
+func (e *WrongShardError) Is(target error) bool { return target == core.ErrInvalidTransaction }
+
+// WrongShard returns the shard the request belongs to.
+func (e *WrongShardError) WrongShard() uint32 { return e.Expected }
+
+// Domain is the signing domain of account transactions on chain.
+func Domain(chain core.ID) signcap.Domain {
+	return signcap.Domain{Chain: chain, Purpose: "account/tx", Version: "2"}
+}
+
 func (t *transaction) ID() core.ID { return t.id }
 func (t Transaction) clone() Transaction {
 	t.PublicKey = bytes.Clone(t.PublicKey)
@@ -63,58 +99,73 @@ func (t Transaction) clone() Transaction {
 	t.Claim = cloneClaim(t.Claim)
 	return t
 }
-func (t Transaction) payload() ([]byte, error) {
+
+// Sender is the account paying for a signed transaction.
+func (t Transaction) Sender() assetcap.Address { return asset.AddressOf(t.PublicKey) }
+
+// SigningPayload checks the structure and returns the signed bytes; claims
+// are unsigned and return nil.
+func (t Transaction) SigningPayload() ([]byte, error) {
 	if t.Kind == KindClaim {
 		return nil, checkClaimShape(t)
 	}
 	if t.Kind != KindTransfer && t.Kind != KindXTransfer || t.Claim != nil {
 		return nil, fmt.Errorf("invalid account transaction kind")
 	}
-	if t.Network == "" || len(t.Network) > 128 || t.Nonce == 0 || t.Amount == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
+	if t.Nonce == 0 || t.Amount == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("invalid account transaction")
 	}
 	if _, err := asset.Add(t.Amount, t.Fee); err != nil {
 		return nil, err
 	}
 	t.Signature = nil
-	data, err := json.Marshal(t)
-	return append([]byte("gochainkit/account/sign/v1\x00"), data...), err
+	return json.Marshal(t)
 }
-func (t *Transaction) Sign(key ed25519.PrivateKey) error {
-	if t == nil || len(key) != ed25519.PrivateKeySize || !bytes.Equal(ed25519.NewKeyFromSeed(key[:32]), key) {
-		return fmt.Errorf("invalid private key")
+
+// Sign sets PublicKey and Signature with s for chain: the shard's genesis
+// binding, published by nodes as /v1/node protocol.version "1/<hex>".
+func (t *Transaction) Sign(ctx context.Context, s signcap.Signer, chain core.ID) error {
+	if t == nil || s == nil || chain == "" {
+		return fmt.Errorf("transaction, signer and chain required")
 	}
-	t.PublicKey = bytes.Clone(key[32:])
-	payload, err := t.payload()
+	key, err := s.PublicKey(ctx)
 	if err != nil {
 		return err
 	}
-	t.Signature = ed25519.Sign(key, payload)
-	return nil
-}
-func verify(t Transaction, network string) error {
-	if t.Network != network {
-		return fmt.Errorf("wrong account network")
+	if key.Algorithm != KeyAlgorithm {
+		return fmt.Errorf("account keys use %s", KeyAlgorithm)
 	}
-	payload, err := t.payload()
-	if err != nil || t.Kind == KindClaim {
+	t.PublicKey = bytes.Clone(key.Bytes)
+	payload, err := t.SigningPayload()
+	if err != nil {
 		return err
 	}
-	if len(t.Signature) != ed25519.SignatureSize || !ed25519.Verify(t.PublicKey, payload, t.Signature) {
-		return fmt.Errorf("invalid account signature")
+	if payload == nil {
+		return fmt.Errorf("claims are unsigned")
 	}
-	return nil
+	t.Signature, err = s.Sign(ctx, Domain(chain), payload)
+	return err
 }
-func Wrap(t Transaction) (core.Transaction, error) {
-	if err := verify(t, t.Network); err != nil {
+
+// Wrap checks the structure and derives the chain-bound transaction ID:
+// sha256("gochainkit/account/tx/v2\0" ‖ chain ‖ canonical JSON). It does not
+// verify the signature; the engine does on decode and validation.
+func Wrap(t Transaction, chain core.ID) (core.Transaction, error) {
+	if chain == "" {
+		return nil, fmt.Errorf("account chain required")
+	}
+	if _, err := t.SigningPayload(); err != nil {
 		return nil, err
 	}
 	data, err := json.Marshal(t)
 	if err != nil {
 		return nil, err
 	}
-	id := sha256.Sum256(append([]byte("gochainkit/account/tx/v1\x00"), data...))
-	return &transaction{value: t.clone(), id: core.ID(string(id[:]))}, nil
+	h := sha256.New()
+	h.Write([]byte("gochainkit/account/tx/v2\x00"))
+	h.Write([]byte(chain))
+	h.Write(data)
+	return &transaction{value: t.clone(), id: core.ID(string(h.Sum(nil)))}, nil
 }
 func Unwrap(t core.Transaction) (Transaction, error) {
 	v, ok := t.(*transaction)
@@ -126,6 +177,9 @@ func Unwrap(t core.Transaction) (Transaction, error) {
 func New(c Config) (*Engine, error) {
 	if c.Network == "" || len(c.Network) > 128 {
 		return nil, fmt.Errorf("account network required")
+	}
+	if c.Signatures == nil {
+		return nil, fmt.Errorf("account signature verifier required")
 	}
 	seen := map[assetcap.Address]bool{}
 	var supply uint64
@@ -143,10 +197,55 @@ func New(c Config) (*Engine, error) {
 	if err := checkShardConfig(c); err != nil {
 		return nil, err
 	}
-	return &Engine{network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), shard: c.Shard, verifier: c.Verifier}, nil
+	return &Engine{network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), signatures: c.Signatures, shard: c.Shard, verifier: c.Verifier}, nil
+}
+
+// BindChain fixes the chain ID used as signing domain and transaction ID
+// prefix. The composed protocol calls it once with its genesis binding,
+// which commits to this engine's genesis, so it cannot be a constructor input.
+func (e *Engine) BindChain(chain core.ID) error {
+	if chain == "" {
+		return fmt.Errorf("account chain required")
+	}
+	if !e.chain.CompareAndSwap(nil, &chain) && *e.chain.Load() != chain {
+		return fmt.Errorf("account engine already bound to another chain")
+	}
+	return nil
+}
+
+// Chain returns the bound chain ID, or "" before BindChain.
+func (e *Engine) Chain() core.ID {
+	if c := e.chain.Load(); c != nil {
+		return *c
+	}
+	return ""
+}
+
+// check applies the routing rules of D6 first, so a misdirected transaction
+// reports its shard (421) instead of a signature failure under this shard's
+// domain, then verifies the signature.
+func (e *Engine) check(ctx context.Context, t Transaction) error {
+	payload, err := t.SigningPayload()
+	if err != nil {
+		return err
+	}
+	if err = e.checkKind(t); err != nil {
+		return err
+	}
+	if t.Kind == KindClaim {
+		return nil
+	}
+	chain := e.Chain()
+	if chain == "" {
+		return fmt.Errorf("account engine not bound to a chain")
+	}
+	if err = e.signatures.Verify(ctx, signcap.PublicKey{Algorithm: KeyAlgorithm, Bytes: t.PublicKey}, Domain(chain), payload, t.Signature); err != nil {
+		return fmt.Errorf("invalid account signature: %w", err)
+	}
+	return nil
 }
 func (e *Engine) Protocol() core.ProtocolDescriptor {
-	return core.ProtocolDescriptor{Name: "account", Version: "1", Network: e.network}
+	return core.ProtocolDescriptor{Name: "account", Version: "2", Network: e.network}
 }
 func key(address assetcap.Address) string { return "model/account/address/" + string(address[:]) }
 func encodeAccount(balance, nonce uint64) []byte {
@@ -204,7 +303,7 @@ func (e *Engine) EncodeTransaction(tx core.Transaction) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := verify(t, e.network); err != nil {
+	if _, err := t.SigningPayload(); err != nil {
 		return nil, err
 	}
 	return json.Marshal(t)
@@ -220,18 +319,10 @@ func (e *Engine) DecodeTransaction(data []byte) (core.Transaction, error) {
 	if t.Kind != KindClaim && len(data) > MaxTransactionBytes {
 		return nil, fmt.Errorf("account transaction too large")
 	}
-
-	tx, err := Wrap(t)
-	if err != nil {
+	if err := e.check(context.Background(), t); err != nil {
 		return nil, err
 	}
-	if err := verify(t, e.network); err != nil {
-		return nil, err
-	}
-	if err := e.checkKind(t); err != nil {
-		return nil, err
-	}
-	return tx, nil
+	return Wrap(t, e.Chain())
 }
 func (e *Engine) ValidateTransaction(ctx context.Context, tx core.Transaction) error {
 	if err := ctx.Err(); err != nil {
@@ -239,12 +330,19 @@ func (e *Engine) ValidateTransaction(ctx context.Context, tx core.Transaction) e
 	}
 	t, err := Unwrap(tx)
 	if err == nil {
-		err = verify(t, e.network)
+		err = e.check(ctx, t)
 	}
 	if err == nil {
-		err = e.checkKind(t)
+		var w core.Transaction
+		if w, err = Wrap(t, e.Chain()); err == nil && w.ID() != tx.ID() {
+			err = fmt.Errorf("transaction ID is bound to another chain")
+		}
 	}
 	if err != nil {
+		var wrong *WrongShardError
+		if errors.As(err, &wrong) {
+			return err
+		}
 		return fmt.Errorf("%w: %v", core.ErrInvalidTransaction, err)
 	}
 	return nil
@@ -256,7 +354,11 @@ func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []cor
 	var flow supplyFlow
 	for _, tx := range txs {
 		if err := e.ValidateTransaction(ctx, tx); err != nil {
-			return model.Transition{}, err
+			if ctx.Err() != nil {
+				return model.Transition{}, err
+			}
+			// Builders drop rejected transactions; importers reject the block.
+			return model.Transition{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 		}
 		t, _ := Unwrap(tx)
 		if t.Kind == KindClaim {
@@ -270,7 +372,7 @@ func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []cor
 			out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: []byte{KindClaim}})
 			continue
 		}
-		sender := asset.AddressOf(t.PublicKey)
+		sender := t.Sender()
 		balance, nonce, err := read(ctx, state, sender)
 		if err != nil {
 			return model.Transition{}, err
@@ -364,7 +466,7 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 	if t.Kind == KindClaim {
 		return e.admitClaim(ctx, s, tx, t)
 	}
-	sender := asset.AddressOf(t.PublicKey)
+	sender := t.Sender()
 	a, err := ReadAccount(ctx, s, sender)
 	if err != nil {
 		return core.Admission{}, err

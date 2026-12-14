@@ -12,7 +12,7 @@ import (
 func TestEscrowLocksRealBalanceAndReleasesOnce(t *testing.T) {
 	ctx := context.Background()
 	owner := assetcap.Address{1}
-	e, _ := New(Config{Network: "locked", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
+	e := testEngine(t, "locked", assetcap.Allocation{Address: owner, Amount: 100})
 	state, _ := e.Genesis(ctx)
 	locked, err := e.Lock(ctx, modeltest.Reader(state), assetcap.Lock{ID: "position", Owner: owner, Amount: 60})
 	if err != nil {

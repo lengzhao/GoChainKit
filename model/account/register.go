@@ -4,6 +4,7 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	"github.com/lengzhao/pluginkit"
 )
 
@@ -16,12 +17,14 @@ type pluginConfig struct {
 	Shard *ShardConfig `json:",omitempty"`
 }
 type pluginDeps struct {
+	// Signatures verifies transaction signatures (keystore/ed25519/verifier).
+	Signatures signcap.Verifier `json:"signatures"`
+	// Verifier checks claim source proofs (protocol/composed/poa/source-verifier).
 	Verifier shardcap.SourceVerifier `json:"verifier,omitempty"`
 }
 
 func newFactory(c pluginConfig, d pluginDeps) (model.Factory, error) {
 	return func(network string) (model.Engine, error) {
-		cfg := Config{Network: network, Allocations: c.Allocations, Shard: c.Shard, Verifier: d.Verifier}
-		return New(cfg)
+		return New(Config{Network: network, Allocations: c.Allocations, Signatures: d.Signatures, Shard: c.Shard, Verifier: d.Verifier})
 	}, nil
 }

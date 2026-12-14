@@ -78,7 +78,7 @@ func newPlatform(t *testing.T, n int) *platform {
 	for s := range uint32(xsShards) {
 		c := newClusterSpec(t, n, byte(s+1))
 		c.network = account.ShardNetwork(p.id, s)
-		cfg := account.Config{Network: c.network, Allocations: alloc[s], Shard: &account.ShardConfig{Platform: p.id, ID: s, Count: xsShards}, Verifier: lazy}
+		cfg := account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc[s], Shard: &account.ShardConfig{Platform: p.id, ID: s, Count: xsShards}, Verifier: lazy}
 		c.model = func() (cmodel.Engine, error) { return account.New(cfg) }
 		engine, e := c.model()
 		if e != nil {
@@ -134,6 +134,11 @@ func (p *platform) steps(k int) {
 }
 
 // node returns the first online member of shard s.
+// chain is shard s's genesis binding, the signing domain of its transactions.
+func (p *platform) chain(s uint32) core.ID {
+	return p.shards[s].nodes[0].p.ExecutionModel().(*account.Engine).Chain()
+}
+
 func (p *platform) node(s uint32) *clusterNode {
 	for _, n := range p.shards[s].nodes {
 		if n.online {
@@ -178,11 +183,11 @@ func (p *platform) balance(name string) uint64 {
 func (p *platform) xtransfer(from, to string, amount, fee uint64) core.Transaction {
 	u, v := p.users[from], p.users[to]
 	u.nonce++
-	raw := account.Transaction{Network: account.ShardNetwork(p.id, u.home), Kind: account.KindXTransfer, Nonce: u.nonce, To: v.addr, Amount: amount, Fee: fee}
-	if e := raw.Sign(u.key); e != nil {
+	raw := account.Transaction{Kind: account.KindXTransfer, Shard: u.home, Nonce: u.nonce, To: v.addr, Amount: amount, Fee: fee}
+	if e := raw.Sign(p.ctx, suite.Key(u.key), p.chain(u.home)); e != nil {
 		p.t.Fatal(e)
 	}
-	tx, e := account.Wrap(raw)
+	tx, e := account.Wrap(raw, p.chain(u.home))
 	if e != nil {
 		p.t.Fatal(e)
 	}
@@ -205,7 +210,7 @@ func (p *platform) claims(src, dst uint32) []core.Transaction {
 	}
 	var out []core.Transaction
 	for _, c := range cs {
-		tx, e := account.ClaimTransaction(account.ShardNetwork(p.id, dst), c)
+		tx, e := account.ClaimTransaction(p.chain(dst), c)
 		if e != nil {
 			p.t.Fatal(e)
 		}
@@ -491,7 +496,7 @@ func TestCrossShardForgedClaims(t *testing.T) {
 	p.waitStatus(1, 0, 1, shardcap.StatusFinalized, 8)
 	good := mustClaim(t, p.claims(0, 1)[0])
 	reverse := mustClaim(t, p.claims(1, 0)[0])
-	dst := account.ShardNetwork(p.id, 1)
+	dst := p.chain(1)
 
 	edit := func(f func(c *shardcap.Claim)) shardcap.Claim {
 		var c shardcap.Claim
@@ -566,7 +571,7 @@ func TestCrossShardForgedClaims(t *testing.T) {
 		p.submit(1, tx)
 	}
 	// T-WS-6: a valid claim for shard 1 sent to shard 0.
-	if tx, e := account.ClaimTransaction(account.ShardNetwork(p.id, 0), good); e == nil {
+	if tx, e := account.ClaimTransaction(p.chain(0), good); e == nil {
 		if e = p.node(0).p.ExecutionModel().ValidateTransaction(p.ctx, tx); e == nil || !strings.Contains(e.Error(), "wrong shard") {
 			t.Fatalf("misrouted claim accepted: %v", e)
 		}
@@ -577,9 +582,9 @@ func TestCrossShardForgedClaims(t *testing.T) {
 		k  uint8
 		to string
 	}{{account.KindTransfer, "bob"}, {account.KindXTransfer, "carol"}} {
-		raw := account.Transaction{Network: account.ShardNetwork(p.id, 0), Kind: kind.k, Nonce: u.nonce + 1, To: p.users[kind.to].addr, Amount: 1}
-		_ = raw.Sign(u.key)
-		tx, _ := account.Wrap(raw)
+		raw := account.Transaction{Kind: kind.k, Shard: 0, Nonce: u.nonce + 1, To: p.users[kind.to].addr, Amount: 1}
+		_ = raw.Sign(p.ctx, suite.Key(u.key), p.chain(0))
+		tx, _ := account.Wrap(raw, p.chain(0))
 		if e := p.node(0).p.ExecutionModel().ValidateTransaction(p.ctx, tx); e == nil {
 			t.Fatalf("kind %d to %s accepted", kind.k, kind.to)
 		}
@@ -616,7 +621,7 @@ func mustClaim(t *testing.T, tx core.Transaction) shardcap.Claim {
 func subClaim(t *testing.T, p *platform, tx core.Transaction, k int) core.Transaction {
 	c := mustClaim(t, tx)
 	c.Messages = c.Messages[:k]
-	out, e := account.ClaimTransaction(account.ShardNetwork(p.id, c.Messages[0].Dst), c)
+	out, e := account.ClaimTransaction(p.chain(c.Messages[0].Dst), c)
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -99,7 +99,9 @@ func newCluster(t *testing.T, n int) *cluster {
 // without starting nodes; set network/model, then boot.
 func newClusterSpec(t *testing.T, n int, seed byte) *cluster {
 	c := &cluster{t: t, ctx: context.Background(), now: clusterGenesis, finalizedAt: map[uint64]string{}, duplicate: true, network: "finality"}
-	c.model = func() (cmodel.Engine, error) { return account.New(account.Config{Network: c.network}) }
+	c.model = func() (cmodel.Engine, error) {
+		return account.New(account.Config{Network: c.network, Signatures: suite.Verifier{}})
+	}
 	for i := range n {
 		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{byte(i + 1), seed}, 16))
 		if seed == 0 {

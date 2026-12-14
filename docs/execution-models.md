@@ -10,7 +10,7 @@ Transition 返回 Writes、Deletes、Receipts 与模型自定 Effects。Apply �
 
 ## 当前参考实现
 
-- model/account：Ed25519签名转账、余额、nonce、手续费、金额溢出及重放检查；自转账只扣手续费。
+- model/account：账户交易 v2（[分片协议](sharding/protocol.md) D4–D6）。签名走 `cap/signer` 的 `ed25519/gck-domain-v1`，签名域为 `{Chain: 链 genesis binding, Purpose: account/tx, Version: 2}`，交易 ID 同样绑定链；引擎由 composed 协议在算出 binding 后通过 `BindChain` 获得链 ID，校验签名需要 `verifier` 依赖。包含余额、nonce、手续费、金额溢出及重放检查；自转账只扣手续费。配置 `shard`/`shardCount` 时按 `home(addr)` 拒绝错片交易（错误类型 `WrongShardError`，HTTP 421）。
 - model/utxo：全输入签名、花费授权、输出金额与守恒、手续费、显式消费、确定性删除及同批交易依赖；缺失输入暂缓，已知同批双花拒绝。
 
 两者都是具体资产模型，不代表框架要求所有交易都是支付，或金额必须使用同一种类型。交易包装不可变；返回对象和状态变更均由调用方持有。

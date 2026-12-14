@@ -48,6 +48,18 @@ func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, api.ErrInvalidInput)
 		return
 	}
+	var address assetcap.Address
+	copy(address[:], []byte(id))
+	if sharded, ok := r.engine.(interface {
+		ShardOf(assetcap.Address) (home, self uint32)
+	}); ok {
+		// An account exists only on its home shard; answering zero here would
+		// look like an empty account.
+		if home, self := sharded.ShardOf(address); home != self {
+			wire.WriteWrongShard(w, home)
+			return
+		}
+	}
 	at, err := wire.At(req, 4096)
 	if err != nil {
 		wire.WriteError(w, err)
@@ -58,8 +70,6 @@ func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, err)
 		return
 	}
-	var address assetcap.Address
-	copy(address[:], []byte(id))
 	value, readErr := r.engine.ReadAccount(req.Context(), s, address)
 	if err = errors.Join(readErr, s.Close()); err != nil {
 		wire.WriteError(w, err)

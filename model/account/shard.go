@@ -64,41 +64,66 @@ func checkShardConfig(c Config) error {
 
 func (e *Engine) home(a assetcap.Address) uint32 { return shardcap.Home(a, e.shard.Count) }
 
+// ShardOf returns the home shard of address and this engine's shard (0 of
+// 1 when unsharded).
+func (e *Engine) ShardOf(a assetcap.Address) (home, self uint32) {
+	if e.shard == nil {
+		return 0, 0
+	}
+	return e.home(a), e.shard.ID
+}
+
 // checkKind applies the stateless routing rules of protocol.md D6 so pools,
-// builders and importers reject misrouted transactions alike.
+// builders and importers reject misrouted transactions alike. A transaction
+// that another shard would accept fails with WrongShardError naming it;
+// one no shard accepts is plainly invalid.
 func (e *Engine) checkKind(t Transaction) error {
 	if e.shard == nil {
 		if t.Kind != KindTransfer {
 			return fmt.Errorf("cross-shard transaction on an unsharded chain")
+		}
+		if t.Shard != 0 {
+			return fmt.Errorf("transaction for shard %d on an unsharded chain", t.Shard)
 		}
 		return nil
 	}
 	self := e.shard.ID
 	switch t.Kind {
 	case KindTransfer, KindXTransfer:
-		if e.home(asset.AddressOf(t.PublicKey)) != self {
-			return fmt.Errorf("wrong shard: sender belongs to shard %d", e.home(asset.AddressOf(t.PublicKey)))
+		home := e.home(t.Sender())
+		if t.Shard != home {
+			return fmt.Errorf("transaction shard %d is not the sender's home shard %d", t.Shard, home)
+		}
+		if home != self {
+			return &WrongShardError{Shard: self, Expected: home}
 		}
 		local := e.home(t.To) == self
 		if t.Kind == KindTransfer && !local {
-			return fmt.Errorf("wrong shard: recipient of a transfer belongs to shard %d", e.home(t.To))
+			return fmt.Errorf("recipient of a transfer belongs to shard %d", e.home(t.To))
 		}
 		if t.Kind == KindXTransfer && local {
-			return fmt.Errorf("wrong shard: cross-shard transfer to a local recipient")
+			return fmt.Errorf("cross-shard transfer to a local recipient")
 		}
 	case KindClaim:
 		msgs := t.Claim.Messages
+		dst := msgs[0].Dst
+		if t.Shard != dst {
+			return fmt.Errorf("claim shard %d is not its destination %d", t.Shard, dst)
+		}
 		src := msgs[0].Src
 		for i, m := range msgs {
-			if m.Dst != self || e.home(m.To) != self {
-				return fmt.Errorf("wrong shard: claim message for shard %d", m.Dst)
+			if m.Dst != dst || e.home(m.To) != dst {
+				return fmt.Errorf("claim messages need one destination shard owning every recipient")
 			}
-			if m.Src != src || m.Src == self || m.Src >= e.shard.Count {
+			if m.Src != src || m.Src == dst || m.Src >= e.shard.Count || dst >= e.shard.Count {
 				return fmt.Errorf("claim messages need one foreign source shard")
 			}
 			if m.Seq != msgs[0].Seq+uint64(i) {
 				return fmt.Errorf("claim sequence numbers must be consecutive")
 			}
+		}
+		if dst != self {
+			return &WrongShardError{Shard: self, Expected: dst}
 		}
 	}
 	return nil
@@ -107,7 +132,7 @@ func (e *Engine) checkKind(t Transaction) error {
 // checkClaimShape is the stateless part of claim validity: claims are unsigned
 // and carry nothing but the claim payload.
 func checkClaimShape(t Transaction) error {
-	if t.Network == "" || len(t.Network) > 128 || t.Nonce != 0 || t.Amount != 0 || t.Fee != 0 || t.To != (assetcap.Address{}) || len(t.PublicKey) != 0 || len(t.Signature) != 0 {
+	if t.Nonce != 0 || t.Amount != 0 || t.Fee != 0 || t.To != (assetcap.Address{}) || len(t.PublicKey) != 0 || len(t.Signature) != 0 {
 		return fmt.Errorf("invalid claim transaction")
 	}
 	c := t.Claim
@@ -132,11 +157,14 @@ func cloneClaim(c *shardcap.Claim) *shardcap.Claim {
 	out := &shardcap.Claim{Proof: bytes.Clone(c.Proof), Total: c.Total, Messages: make([]shardcap.ClaimedMessage, len(c.Messages))}
 	for i, m := range c.Messages {
 		m.TxID = bytes.Clone(m.TxID)
-		path := make([][]byte, len(m.Path))
-		for j, p := range m.Path {
-			path[j] = bytes.Clone(p)
+		// Keep nil as nil: the clone must encode, and so hash, identically.
+		if m.Path != nil {
+			path := make([][]byte, len(m.Path))
+			for j, p := range m.Path {
+				path[j] = bytes.Clone(p)
+			}
+			m.Path = path
 		}
-		m.Path = path
 		out.Messages[i] = m
 	}
 	return out
@@ -367,9 +395,12 @@ func (e *Engine) PlatformID() []byte {
 
 var _ shardcap.Outbox = (*Engine)(nil)
 
-// ClaimTransaction wraps a claim for the destination shard's network.
-func ClaimTransaction(network string, c shardcap.Claim) (core.Transaction, error) {
-	return Wrap(Transaction{Network: network, Kind: KindClaim, Claim: &c})
+// ClaimTransaction wraps a claim for the destination shard's chain.
+func ClaimTransaction(chain core.ID, c shardcap.Claim) (core.Transaction, error) {
+	if len(c.Messages) == 0 {
+		return nil, fmt.Errorf("invalid claim payload")
+	}
+	return Wrap(Transaction{Kind: KindClaim, Shard: c.Messages[0].Dst, Claim: &c}, chain)
 }
 
 // MessageStatus reports the delivery state of message (src→dst, seq) from the

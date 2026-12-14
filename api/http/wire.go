@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"github.com/lengzhao/GoChainKit/api"
 	"github.com/lengzhao/GoChainKit/core"
 	"net/http"
@@ -86,9 +87,25 @@ func errorClass(e error) (int, string) {
 	}
 	return 500, "internal"
 }
+
+// WrongShard is implemented by errors for requests that belong to another
+// shard (docs/sharding/protocol.md D6). They answer 421 Misdirected Request
+// with the owning shard, so gateways and wallets can re-route.
+type WrongShard interface{ WrongShard() uint32 }
+
 func WriteError(w http.ResponseWriter, e error) {
+	var wrong WrongShard
+	if errors.As(e, &wrong) {
+		WriteWrongShard(w, wrong.WrongShard())
+		return
+	}
 	status, code := errorClass(e)
 	writeError(w, status, code)
+}
+
+// WriteWrongShard answers 421 {"error":{"code":"wrong_shard","expected":k}}.
+func WriteWrongShard(w http.ResponseWriter, expected uint32) {
+	WriteJSON(w, http.StatusMisdirectedRequest, map[string]any{"error": map[string]any{"code": "wrong_shard", "message": http.StatusText(http.StatusMisdirectedRequest), "expected": expected}})
 }
 func writeError(w http.ResponseWriter, status int, code string) {
 	WriteJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": http.StatusText(status)}})

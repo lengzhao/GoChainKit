@@ -75,3 +75,23 @@ func (v Verifier) Verify(ctx context.Context, k cap.PublicKey, d cap.Domain, p, 
 	}
 	return ctx.Err()
 }
+
+// Key is an in-memory raw 64-byte private key that signs with this suite. It
+// serves clients and tests that hold key material directly; nodes use
+// keystore/signer.
+type Key []byte
+
+func (k Key) PublicKey(ctx context.Context) (cap.PublicKey, error) {
+	if e := ctx.Err(); e != nil {
+		return cap.PublicKey{}, e
+	}
+	return PublicKey(k)
+}
+func (k Key) Sign(ctx context.Context, d cap.Domain, p []byte) ([]byte, error) {
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	return Sign(k, d, p)
+}
+
+var _ cap.Signer = Key(nil)

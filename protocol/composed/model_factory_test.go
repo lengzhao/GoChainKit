@@ -36,6 +36,10 @@ func TestConfiguredModelsDeriveNetworkFromProtocol(t *testing.T) {
 				"model": map[string]any{"use": "model/" + tc.name, "config": tc.config},
 				"rule":  map[string]any{"use": "protocol/composed/pow"},
 			}
+			if tc.name == "account" {
+				graph["model"].(map[string]any)["deps"] = map[string]any{"signatures": "verifier"}
+				graph["verifier"] = map[string]any{"use": "keystore/ed25519/verifier"}
+			}
 			for _, network := range []string{"first", "second"} {
 				graph[network] = map[string]any{"use": "protocol/composed/pow-protocol", "config": map[string]any{"network": network, "genesisTime": int64(1700000000)}, "deps": map[string]any{"model": "model", "rule": "rule", "choice": "rule"}}
 			}

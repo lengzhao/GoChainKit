@@ -14,7 +14,8 @@
 PluginKit 中 `model/account`、`model/utxo`、`model/bitcoin`、`model/evm` 返回 `cap/model.Factory`，模型 config 只包含该模型的参数。`protocol/composed` 与 `protocol/composed/pow-protocol` 的 `config.network` 传入工厂并创建独立 engine；每个协议持有自己的实例，不修改共享模型。需要读取运行中的 engine 时，通过协议的 `cap/model.Provider.ExecutionModel()` 访问。
 
 ```yaml
-model: {use: model/account, config: {}}
+model: {use: model/account, config: {}, deps: {signatures: verifier}}
+verifier: {use: keystore/ed25519/verifier}
 rule: {use: protocol/composed/pow}
 protocol:
   use: protocol/composed/pow-protocol
