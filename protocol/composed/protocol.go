@@ -68,6 +68,7 @@ func clone(e Envelope) Envelope {
 	e.Header.Producer = bytes.Clone(e.Header.Producer)
 	e.Header.Consensus = bytes.Clone(e.Header.Consensus)
 	e.Header.Finality = bytes.Clone(e.Header.Finality)
+	e.Header.Outbox = bytes.Clone(e.Header.Outbox)
 	e.Proof = bytes.Clone(e.Proof)
 	if e.Transactions != nil {
 		txs := make([][]byte, len(e.Transactions))
@@ -301,6 +302,9 @@ func (p *Protocol) Finalize(ctx context.Context, d core.Block, r core.ExecutionR
 	}
 	b.Header.StateRoot = []byte(r.StateRoot)
 	b.Header.ReceiptsRoot = receiptRoot(r.Receipts)
+	if b.Header.Outbox, e = p.outboxRoot(r.Receipts); e != nil {
+		return nil, e
+	}
 	return Wrap(b)
 }
 func (p *Protocol) ValidateCandidate(ctx context.Context, history core.ChainStore, parent, b core.Block) error {
@@ -392,6 +396,13 @@ func (p *Protocol) validate(ctx context.Context, chain core.ChainStore, parent, 
 	v, _ := Unwrap(b)
 	if r.Parent != parent.ID() || r.BlockID != b.ID() || !bytes.Equal(v.Header.StateRoot, []byte(r.StateRoot)) || !bytes.Equal(v.Header.ReceiptsRoot, receiptRoot(r.Receipts)) {
 		return fmt.Errorf("execution commitment mismatch")
+	}
+	outbox, e := p.outboxRoot(r.Receipts)
+	if e != nil {
+		return e
+	}
+	if !bytes.Equal(v.Header.Outbox, outbox) {
+		return fmt.Errorf("outbox commitment mismatch")
 	}
 	return p.rule.Validate(ctx, chain, old, v, sealed)
 }

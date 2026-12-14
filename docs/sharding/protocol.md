@@ -213,6 +213,8 @@ Claim{ SourceHeader, FinalityCert, Messages []Message, Proofs [][]Hash }   // �
 - 节点内置可选插件 `shard/relay`：配置其他分片的 API 端点后，按 `inbox` 进度自动补交。
 - **活性假设**：至少一个诚实中继在线。v1 没有超时退款（待定 P5）。
 
+> **实现说明（分片 09，见 [cross-shard.md](cross-shard.md)）**：受依赖守卫约束，Message/Merkle/Claim 放在 `cap/shard`，源片证明验证与中继取数放在 `protocol/composed/poa`（`source-verifier` 插件、`Outbound`）。claim 携带的证明为“消息所在块到被终局块的区块头链 + 一张相邻证书”，可以跨越终局停滞。claim 交易上限 1 MiB。
+
 ---
 
 ## 7. 确认语义与最终性（决策）

@@ -21,6 +21,10 @@ type Header struct {
 	// justification/finality state plus an optional certificate for Parent.
 	// It stays empty under choices without finality, keeping their IDs stable.
 	Finality []byte `json:",omitempty"`
+	// Outbox is the Merkle root of the cross-shard messages emitted by this
+	// block (cap/shard), derived from its receipts. Empty without messages,
+	// keeping IDs of unsharded chains stable.
+	Outbox []byte `json:",omitempty"`
 }
 type Envelope struct {
 	Header       Header

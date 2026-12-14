@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/lengzhao/GoChainKit/cap/message"
+	cmodel "github.com/lengzhao/GoChainKit/cap/model"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
@@ -77,22 +78,57 @@ type cluster struct {
 	finalizedAt map[uint64]string
 	// duplicate re-delivers every block and vote a second time.
 	duplicate bool
+	// network and model select the chain; defaults are an unsharded account
+	// chain named "finality".
+	network string
+	model   func() (cmodel.Engine, error)
+	// pool holds transactions gossiped to every member; leaders include
+	// those that execute and drop permanently rejected ones.
+	pool []core.Transaction
+	// genesis is the genesis block ID shared by all members.
+	genesis core.ID
 }
 
 func newCluster(t *testing.T, n int) *cluster {
-	c := &cluster{t: t, ctx: context.Background(), now: clusterGenesis, finalizedAt: map[uint64]string{}, duplicate: true}
+	c := newClusterSpec(t, n, 0)
+	c.boot()
+	return c
+}
+
+// newClusterSpec prepares members (keys derived from seed so shards differ)
+// without starting nodes; set network/model, then boot.
+func newClusterSpec(t *testing.T, n int, seed byte) *cluster {
+	c := &cluster{t: t, ctx: context.Background(), now: clusterGenesis, finalizedAt: map[uint64]string{}, duplicate: true, network: "finality"}
+	c.model = func() (cmodel.Engine, error) { return account.New(account.Config{Network: c.network}) }
 	for i := range n {
-		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{byte(i + 1)}, 32))
+		key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{byte(i + 1), seed}, 16))
+		if seed == 0 {
+			key = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{byte(i + 1)}, 32))
+		}
 		c.keys = append(c.keys, key)
-		c.members = append(c.members, valcap.Member{ID: core.ID(fmt.Sprintf("m%02d", i)), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key[32:]}})
+		c.members = append(c.members, valcap.Member{ID: core.ID(fmt.Sprintf("s%d-m%02d", seed, i)), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key[32:]}})
 	}
+	if seed == 0 {
+		for i := range c.members {
+			c.members[i].ID = core.ID(fmt.Sprintf("m%02d", i))
+		}
+	}
+	return c
+}
+
+func (c *cluster) boot() {
+	t, n := c.t, len(c.members)
 	root := t.TempDir()
 	for i := range n {
 		node := &clusterNode{index: i, dir: filepath.Join(root, fmt.Sprintf("node%02d", i))}
 		c.nodes = append(c.nodes, node)
 		c.start(node)
 	}
-	return c
+	g, _, e := c.nodes[0].p.Genesis(c.ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	c.genesis = g.ID()
 }
 
 func (c *cluster) clock() time.Time { return time.Unix(c.now, 0) }
@@ -113,11 +149,11 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	model, e := account.New(account.Config{Network: "finality"})
+	model, e := c.model()
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.p, e = composed.New(composed.Config{Network: "finality", GenesisTime: clusterGenesis, Producer: []byte(c.members[n.index].ID), StateCommitment: "state-tree/v1", Clock: c.clock}, model, n.rule, n.choice)
+	n.p, e = composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, Producer: []byte(c.members[n.index].ID), StateCommitment: "state-tree/v1", Clock: c.clock}, model, n.rule, n.choice)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -195,7 +231,11 @@ func (c *cluster) produce(n *clusterNode) (core.Block, error) {
 	if e = n.sealer.Ready(ctx, pb); e != nil {
 		return nil, e
 	}
-	draft, e := n.p.Draft(ctx, pb, nil)
+	txs, e := c.selectTxs(n, parent)
+	if e != nil {
+		return nil, e
+	}
+	draft, e := n.p.Draft(ctx, pb, txs)
 	if e != nil {
 		return nil, e
 	}
@@ -220,6 +260,54 @@ func (c *cluster) produce(n *clusterNode) (core.Block, error) {
 		return nil, e
 	}
 	return b, c.deliver(n, b)
+}
+
+// selectTxs trial-executes pool entries on top of parent in order, keeping
+// those that execute, leaving deferred ones in the pool and dropping rejected
+// ones, as the block builder does.
+func (c *cluster) selectTxs(n *clusterNode, parent core.ID) ([]core.Transaction, error) {
+	if len(c.pool) == 0 {
+		return nil, nil
+	}
+	snap, e := n.store.Snapshot(c.ctx, parent)
+	if e != nil {
+		return nil, e
+	}
+	defer snap.Close()
+	engine := n.p.ExecutionModel()
+	var chosen, keep []core.Transaction
+	seen := map[core.ID]bool{}
+	for _, t := range c.pool {
+		if seen[t.ID()] {
+			continue
+		}
+		seen[t.ID()] = true
+		_, e := engine.Execute(c.ctx, snap, append(append([]core.Transaction(nil), chosen...), t))
+		var te *core.TransactionError
+		switch {
+		case e == nil:
+			chosen = append(chosen, t)
+		case errors.As(e, &te) && te.Disposition == core.TransactionDeferred:
+			keep = append(keep, t)
+		case errors.As(e, &te) || errors.Is(e, core.ErrInvalidTransaction):
+			// permanently rejected: dropped
+		default:
+			return nil, e
+		}
+	}
+	c.pool = append(keep, chosen...) // chosen leave the pool once imported
+	return chosen, nil
+}
+
+// prune removes pool entries committed on n's canonical chain.
+func (c *cluster) prune(n *clusterNode) {
+	var keep []core.Transaction
+	for _, t := range c.pool {
+		if _, e := n.store.Receipt(c.ctx, t.ID()); e != nil {
+			keep = append(keep, t)
+		}
+	}
+	c.pool = keep
 }
 
 // deliver validates, executes and imports b on n like the replication
@@ -375,6 +463,12 @@ func (c *cluster) step() {
 	c.syncAll()
 	c.vote()
 	c.check()
+	for _, n := range c.nodes {
+		if n.online {
+			c.prune(n)
+			break
+		}
+	}
 }
 
 func (c *cluster) steps(k int) {

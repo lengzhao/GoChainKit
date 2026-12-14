@@ -77,7 +77,7 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 		"members":     plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil),
 		"verifier":    plugin("keystore/ed25519/verifier", nil, nil),
 		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "epochSlots": mf.EpochSlots}, m("members", "members", "verifier", "verifier")),
-		"choice":      plugin("protocol/composed/poa/choice", nil, nil),
+		"choice":      plugin("protocol/composed/poa/choice", nil, m("members", "members", "verifier", "verifier")),
 		"protocol":    plugin("protocol/composed", map[string]any{"network": network, "genesisTime": mf.GenesisTime, "producer": hex.EncodeToString([]byte(member)), "stateCommitment": mf.StateCommitment}, m("model", "model", "rule", "rule", "choice", "choice")),
 		"backend":     plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(n.Directory, "chain.db")}, nil),
 		"metrics":     plugin("api/metrics", nil, nil),
