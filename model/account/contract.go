@@ -423,18 +423,6 @@ func (c *contracts) deploy(ctx context.Context, e *Engine, j capstate.Journal, t
 	if err != nil {
 		return err
 	}
-	// protocol.md D6: a deployment must land on this shard. The address is
-	// known only after decoding the package, so this is checked here and
-	// rejects the transaction (a block including it is invalid).
-	if e.shard != nil {
-		a, err := ContractAddress(address)
-		if err != nil {
-			return err
-		}
-		if home := e.home(a); home != e.shard.ID {
-			return &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("wrong shard: contract address belongs to shard %d", home)}
-		}
-	}
 	r.Contract = string(address)
 	return nil
 }

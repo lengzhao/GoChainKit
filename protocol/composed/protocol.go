@@ -78,12 +78,15 @@ func clone(e Envelope) Envelope {
 	e.Header.Consensus = bytes.Clone(e.Header.Consensus)
 	e.Header.Finality = bytes.Clone(e.Header.Finality)
 	e.Header.Outbox = bytes.Clone(e.Header.Outbox)
-	if e.Header.Neighbors != nil {
-		refs := make([][]byte, len(e.Header.Neighbors))
-		for i, v := range e.Header.Neighbors {
-			refs[i] = bytes.Clone(v)
+	e.Header.Timeout = bytes.Clone(e.Header.Timeout)
+	if e.Header.Links != nil {
+		links := make([]*Link, len(e.Header.Links))
+		for i, l := range e.Header.Links {
+			if l != nil {
+				links[i] = &Link{Ref: bytes.Clone(l.Ref), Out: bytes.Clone(l.Out)}
+			}
 		}
-		e.Header.Neighbors = refs
+		e.Header.Links = links
 	}
 	e.Proof = bytes.Clone(e.Proof)
 	if e.Transactions != nil {
@@ -150,8 +153,7 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	}
 	if c.Shard != nil {
 		layout := *c.Shard
-		layout.Neighbors = slices.Clone(layout.Neighbors)
-		layout.BucketLimits = slices.Clone(layout.BucketLimits)
+		layout.Activation = slices.Clone(layout.Activation)
 		layout.Genesis = slices.Clone(layout.Genesis)
 		if e = layout.Validate(); e != nil {
 			return nil, e
@@ -202,8 +204,11 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	}
 	p := &Protocol{cfg: c, engine: engine, economics: economics, currency: currency, rule: rule, choice: choice, binding: binding, scheme: sc, state: state, descriptor: core.ProtocolDescriptor{Name: "composed", Version: "1/" + hex.EncodeToString(binding), Network: c.Network}}
 	p.genesis = Envelope{Header: Header{Version: 1, Binding: bytes.Clone(binding), Timestamp: c.GenesisTime, StateRoot: root, TransactionsRoot: transactionRoot(nil), ReceiptsRoot: receiptRoot(nil)}}
-	// Genesis emits no transfers but still commits its empty buckets.
-	if p.genesis.Header.Outbox, e = p.outboxRoot(0, nil); e != nil {
+	// Genesis sends nothing but commits an empty list on each live edge.
+	if p.genesis.Header.Links, e = p.draftLinks(context.Background(), nil, 0); e != nil {
+		return nil, e
+	}
+	if e = p.finalizeLinks(&p.genesis.Header, nil); e != nil {
 		return nil, e
 	}
 	p.genesis.Header.Consensus, e = rule.Genesis(p.genesis.Header)
@@ -318,7 +323,7 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 		}
 	}
 	b.Header.TransactionsRoot = p.bodyRoot(b)
-	if b.Header.Neighbors, e = p.resolveNeighbors(ctx, b.Header.Height); e != nil {
+	if b.Header.Links, e = p.draftLinks(ctx, &old.Header, b.Header.Height); e != nil {
 		return nil, e
 	}
 	if f, ok := p.choice.(FinalityChoice); ok {
@@ -345,7 +350,10 @@ func (p *Protocol) Finalize(ctx context.Context, d core.Block, r core.ExecutionR
 	}
 	b.Header.StateRoot = []byte(r.StateRoot)
 	b.Header.ReceiptsRoot = receiptRoot(r.Receipts)
-	if b.Header.Outbox, e = p.outboxRoot(b.Header.Height, r.Receipts); e != nil {
+	if b.Header.Outbox, e = p.outboxRoot(r.Receipts); e != nil {
+		return nil, e
+	}
+	if e = p.finalizeLinks(&b.Header, r.Receipts); e != nil {
 		return nil, e
 	}
 	return Wrap(b)
@@ -385,7 +393,10 @@ func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, pa
 	if e = p.validateFinality(ctx, old, v); e != nil {
 		return e
 	}
-	if e = p.validateNeighbors(ctx, v.Header); e != nil {
+	if e = p.validateView(v.Header); e != nil {
+		return e
+	}
+	if e = p.validateLinks(ctx, old.Header, v.Header); e != nil {
 		return e
 	}
 	return p.rule.Validate(ctx, history, old, v, true)
@@ -411,7 +422,10 @@ func (p *Protocol) common(ctx context.Context, parent, b core.Block) error {
 	if e = p.validateFinality(ctx, old, v); e != nil {
 		return e
 	}
-	if e = p.validateNeighbors(ctx, v.Header); e != nil {
+	if e = p.validateView(v.Header); e != nil {
+		return e
+	}
+	if e = p.validateLinks(ctx, old.Header, v.Header); e != nil {
 		return e
 	}
 	txs, e := p.Transactions(b)
@@ -446,12 +460,21 @@ func (p *Protocol) validate(ctx context.Context, chain core.ChainStore, parent, 
 	if r.Parent != parent.ID() || r.BlockID != b.ID() || !bytes.Equal(v.Header.StateRoot, []byte(r.StateRoot)) || !bytes.Equal(v.Header.ReceiptsRoot, receiptRoot(r.Receipts)) {
 		return fmt.Errorf("execution commitment mismatch")
 	}
-	outbox, e := p.outboxRoot(v.Header.Height, r.Receipts)
+	outbox, e := p.outboxRoot(r.Receipts)
 	if e != nil {
 		return e
 	}
 	if !bytes.Equal(v.Header.Outbox, outbox) {
 		return fmt.Errorf("outbox commitment mismatch")
+	}
+	expected := clone(v)
+	if e = p.finalizeLinks(&expected.Header, r.Receipts); e != nil {
+		return e
+	}
+	for i, l := range expected.Header.Links {
+		if l != nil && !bytes.Equal(l.Out, v.Header.Links[i].Out) {
+			return fmt.Errorf("out root %d commitment mismatch", i)
+		}
 	}
 	return p.rule.Validate(ctx, chain, old, v, sealed)
 }

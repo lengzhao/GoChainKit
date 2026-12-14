@@ -50,16 +50,8 @@ func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 	}
 	var address assetcap.Address
 	copy(address[:], []byte(id))
-	if sharded, ok := r.engine.(interface {
-		ShardOf(assetcap.Address) (home, self uint32)
-	}); ok {
-		// An account exists only on its home shard; answering zero here would
-		// look like an empty account.
-		if home, self := sharded.ShardOf(address); home != self {
-			wire.WriteWrongShard(w, home)
-			return
-		}
-	}
+	// Accounts are per chain (protocol.md D4): every address may hold an
+	// independent account on this shard, so no address is misdirected.
 	at, err := wire.At(req, 4096)
 	if err != nil {
 		wire.WriteError(w, err)

@@ -32,30 +32,14 @@ func (noSources) VerifySource(context.Context, uint32, []byte) (shardcap.Source,
 	return shardcap.Source{}, errors.New("no claims in this test")
 }
 
-func shardKey(t *testing.T, mf *shard.Manifest, id uint32) ed25519.PrivateKey {
-	t.Helper()
-	for i := 0; i < 1<<16; i++ {
-		seed := make([]byte, 32)
-		binary.BigEndian.PutUint32(seed, uint32(i)+7000)
-		k := ed25519.NewKeyFromSeed(seed)
-		if mf.Home(asset.AddressOf(k[32:])) == id {
-			return k
-		}
-	}
-	t.Fatal("no key")
-	return nil
+// sameKey is funded on both chains: accounts are per chain (protocol.md D4).
+func sameKey() ed25519.PrivateKey {
+	seed := make([]byte, 32)
+	binary.BigEndian.PutUint32(seed, 7000)
+	return ed25519.NewKeyFromSeed(seed)
 }
 
-func shardAddress(mf *shard.Manifest, id uint32) assetcap.Address {
-	for i := uint64(1); ; i++ {
-		var a assetcap.Address
-		binary.BigEndian.PutUint64(a[:8], i)
-		a[31] = 0xaa
-		if mf.Home(a) == id {
-			return a
-		}
-	}
-}
+var isolationRecipient = assetcap.Address{31: 0xaa}
 
 // TestShardIsolationAndRouting covers T-ID-2, T-ID-3, T-WS-1 (HTTP) and
 // T-WS-4: two shards of one platform run side by side, refuse each other's
@@ -75,9 +59,9 @@ func TestShardIsolationAndRouting(t *testing.T) {
 		memberKeys[s] = []ed25519.PrivateKey{key}
 		mf.Shards = append(mf.Shards, shard.Shard{ID: s, Members: []shard.Member{{ID: fmt.Sprintf("s%d-v00", s), Key: shard.Key{Algorithm: shard.KeyAlgorithm, Bytes: shard.Bytes(key[32:])}}}})
 	}
-	senders := [2]ed25519.PrivateKey{shardKey(t, mf, 0), shardKey(t, mf, 1)}
+	senders := [2]ed25519.PrivateKey{sameKey(), sameKey()}
 	for s := range uint32(2) {
-		mf.Shards[s].Allocations = []shard.Allocation{{Address: shard.HexAddress(asset.AddressOf(senders[s][32:])), Amount: 1000}}
+		mf.Shards[s].Allocations = []shard.Allocation{{Address: shard.HexAddress(asset.AddressOf(senders[s][32:])), Amount: 1000 * uint64(s+1)}}
 	}
 	mf.Normalize()
 	if e := mf.Validate(); e != nil {
@@ -144,10 +128,11 @@ func TestShardIsolationAndRouting(t *testing.T) {
 		}
 	}
 
-	// T-WS-1 over HTTP: misdirected submissions and queries answer 421.
+	// T-WS-1 over HTTP: misdirected submissions answer 421; the same address
+	// holds an independent account on each chain.
 	api := func(s int) string { return nodes[s].api.Addresses()[0] }
 	signed := func(s uint32, nonce uint64) (account.Transaction, core.Transaction) {
-		raw := account.Transaction{Kind: account.KindTransfer, Shard: s, Nonce: nonce, To: shardAddress(mf, s), Amount: 5}
+		raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s), Nonce: nonce, To: isolationRecipient, Amount: 5}
 		if e := raw.Sign(ctx, suite.Key(senders[s]), chain(int(s))); e != nil {
 			t.Fatal(e)
 		}
@@ -168,10 +153,10 @@ func TestShardIsolationAndRouting(t *testing.T) {
 		t.Fatal(reply)
 	}
 	addr1 := asset.AddressOf(senders[1][32:])
-	if r := apiCall(t, api(0)+"/v1/accounts/"+hex.EncodeToString(addr1[:]), "GET", nil, 421); r["error"].(map[string]any)["expected"] != float64(1) {
+	if r := apiCall(t, api(0)+"/v1/accounts/"+hex.EncodeToString(addr1[:]), "GET", nil, 200); r["balance"] != "1000" {
 		t.Fatal(r)
 	}
-	if r := apiCall(t, api(1)+"/v1/accounts/"+hex.EncodeToString(addr1[:]), "GET", nil, 200); r["balance"] != "1000" {
+	if r := apiCall(t, api(1)+"/v1/accounts/"+hex.EncodeToString(addr1[:]), "GET", nil, 200); r["balance"] != "2000" {
 		t.Fatal(r)
 	}
 	apiCall(t, api(1)+"/v1/transactions", "POST", body, 202)

@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"slices"
 	"testing"
+
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/shard"
@@ -36,7 +39,7 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 			t.Fatal(e)
 		}
 		for i, l := range layouts {
-			if e = l.Validate(); e != nil || l.Delay != 30 || fmt.Sprint(l.Neighbors) != fmt.Sprint(mf.Neighbors(uint32(i))) {
+			if e = l.Validate(); e != nil || l.Delay != 30 || len(l.Activation) != int(n) {
 				t.Fatalf("N=%d shard %d layout %+v: %v", n, i, l, e)
 			}
 			own, e := genesis(mf, &mf.Shards[i], l)
@@ -48,8 +51,14 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 			}
 			b, _ := composed.Wrap(own)
 			for _, other := range layouts {
-				if j := other.Index(uint32(i)); j >= 0 && other.Genesis[j] != b.ID() {
+				if other.Genesis[i] != b.ID() {
 					t.Fatalf("N=%d shard %d expects another genesis of %d", n, other.Shard, i)
+				}
+			}
+			// Every live direction is a manifest neighbor.
+			for d := range shardcap.Directions {
+				if edge := l.Edge(0, d); edge.State != shardcap.Absent && !slices.Contains(mf.Neighbors(uint32(i)), edge.Neighbor) {
+					t.Fatalf("N=%d shard %d direction %d: %d is no manifest neighbor", n, i, d, edge.Neighbor)
 				}
 			}
 		}

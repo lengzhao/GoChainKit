@@ -697,7 +697,7 @@ func (p *probe) load(ctx context.Context, f Faucet, rate float64, st *TxStats) [
 				break
 			}
 		}
-		raw := account.Transaction{Kind: account.KindTransfer, Shard: p.sh.ID, Nonce: s.nonce + 1, To: to, Amount: 1}
+		raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(p.sh.ID), Nonce: s.nonce + 1, To: to, Amount: 1}
 		if e = raw.Sign(ctx, gcked.Key(s.key), chain); e != nil {
 			note(e)
 			return ids

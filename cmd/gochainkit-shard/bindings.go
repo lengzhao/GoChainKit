@@ -49,9 +49,9 @@ func Bindings(mf *shard.Manifest) ([]poa.SourceShard, error) {
 	return out, nil
 }
 
-// Layouts derives every shard's neighbor layout (protocol.md D3), filling
-// each neighbor's genesis ID from the neighbor's own layout-bound genesis.
-// Genesis IDs never depend on neighbor genesis IDs, so one pass suffices.
+// Layouts derives every shard's neighbor layout (protocol.md D3) with the
+// genesis IDs of all shards. Genesis IDs never depend on that table, so one
+// pass with placeholders suffices.
 func Layouts(mf *shard.Manifest) ([]*shardcap.Layout, error) {
 	out := make([]*shardcap.Layout, mf.ShardCount)
 	ids := make([]core.ID, mf.ShardCount)
@@ -60,9 +60,8 @@ func Layouts(mf *shard.Manifest) ([]*shardcap.Layout, error) {
 		if e != nil {
 			return nil, e
 		}
-		// Placeholders satisfy Layout.Validate; they stay out of the binding.
-		for range l.Neighbors {
-			l.Genesis = append(l.Genesis, core.ID(make([]byte, shardcap.HashSize)))
+		for j := range l.Genesis {
+			l.Genesis[j] = core.ID(make([]byte, shardcap.HashSize))
 		}
 		g, e := genesis(mf, &mf.Shards[i], l)
 		if e != nil {
@@ -75,9 +74,7 @@ func Layouts(mf *shard.Manifest) ([]*shardcap.Layout, error) {
 		out[i], ids[i] = l, b.ID()
 	}
 	for _, l := range out {
-		for j, n := range l.Neighbors {
-			l.Genesis[j] = ids[n]
-		}
+		copy(l.Genesis, ids)
 	}
 	return out, nil
 }

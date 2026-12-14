@@ -26,12 +26,24 @@ type Header struct {
 	// keeping IDs of unsharded chains stable. Under a shard layout it commits
 	// every neighbor bucket, empty ones included (shard.Layout.OutboxRoot).
 	Outbox []byte `json:",omitempty"`
-	// Neighbors are the block IDs referenced under a shard layout: from
-	// height K one entry per neighbor in ascending shard order, the
-	// neighbor's canonical block at height−K. Empty below K and without a
-	// layout.
-	Neighbors [][]byte `json:",omitempty"`
+	// Links are the neighbor links under a shard layout, always three in
+	// parent, left, right order (cap/shard). A nil entry is a direction without
+	// a neighbor at this slot; Ref is empty before the reference period; Out
+	// commits the complete list sent that way, empty lists included.
+	Links []*Link `json:",omitempty"`
+	// View and Timeout belong to rules implementing ViewRule (consensus.md
+	// §2): the view number and an encoded timeout certificate authorizing a
+	// fill block. They stay zero under other rules, keeping IDs stable.
+	View    uint64 `json:",omitempty"`
+	Timeout []byte `json:",omitempty"`
 }
+
+// Link is one direction of a block under a shard layout.
+type Link struct {
+	Ref []byte `json:",omitempty"`
+	Out []byte
+}
+
 type Envelope struct {
 	Header       Header
 	Transactions [][]byte
@@ -76,6 +88,14 @@ type FinalityChoice interface {
 	Choice
 	Certificate(ctx context.Context, parent Envelope) ([]byte, error)
 	ValidateFinality(ctx context.Context, parent, b Envelope) error
+}
+
+// ViewRule is an optional Rule owning Header.View and Header.Timeout; any
+// other rule requires both empty so the fields never carry unchecked bytes.
+// Validate checks them like every other header field.
+type ViewRule interface {
+	Rule
+	UsesView() bool
 }
 type SealingRule interface {
 	Rule

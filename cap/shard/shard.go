@@ -20,11 +20,6 @@ const HashSize = 32
 // MaxClaimMessages bounds one claim (protocol.md D10).
 const MaxClaimMessages = 256
 
-// Home is the shard owning an account address among n shards (D5).
-func Home(address [32]byte, n uint32) uint32 {
-	return uint32(binary.BigEndian.Uint64(address[:8]) % uint64(n))
-}
-
 // Message is one cross-shard transfer emitted by a source shard. Seq is
 // strictly consecutive from 1 within (Src, Dst).
 type Message struct {

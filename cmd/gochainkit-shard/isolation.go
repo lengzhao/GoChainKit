@@ -285,7 +285,7 @@ func (d *isolation) funded(ctx context.Context, s uint32, api string) (*funded, 
 }
 
 func (d *isolation) transfer(ctx context.Context, s uint32, f *funded, to assetcap.Address) (account.Transaction, []byte, error) {
-	raw := account.Transaction{Kind: account.KindTransfer, Shard: s, Nonce: f.nonce + 1, To: to, Amount: 1}
+	raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s), Nonce: f.nonce + 1, To: to, Amount: 1}
 	if e := raw.Sign(ctx, gcked.Key(f.key), f.chain); e != nil {
 		return raw, nil, e
 	}
@@ -396,14 +396,13 @@ func (d *isolation) checkMisdirected(ctx context.Context) {
 	status, out, e := d.post(ctx, nodeB+"/v1/transactions", body)
 	d.check("misdirected transfer", e == nil && status == 421 && expected(out) == float64(a),
 		"shard %d tx to shard %d member: %d %v (want 421 expected=%d)", a, b, status, out, a)
-	status, out = d.status(ctx, nodeB+"/v1/accounts/"+hex.EncodeToString(acct.address[:]))
-	d.check("misdirected account query", status == 421 && expected(out) == float64(a),
-		"shard %d account on shard %d member: %d %v", a, b, status, out)
-	// Replay: the same signed bytes with Shard rewritten to b fail on b
-	// (sender home mismatch / signature under b's domain).
+	// Accounts are per chain: querying the address on b answers b's own
+	// (independent) account, so there is no misdirected account query.
+	// Replay: the same signed bytes with Shard rewritten to b fail on b:
+	// Shard is signed, under a's chain domain.
 	var raw account.Transaction
 	_ = json.Unmarshal(mustData(body), &raw)
-	raw.Shard = b
+	raw.Shard = account.ShardID(b)
 	data, _ := json.Marshal(raw)
 	replay, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(data)})
 	status, out, e = d.post(ctx, nodeB+"/v1/transactions", replay)

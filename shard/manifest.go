@@ -31,7 +31,7 @@ const KeyAlgorithm = "ed25519/gck-domain-v1"
 const Version = 2
 
 // TopologyBinaryTree: parent floor((i−1)/2), children 2i+1 and 2i+2.
-const TopologyBinaryTree = "binary-tree/v1"
+const TopologyBinaryTree = shardcap.TopologyBinaryTree
 
 // MaxShards bounds ShardCount so that topology and capacity checks stay
 // linear and every product fits in 64 bits.
@@ -90,7 +90,42 @@ type Shard struct {
 	ID          uint32       `yaml:"id" json:"id"`
 	Members     []Member     `yaml:"members" json:"members"`
 	Allocations []Allocation `yaml:"allocations,omitempty" json:"allocations"`
+	// Fees is the chain's initial fee table entry, effective from height 0.
+	// Later entries come from versioned on-chain records (protocol.md D4–D8).
+	Fees Fees `yaml:"fees,omitempty" json:"fees"`
 }
+
+// Fees are one chain's minimum fees; zero means no minimum.
+type Fees struct {
+	Transfer      uint64 `yaml:"transfer,omitempty" json:"transfer"`
+	CrossTransfer uint64 `yaml:"crossTransfer,omitempty" json:"crossTransfer"`
+	GasPrice      uint64 `yaml:"gasPrice,omitempty" json:"gasPrice"`
+}
+
+// FeeRule is one fee table version, effective from local height From.
+type FeeRule struct {
+	From uint64
+	Fees Fees
+}
+
+// FeeTable is a chain's fee schedule ordered by From, starting at 0.
+type FeeTable []FeeRule
+
+// At returns the fees in force at height; replay uses the original height.
+func (t FeeTable) At(height uint64) Fees {
+	var f Fees
+	for _, r := range t {
+		if r.From > height {
+			break
+		}
+		f = r.Fees
+	}
+	return f
+}
+
+// FeeTable is the chain's schedule as defined by the manifest.
+func (s *Shard) FeeTable() FeeTable { return FeeTable{{From: 0, Fees: s.Fees}} }
+
 type Member struct {
 	ID  string `yaml:"id" json:"id"`
 	Key Key    `yaml:"key" json:"key"`
@@ -263,13 +298,17 @@ func (m *Manifest) Validate() error {
 			}
 			ids[v.ID], keys[string(v.Key.Bytes)] = true, true
 		}
+		// Accounts are per chain: one address may be funded on several
+		// chains, once per chain; every allocation counts toward the supply.
+		funded := map[HexAddress]bool{}
 		for _, a := range s.Allocations {
 			if a.Amount == 0 {
 				return fail("zero allocation in shard %d", s.ID)
 			}
-			if h := m.Home(assetcap.Address(a.Address)); h != s.ID {
-				return fail("allocation %x belongs to shard %d, not %d", a.Address[:], h, s.ID)
+			if funded[a.Address] {
+				return fail("address %x allocated twice in shard %d", a.Address[:], s.ID)
 			}
+			funded[a.Address] = true
 			if a.Amount > maxTotalSupply-total {
 				return fail("total allocation exceeds 2^63")
 			}
@@ -296,7 +335,9 @@ func (m *Manifest) Network(shard uint32) string {
 	return "gck-shard/" + hex.EncodeToString(id[:]) + "/" + strconv.FormatUint(uint64(shard), 10)
 }
 
-// Home is the shard owning an account address (D5).
+// Home is the legacy address-to-shard mapping of protocol v1. Accounts are
+// per chain now; only tooling still being migrated (gateway account queries,
+// probe, isolation; S3/S7) calls it, never consensus or validation.
 func (m *Manifest) Home(a assetcap.Address) uint32 {
 	return asset.Home(a, m.ShardCount)
 }
@@ -443,19 +484,13 @@ func (m *Manifest) inbound(id uint32) uint64 {
 	return total
 }
 
-// Layout is the neighbor layout of shard id for protocol/composed; the
-// caller fills Genesis with the neighbors' genesis block IDs.
+// Layout is the neighbor layout of shard id for protocol/composed: every
+// manifest shard activates at slot 0. The caller fills Genesis with the
+// shards' genesis block IDs.
 func (m *Manifest) Layout(id uint32) (*shardcap.Layout, error) {
 	if _, e := m.Shard(id); e != nil {
 		return nil, e
 	}
-	l := &shardcap.Layout{Platform: m.PlatformID(), Shard: id, Neighbors: m.Neighbors(id), Delay: m.Delay()}
-	for _, n := range l.Neighbors {
-		limit := m.EdgeLimit(id, n)
-		if limit > uint64(^uint32(0)) {
-			return nil, fmt.Errorf("edge %d→%d capacity %d exceeds 2^32", id, n, limit)
-		}
-		l.BucketLimits = append(l.BucketLimits, uint32(limit))
-	}
-	return l, nil
+	return &shardcap.Layout{Platform: m.PlatformID(), Shard: id, Delay: m.Delay(), PairMessages: uint64(m.Limits.PairMessages),
+		Activation: make([]uint64, m.ShardCount), Genesis: make([]core.ID, m.ShardCount)}, nil
 }

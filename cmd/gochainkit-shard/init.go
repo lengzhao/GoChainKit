@@ -190,6 +190,7 @@ func runInit(ctx context.Context, args []string) error {
 			return e
 		}
 	}
+	var faucet [][32]byte
 	for s := uint32(0); s < mf.ShardCount; s++ {
 		sh := shard.Shard{ID: s}
 		sl := ShardLayout{ID: s}
@@ -213,12 +214,18 @@ func runInit(ctx context.Context, args []string) error {
 		}
 		if *accounts > 0 {
 			sl.Faucet = Faucet{Keystore: faucetDir, Amount: *balance}
+			// Accounts are per chain (protocol.md D4): the same keys are
+			// funded independently on every shard.
 			for k := 0; k < *accounts; k++ {
-				name := fmt.Sprintf("shard-%d-account-%03d", s, k)
-				address, e := accountKey(ctx, faucetDir, name, &mf, s)
-				if e != nil {
-					return e
+				name := fmt.Sprintf("account-%03d", k)
+				if s == 0 {
+					address, e := accountKey(ctx, faucetDir, name)
+					if e != nil {
+						return e
+					}
+					faucet = append(faucet, address)
 				}
+				address := faucet[k]
 				sh.Allocations = append(sh.Allocations, shard.Allocation{Address: shard.HexAddress(address), Amount: *balance})
 				sl.Faucet.Accounts = append(sl.Faucet.Accounts, Account{Key: name, Address: fmt.Sprintf("%x", address[:])})
 			}
@@ -271,28 +278,18 @@ func runInit(ctx context.Context, args []string) error {
 	return nil
 }
 
-// accountKey searches for a key whose address belongs to shard s (≈N tries).
-// The manifest is incomplete here; Home only depends on ShardCount.
-func accountKey(ctx context.Context, dir, name string, mf *shard.Manifest, s uint32) ([32]byte, error) {
+// accountKey creates a new account key in the faucet keystore.
+func accountKey(ctx context.Context, dir, name string) ([32]byte, error) {
 	store, e := openStore(dir)
 	if e != nil {
 		return [32]byte{}, e
 	}
-	for range 1 << 16 {
-		pub, key, e := ed25519.GenerateKey(rand.Reader)
-		if e != nil {
-			return [32]byte{}, e
-		}
-		address := asset.AddressOf(pub)
-		if mf.Home(address) != s {
-			clear(key)
-			continue
-		}
-		e = store.Create(ctx, keycap.ID(name), key)
-		clear(key)
-		return address, e
+	pub, key, e := ed25519.GenerateKey(rand.Reader)
+	if e != nil {
+		return [32]byte{}, e
 	}
-	return [32]byte{}, fmt.Errorf("no account key for shard %d", s)
+	defer clear(key)
+	return asset.AddressOf(pub), store.Create(ctx, keycap.ID(name), key)
 }
 
 func runKeygen(ctx context.Context, args []string) error {
