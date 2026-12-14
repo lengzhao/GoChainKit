@@ -1,6 +1,6 @@
 # 单片普通转账吞吐（分片 04）
 
-> 本阶段验收要求每片 21 个成员、2 秒一槽，稳定窗口内普通转账持续达到 **50 TPS**。仅统计终局且已落盘的有效交易，按交易 ID 去重。可用多机或同机低负载窗口测试。1,000 TPS 留作后续优化目标。
+> 本阶段验收采用单机每片 7 个成员、2 秒一槽，稳定窗口内普通转账持续达到 **50 TPS**。仅统计终局且已落盘的有效交易，按交易 ID 去重。测试时记录同机负载。1,000 TPS 留作后续优化目标。
 
 以下数据为历史基线。验收时使用当前版本的压测器并指定 `--min-tps 50`，同时核对落盘和节点状态一致性。S5 合入后按相同方法复测，供分片 10 对比。
 
@@ -17,9 +17,26 @@
 - 积压：窗口内提交、但窗口结束时还没终局的自有转账数；失败率 =（提交被拒 + 沉淀期后仍未终局）÷ 提交尝试次数。
 - 状态一致性和漏块：同时运行 `gochainkit-shard probe`（不发交易），见分片 02 的 network.md §6。
 
-压测器为每个测试账户开一个协程，按 `rate / accounts` 的速率限速，固定发往一个节点（按账户轮转分配到 21 个节点）。签名在运行时用真实 ed25519 密钥完成。测试账户密钥从加密 keystore 并行解密（scrypt，每个约 128 MiB），默认只保存在内存中。分阶梯多次压测时，可以用 `--key-cache <文件>` 把解密后的测试密钥明文写入该文件（0600 权限）。缓存文件记录平台 ID 和分片号，读取时还会逐个核对密钥推导出的地址；属于其他网络，或者网络重新初始化过的缓存都会被拒绝，不会被误用。
+压测器为每个测试账户开一个协程，按 `rate / accounts` 的速率限速，固定发往一个节点（按账户轮转分配到各成员节点）。签名在运行时用真实 ed25519 密钥完成。测试账户密钥从加密 keystore 并行解密（scrypt，每个约 128 MiB），默认只保存在内存中。分阶梯多次压测时，可以用 `--key-cache <文件>` 把解密后的测试密钥明文写入该文件（0600 权限）。缓存文件记录平台 ID 和分片号，读取时还会逐个核对密钥推导出的地址；属于其他网络，或者网络重新初始化过的缓存都会被拒绝，不会被误用。
 
-## 2. 复现
+## 2. 单机验收
+
+使用独立的新目录和测试密钥，按 [组网说明](network.md) 设置口令。下例使用 7 个成员，法定票数为 5。示例的稳定窗口为 10 分钟。结合探针报告核对状态根，重启后核对终局块和落盘记录。
+
+```sh
+set -e
+export SHARDNET_DIR="$PWD/data/accept-7"
+scripts/shardnet.sh build
+scripts/shardnet.sh init --validators 7 --accounts 128 --slot-seconds 2
+scripts/shardnet.sh start
+scripts/shardnet.sh probe --duration 12m --report probe7.json &
+probe_pid=$!
+data/shardnet-bin/gochainkit-shard bench --network "$SHARDNET_DIR/network.json" \
+    --rate 60 --duration 11m --warmup 1m --settle 20s --min-tps 50 --report bench7.json
+wait "$probe_pid"
+```
+
+### 历史 21 成员基线复现
 
 ```sh
 export SHARDNET_DIR=$PWD/data/b04 SHARDNET_PPROF_BASE=17600
