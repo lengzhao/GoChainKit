@@ -33,6 +33,9 @@ func branchPath(graph map[core.ID]branchNode, tip core.ID) ([]core.ID, error) {
 // the persisted finality floor (Rewind) and old's finality: the finalized block must be an ancestor of id, and id's own
 // finality cursor must not forget it (a sibling certificate is not enough).
 func keepsFinality(v *branchView, old, id core.ID) (bool, error) {
+	if v.floorErr != nil {
+		return false, v.floorErr
+	}
 	if v.floor != "" {
 		if ok, e := v.isAncestor(v.floor, id); e != nil || !ok {
 			return false, e

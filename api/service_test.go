@@ -391,3 +391,87 @@ func TestInvalidConfirmationCannotReportConfirmed(t *testing.T) {
 		}
 	}
 }
+
+// racingLedger answers the first Confirmation of target as the ledger was
+// just before an import: not found. Meanwhile the import commits the block
+// and removes the transaction from the pool, as replication does.
+type racingLedger struct {
+	api.Ledger
+	target core.ID
+	commit func()
+	reads  int
+}
+
+func (l *racingLedger) Confirmation(ctx context.Context, id core.ID) (query.Confirmation, error) {
+	l.reads++
+	if id == l.target && l.commit != nil {
+		l.commit()
+		l.commit = nil
+		return query.Confirmation{}, core.ErrNotFound
+	}
+	return l.Ledger.Confirmation(ctx, id)
+}
+
+// countingPool counts Candidates calls.
+type countingPool struct {
+	core.Mempool
+	scans int
+}
+
+func (p *countingPool) Candidates(ctx context.Context) ([]core.Transaction, error) {
+	p.scans++
+	return p.Mempool.Candidates(ctx)
+}
+
+// A transaction confirmed between the ledger read and the pool scan is
+// still found (no spurious 404), and a confirmed one is answered from the
+// ledger without scanning the pool.
+func TestTransactionLookupAcrossImport(t *testing.T) {
+	ctx := context.Background()
+	p := testprotocol.New("api-race")
+	l, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	inner, _ := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 8, MaxBytes: 10000}, mempool.Deps{Protocol: p})
+	pool := &countingPool{Mempool: inner}
+	tx := testprotocol.Tx{Label: "raced", Body: []byte{1}}
+	if e := pool.Add(ctx, tx); e != nil {
+		t.Fatal(e)
+	}
+	ledger := &racingLedger{Ledger: l, target: tx.ID()}
+	ledger.commit = func() {
+		g, _ := l.Head(ctx)
+		gb, _ := l.Block(ctx, g)
+		d, e := p.Draft(ctx, gb, []core.Transaction{tx})
+		if e != nil {
+			t.Fatal(e)
+		}
+		snap, _ := l.Snapshot(ctx, g)
+		r, e := (testprotocol.Executor{P: p}).Execute(ctx, snap, d)
+		snap.Close()
+		if e != nil {
+			t.Fatal(e)
+		}
+		b, _ := p.Finalize(ctx, d, r)
+		r.BlockID = b.ID()
+		if e = l.Commit(ctx, g, b, r); e != nil {
+			t.Fatal(e)
+		}
+		if e = pool.Remove(ctx, []core.ID{tx.ID()}); e != nil {
+			t.Fatal(e)
+		}
+	}
+	s, err := api.New(api.Config{}, api.Deps{Protocol: p, Ledger: ledger, Pool: pool})
+	if err != nil {
+		t.Fatal(err)
+	}
+	v, err := s.Transaction(ctx, tx.ID())
+	if err != nil || v.Status != query.Confirmed {
+		t.Fatalf("transaction confirmed during the lookup: %+v %v", v, err)
+	}
+	scans := pool.scans
+	if v, err = s.Transaction(ctx, tx.ID()); err != nil || v.Status != query.Confirmed || pool.scans != scans {
+		t.Fatalf("confirmed lookup scanned the pool: %+v %v", v, err)
+	}
+	if _, err = s.Transaction(ctx, core.ID("missing")); err != core.ErrNotFound {
+		t.Fatal(err)
+	}
+}
