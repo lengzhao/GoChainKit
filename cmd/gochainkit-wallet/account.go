@@ -25,6 +25,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"math/bits"
 	"net/http"
 	"os"
@@ -539,8 +540,8 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	offline := f.Bool("offline", false, "sign only: print the signed transaction, send nothing")
 	nonce := f.Uint64("nonce", 0, "nonce (default: account nonce + 1 from the gateway)")
 	wait := f.Bool("wait", false, "wait for confirmation and print the receipt")
-	timeout := f.Duration("timeout", 2*time.Minute, "overall timeout")
-	observe := f.Duration("observe-timeout", 3*time.Minute, "cross-shard --wait / track --wait: how long to follow the transfer after the source block")
+	timeout := f.Duration("timeout", 2*time.Minute, "requests and waiting for the executing chain to confirm (not cross-shard tracking)")
+	observe := f.Duration("observe-timeout", 10*time.Minute, "cross-shard --wait / track --wait: tracking budget after the source block, separate from --timeout (4 hops at K=30 take 240 s before finality)")
 	originFlag := f.Int("origin", 0, "origin chain of a tracked transfer (track; required)")
 	until := f.String("until", "arrived", "track --wait / cross-shard --wait: stop at included, arrived or final")
 	address := f.String("address", "", "account to query (balance)")
@@ -577,6 +578,17 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if given[name] && v < 0 {
 			return fmt.Errorf("--%s %d: shard numbers are non-negative", name, v)
 		}
+		if given[name] && uint64(v) > math.MaxUint32 {
+			return fmt.Errorf("--%s %d: shard numbers fit in 32 bits", name, v)
+		}
+	}
+	// Waiting parameters are checked before anything is signed or sent: a
+	// typo must not surface only after the transfer went out.
+	if stageRank[*until] == 0 {
+		return fmt.Errorf("--until %q: want included, arrived or final", *until)
+	}
+	if *observe <= 0 || *timeout <= 0 {
+		return errors.New("--timeout and --observe-timeout must be positive")
 	}
 	if hasDst && command != "transfer" {
 		return errors.New("--dst-shard applies to transfers only")
@@ -846,7 +858,8 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if *wait {
 			mode = *until
 		}
-		t, e := gw.Track(ctx, uint32(*originFlag), strings.ToLower(*id), mode, *observe)
+		// Tracking has its own budget (--observe-timeout), not --timeout.
+		t, e := gw.Track(context.WithoutCancel(ctx), uint32(*originFlag), strings.ToLower(*id), mode, *observe)
 		if e != nil {
 			return e
 		}
@@ -920,10 +933,13 @@ func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, observe 
 	if dst != nil {
 		// S6: follow the transfer by origin and transaction ID. A gateway
 		// without the endpoint gets the unverified balance observation.
-		t, e := gw.Track(ctx, signed.Shard, signed.ID, until, observe)
+		// The source confirmation used --timeout; tracking gets its own
+		// budget so a multi-hop route (i×K per hop) is not cut short.
+		tctx := context.WithoutCancel(ctx)
+		t, e := gw.Track(tctx, signed.Shard, signed.ID, until, observe)
 		switch {
 		case errors.Is(e, ErrNoTransferQuery):
-			gw.observeDestination(ctx, dst, observe)
+			gw.observeDestination(tctx, dst, observe)
 			out["destination"] = dst
 		case e != nil:
 			return fmt.Errorf("track transfer: %w", e)

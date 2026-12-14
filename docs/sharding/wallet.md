@@ -47,9 +47,17 @@
 | `tx --id [--shard k]` / `receipt --id --shard k [--wait]` | 查询交易状态和回执（转账回执，或合约的 status、gasUsed、fee、refund、events、output） |
 | `track --origin k --id tx [--wait --until included\|arrived\|final]` | 按源链和原交易 ID 逐跳跟踪跨片转账（S6），见下文 |
 
-通用参数：`--keystore`、`--key`、`--api`（网关地址）、`--wait`、`--timeout`。
+通用参数：`--keystore`、`--key`、`--api`（网关地址）、`--wait`、`--timeout`、`--observe-timeout`、`--until`。
 
-**`--wait`**：等待执行链确认，并打印回执。对跨片转账，再按 `--until`（默认 `arrived`）跟踪，在 `--observe-timeout`（默认 3 分钟）内输出 `transfer` 字段（同 `track`）。网关没有 S6 接口时，退回下面的余额观察。
+**两个超时**：
+- `--timeout`（默认 2 分钟）：请求，以及等待执行链确认；
+- `--observe-timeout`（默认 10 分钟）：执行链确认之后跨片跟踪的独立预算，`track --wait` 也用它。
+
+两者不叠加截断：跟踪不受 `--timeout` 限制。每一跳要晚 K 个槽，以 K=30、2 秒一槽为例，四跳到达目的链需要 240 秒，再加终局延迟，所以跟踪预算默认取 10 分钟。实网脚本用 `WAIT_TIMEOUT`、`OBSERVE_TIMEOUT` 分别传入这两个值。
+
+**等待参数先校验**：`--until`（`included`/`arrived`/`final`）和两个超时在签名、提交之前校验，拼错时不会发出任何交易。片号参数（`--shard`、`--dst-shard`、`--origin`）超出 32 位时，在转换前拒绝。
+
+**`--wait`**：等待执行链确认，并打印回执。对跨片转账，再按 `--until`（默认 `arrived`）跟踪，在 `--observe-timeout` 内输出 `transfer` 字段（同 `track`）。网关没有 S6 接口时，退回下面的余额观察。
 
 ## 跨片转账跟踪（S6）
 
@@ -74,13 +82,15 @@
 
 **撤销与重新到账**：`track --wait` 和跨片 `--wait` 会轮询，并在 `history` 中记录每次阶段或处理块的变化。
 - `revoked`：之前核验过的某一跳，现在读到了但不再核验，或者处理块换了。这说明之前的包含或到账已不在规范链上。只是读不到（`error`）不算撤销。
-- `recredited`：撤销之后，在新分支上再次到账（重放后的状态）。此时 `blocks` 给出新分支的处理块。
+- `recredited`：撤销之后，在新分支上再次到账（重放后的状态）。此时 `blocks` 给出新分支的处理块。如果一次轮询之间直接从旧块的到账变成新块的到账，同一事件会同时带 `revoked` 和 `recredited`。
+
+网关返回的视图必须属于所查的交易：响应里的 `origin` 和 `tx` 与请求不一致时，钱包报错，不会把另一笔交易的状态或终局当成本笔。
 
 `reached` 表示是否在窗口内达到 `--until` 指定的阶段；没达到时返回最后一次视图，不报错。
 
 ## S6 之前的余额观察
 
-网关没有 S6 接口时，跨片 `--wait` **不判定到账**，只报告目的链余额的变化。提交前记下目的链上收款方的余额，源链确认后在 `--observe-timeout`（默认 3 分钟）内采样，输出 `destination` 字段：
+网关没有 S6 接口时，跨片 `--wait` **不判定到账**，只报告目的链余额的变化。提交前记下目的链上收款方的余额，源链确认后在 `--observe-timeout` 内采样，输出 `destination` 字段：
 - 目的链、收款方，以及到账时应入账的全额 `amount`；
 - 采样前后余额 `balanceBefore`、`balanceAfter`，以及差值 `increase`（可为负）；
 - `observation`：`balance_increase_observed` 表示余额至少增加了 `amount`，`no_increase_observed` 表示窗口内没有看到；
@@ -153,7 +163,10 @@ scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_
   - 各阶段映射；
   - 源链回滚后重新到账；
   - 仅目的链回滚；
-  - 直接换块；
+  - 直接换块：同一事件标撤销和重新到账，之后重复视图不再产生事件；
+  - 网关返回另一笔交易（origin 或 tx 不符）时报错；
+  - 跟踪预算独立于 `--timeout`；
+  - 错误的等待参数和超过 32 位的片号在任何请求前被拒，`transfer`、`submit` 不广播；
   - 读不到不算撤销、冲突记录算撤销；
   - 链头前进不产生事件；
   - 命令参数和超时；

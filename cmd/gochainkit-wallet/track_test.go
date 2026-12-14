@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -110,8 +111,20 @@ func TestTrackerDestinationRollback(t *testing.T) {
 	}
 	// Replacing a block directly (no intermediate view) is also a revocation.
 	tr = follow(view(TransferCredited, false, "h2", "A", "B", "C"), view(TransferCredited, false, "h3", "A", "B", "C3"))
-	if got := summary(tr); strings.Join(got, ",") != "arrived,arrived!revoked" {
+	// One poll jumps from the old credit to the new block: revoked and
+	// re-credited in the same event; the next identical poll adds nothing
+	// and the tracker no longer owes a re-arrival.
+	tr = follow(
+		view(TransferCredited, false, "h2", "A", "B", "C"),
+		view(TransferCredited, false, "h3", "A", "B", "C3"),
+		view(TransferCredited, false, "h4", "A", "B", "C3"),
+		view(TransferCredited, true, "h5", "A", "B", "C3"),
+	)
+	if got := summary(tr); strings.Join(got, ",") != "arrived,arrived!revoked!recredited,final" {
 		t.Fatalf("history %v", got)
+	}
+	if b := tr.History[1].Blocks; strings.Join(b, ",") != "A,B,C3" {
+		t.Fatalf("re-credit blocks %v", b)
 	}
 }
 
@@ -248,5 +261,133 @@ func TestCrossShardWaitTracksByID(t *testing.T) {
 	g.base = srv.URL
 	if _, err = g.Transfer(context.Background(), 9, strings.Repeat("ab", 32)); err == nil || errors.Is(err, ErrNoTransferQuery) {
 		t.Fatal("JSON 404 treated as a missing endpoint:", err)
+	}
+}
+
+// TestWaitParametersCheckedBeforeSending: a bad --until or tracking budget
+// fails before any request, so nothing is signed or broadcast; the same for
+// an offline-signed file handed to submit.
+func TestWaitParametersCheckedBeforeSending(t *testing.T) {
+	f := newFixture(t, 3)
+	dir, _ := keystoreWith(t, "hal")
+	stub := &gatewayStub{f: f, status: "pending", transfers: []TransferStatus{view(TransferCredited, false, "h", "A", "B", "C")}}
+	to := hex.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	signedFile := t.TempDir() + "/signed.json"
+	platformFile := t.TempDir() + "/platform.json"
+	if _, err := runWith(t, stub, dir, "hal", "platform", "--out", platformFile); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runWith(t, stub, dir, "hal", "transfer", "--offline", "--platform", platformFile, "--nonce", "1", "--shard", "0", "--dst-shard", "2", "--to", to, "--amount", "3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(signedFile, []byte(out), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hits := stub.hits
+	for _, args := range [][]string{
+		{"transfer", "--shard", "0", "--dst-shard", "2", "--to", to, "--amount", "3", "--wait", "--until", "credited"},
+		{"transfer", "--shard", "0", "--dst-shard", "2", "--to", to, "--amount", "3", "--wait", "--until", ""},
+		{"transfer", "--shard", "0", "--dst-shard", "2", "--to", to, "--amount", "3", "--wait", "--observe-timeout", "0s"},
+		{"submit", "--file", signedFile, "--wait", "--until", "finall"},
+		{"submit", "--file", signedFile, "--wait", "--timeout", "-1s"},
+		{"track", "--origin", "0", "--id", strings.Repeat("ab", 32), "--wait", "--until", "done"},
+	} {
+		if out, err := runWith(t, stub, dir, "hal", args...); err == nil || out != "" {
+			t.Fatalf("%v accepted: %q", args, out)
+		}
+	}
+	if stub.hits != hits || len(stub.submitted) != 0 {
+		t.Fatalf("bad wait parameters reached the gateway: %d requests, %d submissions", stub.hits-hits, len(stub.submitted))
+	}
+}
+
+// TestShardFlagsFit32Bits: values above 2^32-1 are refused before they are
+// converted (4294967296 must not become shard 0), on every chain flag.
+func TestShardFlagsFit32Bits(t *testing.T) {
+	f := newFixture(t, 2)
+	dir, _ := keystoreWith(t, "ivy")
+	stub := &gatewayStub{f: f, status: "pending", transfers: []TransferStatus{view(TransferCredited, true, "h", "A", "B", "C")}}
+	id, to := strings.Repeat("ab", 32), hex.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	for _, args := range [][]string{
+		{"track", "--origin", "4294967296", "--id", id},
+		{"track", "--origin", "4294967297", "--id", id, "--wait"},
+		{"tx", "--shard", "4294967296", "--id", id},
+		{"receipt", "--shard", "4294967296", "--id", id},
+		{"balance", "--shard", "4294967296"},
+		{"transfer", "--shard", "4294967296", "--to", to, "--amount", "1"},
+		{"transfer", "--shard", "0", "--dst-shard", "4294967297", "--to", to, "--amount", "1"},
+	} {
+		out, err := runWith(t, stub, dir, "ivy", args...)
+		if err == nil || out != "" || !strings.Contains(err.Error(), "32 bits") {
+			t.Fatalf("%v: %q %v", args, out, err)
+		}
+	}
+	if stub.hits != 0 {
+		t.Fatalf("out-of-range shards reached the gateway (%d requests)", stub.hits)
+	}
+}
+
+// TestTransferViewMustMatch: a view of another transfer (origin or tx) is an
+// error, never this transfer's status or finality.
+func TestTransferViewMustMatch(t *testing.T) {
+	f := newFixture(t, 3)
+	dir, _ := keystoreWith(t, "jon")
+	other := view(TransferCredited, true, "h", "A", "B", "C") // origin 0, tx abab…
+	stub := &gatewayStub{f: f, foreign: true, transfers: []TransferStatus{other}}
+	for _, args := range [][]string{
+		{"track", "--origin", "0", "--id", strings.Repeat("cd", 32)}, // other tx
+		{"track", "--origin", "1", "--id", strings.Repeat("ab", 32)}, // other origin
+	} {
+		out, err := runWith(t, stub, dir, "jon", args...)
+		if err == nil || out != "" || !strings.Contains(err.Error(), "gateway answered transfer") {
+			t.Fatalf("%v: %q %v", args, out, err)
+		}
+	}
+	// Same tx in another case is the same transfer.
+	if out, err := runWith(t, stub, dir, "jon", "track", "--origin", "0", "--id", strings.Repeat("AB", 32)); err != nil || !strings.Contains(out, `"stage": "final"`) {
+		t.Fatalf("%q %v", out, err)
+	}
+}
+
+// TestTrackingBudgetIsSeparate: --timeout covers the source confirmation;
+// tracking runs on --observe-timeout, so a route slower than --timeout still
+// reaches arrived (default budgets: 2 min and 10 min against 4 hops at K=30).
+// The transfer is signed offline first so the short --timeout only has to
+// cover submission and confirmation, not key derivation.
+func TestTrackingBudgetIsSeparate(t *testing.T) {
+	old := trackInterval
+	trackInterval = 50 * time.Millisecond
+	defer func() { trackInterval = old }()
+	f := newFixture(t, 3)
+	dir, _ := keystoreWith(t, "kim")
+	slow := []TransferStatus{}
+	for range 8 {
+		slow = append(slow, view(TransferInFlight, false, "h", "A"))
+	}
+	stub := &gatewayStub{f: f, status: "pending", transfers: append(slow, view(TransferCredited, false, "h", "A", "B", "C"))}
+	work := t.TempDir()
+	if _, err := runWith(t, stub, dir, "kim", "platform", "--out", work+"/platform.json"); err != nil {
+		t.Fatal(err)
+	}
+	to := hex.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	signed, err := runWith(t, stub, dir, "kim", "transfer", "--offline", "--platform", work+"/platform.json", "--nonce", "1", "--shard", "0", "--dst-shard", "2", "--to", to, "--amount", "3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(work+"/signed.json", []byte(signed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	out, err := runWith(t, stub, dir, "kim", "submit", "--file", work+"/signed.json", "--wait", "--timeout", "250ms", "--observe-timeout", "10s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var res struct{ Transfer *Tracking }
+	if err = json.Unmarshal([]byte(out), &res); err != nil || res.Transfer == nil || res.Transfer.Stage != "arrived" || !res.Transfer.Reached {
+		t.Fatalf("%s %v", out, err)
+	}
+	if time.Since(start) < 400*time.Millisecond {
+		t.Fatal("tracking did not outlast --timeout; the test proves nothing")
 	}
 }

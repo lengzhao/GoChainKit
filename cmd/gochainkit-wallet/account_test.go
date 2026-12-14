@@ -16,6 +16,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -303,6 +304,7 @@ type gatewayStub struct {
 	// answers the mux's plain 404 like a pre-S6 gateway.
 	transfers []TransferStatus
 	reads     int
+	foreign   bool // answer with the views' own origin/tx (another transfer)
 }
 
 func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -333,6 +335,11 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		v := g.transfers[min(g.reads, len(g.transfers)-1)]
 		g.reads++
+		if !g.foreign { // answer for the requested transfer
+			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/transfers/"), "/")
+			o, _ := strconv.ParseUint(parts[0], 10, 32)
+			v.Origin, v.Tx = uint32(o), parts[1]
+		}
 		json.NewEncoder(w).Encode(v)
 	case strings.HasPrefix(r.URL.Path, "/v1/transactions/"):
 		id := strings.TrimPrefix(r.URL.Path, "/v1/transactions/")

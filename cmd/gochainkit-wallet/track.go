@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -108,7 +109,15 @@ func (g *Gateway) Transfer(ctx context.Context, origin uint32, tx string) (Trans
 		// The mux's plain 404: the route does not exist (pre-S6 gateway).
 		return out, ErrNoTransferQuery
 	}
-	return out, e
+	if e != nil {
+		return out, e
+	}
+	// The view must be of this transfer: never report another message's
+	// status (or finality) as this one's.
+	if out.Origin != origin || !strings.EqualFold(out.Tx, tx) {
+		return TransferStatus{}, fmt.Errorf("gateway answered transfer %d/%s for %d/%s", out.Origin, out.Tx, origin, tx)
+	}
+	return out, nil
 }
 
 // TrackEvent is one observed change of a tracked transfer.
@@ -186,9 +195,15 @@ func (k *tracker) observe(now time.Time, s TransferStatus) {
 		}
 		k.best[i] = h.Block
 	}
-	if !ev.Revoked && k.revoked && stageRank[stage] >= stageRank["arrived"] {
+	// Arriving after a revocation is a re-arrival, also when one poll jumps
+	// straight from the old credit to the new one (both flags in one event).
+	if k.revoked && stageRank[stage] >= stageRank["arrived"] {
 		ev.Recredited, k.revoked = true, false
-		ev.Note = "arrived again on the new branch"
+		if ev.Revoked {
+			ev.Note = "the earlier arrival was rolled back and the transfer arrived again on the new branch"
+		} else {
+			ev.Note = "arrived again on the new branch"
+		}
 	}
 	k.t.History = append(k.t.History, ev)
 }
