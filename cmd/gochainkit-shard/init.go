@@ -159,6 +159,7 @@ func runInit(ctx context.Context, args []string) error {
 	apiBase := f.Int("api-port", 18600, "first API port; shard s member i uses base+100*s+i")
 	accounts := f.Int("accounts", 32, "funded test accounts per shard (0: none)")
 	balance := f.Uint64("balance", 1_000_000_000_000, "genesis balance of each test account")
+	contracts := f.Bool("contracts", false, "enable Go contract transactions (contract/vm) on every shard")
 	if e := f.Parse(args); e != nil {
 		return e
 	}
@@ -179,6 +180,9 @@ func runInit(ctx context.Context, args []string) error {
 		return e
 	}
 	mf := shard.Manifest{Version: 1, Name: *name, ShardCount: uint32(*shards), GenesisTime: *genesis, SlotSeconds: *slot, EpochSlots: shard.DefaultEpochSlots}
+	if *contracts {
+		mf.Contracts.Runtime = shard.ContractRuntime
+	}
 	layout := Layout{Manifest: filepath.Join(root, "platform.yaml")}
 	faucetDir := filepath.Join(root, "faucet")
 	if *accounts < 0 || *accounts > 4096 || *accounts > 0 && *balance == 0 {

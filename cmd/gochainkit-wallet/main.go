@@ -24,7 +24,10 @@ func main() {
 }
 func run(args []string) error {
 	if len(args) == 0 {
-		return fmt.Errorf("usage: gochainkit-wallet create|address|balance|send|sign|transaction|status [flags]")
+		return fmt.Errorf("usage: gochainkit-wallet create|address|balance|send|sign|transaction|status [flags]  (UTXO node)\n       gochainkit-wallet account <command> [flags]  (sharded account platform; see `account help`)")
+	}
+	if args[0] == "account" {
+		return runAccount(args[1:], os.Stdout, os.Stdin)
 	}
 	command := args[0]
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
