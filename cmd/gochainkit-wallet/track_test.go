@@ -68,6 +68,9 @@ func summary(t *Tracking) []string {
 		if e.Revoked {
 			s += "!revoked"
 		}
+		if e.ArrivalRevoked {
+			s += "!arrivalRevoked"
+		}
 		if e.Recredited {
 			s += "!recredited"
 		}
@@ -88,12 +91,54 @@ func TestTrackerOriginRollback(t *testing.T) {
 		view(TransferCredited, false, "h5", "A2", "B2", "C2"),
 		view(TransferCredited, true, "h6", "A2", "B2", "C2"),
 	)
-	want := []string{"included", "arrived", "unknown!revoked", "included", "arrived!recredited", "final"}
+	want := []string{"included", "arrived", "unknown!revoked!arrivalRevoked", "included", "arrived!recredited", "final"}
 	if got := summary(tr); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("history %v, want %v", got, want)
 	}
 	if tr.Stage != "final" || strings.Join(tr.History[4].Blocks, ",") != "A2,B2,C2" {
 		t.Fatalf("%+v", tr)
+	}
+}
+
+// TestTrackerFirstArrivalAfterRevokedInclusion: the old branch only
+// included the transfer and never credited it, so the new branch's arrival
+// is a first arrival, not a re-credit: through an unknown view, and when one
+// poll jumps from the inclusion straight to the new branch's arrival.
+func TestTrackerFirstArrivalAfterRevokedInclusion(t *testing.T) {
+	tr := follow(
+		view(TransferInFlight, false, "h1", "A"),
+		view(TransferUnknown, false, "h2"),
+		view(TransferInFlight, false, "h3", "A2"),
+		view(TransferCredited, false, "h4", "A2", "B2", "C2"),
+	)
+	want := "included,unknown!revoked,included,arrived"
+	if got := strings.Join(summary(tr), ","); got != want {
+		t.Fatalf("history %s, want %s", got, want)
+	}
+	tr = follow(
+		view(TransferInFlight, false, "h1", "A"),
+		view(TransferCredited, false, "h2", "A2", "B2", "C2"),
+		view(TransferCredited, true, "h3", "A2", "B2", "C2"),
+	)
+	want = "included,arrived!revoked,final"
+	if got := strings.Join(summary(tr), ","); got != want {
+		t.Fatalf("history %s, want %s", got, want)
+	}
+	// A partial route (two verified hops) revoked before arrival is still
+	// not an arrival revoked.
+	tr = follow(
+		view(TransferInFlight, false, "h1", "A", "B"),
+		view(TransferInFlight, false, "h2", "A2"),
+		view(TransferCredited, false, "h3", "A2", "B2", "C2"),
+	)
+	want = "included,included!revoked,arrived"
+	if got := strings.Join(summary(tr), ","); got != want {
+		t.Fatalf("history %s, want %s", got, want)
+	}
+	for _, e := range tr.History {
+		if e.Recredited || e.ArrivalRevoked {
+			t.Fatalf("first arrival reported as re-credit: %+v", e)
+		}
 	}
 }
 
@@ -105,7 +150,7 @@ func TestTrackerDestinationRollback(t *testing.T) {
 		view(TransferInFlight, false, "h3", "A", "B"),
 		view(TransferCredited, false, "h4", "A", "B", "C2"),
 	)
-	want := []string{"arrived", "included!revoked", "arrived!recredited"}
+	want := []string{"arrived", "included!revoked!arrivalRevoked", "arrived!recredited"}
 	if got := summary(tr); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("history %v, want %v", got, want)
 	}
@@ -120,7 +165,7 @@ func TestTrackerDestinationRollback(t *testing.T) {
 		view(TransferCredited, false, "h4", "A", "B", "C3"),
 		view(TransferCredited, true, "h5", "A", "B", "C3"),
 	)
-	if got := summary(tr); strings.Join(got, ",") != "arrived,arrived!revoked!recredited,final" {
+	if got := summary(tr); strings.Join(got, ",") != "arrived,arrived!revoked!arrivalRevoked!recredited,final" {
 		t.Fatalf("history %v", got)
 	}
 	if b := tr.History[1].Blocks; strings.Join(b, ",") != "A,B,C3" {
@@ -151,7 +196,7 @@ func TestTrackerUnreadableHopIsNotRevocation(t *testing.T) {
 	conflict := view(TransferIncomplete, false, "h5", "A", "B")
 	conflict.Hops[2].Found, conflict.Hops[2].Conflict = true, "processed at slot 161, scheduled 160 (another branch)"
 	tr = follow(view(TransferCredited, false, "h2", "A", "B", "C"), conflict)
-	if got := summary(tr); strings.Join(got, ",") != "arrived,incomplete!revoked" {
+	if got := summary(tr); strings.Join(got, ",") != "arrived,incomplete!revoked!arrivalRevoked" {
 		t.Fatalf("history %v", got)
 	}
 }
@@ -205,7 +250,7 @@ func TestTrackCommand(t *testing.T) {
 	if err != nil || json.Unmarshal([]byte(out), &tr) != nil {
 		t.Fatal(out, err)
 	}
-	want := "included,arrived,included!revoked,arrived!recredited,final"
+	want := "included,arrived,included!revoked!arrivalRevoked,arrived!recredited,final"
 	if !tr.Reached || tr.Stage != "final" || strings.Join(summary(&tr), ",") != want || tr.Status.Hops[2].Block != "C2" || tr.Status.Hops[2].At != "h5" {
 		t.Fatalf("%s", out)
 	}

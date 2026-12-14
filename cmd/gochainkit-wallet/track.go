@@ -126,10 +126,15 @@ type TrackEvent struct {
 	Stage  string    `json:"stage"`
 	Status string    `json:"status"`
 	Blocks []string  `json:"blocks,omitempty"` // processing blocks of the verified hops
-	// Revoked: an earlier inclusion or arrival is no longer on the canonical
-	// chains (fewer verified hops, or a hop now processed in another block).
+	// Revoked: a hop verified earlier is no longer on its shard's canonical
+	// chain (it answers without a matching record, or in another block).
 	Revoked bool `json:"revoked,omitempty"`
-	// Recredited: arrived again after a revocation (replay on the new branch).
+	// ArrivalRevoked: the revoked view had arrived (every hop verified); a
+	// revocation of a mere inclusion or of a partial route does not set it.
+	ArrivalRevoked bool `json:"arrivalRevoked,omitempty"`
+	// Recredited: arrived again after an arrival was revoked (replay on the
+	// new branch). A first arrival is never a re-credit, even after an
+	// inclusion was revoked.
 	Recredited bool   `json:"recredited,omitempty"`
 	Note       string `json:"note,omitempty"`
 }
@@ -153,7 +158,8 @@ type tracker struct {
 	t       *Tracking
 	last    string   // stage and blocks of the previous view
 	best    []string // processing block of each hop verified so far, by hop index
-	revoked bool     // a revocation not yet followed by a new arrival
+	arrived bool     // the hops in best reached arrival (on the current branch)
+	owed    bool     // an arrival was revoked and has not arrived again yet
 }
 
 func (k *tracker) observe(now time.Time, s TransferStatus) {
@@ -182,9 +188,12 @@ func (k *tracker) observe(now time.Time, s TransferStatus) {
 		}
 	}
 	if ev.Revoked {
-		k.revoked = true
 		ev.Note = "an earlier verified hop is no longer on its shard's canonical chain"
-		k.best = nil
+		if k.arrived {
+			ev.ArrivalRevoked, k.owed = true, true
+			ev.Note = "the earlier arrival is no longer on the canonical chains"
+		}
+		k.best, k.arrived = nil, false
 	}
 	for i, h := range s.Hops {
 		if !h.Verified {
@@ -195,15 +204,20 @@ func (k *tracker) observe(now time.Time, s TransferStatus) {
 		}
 		k.best[i] = h.Block
 	}
-	// Arriving after a revocation is a re-arrival, also when one poll jumps
-	// straight from the old credit to the new one (both flags in one event).
-	if k.revoked && stageRank[stage] >= stageRank["arrived"] {
-		ev.Recredited, k.revoked = true, false
-		if ev.Revoked {
-			ev.Note = "the earlier arrival was rolled back and the transfer arrived again on the new branch"
-		} else {
-			ev.Note = "arrived again on the new branch"
+	// Only arriving after a revoked arrival is a re-arrival, also when one
+	// poll jumps straight from the old credit to the new one (all flags in
+	// one event). The first arrival after a revoked inclusion is just an
+	// arrival.
+	if stageRank[stage] >= stageRank["arrived"] {
+		if k.owed {
+			ev.Recredited, k.owed = true, false
+			if ev.ArrivalRevoked {
+				ev.Note = "the earlier arrival was rolled back and the transfer arrived again on the new branch"
+			} else {
+				ev.Note = "arrived again on the new branch"
+			}
 		}
+		k.arrived = true
 	}
 	k.t.History = append(k.t.History, ev)
 }
