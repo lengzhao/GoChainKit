@@ -1,5 +1,7 @@
 # Go 合约运行时（contract/vm）
 
+> 下文的地址归属、账户 v2 与选片限制记录已有实现。[新协议 D4–D8](sharding/protocol.md) 允许同地址在各链独立持有账户，交易显式指定执行片，跨片另指定目的片，各链独立计费。
+
 `contract` 包把 [github.com/lengzhao/vm](https://github.com/lengzhao/vm) 的 Go 合约虚拟机接成 `cap/contract.Runtime`。合约代码、部署记录和合约状态都写在调用方传入的 `cap/state.Journal` 里，是否提交、何时回滚只由链决定。
 
 ## 版本与装配
@@ -40,7 +42,7 @@ contracts:
 | `contract/deploy/<address>` | vm deployment v1 部署记录 JSON |
 | `contract/state/<address>/<key>` | 合约对象状态 |
 
-地址由 vm 的 `DeriveAddress(ChainID, Sender, Nonce, Salt, manifest)` 计算，不读时钟。`Deploy` 接收 `cap/contract.Deployment{Network, Sender, Nonce, Salt}`，`contract.Address(pkg, Deployment)` 可在部署前离线算出同一地址。按 [分片协议](sharding/protocol.md) D3/D7，`ChainID` 取该分片的 `Network` 字符串（各分片互不相同），因此不同分片不会派生出相同地址；分片归属由钱包搜索 Salt 满足，链上只校验。
+地址由 vm 的 `DeriveAddress(ChainID, Sender, Nonce, Salt, manifest)` 计算，不读时钟。`Deploy` 接收 `cap/contract.Deployment{Network, Sender, Nonce, Salt}`，`contract.Address(pkg, Deployment)` 可在部署前离线算出同一地址。按 [旧分片协议](sharding/protocol-v1.md) D3/D7，`ChainID` 取该分片的 `Network` 字符串（各分片互不相同），因此不同分片不会派生出相同地址；分片归属由钱包搜索 Salt 满足，链上只校验。
 
 `cacheDir` 只存按 manifest 摘要校验过的可执行文件。删掉或换一台机器后，第一次调用会从链状态里的产物包重新生成，所以链上结果不依赖本机路径。
 
