@@ -74,7 +74,7 @@ type Transaction struct {
 | `GET /v1/shards` | 每片的 network、ShardChainID、可达性和链头 |
 | `GET /v1/shards/{id}/{path...}` | 按片查询：原样转发到该片的 `/v1/{path}`，例如 `/v1/shards/1/receipts/<id>` |
 
-同一分片内只在传输失败时切换到下一个成员，并记住上次可用的成员；节点的 HTTP 应答（含 4xx）原样透传，响应头 `X-Shard` 标明处理的分片。整片不可达时该片请求返回 502 `shard_unavailable`，其他分片不受影响。钱包也可以不经网关、按 `home(sender)` 直接连接对应分片（分片 07）。
+提交请求体上限为 5 MiB，可容纳 base64 编码后最大 3 MiB 的合约部署交易，超出时返回 413，不转发。同一分片内只在传输失败时切换到下一个成员，并记住上次可用的成员；节点的 HTTP 应答（含 4xx）原样透传，响应头 `X-Shard` 标明处理的分片。整片不可达时该片请求返回 502 `shard_unavailable`，其他分片不受影响。钱包也可以不经网关、按 `home(sender)` 直接连接对应分片（分片 07）。
 
 ## 5. 验收工具
 
