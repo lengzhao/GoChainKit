@@ -349,17 +349,26 @@ func OutRoot(platform [HashSize]byte, source uint32, slot uint64, nextHop uint32
 	return h.Sum(nil)
 }
 
-// Outputs sorts the envelopes Shard emits at global slot into the three
-// directions, keeping execution order. It rejects envelopes of another
-// platform, without a live edge to their next hop, or above the edge limit.
+// Outputs sorts the envelopes Shard emits at global slot (originated and
+// forwarded) into the three directions, keeping execution order. It rejects
+// envelopes of another platform, off their tree route or its activation
+// schedule, without a live edge to
+// their next hop, above the per-pair quota or above the edge limit.
 func (l *Layout) Outputs(slot uint64, msgs []Envelope) ([Directions][]Envelope, error) {
 	var out [Directions][]Envelope
+	counts := map[pair]uint64{}
 	for _, m := range msgs {
 		if e := m.Validate(); e != nil {
 			return out, e
 		}
 		if m.Platform != l.Platform {
 			return out, fmt.Errorf("envelope of another platform")
+		}
+		if e := l.checkHop(m, l.Shard, m.NextHop, slot); e != nil {
+			return out, e
+		}
+		if e := countPair(counts, m, l.PairMessages); e != nil {
+			return out, e
 		}
 		d := -1
 		for i := range Directions {

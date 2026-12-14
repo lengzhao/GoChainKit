@@ -274,7 +274,7 @@ func TestBinaryTreeTopology(t *testing.T) {
 				}
 				x, hops := id, 0
 				for x != dst && hops <= 64 {
-					next := m.NextHop(x, dst)
+					next := shardcap.NextHop(x, dst)
 					if !containsID(m.Neighbors(x), next) {
 						t.Fatalf("N=%d NextHop(%d,%d)=%d not a neighbor", n, x, dst, next)
 					}
@@ -291,7 +291,7 @@ func TestBinaryTreeTopology(t *testing.T) {
 	}
 	// Documented route 3→1→0→2→6.
 	m := sample(7, 1)
-	if r := []uint32{m.NextHop(3, 6), m.NextHop(1, 6), m.NextHop(0, 6), m.NextHop(2, 6)}; fmt.Sprint(r) != "[1 0 2 6]" {
+	if r := []uint32{shardcap.NextHop(3, 6), shardcap.NextHop(1, 6), shardcap.NextHop(0, 6), shardcap.NextHop(2, 6)}; fmt.Sprint(r) != "[1 0 2 6]" {
 		t.Fatalf("route 3→6: %v", r)
 	}
 	// Worst-case loads with the default quota of 16 per pair.
