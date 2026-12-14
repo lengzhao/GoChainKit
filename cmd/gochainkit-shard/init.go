@@ -163,6 +163,8 @@ func runInit(ctx context.Context, args []string) error {
 	accounts := f.Int("accounts", 32, "funded test accounts per shard (0: none)")
 	balance := f.Uint64("balance", 1_000_000_000_000, "genesis balance of each test account")
 	contracts := f.Bool("contracts", false, "enable Go contract transactions (contract/vm) on every shard")
+	var fees feeFlags
+	f.Var(&fees, "fee", "initial fees of one chain as shard:transfer:crossTransfer:gasPrice, repeatable (default: no minimum)")
 	if e := f.Parse(args); e != nil {
 		return e
 	}
@@ -171,6 +173,11 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	if *genesis == 0 {
 		*genesis = time.Now().Add(*delay).Unix()
+	}
+	for s := range fees {
+		if s >= uint32(*shards) {
+			return fmt.Errorf("--fee for shard %d: platform has %d shards", s, *shards)
+		}
 	}
 	if e := requirePassword(ctx); e != nil {
 		return e
@@ -198,7 +205,7 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	var faucet [][32]byte
 	for s := uint32(0); s < mf.ShardCount; s++ {
-		sh := shard.Shard{ID: s}
+		sh := shard.Shard{ID: s, Fees: fees[s]}
 		sl := ShardLayout{ID: s}
 		for i := 0; i < *validators; i++ {
 			id := fmt.Sprintf("s%d-v%02d", s, i)
@@ -396,5 +403,26 @@ func runConfig(ctx context.Context, args []string) error {
 		return e
 	}
 	fmt.Println("Configuration:", *out)
+	return nil
+}
+
+// feeFlags collects --fee shard:transfer:crossTransfer:gasPrice values.
+type feeFlags map[uint32]shard.Fees
+
+func (f *feeFlags) String() string { return fmt.Sprint(map[uint32]shard.Fees(*f)) }
+
+func (f *feeFlags) Set(v string) error {
+	var s uint32
+	var fee shard.Fees
+	if n, e := fmt.Sscanf(v, "%d:%d:%d:%d", &s, &fee.Transfer, &fee.CrossTransfer, &fee.GasPrice); e != nil || n != 4 || fmt.Sprintf("%d:%d:%d:%d", s, fee.Transfer, fee.CrossTransfer, fee.GasPrice) != v {
+		return fmt.Errorf("--fee %q: want shard:transfer:crossTransfer:gasPrice (decimal)", v)
+	}
+	if *f == nil {
+		*f = feeFlags{}
+	}
+	if _, dup := (*f)[s]; dup {
+		return fmt.Errorf("--fee for shard %d given twice", s)
+	}
+	(*f)[s] = fee
 	return nil
 }

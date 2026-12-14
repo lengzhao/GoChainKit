@@ -1,72 +1,114 @@
 # 分片账户钱包（分片 07，账户 v3）
 
-`gochainkit-wallet account` 是分片平台的账户钱包。按账户 v3（[protocol.md](protocol.md) D4）：每个分片都是独立的链，同一密钥在每条链上各有一个独立账户，余额、nonce 和合约状态互不相干。每笔交易都由用户显式指定执行链（`--shard`），跨片转账另外指定目的链（`--dst-shard`）。钱包不再从地址推导分片，也不为合约地址搜索 Salt。原有的 `gochainkit-wallet create|send|...` 命令仍服务 UTXO 节点，保持不变。
+`gochainkit-wallet account` 是分片平台的账户钱包。按账户 v3（[protocol.md](protocol.md) D4）：每个分片都是独立的链，同一密钥在每条链上各有一个独立账户，余额、nonce 和合约状态互不相干。
+
+- 每笔交易都由用户显式指定执行链（`--shard`），跨片转账另外指定目的链（`--dst-shard`）。
+- 费用按执行链的费表报价。
+- 跨片转账由目的链按块自动入账（S4），不需要 Relay、Claim，也不需要收款方签名。
+- 钱包不从地址推导分片，也不为合约地址搜索 Salt。
+
+原有的 `gochainkit-wallet create|send|...` 命令仍服务 UTXO 节点，保持不变。
 
 ## 安全约束
 
 - **私钥不离开钱包**：密钥保存在加密 keystore 中，口令通过 `GOCHAINKIT_KEYSTORE_PASSWORD` 提供。签名经 `keystore/signer` 完成：每次签名时临时解密，签完即清除。CLI 不提供导出私钥的命令，输出中也不含私钥。
-- **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "3"}`。签名覆盖 `Shard` 和 `DstShard`：签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，都会被拒绝。
-- **片号必须显式给出**：`balance`、`transfer`、`deploy`、`call`、`receipt` 缺少 `--shard` 时直接报错，从不默认为 0；超出平台范围的片号同样报错。是否跨片只看参数是否出现，不看取值：不给 `--dst-shard` 就是链内转账，给出 `--dst-shard 0` 就是以链 0 为目的链。显式负值（如 `--shard -1`、`--dst-shard -2`）一律拒绝，`deploy`、`call` 带 `--dst-shard` 也拒绝，这些检查都在任何请求、签名或广播之前完成。`--dst-shard` 必须不同于 `--shard`；目的地址可以是自己。
+- **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "3"}`。签名覆盖 `Shard`、`DstShard` 和 `Fee`。签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，链都会拒绝。
+- **片号必须显式给出**：`balance`、`fees`、`transfer`、`deploy`、`call`、`receipt` 缺少 `--shard` 时直接报错，从不默认为 0；超出平台范围的片号同样报错。
+- **是否跨片只看参数是否出现**，不看取值：不给 `--dst-shard` 就是链内转账；给出 `--dst-shard 0` 就是以链 0 为目的链。
+- **非法片号提前拒绝**：显式负值（如 `--shard -1`、`--dst-shard -2`）一律拒绝，`deploy`、`call` 带 `--dst-shard` 也拒绝。这些检查都在任何请求、签名或广播之前完成。`--dst-shard` 必须不同于 `--shard`，目的地址可以是自己。
+
+## 费用
+
+每条链有独立费表（S4 的 `account.FeeTable`，按本链高度分版本），包含：
+
+- `transfer`：链内转账最低费；
+- `crossTransfer`：跨片转账最低费；
+- `gasPrice`：合约 Gas 价格，为 0 时取默认值 1。
+
+网关的 `GET /v1/fees?shard=k` 返回该链清单中的初始项。`platform` 会把各链费表一并写入平台文件，离线签名也能按链报价。
+
+- **默认报价**：不给 `--fee` 时，钱包按执行链报价：链内转账用 `transfer`，跨片转账用 `crossTransfer`，合约用 `gas × gasPrice` 作为费用上限。
+- **显式费用**：给出的 `--fee` 低于报价时，在签名前拒绝（链也会拒收）；不低于报价时按给出的值签名。
+- **只在执行链收费**：跨片转账只在执行链收费，目的链全额入账，中间各片也不收费。合约结算按 `gasUsed × 该链 gasPrice` 收费，余下的费用上限退还。
 
 ## 命令
 
 | 命令 | 作用 |
 | --- | --- |
 | `create` / `address` | 在 keystore 新建密钥，或显示地址（所有链相同） |
-| `platform [--out f]` | 从网关读取分片数、各链 Network 和 ShardChainID；`--out` 保存为离线签名用的平台文件 |
-| `balance --shard k` / `balance --all` | 查询一条链或所有链上的余额和 nonce（经网关 `/v1/shards/{k}/accounts/{addr}`） |
-| `transfer --shard k --to a --amount n [--fee f] [--dst-shard d]` | 不带 `--dst-shard` 时是链内转账；带上则是跨片转账，在 k 扣款，在 d 入账 |
+| `platform [--out f]` | 从网关读取分片数、各链 Network、ShardChainID 和费表；`--out` 保存为离线签名用的平台文件 |
+| `fees --shard k` / `fees --all` | 显示一条链或所有链的费表 |
+| `balance --shard k` / `balance --all` | 查询一条链或所有链上的余额和 nonce |
+| `transfer --shard k --to a --amount n [--fee f] [--dst-shard d]` | 不带 `--dst-shard` 时是链内转账；带上则是跨片转账，在 k 扣款，在 d 全额入账 |
 | `compile --source f --out pkg` | 把 Go 合约源码编译成合约包（链下工具，节点不编译） |
 | `deploy --shard k --package pkg --gas g [--fee f] [--salt hex32]` | 在链 k 部署，提交前即输出该链派生的合约地址。同一包在不同链部署得到不同地址 |
 | `call --shard k --contract a --function f [--arg type:value]... --gas g [--fee f] [--result type]` | 在链 k 调用合约；`--result` 按类型解码返回值 |
-| `submit --file f` | 提交离线签好的交易（按签名中的 `Shard` 路由） |
+| `submit --file f` | 提交离线签好的交易（按签名数据中的 `Shard` 路由；跨片时从签名数据中读取目的链、收款方和金额） |
 | `tx --id [--shard k]` / `receipt --id --shard k [--wait]` | 查询交易状态和回执（转账回执，或合约的 status、gasUsed、fee、refund、events、output） |
 
-通用参数：`--keystore`、`--key`、`--api`（网关地址）、`--wait`（等待确认并打印回执）。合约交易的 `--fee` 是费用上限，默认等于 `gas × 1`；结算后多出的部分退还。
+通用参数：`--keystore`、`--key`、`--api`（网关地址）、`--wait`、`--timeout`。
+
+**`--wait`**：等待执行链确认，并打印回执。对跨片转账，提交前先记下目的链上收款方的余额，源链确认后再观察该余额，直到增加满 `amount`。输出中的 `arrival` 字段包括：
+- 目的链和收款方；
+- 到账金额，即全额 `amount`；
+- 入账前后余额；
+- `status`：`credited` 表示已观察到入账，`pending` 表示 3 分钟内未观察到。
+
+这是 S6 提供按交易查询之前的观察方式：同一窗口内如有其他转入，判断只是近似。
 
 **离线签名**：`transfer|deploy|call --offline --platform platform.json --shard k --nonce n` 只签名、打印已签交易，不访问网络。之后可在联网机器上执行 `submit --file`。不加 `--offline` 时，nonce 取网关返回的该链账户 nonce + 1。
 
 ## 可执行示例
 
 ```sh
-scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo SHARDS=2 VALIDATORS=4
+scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_SECONDS=4
 ```
 
-脚本会：构建程序；`init --contracts` 初始化并启动网络；启动网关；逐条打印并执行钱包命令；任一结果不符合预期即失败退出。所有测试账户使用同一组密钥，在每条链上都有创世余额。报告写到 `$DEMO_DIR/reports/wallet-demo.json`。
+脚本会：
+1. 构建程序；
+2. 用 `init --contracts --delay-seconds 4 --fee 0:1:3:1 --fee 1:2:5:2` 初始化 2 条链并启动。两条链费率不同：链 0 为 1/3/gas 1，链 1 为 2/5/gas 2；邻片引用延迟 K=2 槽；
+3. 启动网关；
+4. 逐条打印并执行钱包命令，任一结果不符合预期即失败退出。
 
-2026-12-14 在本机（main 2ebe9ba + #46 + 本分支，2 链 × 1 节点）运行：
+所有测试账户使用同一组密钥，在每条链上都有创世余额。报告写到 `$DEMO_DIR/reports/wallet-demo.json`。
+
+2026-12-14 在本机（main 9816926 + 本分支，2 链 × 1 节点）一次跑通，10 项检查全部通过：
 
 | 检查 | 结果 |
 | --- | --- |
-| 同一地址查询所有链 | `balance --all` 列出链 0、链 1 各自的余额和 nonce |
-| 链 0 转账 | 确认；链 0 余额减少 amount+fee，nonce 变为 1；链 1 账户不变 |
-| 离线签名后在链 1 提交 | 签名阶段不访问网络；提交后确认 |
-| 缺少 `--shard` | CLI 报 `--shard required`，不签名 |
-| 重复提交已确认交易 | 钱包报 `duplicate transaction ... not executed again` |
-| 复用 nonce 的另一笔交易 | 422 |
-| 签名后把 `Shard` 从 0 改为 1，或删除 `Shard` | 4xx，被拒 |
-| 签名后修改 `DstShard` | 4xx，被拒 |
+| 平台、费表、同一地址查询所有链 | `fees --all` 返回两链不同费表；`balance --all` 列出各链余额和 nonce |
+| 链 0 转账，不给 `--fee` | 按链 0 报价收费 1；链 0 余额减少 101，nonce 变为 1；链 1 账户不变 |
+| 离线签名后在链 1 提交 | 按平台文件中的链 1 费表报价收费 2；签名阶段不访问网络；提交后确认 |
+| 缺少 `--shard`；`--fee` 低于执行链报价 | CLI 在签名前报错（链 1 转账给 1 低于 2；链 0 跨片给 2 低于 3） |
+| 重复提交已确认交易；复用 nonce | 钱包报 `duplicate transaction`；链返回 422 |
+| 签名后改 `Shard`、删 `Shard`、改 `DstShard`；用链 1 的 ID 签链 0 的交易 | 直接发给网关，均为 4xx，由链拒绝 |
 | 链 0 的交易直接投给链 1 节点 | 421 `{"code":"wrong_shard","expected":0}` |
-| 用链 1 的 ID 签链 0 的交易 | 4xx，验签失败 |
-| 跨片转给自己（0 → 1） | `xtransfer` 在链 0 确认，链 0 扣款 51，只有链 0 的 nonce 递增，链 1 nonce 不变 |
-| 同一合约部署到两条链 | 两条链都部署成功，地址不同，且都与钱包预先算出的一致 |
+| 跨片转给自己，链 0 → 链 1，50 | 链 0 收费 3、扣 53、nonce +1；链 1 全额到账 50、nonce 不变；`arrival.status` = credited |
+| 跨片转给自己，链 1 → 链 0，20（显式目的链 0） | 链 1 收费 5、扣 25、nonce +1；链 0 全额到账 20、nonce 不变 |
+| 同一合约部署到两条链 | 地址不同，都与钱包预先算出的一致；费用上限分别为 gas×1、gas×2，回执 fee = gasUsed × 该链 gasPrice |
 | 两链独立调用 | 链 0 `Incr(5)`、链 1 `Incr(7)`；链 0 `Fail(99)` revert；之后链 0 `Count`=5、链 1 `Count`=7；在链 1 调用链 0 的合约失败 |
 
 单元测试（`go test ./cmd/gochainkit-wallet`）覆盖：
-- 同一密钥签三条链的交易，只有指定链接受，其他链返回 `WrongShardError{Expected}`；
-- 改 `Shard`、删 `Shard`、改或删 `DstShard`、用他链 ID 签名都会被拒；跨片转给自己能被接受；
+- 同一密钥签三条链，只有指定链接受，其他链返回 `WrongShardError{Expected}`；
+- 改 `Shard`、删 `Shard`、改或删 `DstShard`、用他链 ID 签名都被拒；跨片转给自己可接受；
 - 同一包在两条链得到不同地址，与节点派生一致，指定 Salt 会改变地址；
-- CLI 缺片号报错，目的链与执行链相同报错，片号越界报错；
-- 片号按是否出现判断：不给 `--dst-shard` 不签 DstShard；显式 0 会被签入；`--shard`、`--dst-shard` 为 -1 或 -2，以及合约命令带 `--dst-shard`，都在发出任何请求、签名或广播之前报错（`TestChainFlagsByPresence`）；
-- `balance --all` 读取所有链；离线签名不发任何请求；重复提交报错；在线签名取所选链的 nonce。
+- 片号按是否出现判断（`TestChainFlagsByPresence`）；
+- 按执行链报价（`TestFeesQuotedByExecutingChain`）：链内、跨片、合约在两链的不同报价；显式费用不低于报价时照用，低于报价时在签名前拒绝、不提交；同一地址双向跨片的到账金额与收费；
+- `balance --all`、离线签名零请求、重复提交报错。
 
-## 已知问题
+`go test ./cmd/gochainkit-shard` 的 `TestInitFees` 覆盖：`--fee` 写入清单和节点配置、进入链绑定，以及格式错误、重复、越界的取值在生成任何文件前被拒。
 
-- **合约首调超时会让节点退出**：合约运行时 `contract/vm` 默认执行超时为 30 s，首次调用包含 4.8 MB Wasm 的编译。本机负载平均值 70–80（分片 04 的 21 节点压测在同机运行）时，首次调用两次超时。按 D18，`EXECUTION_TIMEOUT` 属于本地故障，节点进程会退出；交易池中的交易随进程丢失，重启后需要重新提交。示例中按此重启节点并重新提交，结果正确。这个问题属于合约运行时，建议评估是否把编译移出执行超时，或预热缓存。
-- **网关账户查询**：`GET /v1/accounts/{addr}` 仍按地址归属路由，在 v3 下已无意义。钱包改用 `/v1/shards/{k}/accounts/{addr}`。该路由由网关所在的任务清理（S7）。
+## 已知问题（不在钱包）
 
-## 与目标的差距（依赖 S4、S6）
+- **邻片引用遇到分叉时节点退出（S5）**：在 2 链 × 4 节点上运行同一示例，前 9 项通过。部署 4.8 MB 合约前后，每条链各有 2 个成员退出：
+  - 链 0：`link 1: shard 1@21 references another branch of this shard at slot 19`；
+  - 链 1：`link 0 reference 0@20 invalid: shard 0 block … does not extend the previous reference …`。
 
-- **跨片到账**：`xtransfer` 目前只在源链确认扣款。目的链自动入账由 S4 实现；到账后示例将补充目的链余额校验。
-- **各链费率**：S4 引入各链独立的最低费和 Gas 价格后，`balance` 和 `platform` 将展示每条链的费率，未显式给出 `--fee` 时按该链费率估算。
-- **逐跳状态**：按源链和原交易 ID 查询各跳块哈希，区分已包含、已到账、已终局，以及重组撤销和重放后更新，都需要 S6 的查询接口。接口出来后在 `tx` 和 `receipt` 中展示，并在示例里补邻片、多跳和重组演练。
+  即源链在槽 19、20 附近改选后，引用了旧分支的邻片块使节点直接停机，没有联动回滚。这属于 S5（跨片改选、联动回滚与恢复）。日志已附在任务卡片上。
+- **合约首调超时会让节点退出**：`contract/vm` 默认执行超时 30 s，首次调用包含 4.8 MB Wasm 的编译。本机高负载（负载平均值 70–80）时曾超时；按 D18，节点进程退出，交易池里的交易丢失。本次负载约 8 时没有复现。
+- **网关账户查询**：S1 之后，网关的 `GET /v1/accounts/{addr}` 需要 `?shard=`。钱包使用 `/v1/shards/{k}/accounts/{addr}`，两者等价。
+
+## 与目标的差距（依赖 S6）
+
+- **逐跳状态**：按源链和原交易 ID 查询各跳块哈希，区分已包含、已到账、已终局，以及重组撤销旧到账、重放后状态更新。这些需要 S6 的查询接口。接口就绪后，`tx` 和 `receipt` 将展示逐跳状态，`arrival` 将改为按交易 ID 精确判定，示例中补充多跳和重组演练。
+- **多跳**：S4 只允许发往直接邻片。2 链平台上两链互为邻片，多跳转发由 S6 提供。

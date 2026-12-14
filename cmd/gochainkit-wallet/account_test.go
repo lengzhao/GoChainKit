@@ -290,6 +290,8 @@ type gatewayStub struct {
 	nonce        uint64
 	accountReads []uint32
 	hits         int
+	credits      map[uint32]uint64 // cross-shard amounts credited per chain
+	confirmed    map[string]bool   // submitted IDs reported confirmed
 }
 
 func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -307,7 +309,21 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var addr string
 		fmt.Sscanf(r.URL.Path, "/v1/shards/%d/accounts/%s", &s, &addr)
 		g.accountReads = append(g.accountReads, s)
-		json.NewEncoder(w).Encode(map[string]any{"address": addr, "balance": jsonUint(100 + uint64(s)), "nonce": jsonUint(g.nonce)})
+		json.NewEncoder(w).Encode(map[string]any{"address": addr, "balance": jsonUint(100 + uint64(s) + g.credits[s]), "nonce": jsonUint(g.nonce)})
+	case r.URL.Path == "/v1/fees":
+		var s uint32
+		fmt.Sscanf(r.URL.Query().Get("shard"), "%d", &s)
+		json.NewEncoder(w).Encode(map[string]any{"shard": s, "from": 0, "fees": g.f.platform.Shards[s].Fees})
+	case strings.HasPrefix(r.URL.Path, "/v1/transactions/"):
+		id := strings.TrimPrefix(r.URL.Path, "/v1/transactions/")
+		if !g.confirmed[id] {
+			w.WriteHeader(404)
+			io.WriteString(w, `{"error":{"code":"not_found"}}`)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"id": id, "status": "confirmed", "blockId": "bb", "index": "0"})
+	case strings.Contains(r.URL.Path, "/receipts/"):
+		json.NewEncoder(w).Encode(map[string]any{"id": r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:], "data": []byte{1}, "blockId": "bb", "index": "0"})
 	case r.URL.Path == "/v1/transactions" && r.Method == "POST":
 		var in struct{ Data string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
@@ -326,6 +342,16 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.submitted = append(g.submitted, data)
+		if g.confirmed == nil {
+			g.confirmed = map[string]bool{}
+		}
+		g.confirmed[hex.EncodeToString([]byte(wrapped.ID()))] = true
+		if tx.DstShard != nil { // the neighbor credits the full amount
+			if g.credits == nil {
+				g.credits = map[uint32]uint64{}
+			}
+			g.credits[*tx.DstShard] += tx.Amount
+		}
 		code := 202
 		if g.status == "confirmed" {
 			code = 200
@@ -515,4 +541,105 @@ func mustTx(t *testing.T, s Signed) map[string]any {
 		t.Fatal(err)
 	}
 	return tx
+}
+
+// TestFeesQuotedByExecutingChain: two chains with different fee tables.
+// Without --fee the wallet pays the executing chain's minimum (cross-shard
+// minimum for xtransfer, gas × that chain's gas price for contracts); an
+// explicit fee below it is refused before any request; explicit shard 0 is
+// priced as chain 0. A cross-shard transfer reports the full amount arriving.
+func TestFeesQuotedByExecutingChain(t *testing.T) {
+	f := newFixture(t, 2)
+	f.platform.Shards[0].Fees = ChainFees{Transfer: 1, CrossTransfer: 3, GasPrice: 1}
+	f.platform.Shards[1].Fees = ChainFees{Transfer: 2, CrossTransfer: 5, GasPrice: 2}
+	dir, _ := keystoreWith(t, "dora")
+	stub := &gatewayStub{f: f, status: "pending"}
+	srv := httptest.NewServer(stub)
+	defer srv.Close()
+	platformFile := filepath.Join(t.TempDir(), "platform.json")
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := runAccount(append(args, "--api", srv.URL, "--keystore", dir, "--key", "dora"), &out, strings.NewReader(""))
+		return out.String(), err
+	}
+	out, err := run("platform", "--out", platformFile)
+	if err != nil || !strings.Contains(out, `"crossTransfer": 5`) {
+		t.Fatal(out, err)
+	}
+	if out, err = run("fees", "--shard", "0"); err != nil || !strings.Contains(out, `"crossTransfer": 3`) {
+		t.Fatal(out, err)
+	}
+	if _, err = run("fees"); err == nil {
+		t.Fatal("fees without --shard")
+	}
+	to := hex.EncodeToString(bytes.Repeat([]byte{5}, 32))
+	sign := func(extra ...string) (Signed, error) {
+		out, err := run(append(extra, "--offline", "--platform", platformFile, "--nonce", "1")...)
+		var s Signed
+		if err == nil {
+			err = json.Unmarshal([]byte(out), &s)
+		}
+		return s, err
+	}
+	for _, c := range []struct {
+		args []string
+		fee  uint64
+	}{
+		{[]string{"transfer", "--shard", "0", "--to", to, "--amount", "9"}, 1},
+		{[]string{"transfer", "--shard", "1", "--to", to, "--amount", "9"}, 2},
+		{[]string{"transfer", "--shard", "0", "--dst-shard", "1", "--to", to, "--amount", "9"}, 3},
+		{[]string{"transfer", "--shard", "1", "--dst-shard", "0", "--to", to, "--amount", "9"}, 5},
+		{[]string{"call", "--shard", "0", "--contract", to, "--function", "F", "--gas", "1000"}, 1000},
+		{[]string{"call", "--shard", "1", "--contract", to, "--function", "F", "--gas", "1000"}, 2000},
+		{[]string{"transfer", "--shard", "1", "--to", to, "--amount", "9", "--fee", "7"}, 7},
+	} {
+		s, err := sign(c.args...)
+		if err != nil || s.Fee != c.fee || mustTx(t, s)["Fee"] != float64(c.fee) {
+			t.Fatalf("%v: fee %d (want %d) %v", c.args, s.Fee, c.fee, err)
+		}
+	}
+	hits := stub.hits
+	for _, args := range [][]string{
+		{"transfer", "--shard", "1", "--dst-shard", "0", "--to", to, "--amount", "9", "--fee", "4"},
+		{"transfer", "--shard", "0", "--to", to, "--amount", "9", "--fee", "0"},
+		{"call", "--shard", "1", "--contract", to, "--function", "F", "--gas", "1000", "--fee", "1999"},
+	} {
+		if out, err := run(append(args, "--offline", "--platform", platformFile, "--nonce", "1")...); err == nil || out != "" || !strings.Contains(err.Error(), "below chain") {
+			t.Fatalf("%v: %q %v", args, out, err)
+		}
+		if out, err := run(args...); err == nil || out != "" {
+			t.Fatalf("%v online: %q %v", args, out, err)
+		}
+	}
+	// Online rejections stop after the nonce read: nothing is signed or sent.
+	if len(stub.submitted) != 0 {
+		t.Fatalf("underpriced transactions submitted (%d requests)", stub.hits-hits)
+	}
+
+	// Same address both ways; arrival shows the full amount on the
+	// destination while only the source charges.
+	me, err := run("address")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var who struct{ Address string }
+	_ = json.Unmarshal([]byte(me), &who)
+	for _, dir := range [][2]string{{"0", "1"}, {"1", "0"}} {
+		out, err = run("transfer", "--shard", dir[0], "--dst-shard", dir[1], "--to", who.Address, "--amount", "40", "--wait", "--timeout", "30s")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var res struct {
+			Submitted Signed
+			Arrival   Arrival
+		}
+		if err = json.Unmarshal([]byte(out), &res); err != nil {
+			t.Fatal(out, err)
+		}
+		src, dst := res.Submitted.Shard, res.Arrival.Shard
+		want := map[uint32]uint64{0: 3, 1: 5}[src]
+		if res.Arrival.Status != "credited" || res.Arrival.Amount != 40 || res.Arrival.BalanceAfter-res.Arrival.BalanceBefore != 40 || res.Submitted.Fee != want || fmt.Sprint(dst) != dir[1] || res.Arrival.To != who.Address {
+			t.Fatalf("%v: %s", dir, out)
+		}
+	}
 }

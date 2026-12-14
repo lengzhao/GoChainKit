@@ -25,6 +25,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/bits"
 	"net/http"
 	"os"
 	"strconv"
@@ -48,6 +49,7 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   address    address of the key (the same on every chain)
   platform   shard count, networks and chains from the gateway (--out saves it for offline signing)
   balance    balance and nonce of the key (or --address) on --shard k, or on every chain with --all
+  fees       fee table entry of --shard k, or of every chain with --all
   transfer   sign and submit a transfer on --shard (--to --amount [--fee] [--dst-shard d for cross-shard])
   compile    compile Go contract source into a package (--source --out)
   deploy     sign and submit a contract deployment on --shard (--package --gas [--fee] [--salt hex])
@@ -55,6 +57,12 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   submit     submit a transaction signed with --offline (--file, - for stdin)
   tx         transaction status (--id [--shard])
   receipt    receipt of a confirmed transaction (--id --shard)
+
+Fees are quoted by the executing chain: without --fee the wallet pays the
+chain's minimum (contracts: gas × the chain's gas price); an explicit --fee
+below it is refused before signing. A cross-shard transfer charges only the
+executing chain and credits the full amount on --dst-shard; with --wait the
+wallet also watches the destination account for the credit.
 
 transfer, deploy and call with --offline only sign: they need --platform and
 --nonce, print the signed transaction and send nothing. --wait waits for
@@ -68,9 +76,48 @@ type Platform struct {
 }
 
 type PlatformShard struct {
-	ID      uint32 `json:"id"`
-	Network string `json:"network"`
-	Chain   string `json:"chain"` // hex ShardChainID, the signing domain
+	ID      uint32    `json:"id"`
+	Network string    `json:"network"`
+	Chain   string    `json:"chain"` // hex ShardChainID, the signing domain
+	Fees    ChainFees `json:"fees"`
+}
+
+// ChainFees is one chain's fee table entry (protocol.md 各链独立定价): the
+// minimum Fee of a local and a cross-shard transfer and the contract gas
+// price, in force from local height From. Only the executing chain charges.
+type ChainFees struct {
+	From          uint64 `json:"from"`
+	Transfer      uint64 `json:"transfer"`
+	CrossTransfer uint64 `json:"crossTransfer"`
+	GasPrice      uint64 `json:"gasPrice"`
+}
+
+// gasPrice is the chain's contract gas price; zero keeps the default
+// schedule's price.
+func (f ChainFees) gasPrice() uint64 {
+	if f.GasPrice == 0 {
+		return account.DefaultGasSchedule.GasPrice
+	}
+	return f.GasPrice
+}
+
+// Quote is the minimum Fee of t on chain shard: the chain's transfer or
+// cross-shard minimum, or GasLimit × gas price for contracts.
+func (p *Platform) Quote(shard uint32, t account.Transaction) (uint64, error) {
+	f := p.Shards[shard].Fees
+	switch t.Kind {
+	case account.KindTransfer:
+		return f.Transfer, nil
+	case account.KindXTransfer:
+		return f.CrossTransfer, nil
+	case account.KindDeploy, account.KindCall:
+		hi, lo := bits.Mul64(t.GasLimit, f.gasPrice())
+		if hi != 0 {
+			return 0, errors.New("gas × gas price overflows")
+		}
+		return lo, nil
+	}
+	return 0, fmt.Errorf("no quote for kind %d", t.Kind)
 }
 
 func (p *Platform) check() error {
@@ -115,6 +162,8 @@ type Signed struct {
 	Shard    uint32  `json:"shard"`
 	DstShard *uint32 `json:"dstShard,omitempty"`
 	Kind     string  `json:"kind"`
+	Fee      uint64  `json:"fee"`              // charged on Shard only (cap for contracts)
+	Amount   uint64  `json:"amount,omitempty"` // credited in full on DstShard for xtransfer
 	Nonce    uint64  `json:"nonce"`
 	Contract string  `json:"contract,omitempty"` // deploy: the contract's 32-byte address
 	Data     string  `json:"data"`               // base64 canonical transaction
@@ -195,7 +244,15 @@ func (g *Gateway) Platform(ctx context.Context) (*Platform, error) {
 		if !s.Reachable {
 			return nil, fmt.Errorf("shard %d unreachable: %s", s.ID, s.Error)
 		}
-		p.Shards = append(p.Shards, PlatformShard{ID: s.ID, Network: s.Network, Chain: s.Chain})
+		var fees struct {
+			From uint64    `json:"from"`
+			Fees ChainFees `json:"fees"`
+		}
+		if e := g.do(ctx, "GET", fmt.Sprintf("/v1/fees?shard=%d", s.ID), nil, &fees); e != nil {
+			return nil, fmt.Errorf("shard %d fees: %w", s.ID, e)
+		}
+		fees.Fees.From = fees.From
+		p.Shards = append(p.Shards, PlatformShard{ID: s.ID, Network: s.Network, Chain: s.Chain, Fees: fees.Fees})
 	}
 	return p, p.check()
 }
@@ -382,7 +439,7 @@ func (w *Wallet) Sign(ctx context.Context, p *Platform, shard uint32, t account.
 		return Signed{}, e
 	}
 	kinds := map[uint8]string{account.KindTransfer: "transfer", account.KindXTransfer: "xtransfer", account.KindDeploy: "deploy", account.KindCall: "call"}
-	return Signed{ID: hex.EncodeToString([]byte(tx.ID())), Shard: shard, DstShard: t.DstShard, Kind: kinds[t.Kind], Nonce: t.Nonce, Data: base64.StdEncoding.EncodeToString(data)}, nil
+	return Signed{ID: hex.EncodeToString([]byte(tx.ID())), Shard: shard, DstShard: t.DstShard, Kind: kinds[t.Kind], Nonce: t.Nonce, Fee: t.Fee, Amount: t.Amount, Data: base64.StdEncoding.EncodeToString(data)}, nil
 }
 
 // Transfer builds a transfer on the executing chain, or a cross-shard one
@@ -480,7 +537,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	address := f.String("address", "", "account to query (balance)")
 	to := f.String("to", "", "recipient address (transfer)")
 	amount := f.Uint64("amount", 0, "amount in base units (transfer)")
-	fee := f.Uint64("fee", 0, "transfer fee; for contracts the fee cap (default: gas × 1)")
+	fee := f.Uint64("fee", 0, "fee; for contracts the fee cap (default when omitted: the executing chain's quote; an explicit value below it is refused)")
 	gas := f.Uint64("gas", 0, "gas limit (deploy, call)")
 	pkgFile := f.String("package", "", "contract package from `compile` (deploy)")
 	source := f.String("source", "", "Go contract source file, one package contract file (compile)")
@@ -617,6 +674,19 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			return e
 		}
 		return print(st)
+	case "fees":
+		p, e := platform()
+		if e != nil {
+			return e
+		}
+		if *all {
+			return print(p.Shards)
+		}
+		s, e := p.shard("shard", hasShard, *shardFlag)
+		if e != nil {
+			return e
+		}
+		return print(p.Shards[s])
 	case "compile":
 		if *source == "" || *out == "" {
 			return errors.New("compile needs --source and --out")
@@ -673,14 +743,8 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			}
 			n = st.Nonce + 1
 		}
-		capFee := *fee
-		if command != "transfer" {
-			if *gas == 0 {
-				return errors.New("--gas required")
-			}
-			if capFee == 0 {
-				capFee = *gas
-			}
+		if command != "transfer" && *gas == 0 {
+			return errors.New("--gas required")
 		}
 		var t account.Transaction
 		var deployed assetcap.Address
@@ -693,7 +757,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			if *amount == 0 {
 				return errors.New("--amount required")
 			}
-			t = w.Transfer(recipient, *amount, *fee, n, dst)
+			t = w.Transfer(recipient, *amount, 0, n, dst)
 		case "deploy":
 			pkg, e := os.ReadFile(*pkgFile)
 			if e != nil {
@@ -703,7 +767,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			if e != nil {
 				return fmt.Errorf("--salt: %w", e)
 			}
-			if t, deployed, e = w.Deploy(p, shard, pkg, salt, *gas, capFee, n); e != nil {
+			if t, deployed, e = w.Deploy(p, shard, pkg, salt, *gas, 0, n); e != nil {
 				return e
 			}
 		case "call":
@@ -719,9 +783,22 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 				}
 				values = append(values, v)
 			}
-			if t, e = w.Call(c, *function, values, *gas, capFee, n); e != nil {
+			if t, e = w.Call(c, *function, values, *gas, 0, n); e != nil {
 				return e
 			}
+		}
+		// Price on the executing chain: the quote unless --fee was given, and
+		// never below it (the chain would refuse the transaction).
+		quote, e := p.Quote(shard, t)
+		if e != nil {
+			return e
+		}
+		t.Fee = quote
+		if given["fee"] {
+			if *fee < quote {
+				return fmt.Errorf("--fee %d below chain %d's minimum %d for this transaction", *fee, shard, quote)
+			}
+			t.Fee = *fee
 		}
 		signed, e := w.Sign(ctx, p, shard, t)
 		if e != nil {
@@ -787,6 +864,19 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 }
 
 func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, result string, print func(any) error) error {
+	// The signed bytes, not the summary fields, say where value goes.
+	t, e := signed.transaction()
+	if e != nil {
+		return e
+	}
+	var arrival *Arrival
+	if wait && t.DstShard != nil {
+		st, e := gw.Account(ctx, *t.DstShard, t.To)
+		if e != nil {
+			return fmt.Errorf("destination shard %d: %w", *t.DstShard, e)
+		}
+		arrival = &Arrival{Shard: *t.DstShard, To: hex.EncodeToString(t.To[:]), Amount: t.Amount, BalanceBefore: st.Balance, Status: "pending"}
+	}
 	a, e := gw.Submit(ctx, signed)
 	if e != nil {
 		return e
@@ -801,5 +891,63 @@ func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, result s
 	if e = r.decode(result); e != nil {
 		return e
 	}
-	return print(map[string]any{"submitted": signed, "receipt": r})
+	out := map[string]any{"submitted": signed, "receipt": r}
+	if arrival != nil {
+		gw.watchArrival(ctx, arrival)
+		out["arrival"] = arrival
+	}
+	return print(out)
+}
+
+// Arrival is the destination side of a cross-shard transfer. Until S6's
+// per-transaction query, the wallet observes it as the recipient's balance on
+// the destination chain growing by at least Amount after the source block;
+// other credits to the same account in the window make this approximate.
+type Arrival struct {
+	Shard         uint32 `json:"shard"`
+	To            string `json:"to"`
+	Amount        uint64 `json:"amount,string"` // credited in full: only the source chain charges
+	BalanceBefore uint64 `json:"balanceBefore,string"`
+	BalanceAfter  uint64 `json:"balanceAfter,string"`
+	Status        string `json:"status"` // "credited" when observed, else "pending"
+}
+
+// arrivalWindow bounds the wait for a destination credit after the source
+// block; the neighbor delay (K slots) is far shorter on default manifests.
+const arrivalWindow = 3 * time.Minute
+
+func (g *Gateway) watchArrival(ctx context.Context, a *Arrival) {
+	ctx, cancel := context.WithTimeout(ctx, arrivalWindow)
+	defer cancel()
+	to, _ := wallet.ParseAddress(a.To)
+	for {
+		if st, e := g.Account(ctx, a.Shard, to); e == nil {
+			a.BalanceAfter = st.Balance
+			if st.Balance >= a.BalanceBefore && st.Balance-a.BalanceBefore >= a.Amount {
+				a.Status = "credited"
+				return
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// transaction decodes the signed transaction.
+func (s Signed) transaction() (account.Transaction, error) {
+	data, e := base64.StdEncoding.DecodeString(s.Data)
+	if e != nil {
+		return account.Transaction{}, fmt.Errorf("signed transaction data: %w", e)
+	}
+	var t account.Transaction
+	if e = json.Unmarshal(data, &t); e != nil {
+		return account.Transaction{}, fmt.Errorf("signed transaction data: %w", e)
+	}
+	if t.Shard == nil || *t.Shard != s.Shard {
+		return account.Transaction{}, errors.New("signed transaction: shard does not match its data")
+	}
+	return t, nil
 }

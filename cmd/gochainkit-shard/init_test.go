@@ -234,3 +234,58 @@ func TestInitWithContracts(t *testing.T) {
 		t.Fatal("unknown contract runtime accepted")
 	}
 }
+
+// TestInitFees: --fee sets each chain's initial fee table entry in the
+// manifest and node graphs; chains with different fees bind differently;
+// malformed, duplicate or out-of-range values are refused before any output.
+func TestInitFees(t *testing.T) {
+	t.Setenv(passwordEnv, "test-password")
+	ctx := context.Background()
+	out := filepath.Join(t.TempDir(), "net")
+	if e := runInit(ctx, []string{"--out", out, "--shards", "2", "--validators", "1", "--accounts", "1", "--fee", "0:1:3:1", "--fee", "1:2:5:2", "--genesis-time", "1700000000", "--p2p-port", "29400", "--api-port", "28400"}); e != nil {
+		t.Fatal(e)
+	}
+	mf, e := shard.Load(filepath.Join(out, "platform.yaml"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if mf.Shards[0].Fees != (shard.Fees{Transfer: 1, CrossTransfer: 3, GasPrice: 1}) || mf.Shards[1].Fees != (shard.Fees{Transfer: 2, CrossTransfer: 5, GasPrice: 2}) {
+		t.Fatalf("fees %+v %+v", mf.Shards[0].Fees, mf.Shards[1].Fees)
+	}
+	for s := range uint32(2) {
+		cfg := filepath.Join(out, "nodes", "s"+itoa(int(s))+"-v00", "node.yaml")
+		data, e := os.ReadFile(cfg)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if !strings.Contains(string(data), "crossTransfer: "+[]string{"3", "5"}[s]) {
+			t.Fatalf("shard %d config lacks its fees:\n%s", s, data)
+		}
+	}
+	plain := *mf
+	plain.Shards = append([]shard.Shard(nil), mf.Shards...)
+	plain.Shards[1].Fees = shard.Fees{}
+	with, e := Bindings(mf)
+	if e != nil {
+		t.Fatal(e)
+	}
+	without, e := Bindings(&plain)
+	if e != nil {
+		t.Fatal(e)
+	}
+	// The manifest (fees included) is the platform identity, so every
+	// chain's binding moves; the point is that fees are bound at all.
+	if string(with[1].Binding) == string(without[1].Binding) {
+		t.Fatal("chain fees do not enter the binding")
+	}
+	for i, bad := range [][]string{{"--fee", "2:1:1:1"}, {"--fee", "0:1:1"}, {"--fee", "0:1:1:1", "--fee", "0:2:2:2"}, {"--fee", "0:-1:1:1"}, {"--fee", "x"}} {
+		dir := filepath.Join(t.TempDir(), "bad")
+		args := append([]string{"--out", dir, "--shards", "2", "--validators", "1", "--accounts", "1"}, bad...)
+		if e := runInit(ctx, args); e == nil {
+			t.Fatalf("case %d %v accepted", i, bad)
+		}
+		if _, e := os.Stat(dir); e == nil {
+			t.Fatalf("case %d left output behind", i)
+		}
+	}
+}
