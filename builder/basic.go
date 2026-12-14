@@ -12,6 +12,10 @@ import (
 
 type BasicConfig struct {
 	MaxTransactionBytes int `json:"maxTransactionBytes"`
+	// MaxTransactions caps the number of transactions in one proposal, after
+	// the byte budget; zero means no count limit. It is local production
+	// policy, not a validity rule for imported blocks.
+	MaxTransactions int `json:"maxTransactions"`
 	// MaxSkips bounds how many deferred/rejected candidates one Build removes
 	// one at a time before it falls back to the prefix ahead of the failure, and
 	// after twice that many retries to an empty block. Each retry re-drafts and
@@ -42,6 +46,9 @@ func NewBasic(cfg BasicConfig, d Deps) (core.BlockBuilder, error) {
 	}
 	if cfg.MaxSkips < 0 || cfg.MaxSkips > MaxSkipsLimit {
 		return nil, fmt.Errorf("builder/basic: maxSkips must be 1..%d", MaxSkipsLimit)
+	}
+	if cfg.MaxTransactions < 0 {
+		return nil, fmt.Errorf("builder/basic: maxTransactions must not be negative")
 	}
 	if cfg.MaxTransactionBytes <= 0 || d.Protocol == nil || d.Pool == nil || d.Ledger == nil || d.Executor == nil || d.Selector == nil {
 		return nil, fmt.Errorf("builder/basic: dependencies and positive budget required")
@@ -75,6 +82,9 @@ func (b *builder) Build(ctx context.Context, head core.ID) (core.Block, core.Exe
 	selected, err := b.deps.Selector.Select(ctx, candidates, b.cfg.MaxTransactionBytes)
 	if err != nil {
 		return fail(err)
+	}
+	if b.cfg.MaxTransactions > 0 && len(selected) > b.cfg.MaxTransactions {
+		selected = selected[:b.cfg.MaxTransactions]
 	}
 	txs := make([]core.Transaction, len(selected))
 	budget := b.cfg.MaxTransactionBytes

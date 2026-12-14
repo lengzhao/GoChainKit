@@ -131,6 +131,7 @@ func (p *Protocol) executionContextFor(ctx context.Context, history core.ChainSt
 	stableEnvelope.Proof = nil
 	stableEnvelope.Header.StateRoot = nil
 	stableEnvelope.Header.ReceiptsRoot = nil
+	stableEnvelope.Header.Outbox = nil
 	stableEnvelope.Header.Consensus = nil
 	stableEnvelope.Header.Consensus, err = p.rule.Draft(ctx, parentEnvelope, stableEnvelope.Header)
 	if err != nil {

@@ -129,3 +129,41 @@ func TestBuildBoundsDeferredRetries(t *testing.T) {
 		t.Fatal("negative maxSkips accepted")
 	}
 }
+
+func TestBuildCapsTransactionCount(t *testing.T) {
+	ctx := context.Background()
+	protocol := testprotocol.New("custom")
+	s, err := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: protocol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := pool.NewMemory(pool.MemoryConfig{MaxTransactions: 10, MaxBytes: 4096}, pool.Deps{Protocol: protocol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, body := range []string{"a", "b", "c"} {
+		if err := p.Add(ctx, testprotocol.Tx{Label: "custom", Body: []byte(body)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	selection, err := selector.NewFIFO(selector.FIFOConfig{}, selector.Deps{Protocol: protocol})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deps := Deps{Protocol: protocol, Pool: p, Ledger: s, Selector: selection, Executor: testprotocol.Executor{P: protocol}}
+	if _, err = NewBasic(BasicConfig{MaxTransactionBytes: 4096, MaxTransactions: -1}, deps); err == nil {
+		t.Fatal("accepted negative count")
+	}
+	b, err := NewBasic(BasicConfig{MaxTransactionBytes: 4096, MaxTransactions: 2}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head, _ := s.Head(ctx)
+	block, _, err := b.Build(ctx, head)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(block.(testprotocol.Frame).Records); n != 2 {
+		t.Fatalf("selected %d transactions, want 2", n)
+	}
+}

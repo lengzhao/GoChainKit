@@ -58,7 +58,11 @@ func TestAuthorityShutdownPreservesCommittedFailure(t *testing.T) {
 	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 1, EpochSlots: 10}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
 	clock := func() time.Time { return time.Unix(102, 0) }
 	model, _ := account.New(account.Config{Network: "shutdown"})
-	p, e := composed.New(composed.Config{Network: "shutdown", GenesisTime: 100, Producer: []byte("a"), Clock: clock}, model, rule, &choice.Choice{})
+	branch, e := choice.NewChoice(choice.ChoiceConfig{}, choice.ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := composed.New(composed.Config{Network: "shutdown", GenesisTime: 100, Producer: []byte("a"), Clock: clock}, model, rule, branch)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -112,7 +116,11 @@ func TestAuthoritySlotBoundaryContinues(t *testing.T) {
 	now := int64(102)
 	clock := func() time.Time { return time.Unix(now, 0) }
 	model, _ := account.New(account.Config{Network: "shutdown"})
-	p, e := composed.New(composed.Config{Network: "shutdown", GenesisTime: 100, Producer: []byte("a"), Clock: clock}, model, rule, &choice.Choice{})
+	branch, e := choice.NewChoice(choice.ChoiceConfig{}, choice.ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := composed.New(composed.Config{Network: "shutdown", GenesisTime: 100, Producer: []byte("a"), Clock: clock}, model, rule, branch)
 	if e != nil {
 		t.Fatal(e)
 	}

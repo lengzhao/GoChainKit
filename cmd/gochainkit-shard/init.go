@@ -1,0 +1,376 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
+	"github.com/lengzhao/GoChainKit/internal/asset"
+	"github.com/lengzhao/GoChainKit/keystore"
+	secret "github.com/lengzhao/GoChainKit/keystore/secret"
+	identity "github.com/lengzhao/GoChainKit/network/identity"
+	"github.com/lengzhao/GoChainKit/shard"
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/peer"
+)
+
+const (
+	consensusKey = "consensus"
+	p2pKey       = "p2p"
+	passwordEnv  = "GOCHAINKIT_KEYSTORE_PASSWORD"
+)
+
+// Layout is network.json: where every generated node lives and listens.
+type Layout struct {
+	PlatformID string        `json:"platformId"`
+	Manifest   string        `json:"manifest"`
+	Shards     []ShardLayout `json:"shards"`
+}
+type ShardLayout struct {
+	ID      uint32       `json:"id"`
+	Network string       `json:"network"`
+	Faucet  Faucet       `json:"faucet"`
+	Nodes   []NodeLayout `json:"nodes"`
+}
+
+// Faucet lists a shard's funded test accounts (all keys in one keystore).
+type Faucet struct {
+	Keystore string    `json:"keystore"`
+	Amount   uint64    `json:"amount"` // genesis balance of each account
+	Accounts []Account `json:"accounts"`
+}
+type Account struct {
+	Key     string `json:"key"`
+	Address string `json:"address"`
+}
+type NodeLayout struct {
+	Member    string `json:"member"`
+	PeerID    string `json:"peerId"`
+	P2P       string `json:"p2p"`
+	API       string `json:"api"`
+	Directory string `json:"directory"`
+	Config    string `json:"config"`
+}
+
+func openStore(dir string) (*keystore.EncryptedFile, error) {
+	source, e := secret.NewEnvironment(secret.Config{Environment: passwordEnv}, struct{}{})
+	if e != nil {
+		return nil, e
+	}
+	return keystore.NewEncryptedFile(keystore.FileConfig{Directory: filepath.Join(dir, "keys")}, source)
+}
+
+func requirePassword(ctx context.Context) error {
+	source, e := secret.NewEnvironment(secret.Config{Environment: passwordEnv}, struct{}{})
+	if e != nil {
+		return e
+	}
+	p, e := source.Secret(ctx)
+	clear(p)
+	return e
+}
+
+// identityOf creates (or reads) a member's consensus and p2p keys in dir/keys.
+func identityOf(ctx context.Context, dir string, create bool) (shard.Key, string, error) {
+	store, e := openStore(dir)
+	if e != nil {
+		return shard.Key{}, "", e
+	}
+	var pub ed25519.PublicKey
+	if create {
+		p, key, e := ed25519.GenerateKey(rand.Reader)
+		if e != nil {
+			return shard.Key{}, "", e
+		}
+		e = store.Create(ctx, consensusKey, key)
+		clear(key)
+		if e != nil {
+			return shard.Key{}, "", e
+		}
+		pub = p
+	} else {
+		key, e := store.Get(ctx, consensusKey)
+		if e != nil {
+			return shard.Key{}, "", fmt.Errorf("read consensus key: %w", e)
+		}
+		if len(key) != ed25519.PrivateKeySize || !bytes.Equal(ed25519.NewKeyFromSeed(key[:32]), key) {
+			clear(key)
+			return shard.Key{}, "", fmt.Errorf("stored consensus key is not ed25519")
+		}
+		pub = bytes.Clone(key[32:])
+		clear(key)
+	}
+	provider, e := identity.New(identity.Config{KeyID: p2pKey}, identity.Deps{Store: store})
+	if e != nil {
+		return shard.Key{}, "", e
+	}
+	raw, e := provider.PrivateKey(ctx) // creates the p2p key when absent
+	if e != nil {
+		return shard.Key{}, "", e
+	}
+	pk, e := crypto.UnmarshalPrivateKey(raw)
+	clear(raw)
+	if e != nil {
+		return shard.Key{}, "", e
+	}
+	id, e := peer.IDFromPrivateKey(pk)
+	if e != nil {
+		return shard.Key{}, "", e
+	}
+	return shard.Key{Algorithm: shard.KeyAlgorithm, Bytes: shard.Bytes(pub)}, id.String(), nil
+}
+
+func writeExclusive(path string, data []byte) error {
+	f, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	_, we := f.Write(data)
+	return errors.Join(we, f.Sync(), f.Close())
+}
+
+func newDir(path string) error {
+	if e := os.MkdirAll(filepath.Dir(path), 0700); e != nil {
+		return e
+	}
+	return os.Mkdir(path, 0700) // refuses existing paths, including symlinks
+}
+
+func runInit(ctx context.Context, args []string) error {
+	f := flag.NewFlagSet("init", flag.ContinueOnError)
+	out := f.String("out", "data/shardnet", "new output directory (must not exist)")
+	name := f.String("name", "gck-local", "platform name")
+	shards := f.Uint("shards", 1, "number of shards")
+	validators := f.Int("validators", 21, "members per shard")
+	slot := f.Int64("slot-seconds", shard.DefaultSlotSeconds, "slot length")
+	genesis := f.Int64("genesis-time", 0, "genesis Unix time (default: now + genesis-delay)")
+	delay := f.Duration("genesis-delay", 30*time.Second, "genesis offset from now when genesis-time is 0")
+	host := f.String("host", "127.0.0.1", "IPv4 address the nodes listen and dial on")
+	p2pBase := f.Int("p2p-port", 19600, "first P2P port; shard s member i uses base+100*s+i")
+	apiBase := f.Int("api-port", 18600, "first API port; shard s member i uses base+100*s+i")
+	accounts := f.Int("accounts", 32, "funded test accounts per shard (0: none)")
+	balance := f.Uint64("balance", 1_000_000_000_000, "genesis balance of each test account")
+	if e := f.Parse(args); e != nil {
+		return e
+	}
+	if *shards == 0 || *shards > 64 || *validators < 1 || *validators > 100 {
+		return fmt.Errorf("shards must be 1..64 and validators 1..100")
+	}
+	if *genesis == 0 {
+		*genesis = time.Now().Add(*delay).Unix()
+	}
+	if e := requirePassword(ctx); e != nil {
+		return e
+	}
+	root, e := filepath.Abs(*out)
+	if e != nil {
+		return e
+	}
+	if e = newDir(root); e != nil {
+		return e
+	}
+	mf := shard.Manifest{Version: 1, Name: *name, ShardCount: uint32(*shards), GenesisTime: *genesis, SlotSeconds: *slot, EpochSlots: shard.DefaultEpochSlots}
+	layout := Layout{Manifest: filepath.Join(root, "platform.yaml")}
+	faucetDir := filepath.Join(root, "faucet")
+	if *accounts < 0 || *accounts > 4096 || *accounts > 0 && *balance == 0 {
+		return fmt.Errorf("accounts must be 0..4096 with a positive balance")
+	}
+	if *accounts > 0 {
+		if e = newDir(faucetDir); e != nil {
+			return e
+		}
+	}
+	for s := uint32(0); s < mf.ShardCount; s++ {
+		sh := shard.Shard{ID: s}
+		sl := ShardLayout{ID: s}
+		for i := 0; i < *validators; i++ {
+			id := fmt.Sprintf("s%d-v%02d", s, i)
+			dir := filepath.Join(root, "nodes", id)
+			if e = newDir(dir); e != nil {
+				return e
+			}
+			key, pid, e := identityOf(ctx, dir, true)
+			if e != nil {
+				return fmt.Errorf("%s: %w", id, e)
+			}
+			sh.Members = append(sh.Members, shard.Member{ID: id, Key: key})
+			port := 100*int(s) + i
+			sl.Nodes = append(sl.Nodes, NodeLayout{
+				Member: id, PeerID: pid, Directory: dir, Config: filepath.Join(dir, "node.yaml"),
+				P2P: fmt.Sprintf("/ip4/%s/tcp/%d", *host, *p2pBase+port),
+				API: fmt.Sprintf("%s:%d", *host, *apiBase+port),
+			})
+		}
+		if *accounts > 0 {
+			sl.Faucet = Faucet{Keystore: faucetDir, Amount: *balance}
+			for k := 0; k < *accounts; k++ {
+				name := fmt.Sprintf("shard-%d-account-%03d", s, k)
+				address, e := accountKey(ctx, faucetDir, name, &mf, s)
+				if e != nil {
+					return e
+				}
+				sh.Allocations = append(sh.Allocations, shard.Allocation{Address: shard.HexAddress(address), Amount: *balance})
+				sl.Faucet.Accounts = append(sl.Faucet.Accounts, Account{Key: name, Address: fmt.Sprintf("%x", address[:])})
+			}
+		}
+		mf.Shards = append(mf.Shards, sh)
+		layout.Shards = append(layout.Shards, sl)
+	}
+	mf.Normalize()
+	if e = mf.Validate(); e != nil {
+		return e
+	}
+	data, e := mf.Marshal()
+	if e != nil {
+		return e
+	}
+	if e = writeExclusive(layout.Manifest, data); e != nil {
+		return e
+	}
+	layout.PlatformID = hexID(&mf)
+	for s := range layout.Shards {
+		sl := &layout.Shards[s]
+		sl.Network = mf.Network(sl.ID)
+		for i, n := range sl.Nodes {
+			var seeds []string
+			for j, peer := range sl.Nodes {
+				if j != i {
+					seeds = append(seeds, peer.P2P+"/p2p/"+peer.PeerID)
+				}
+			}
+			cfg, e := GraphYAML(&mf, sl.ID, n.Member, Node{Directory: n.Directory, P2P: n.P2P, API: n.API, Seeds: seeds})
+			if e != nil {
+				return e
+			}
+			if e = writeExclusive(n.Config, cfg); e != nil {
+				return e
+			}
+			sl.Nodes[i].API = "http://" + n.API
+		}
+	}
+	data, e = json.MarshalIndent(layout, "", "  ")
+	if e != nil {
+		return e
+	}
+	if e = writeExclusive(filepath.Join(root, "network.json"), append(data, '\n')); e != nil {
+		return e
+	}
+	fmt.Printf("platform %s: %d shard(s) × %d members, genesis %s (slot %ds)\n", layout.PlatformID, mf.ShardCount, *validators, time.Unix(mf.GenesisTime, 0).Format(time.RFC3339), mf.SlotSeconds)
+	fmt.Println("manifest:", layout.Manifest)
+	fmt.Println("layout:  ", filepath.Join(root, "network.json"))
+	return nil
+}
+
+// accountKey searches for a key whose address belongs to shard s (≈N tries).
+// The manifest is incomplete here; Home only depends on ShardCount.
+func accountKey(ctx context.Context, dir, name string, mf *shard.Manifest, s uint32) ([32]byte, error) {
+	store, e := openStore(dir)
+	if e != nil {
+		return [32]byte{}, e
+	}
+	for range 1 << 16 {
+		pub, key, e := ed25519.GenerateKey(rand.Reader)
+		if e != nil {
+			return [32]byte{}, e
+		}
+		address := asset.AddressOf(pub)
+		if mf.Home(address) != s {
+			clear(key)
+			continue
+		}
+		e = store.Create(ctx, keycap.ID(name), key)
+		clear(key)
+		return address, e
+	}
+	return [32]byte{}, fmt.Errorf("no account key for shard %d", s)
+}
+
+func runKeygen(ctx context.Context, args []string) error {
+	f := flag.NewFlagSet("keygen", flag.ContinueOnError)
+	dir := f.String("dir", "", "new member directory (keys/ is created inside)")
+	if e := f.Parse(args); e != nil {
+		return e
+	}
+	if *dir == "" {
+		return fmt.Errorf("--dir required")
+	}
+	if e := requirePassword(ctx); e != nil {
+		return e
+	}
+	if e := newDir(*dir); e != nil {
+		return e
+	}
+	key, pid, e := identityOf(ctx, *dir, true)
+	if e != nil {
+		return e
+	}
+	return json.NewEncoder(os.Stdout).Encode(map[string]any{"key": key, "peerId": pid})
+}
+
+type multi []string
+
+func (v *multi) String() string     { return fmt.Sprint(*v) }
+func (v *multi) Set(s string) error { *v = append(*v, s); return nil }
+
+func runConfig(ctx context.Context, args []string) error {
+	f := flag.NewFlagSet("config", flag.ContinueOnError)
+	manifest := f.String("manifest", "platform.yaml", "platform manifest")
+	id := f.Uint("shard", 0, "shard ID")
+	member := f.String("member", "", "member ID in the manifest")
+	dir := f.String("dir", "", "member directory holding keys/ (from keygen)")
+	p2p := f.String("p2p", "/ip4/0.0.0.0/tcp/19600", "libp2p listen multiaddr")
+	api := f.String("api", "127.0.0.1:8080", "HTTP API listen address")
+	out := f.String("out", "", "node configuration path (default <dir>/node.yaml; must not exist)")
+	var seeds multi
+	f.Var(&seeds, "seed", "peer multiaddr with /p2p/<id> (repeatable)")
+	if e := f.Parse(args); e != nil {
+		return e
+	}
+	if *member == "" || *dir == "" {
+		return fmt.Errorf("--member and --dir required")
+	}
+	mf, e := shard.Load(*manifest)
+	if e != nil {
+		return e
+	}
+	s, e := mf.Shard(uint32(*id))
+	if e != nil {
+		return e
+	}
+	i, e := s.Member(*member)
+	if e != nil {
+		return e
+	}
+	abs, e := filepath.Abs(*dir)
+	if e != nil {
+		return e
+	}
+	key, _, e := identityOf(ctx, abs, false)
+	if e != nil {
+		return e
+	}
+	if !bytes.Equal(key.Bytes, s.Members[i].Key.Bytes) {
+		return fmt.Errorf("keystore consensus key does not match manifest member %s", *member)
+	}
+	cfg, e := GraphYAML(mf, s.ID, *member, Node{Directory: abs, P2P: *p2p, API: *api, Seeds: seeds})
+	if e != nil {
+		return e
+	}
+	if *out == "" {
+		*out = filepath.Join(abs, "node.yaml")
+	}
+	if e = writeExclusive(*out, cfg); e != nil {
+		return e
+	}
+	fmt.Println("Configuration:", *out)
+	return nil
+}

@@ -99,7 +99,7 @@ func Configuration(dir string, genesis int64, member valcap.Member) map[string]a
 		"members":     plugin("protocol/composed/poa/members", map[string]any{"members": []valcap.Member{member}}, nil),
 		"verifier":    plugin("keystore/ed25519/verifier", nil, nil),
 		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": genesis, "slotSeconds": 2, "epochSlots": 100}, m("members", "members", "verifier", "verifier")),
-		"choice":      plugin("protocol/composed/poa/choice", nil, nil),
+		"choice":      plugin("protocol/composed/poa/choice", nil, m("members", "members", "verifier", "verifier")),
 		"protocol":    plugin("protocol/composed", map[string]any{"network": "authority-dev", "genesisTime": genesis, "producer": hex.EncodeToString([]byte(member.ID)), "stateCommitment": "state-tree/v1"}, m("model", "model", "rule", "rule", "choice", "choice")),
 		"backend":     plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(dir, "chain.db")}, nil),
 		"metrics":     plugin("api/metrics", nil, nil),
@@ -112,7 +112,8 @@ func Configuration(dir string, genesis int64, member valcap.Member) map[string]a
 		"key-secret":  plugin("keystore/secret/env", map[string]any{"environment": "GOCHAINKIT_KEYSTORE_PASSWORD"}, nil),
 		"keys":        plugin("keystore/encrypted-file", map[string]any{"directory": filepath.Join(dir, "keys")}, m("secret", "key-secret")),
 		"signer":      plugin("keystore/signer", map[string]any{"keyID": "consensus"}, m("store", "keys")),
-		"producer":    plugin("protocol/composed/poa/sealer", nil, m("rule", "rule", "signer", "signer", "observer", "metrics")),
+		"producer":    plugin("protocol/composed/poa/sealer", map[string]any{"slotFile": filepath.Join(dir, "sealer-slot.json")}, m("rule", "rule", "signer", "signer", "observer", "metrics")),
+		"voter":       plugin("protocol/composed/poa/voter", map[string]any{"lockFile": filepath.Join(dir, "vote-lock.json"), "evidenceFile": filepath.Join(dir, "evidence.jsonl")}, m("choice", "choice", "ledger", "ledger", "router", "router", "signer", "signer")),
 		"identity":    plugin("network/identity", map[string]any{"keyID": "p2p"}, m("store", "keys")),
 		"network":     plugin("network/libp2p", map[string]any{"listen": []string{"/ip4/127.0.0.1/tcp/0"}, "seeds": []string{}}, m("protocol", "protocol", "identity", "identity")),
 		"importer":    plugin("replication/importer", nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "pool", "pool", "observer", "metrics")),
@@ -123,7 +124,7 @@ func Configuration(dir string, genesis int64, member valcap.Member) map[string]a
 		"api-model":   plugin("api/http/account", nil, m("protocol", "protocol", "query", "api-query")),
 		"api-ops":     plugin("api/http/ops", nil, map[string]any{"capabilities": "capability-snapshot", "ledger": "ledger", "pool": "pool", "network": "network", "height": "protocol", "metrics": "metrics", "storage": []string{"backend"}}),
 		"api":         plugin("api/http", map[string]any{"listen": "127.0.0.1:0"}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model"}, "observer": "metrics"}),
-		"node":        plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api"}}),
+		"node":        plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api", "voter"}}),
 	}
 	sources := []string{"ledger", "pool", "importer", "replication", "producer", "api"}
 	p["capability-snapshot"] = plugin("node/capabilities", map[string]any{"names": sources}, map[string]any{"sources": sources})
