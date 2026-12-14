@@ -69,7 +69,10 @@ func expectedExecutionError(e error) bool {
 		if tx, ok := e.(*core.TransactionError); ok {
 			return tx.Disposition == core.TransactionRejected || tx.Disposition == core.TransactionDeferred
 		}
-		return e == core.ErrInvalidTransaction || e == core.ErrDeferredTransaction || e == context.Canceled || e == context.DeadlineExceeded
+		// A block whose external dependency (a sharded block's neighbor
+		// list) is not available now is retried later; it says nothing
+		// about local storage, so the node must not stop on it.
+		return e == core.ErrInvalidTransaction || e == core.ErrDeferredTransaction || e == chaincap.ErrDependency || e == context.Canceled || e == context.DeadlineExceeded
 	})
 }
 func expectedCommitError(e error) bool {
