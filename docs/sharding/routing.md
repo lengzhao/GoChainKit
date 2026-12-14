@@ -1,6 +1,8 @@
 # 多分片组网、状态隔离与交易路由（分片 08）
 
-日期：2026-12-14。基线：main `3a3aa99`（已含分片 02、03、09）。接口约定见 [分片协议](protocol.md)（分片 01）的 D1–D8，单片组网见 [单分片网络](network.md)（分片 02）。本文交付：
+> 本文记录已有实现和测试，未覆盖新协议的连续槽位和邻片依赖。目标行为见[分片协议](protocol.md)。
+
+日期：2026-12-14。基线：main `3a3aa99`（已含分片 02、03、09）。接口约定见 [分片协议](protocol-v1.md)（分片 01）的 D1–D8，单片组网见 [单分片网络](network.md)（分片 02）。本文交付：
 
 - 账户交易 v2 与错片判定（D4–D6）；
 - 多分片的数据、网络和身份隔离（D2、D3、D8）及其验证；
@@ -141,9 +143,6 @@ scripts/shardnet.sh stop
 | 跨片 xtransfer/claim 在 v2 下的全流程 | 09 的 `protocol/composed/poa/xshard_test.go`（已迁移到 v2 签名） |
 | 网关路由、按片查询、故障切换、整片下线、421 重路由 | `cmd/gochainkit-shard/gateway_test.go` |
 
-## 8. 留给后续任务
+## 8. 后续调整
 
-- 合约交易（06，PR #39）需要按 v2 接口调整：`Sign(ctx, signer, chain)`、`Wrap(t, chain)`、依赖名 `signatures`，并在 `checkKind` 中补 deploy/call 的 D6 行。
-- 钱包（07）使用 `account.Domain`、`SigningPayload` 和 `/v1/node` 的 binding 签名，可直接按 `home(sender)` 路由；`ClaimTransaction(chain, claim)` 供中继使用。
-- 节点图目前不运行终局投票者（03 的 `voter`），因此多进程网络上还拿不到 claim 所需的终局证书；接入 voter 和中继插件属于 10 的端到端验收。
-- 网关是无状态的单进程，可在多个实例前放负载均衡；它不缓存链状态，也不做提交重试以外的任何决策。
+`cb66cf6` 已适配合约签名与分片校验。钱包继续按发送方归属路由并签名一次。新协议下，节点按邻片区块哈希取数并自动执行，网关只转发提交和查询。节点图需要补齐邻片只读连接、投票与依赖校验，具体见[开发计划](development-plan.md)。
