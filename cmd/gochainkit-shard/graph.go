@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"path/filepath"
 
+	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/shard"
 	"gopkg.in/yaml.v3"
 )
@@ -112,6 +113,22 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 		}
 		p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "shard": map[string]any{"platform": cfg.Platform, "id": cfg.ID, "count": cfg.Count}}, m("signatures", "verifier", "verifier", "sources"))
 		p["sources"] = plugin("protocol/composed/poa/source-verifier", map[string]any{"shards": bindings}, m("verifier", "verifier"))
+	}
+	// Contracts (contract-vm.md): deploy and call transactions run in
+	// contract/vm against the block journal. Requests and pool entries must
+	// fit a compressed deploy package.
+	if mf.Contracts.Runtime == shard.ContractRuntime {
+		model := p["model"].(map[string]any)
+		deps := map[string]any{}
+		for k, v := range model["deps"].(map[string]string) {
+			deps[k] = v
+		}
+		deps["contracts"], deps["journals"] = "contracts", "journals"
+		model["deps"] = deps
+		p["contracts"] = plugin("contract/vm", map[string]any{"cacheDir": filepath.Join(n.Directory, "contract-cache")}, nil)
+		p["journals"] = plugin("storage/journal", nil, nil)
+		p["api-query"].(map[string]any)["config"] = map[string]any{"maxTransactionBytes": account.MaxContractTransactionBytes}
+		p["api"].(map[string]any)["config"].(map[string]any)["maxRequestBytes"] = 5 << 20
 	}
 	sources := []string{"ledger", "pool", "importer", "replication", "producer", "api"}
 	p["capability-snapshot"] = plugin("node/capabilities", map[string]any{"names": sources}, map[string]any{"sources": sources})

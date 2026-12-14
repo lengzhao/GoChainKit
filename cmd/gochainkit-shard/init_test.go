@@ -18,6 +18,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/builder"
 	_ "github.com/lengzhao/GoChainKit/builder/selector"
 	_ "github.com/lengzhao/GoChainKit/consensus"
+	_ "github.com/lengzhao/GoChainKit/contract"
 	_ "github.com/lengzhao/GoChainKit/keystore"
 	_ "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	_ "github.com/lengzhao/GoChainKit/keystore/secret"
@@ -37,6 +38,7 @@ import (
 	"github.com/lengzhao/GoChainKit/shard"
 	_ "github.com/lengzhao/GoChainKit/storage"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
+	_ "github.com/lengzhao/GoChainKit/storage/journal"
 	"github.com/lengzhao/pluginkit/app/launch"
 	"github.com/lengzhao/pluginkit/build"
 )
@@ -174,3 +176,53 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint32) {
 }
 
 func itoa(i int) string { return strconv.Itoa(i) }
+
+// TestInitWithContracts: --contracts fixes contract/vm in the manifest, node
+// graphs assemble the runtime and journals, and the offline bindings (claim
+// verifiers, wallets) equal the chain the contract-enabled node signs under.
+func TestInitWithContracts(t *testing.T) {
+	t.Setenv(passwordEnv, "test-password")
+	ctx := context.Background()
+	out := filepath.Join(t.TempDir(), "net")
+	if e := runInit(ctx, []string{"--out", out, "--shards", "2", "--validators", "1", "--accounts", "1", "--contracts", "--genesis-time", "1700000000", "--p2p-port", "29200", "--api-port", "28200"}); e != nil {
+		t.Fatal(e)
+	}
+	mf, e := shard.Load(filepath.Join(out, "platform.yaml"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if mf.Contracts.Runtime != shard.ContractRuntime {
+		t.Fatalf("manifest contracts %+v", mf.Contracts)
+	}
+	plain := *mf
+	plain.Contracts = shard.Contracts{}
+	with, e := Bindings(mf)
+	if e != nil {
+		t.Fatal(e)
+	}
+	without, e := Bindings(&plain)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if string(with[0].Binding) == string(without[0].Binding) {
+		t.Fatal("contracts do not change the binding")
+	}
+	for s := range uint32(2) {
+		cfg := filepath.Join(out, "nodes", "s"+itoa(int(s))+"-v00", "node.yaml")
+		data, e := os.ReadFile(cfg)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, want := range []string{"use: contract/vm", "use: storage/journal", "contracts: contracts", "maxRequestBytes:"} {
+			if !strings.Contains(string(data), want) {
+				t.Fatalf("shard %d config lacks %q", s, want)
+			}
+		}
+		assemble(t, cfg, mf, s)
+	}
+	bad := *mf
+	bad.Contracts = shard.Contracts{Runtime: "evm"}
+	if e = bad.Validate(); e == nil {
+		t.Fatal("unknown contract runtime accepted")
+	}
+}
