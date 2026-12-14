@@ -92,6 +92,11 @@ func (c *chain) add(h Header) (bool, error) {
 	if !ok || p.Height+1 != h.Height {
 		return false, fmt.Errorf("neighbor %d: header %x does not extend a known parent", c.shard, h.ID)
 	}
+	for _, cp := range h.Checkpoints {
+		if a, ok := c.ancestor(h.Parent, cp.Height); !ok || a.ID != cp.ID {
+			return false, fmt.Errorf("neighbor %d: header %x justifies a block outside its chain", c.shard, h.ID)
+		}
+	}
 	c.headers[h.ID] = h
 	if h.Finalized > 0 || h.FinalizedID != "" {
 		f, ok := c.ancestor(h.ID, h.Finalized)

@@ -284,42 +284,87 @@ func (v *Voter) onHead(ctx context.Context, head core.ID) error {
 	if self < 0 {
 		return nil
 	}
+	// The blocks above the head's justified checkpoint, head first; a
+	// proposer on head may embed certificates targeting any of them.
+	path := []composed.Envelope{t}
+	for top := t; top.Header.Height > f.Justified.Height+1; {
+		pb, e := v.deps.Ledger.Block(ctx, core.ID(string(top.Header.Parent)))
+		if e != nil {
+			return e
+		}
+		if top, e = composed.Unwrap(pb); e != nil {
+			return e
+		}
+		path = append(path, top)
+	}
+	ancestors := map[uint64]string{}
+	for _, p := range path {
+		ancestors[p.Header.Height] = string(p.ID())
+	}
+	v.deps.Choice.Offer(head, ancestors)
+	// Vote for the highest settled block of the chain instead of an
+	// unsettled head (finality-liveness.md V1). Settledness is monotone
+	// down the chain (reference continuity).
+	top := 0
 	if v.deps.Inputs != nil {
-		if e := v.deps.Inputs.Settled(ctx, b); e != nil {
-			v.mu.Lock()
-			v.unsettled = head
-			v.mu.Unlock()
-			return nil // retried by Run until the neighbors finalize
+		for ; top < len(path); top++ {
+			raw, e := composed.Wrap(path[top])
+			if e != nil {
+				return e
+			}
+			if v.deps.Inputs.Settled(ctx, raw) == nil {
+				break
+			}
 		}
 	}
 	v.mu.Lock()
 	v.unsettled = ""
+	if top > 0 {
+		v.unsettled = head // retried by Run as the neighbors finalize
+	}
 	v.mu.Unlock()
-	vote := Vote{Source: f.Justified, Target: checkpointOf(t)}
-	domain, payload, e := VoteSigning(t.Header.Binding, vote)
-	if e != nil {
-		return e
+	if top == len(path) || path[top].Header.Height <= f.Justified.Height {
+		return nil
 	}
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	// Voting rules: strictly increasing target height (no double vote) and
-	// non-decreasing source height (with increasing targets, no surround).
-	if vote.Target.Height <= v.locked.Target || vote.Source.Height < v.locked.Source {
+	// At most two votes, both sourced at the justified checkpoint J: J→J+1
+	// finalizes J, J→H justifies the highest settled block. Targets strictly
+	// increase (no double vote) and the source is never below an earlier
+	// one (no surround), and since every source is justified the lock can
+	// never get ahead of what certificates can extend.
+	if f.Justified.Height < v.locked.Source {
 		return nil
 	}
-	next := voteLock{Target: vote.Target.Height, Source: vote.Source.Height}
+	at := func(h uint64) Checkpoint { return checkpointOf(path[t.Header.Height-h]) }
+	var votes []Vote
+	for _, h := range []uint64{f.Justified.Height + 1, path[top].Header.Height} {
+		if h > v.locked.Target && (len(votes) == 0 || h > votes[len(votes)-1].Target.Height) {
+			votes = append(votes, Vote{Source: f.Justified, Target: at(h)})
+		}
+	}
+	if len(votes) == 0 {
+		return nil
+	}
+	next := voteLock{Target: votes[len(votes)-1].Target.Height, Source: f.Justified.Height}
 	if e = v.lock.store(next); e != nil {
 		return fmt.Errorf("PoA voter lock: %w", e)
 	}
 	v.locked = next
-	sig, e := v.deps.Signer.Sign(ctx, domain, payload)
-	if e != nil {
-		return e
+	for _, vote := range votes {
+		domain, payload, e := VoteSigning(t.Header.Binding, vote)
+		if e != nil {
+			return e
+		}
+		sig, e := v.deps.Signer.Sign(ctx, domain, payload)
+		if e != nil {
+			return e
+		}
+		sv := SignedVote{Vote: vote, Member: []byte(ms[self].ID), Signature: sig}
+		v.own = &sv
+		v.acceptLocked(sv, self, ms)
+		v.enqueue(sv)
 	}
-	sv := SignedVote{Vote: vote, Member: []byte(ms[self].ID), Signature: sig}
-	v.own = &sv
-	v.acceptLocked(sv, self, ms)
-	v.enqueue(sv)
 	return nil
 }
 

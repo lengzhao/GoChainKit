@@ -113,6 +113,9 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte) (shardcap.Neig
 		Finalized: f.Finalized.Height, FinalizedID: core.ID(string(f.Finalized.ID)),
 		Out: map[uint32][]byte{}, Refs: map[uint32]core.ID{}, Raw: bytes.Clone(raw),
 	}
+	for _, c := range f.Certificates {
+		h.Checkpoints = append(h.Checkpoints, shardcap.NeighborCheckpoint{Height: c.Target.Height, ID: core.ID(string(c.Target.ID))})
+	}
 	slot, e := n.layout.Slot(env.Header.Height)
 	if e != nil {
 		return shardcap.NeighborHeader{}, e
@@ -173,7 +176,9 @@ func (v *NeighborVerifier) Verify(ctx context.Context, shard uint32, raw []byte,
 	if e := n.links(pe.Header, h); e != nil {
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d: %w", shard, e)
 	}
-	if e := n.choice.ValidateFinality(ctx, pe, env); e != nil {
+	// Certificate targets below the parent are checked against the header
+	// tree by the caller (NeighborHeader.Checkpoints).
+	if e := n.choice.CheckFinality(ctx, pe, env, func(Checkpoint) (bool, error) { return true, nil }); e != nil {
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d finality: %w", shard, e)
 	}
 	// The rule checks the exact timestamp, proposer(h, view), the view

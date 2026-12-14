@@ -44,6 +44,10 @@ type NeighborHeader struct {
 	// claims; zero height and empty ID when it claims none.
 	Finalized   uint64
 	FinalizedID core.ID
+	// Checkpoints are the blocks this header's finality record newly
+	// justifies; each must be its parent or an ancestor, which the holder of
+	// the header tree checks (finality-liveness.md V3).
+	Checkpoints []NeighborCheckpoint
 	// Out maps each next hop this block commits a list to onto the list's
 	// out root. A next hop missing here has no list in this block.
 	Out map[uint32][]byte
@@ -57,6 +61,7 @@ type NeighborHeader struct {
 func (h NeighborHeader) Clone() NeighborHeader {
 	out := h
 	out.Raw = bytes.Clone(h.Raw)
+	out.Checkpoints = append([]NeighborCheckpoint(nil), h.Checkpoints...)
 	out.Out = make(map[uint32][]byte, len(h.Out))
 	for k, v := range h.Out {
 		out.Out[k] = bytes.Clone(v)
@@ -68,6 +73,12 @@ func (h NeighborHeader) Clone() NeighborHeader {
 		}
 	}
 	return out
+}
+
+// NeighborCheckpoint names a block of the same shard by height and ID.
+type NeighborCheckpoint struct {
+	Height uint64
+	ID     core.ID
 }
 
 // NeighborVerifier decodes and checks neighbor material against the platform

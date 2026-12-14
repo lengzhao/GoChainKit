@@ -369,8 +369,14 @@ func (p *Protocol) validateBackReference(ctx context.Context, history core.Chain
 	return nil
 }
 
-// ancestorAt returns the ancestor at height of the block id at top, using the
-// ledger's height index when it has one and parent links otherwise.
+// AncestorAt returns the ancestor at height of the block id at protocol
+// height top, using the ledger's height index when it has one and parent
+// links otherwise.
+func AncestorAt(ctx context.Context, history core.ChainStore, id core.ID, top, height uint64) (core.ID, error) {
+	return ancestorAt(ctx, history, id, top, height)
+}
+
+// ancestorAt implements AncestorAt.
 func ancestorAt(ctx context.Context, history core.ChainStore, id core.ID, top, height uint64) (core.ID, error) {
 	if history == nil {
 		return "", fmt.Errorf("chain history required")

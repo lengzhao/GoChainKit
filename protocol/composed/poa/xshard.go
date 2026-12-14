@@ -149,25 +149,24 @@ func proveFrom(chain []composed.Envelope, i int, max int) (SourceProof, error) {
 		if e != nil {
 			return SourceProof{}, e
 		}
-		if f.Certificate == nil {
-			continue
+		for _, cert := range f.Certificates {
+			final, ok := cert.Finalizes()
+			if !ok || final.Height < target || final.Height < base {
+				continue
+			}
+			a := int(final.Height - base)
+			if a >= len(chain) || !bytes.Equal(final.ID, []byte(chain[a].ID())) {
+				continue
+			}
+			if a-i+1 > max {
+				return SourceProof{}, fmt.Errorf("source proof would need %d headers (max %d)", a-i+1, max)
+			}
+			p := SourceProof{Certificate: cert}
+			for _, h := range chain[i : a+1] {
+				p.Headers = append(p.Headers, h.Header)
+			}
+			return p, nil
 		}
-		final, ok := f.Certificate.Finalizes()
-		if !ok || final.Height < target || final.Height < base {
-			continue
-		}
-		a := int(final.Height - base)
-		if a >= len(chain) || !bytes.Equal(final.ID, []byte(chain[a].ID())) {
-			continue
-		}
-		if a-i+1 > max {
-			return SourceProof{}, fmt.Errorf("source proof would need %d headers (max %d)", a-i+1, max)
-		}
-		p := SourceProof{Certificate: *f.Certificate}
-		for _, h := range chain[i : a+1] {
-			p.Headers = append(p.Headers, h.Header)
-		}
-		return p, nil
 	}
 	return SourceProof{}, ErrNotFinal
 }
