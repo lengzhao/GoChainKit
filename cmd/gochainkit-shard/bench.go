@@ -42,6 +42,7 @@ type BenchReport struct {
 	Host        BenchHost `json:"host"`
 	Rate        float64   `json:"targetRate"`
 	Accounts    int       `json:"accounts"`
+	TransferFee uint64    `json:"transferFee"`
 	Started     time.Time `json:"started"`
 	Ended       time.Time `json:"ended"`
 	// Window is the stable measurement window: blocks whose slot starts in
@@ -248,6 +249,10 @@ func runBench(ctx context.Context, args []string) error {
 	}
 
 	w := newFinWatch(c, nodes)
+	// Pay the source chain's minimum transfer fee (S4 fee table; the
+	// manifest entry is in force from height 0).
+	fee := sh.FeeTable().At(0).Transfer
+	rep.TransferFee = fee
 	var txMu sync.Mutex
 	sent := map[string]*benchTx{}
 	var submitted, submitErr atomic.Int64
@@ -301,7 +306,7 @@ func runBench(ctx context.Context, args []string) error {
 					// Accounts are per chain: any address is a valid recipient.
 					var to assetcap.Address
 					_, _ = rand.Read(to[:])
-					raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(sh.ID), Nonce: s.nonce + 1, To: to, Amount: 1}
+					raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(sh.ID), Nonce: s.nonce + 1, To: to, Amount: 1, Fee: fee}
 					if e := raw.Sign(load, gcked.Key(s.key), chain); e != nil {
 						note(e)
 						return

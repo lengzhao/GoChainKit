@@ -1,0 +1,59 @@
+{
+  "seconds": 300.7,
+  "cpus": 10,
+  "members": {
+    "s0-v00": {
+      "cpuAvg": 15.6,
+      "cpuMax": 30.9,
+      "rssMaxMiB": 271.5,
+      "netInKiBps": 552.7,
+      "netOutKiBps": 1409.8
+    },
+    "s0-v01": {
+      "cpuAvg": 16.9,
+      "cpuMax": 37.8,
+      "rssMaxMiB": 319.1,
+      "netInKiBps": 568.7,
+      "netOutKiBps": 1397.6
+    },
+    "s0-v02": {
+      "cpuAvg": 16.4,
+      "cpuMax": 35.4,
+      "rssMaxMiB": 321.5,
+      "netInKiBps": 576.8,
+      "netOutKiBps": 1367.2
+    },
+    "s0-v03": {
+      "cpuAvg": 15.0,
+      "cpuMax": 33.1,
+      "rssMaxMiB": 273.9,
+      "netInKiBps": 598.4,
+      "netOutKiBps": 1348.8
+    },
+    "s0-v04": {
+      "cpuAvg": 15.3,
+      "cpuMax": 33.3,
+      "rssMaxMiB": 308.2,
+      "netInKiBps": 544.2,
+      "netOutKiBps": 1424.1
+    },
+    "s0-v05": {
+      "cpuAvg": 15.8,
+      "cpuMax": 32.5,
+      "rssMaxMiB": 317.1,
+      "netInKiBps": 551.7,
+      "netOutKiBps": 1410.0
+    },
+    "s0-v06": {
+      "cpuAvg": 14.8,
+      "cpuMax": 31.9,
+      "rssMaxMiB": 262.5,
+      "netInKiBps": 634.2,
+      "netOutKiBps": 1331.3
+    }
+  },
+  "total": {
+    "cpuAvg": 109.8,
+    "rssMaxMiB": 2073.8
+  }
+}

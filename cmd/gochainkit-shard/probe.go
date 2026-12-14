@@ -25,6 +25,7 @@ import (
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
+	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	"github.com/lengzhao/GoChainKit/shard"
 )
 
@@ -35,6 +36,7 @@ type header struct {
 	Timestamp int64
 	Producer  string
 	StateRoot string
+	View      uint64 // > 0: a fill block after a timeout certificate (S2)
 }
 
 func decodeHeader(id string, data []byte) (header, error) {
@@ -43,7 +45,7 @@ func decodeHeader(id string, data []byte) (header, error) {
 		return header{}, e
 	}
 	h := env.Header
-	return header{ID: id, Height: h.Height, Parent: hex.EncodeToString(h.Parent), Timestamp: h.Timestamp, Producer: string(h.Producer), StateRoot: hex.EncodeToString(h.StateRoot)}, nil
+	return header{ID: id, Height: h.Height, Parent: hex.EncodeToString(h.Parent), Timestamp: h.Timestamp, Producer: string(h.Producer), StateRoot: hex.EncodeToString(h.StateRoot), View: h.View}, nil
 }
 
 type client struct{ http *http.Client }
@@ -165,10 +167,12 @@ type Dist struct {
 	Max int64 `json:"max"`
 }
 type RotationStats struct {
-	Checked   int      `json:"checked"`
-	Wrong     int      `json:"wrong"`
-	Producers int      `json:"distinctProducers"`
-	Silent    []string `json:"silentMembers"` // members whose slots all missed
+	Checked int `json:"checked"`
+	Wrong   int `json:"wrong"`
+	// ViewChanged counts fill blocks proposed after a timeout certificate.
+	ViewChanged int      `json:"viewChanged"`
+	Producers   int      `json:"distinctProducers"`
+	Silent      []string `json:"silentMembers"` // members whose slots all missed
 }
 type Consistency struct {
 	CommonHeight   uint64 `json:"commonHeight"`
@@ -514,9 +518,14 @@ func (p *probe) analyse(ctx context.Context, rep *Report, end uint64, maxMiss fl
 		}
 		rep.Slots.MaxGapSlots = max(rep.Slots.MaxGapSlots, slot-prevSlot)
 		prevSlot, lastSlot = slot, slot
-		exp := p.sh.Expected(slot).ID
+		// The proposer of a height rotates with the view a timeout
+		// certificate moved it to (poa.Proposer, S2).
+		exp := p.sh.Members[poa.Proposer(b.Height, b.View, len(p.sh.Members))].ID
 		assigned[exp] = true
 		rep.Rotation.Checked++
+		if b.View > 0 {
+			rep.Rotation.ViewChanged++
+		}
 		if b.Producer != exp {
 			rep.Rotation.Wrong++
 		}
@@ -578,7 +587,7 @@ func summarize(r Report) {
 	fmt.Printf("shard %d, %d members, slot %ds, %s → %s\n", r.Shard, r.Members, r.SlotSeconds, r.Started.Format(time.TimeOnly), r.Ended.Format(time.TimeOnly))
 	fmt.Printf("heights %d..%d  slots %d..%d: produced %d, missed %d (%.2f%%), orphaned %d, max gap %d slots, mean interval %.3fs\n",
 		r.Heights[0], r.Heights[1], r.Slots.Range[0], r.Slots.Range[1], r.Slots.Produced, r.Slots.Missed, 100*r.Slots.MissRate, r.Slots.Orphaned, r.Slots.MaxGapSlots, r.Slots.MeanInterval)
-	fmt.Printf("rotation: %d checked, %d wrong, %d distinct producers, silent %v\n", r.Rotation.Checked, r.Rotation.Wrong, r.Rotation.Producers, r.Rotation.Silent)
+	fmt.Printf("rotation: %d checked, %d wrong, %d after a view change, %d distinct producers, silent %v\n", r.Rotation.Checked, r.Rotation.Wrong, r.Rotation.ViewChanged, r.Rotation.Producers, r.Rotation.Silent)
 	fmt.Printf("drift (ms after slot start): first seen p50 %d p95 %d max %d; all nodes p50 %d p95 %d max %d; timestamp skew ≤ %ds\n",
 		r.Drift.FirstSeenMs.P50, r.Drift.FirstSeenMs.P95, r.Drift.FirstSeenMs.Max, r.Drift.AllSeenMs.P50, r.Drift.AllSeenMs.P95, r.Drift.AllSeenMs.Max, r.Drift.TimestampSkewMax)
 	fmt.Printf("consistency: %d heights up to %d, %d forked; %d root samples, %d mismatches\n", r.Consistency.HeightsChecked, r.Consistency.CommonHeight, r.Consistency.ForkedHeights, r.Consistency.RootSamples, r.Consistency.RootMismatches)

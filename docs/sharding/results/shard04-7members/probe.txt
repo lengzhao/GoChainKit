@@ -1,0 +1,6 @@
+shard 0, 7 members, slot 2s, 21:06:17 → 21:18:53
+heights 11..385  slots 11..385: produced 375, missed 0 (0.00%), orphaned 0, max gap 1 slots, mean interval 2.000s
+rotation: 375 checked, 0 wrong, 0 after a view change, 7 distinct producers, silent []
+drift (ms after slot start): first seen p50 125 p95 229 max 256; all nodes p50 324 p95 426 max 627; timestamp skew ≤ 0s
+consistency: 379 heights up to 388, 0 forked; 52541 root samples, 0 mismatches
+PASS
