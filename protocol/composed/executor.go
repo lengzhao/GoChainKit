@@ -132,6 +132,11 @@ func (p *Protocol) executionContextFor(ctx context.Context, history core.ChainSt
 	stableEnvelope.Header.StateRoot = nil
 	stableEnvelope.Header.ReceiptsRoot = nil
 	stableEnvelope.Header.Outbox = nil
+	for _, l := range stableEnvelope.Header.Links {
+		if l != nil {
+			l.Out = nil
+		}
+	}
 	stableEnvelope.Header.Consensus = nil
 	stableEnvelope.Header.Consensus, err = p.rule.Draft(ctx, parentEnvelope, stableEnvelope.Header)
 	if err != nil {

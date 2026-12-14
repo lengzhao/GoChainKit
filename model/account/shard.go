@@ -54,80 +54,48 @@ func checkShardConfig(c Config) error {
 	if c.Verifier == nil {
 		return fmt.Errorf("sharded account model requires a claim verifier")
 	}
-	for _, a := range c.Allocations {
-		if shardcap.Home(a.Address, s.Count) != s.ID {
-			return fmt.Errorf("allocation %x belongs to another shard", a.Address[:])
-		}
-	}
 	return nil
 }
 
-func (e *Engine) home(a assetcap.Address) uint32 { return shardcap.Home(a, e.shard.Count) }
-
-// ShardOf returns the home shard of address and this engine's shard (0 of
-// 1 when unsharded).
-func (e *Engine) ShardOf(a assetcap.Address) (home, self uint32) {
-	if e.shard == nil {
-		return 0, 0
-	}
-	return e.home(a), e.shard.ID
-}
-
-// checkKind applies the stateless routing rules of protocol.md D6 so pools,
-// builders and importers reject misrouted transactions alike. A transaction
-// that another shard would accept fails with WrongShardError naming it;
-// one no shard accepts is plainly invalid.
+// checkKind applies the stateless chain-selection rules of protocol.md D4–D8
+// so pools, builders and importers reject misdirected transactions alike.
+// The signed Shard selects the executing chain; no address implies a shard.
+// A transaction another shard would accept fails with WrongShardError.
 func (e *Engine) checkKind(t Transaction) error {
+	shard := *t.Shard // SigningPayload ensured presence
 	if e.shard == nil {
 		if t.Kind != KindTransfer && !t.isContract() {
 			return fmt.Errorf("cross-shard transaction on an unsharded chain")
 		}
-		if t.Shard != 0 {
-			return fmt.Errorf("transaction for shard %d on an unsharded chain", t.Shard)
+		if shard != 0 {
+			return fmt.Errorf("transaction for shard %d on an unsharded chain", shard)
 		}
 		return nil
 	}
-	self := e.shard.ID
-	switch t.Kind {
-	case KindTransfer, KindXTransfer, KindDeploy, KindCall:
-		home := e.home(t.Sender())
-		if t.Shard != home {
-			return fmt.Errorf("transaction shard %d is not the sender's home shard %d", t.Shard, home)
-		}
-		if home != self {
-			return &WrongShardError{Shard: self, Expected: home}
-		}
-		local := e.home(t.To) == self
-		if t.Kind == KindTransfer && !local {
-			return fmt.Errorf("recipient of a transfer belongs to shard %d", e.home(t.To))
-		}
-		if t.Kind == KindXTransfer && local {
-			return fmt.Errorf("cross-shard transfer to a local recipient")
-		}
-		if t.Kind == KindCall && !local {
-			return fmt.Errorf("wrong shard: contract belongs to shard %d", e.home(t.To))
-		}
-	case KindClaim:
+	self, count := e.shard.ID, e.shard.Count
+	if shard >= count {
+		return fmt.Errorf("transaction for unknown shard %d", shard)
+	}
+	if t.DstShard != nil && *t.DstShard >= count {
+		return fmt.Errorf("transaction to unknown shard %d", *t.DstShard)
+	}
+	if t.Kind == KindClaim {
 		msgs := t.Claim.Messages
-		dst := msgs[0].Dst
-		if t.Shard != dst {
-			return fmt.Errorf("claim shard %d is not its destination %d", t.Shard, dst)
+		dst, src := msgs[0].Dst, msgs[0].Src
+		if shard != dst {
+			return fmt.Errorf("claim shard %d is not its destination %d", shard, dst)
 		}
-		src := msgs[0].Src
 		for i, m := range msgs {
-			if m.Dst != dst || e.home(m.To) != dst {
-				return fmt.Errorf("claim messages need one destination shard owning every recipient")
-			}
-			if m.Src != src || m.Src == dst || m.Src >= e.shard.Count || dst >= e.shard.Count {
-				return fmt.Errorf("claim messages need one foreign source shard")
+			if m.Dst != dst || m.Src != src || m.Src == dst || m.Src >= count {
+				return fmt.Errorf("claim messages need one foreign source and one destination shard")
 			}
 			if m.Seq != msgs[0].Seq+uint64(i) {
 				return fmt.Errorf("claim sequence numbers must be consecutive")
 			}
 		}
-		if dst != self {
-			return &WrongShardError{Shard: self, Expected: dst}
-		}
+	}
+	if shard != self {
+		return &WrongShardError{Shard: self, Expected: shard}
 	}
 	return nil
 }
@@ -196,7 +164,7 @@ func readSeq(ctx context.Context, state getter, k string) (uint64, error) {
 // emit assigns the next outbox sequence number for the recipient's shard and
 // returns the message committed through this transaction's receipt.
 func (e *Engine) emit(ctx context.Context, state store, tx core.Transaction, sender assetcap.Address, t Transaction) (shardcap.Message, error) {
-	dst := e.home(t.To)
+	dst := *t.DstShard
 	seq, err := readSeq(ctx, state, outboxKey(dst))
 	if err != nil {
 		return shardcap.Message{}, err
@@ -405,7 +373,8 @@ func ClaimTransaction(chain core.ID, c shardcap.Claim) (core.Transaction, error)
 	if len(c.Messages) == 0 {
 		return nil, fmt.Errorf("invalid claim payload")
 	}
-	return Wrap(Transaction{Kind: KindClaim, Shard: c.Messages[0].Dst, Claim: &c}, chain)
+	dst := c.Messages[0].Dst
+	return Wrap(Transaction{Kind: KindClaim, Shard: &dst, Claim: &c}, chain)
 }
 
 // MessageStatus reports the delivery state of message (src→dst, seq) from the

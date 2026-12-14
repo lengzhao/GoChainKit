@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -15,28 +16,10 @@ import (
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 )
 
-// keyHome returns a key whose address lives on shard among count.
-func keyHome(t testing.TB, shard, count uint32) ed25519.PrivateKey {
-	t.Helper()
-	for i := 0; i < 1<<16; i++ {
-		seed := make([]byte, 32)
-		seed[0], seed[1] = byte(i), byte(i>>8)
-		k := ed25519.NewKeyFromSeed(seed)
-		if asset.Home(asset.AddressOf(k.Public().(ed25519.PublicKey)), count) == shard {
-			return k
-		}
-	}
-	t.Fatal("no key")
-	return nil
-}
-
-func addrHome(shard, count uint32) assetcap.Address {
-	for i := 0; ; i++ {
-		a := assetcap.Address{0, 0, 0, 0, 0, 0, byte(i >> 8), byte(i), 9}
-		if asset.Home(a, count) == shard {
-			return a
-		}
-	}
+func testKey(i byte) ed25519.PrivateKey {
+	seed := make([]byte, 32)
+	seed[0] = i
+	return ed25519.NewKeyFromSeed(seed)
 }
 
 func signFor(t testing.TB, key ed25519.PrivateKey, chain core.ID, raw Transaction) Transaction {
@@ -53,21 +36,23 @@ func decode(e *Engine, raw Transaction) error {
 	return err
 }
 
-// T-WS-1/2/3: misdirected transactions are rejected at decode, validation
-// (pool admission) and execution (block building and import).
+// T-WS-1/2/3: the signed Shard alone selects the chain (protocol.md D4–D8);
+// misdirected transactions are rejected at decode, validation (pool
+// admission) and execution (block building and import).
 func TestWrongShardRejected(t *testing.T) {
 	ctx := context.Background()
 	const n = 4
-	k1 := keyHome(t, 1, n)
-	s1 := asset.AddressOf(k1.Public().(ed25519.PublicKey))
+	k := testKey(1)
+	sender := asset.AddressOf(k.Public().(ed25519.PublicKey))
 	platform := make([]byte, 32)
-	shard0 := shardEngine(t, platform, 0, n)
-	shard1 := shardEngine(t, platform, 1, n, assetcap.Allocation{Address: s1, Amount: 100})
+	// The same address is funded independently on two chains.
+	shard0 := shardEngine(t, platform, 0, n, assetcap.Allocation{Address: sender, Amount: 7})
+	shard1 := shardEngine(t, platform, 1, n, assetcap.Allocation{Address: sender, Amount: 100})
 	genesis, _ := shard1.Genesis(ctx)
 
-	good := signFor(t, k1, shard1.Chain(), Transaction{Shard: 1, Nonce: 1, To: addrHome(1, n), Amount: 5})
+	good := signFor(t, k, shard1.Chain(), Transaction{Shard: ShardID(1), Nonce: 1, To: sender, Amount: 5})
 	if err := decode(shard1, good); err != nil {
-		t.Fatal("home shard rejected", err)
+		t.Fatal("transfer to the sender's own address rejected", err)
 	}
 	// T-WS-1: a shard-1 transaction sent to shard 0 reports shard 1.
 	err := decode(shard0, good)
@@ -86,25 +71,28 @@ func TestWrongShardRejected(t *testing.T) {
 	if _, err = shard0.Execute(ctx, modeltest.Reader(genesis), []core.Transaction{tx}); !errors.As(err, &rejected) || rejected.Disposition != core.TransactionRejected || !errors.As(err, &wrong) {
 		t.Fatal("builders must drop and importers must reject misdirected transactions", err)
 	}
-	// T-WS-2: Shard names this shard but the sender lives elsewhere.
-	k0 := keyHome(t, 0, n)
-	liar := signFor(t, k0, shard1.Chain(), Transaction{Shard: 1, Nonce: 1, To: addrHome(1, n), Amount: 5})
-	if err = decode(shard1, liar); err == nil || errors.As(err, &wrong) {
-		t.Fatal("sender outside the shard accepted", err)
+	// T-WS-2: Shard and DstShard shape rules, independent of addresses.
+	for name, raw := range map[string]Transaction{
+		"missing shard":    {Nonce: 1, To: sender, Amount: 5},
+		"transfer dst":     {Shard: ShardID(1), DstShard: ShardID(2), Nonce: 1, To: sender, Amount: 5},
+		"xtransfer no dst": {Kind: KindXTransfer, Shard: ShardID(1), Nonce: 1, To: sender, Amount: 5},
+		"xtransfer self":   {Kind: KindXTransfer, Shard: ShardID(1), DstShard: ShardID(1), Nonce: 1, To: sender, Amount: 5},
+		"unknown dst":      {Kind: KindXTransfer, Shard: ShardID(1), DstShard: ShardID(n), Nonce: 1, To: sender, Amount: 5},
+		"unknown shard":    {Shard: ShardID(n), Nonce: 1, To: sender, Amount: 5},
+		"call dst":         {Kind: KindCall, Shard: ShardID(1), DstShard: ShardID(0), Nonce: 1, To: sender, GasLimit: 1},
+	} {
+		raw.PublicKey = k.Public().(ed25519.PublicKey)
+		if _, perr := raw.SigningPayload(); perr == nil {
+			raw = signFor(t, k, shard1.Chain(), raw)
+		}
+		if err = decode(shard1, raw); err == nil || errors.As(err, &wrong) {
+			t.Errorf("%s: %v", name, err)
+		}
 	}
-	// T-WS-3: a transfer to an account on another shard needs xtransfer,
-	// and an xtransfer to a local account is a transfer.
-	cross := signFor(t, k1, shard1.Chain(), Transaction{Shard: 1, Nonce: 1, To: addrHome(2, n), Amount: 5})
-	if err = decode(shard1, cross); err == nil || errors.As(err, &wrong) {
-		t.Fatal("cross-shard transfer accepted", err)
-	}
-	local := signFor(t, k1, shard1.Chain(), Transaction{Kind: KindXTransfer, Shard: 1, Nonce: 1, To: addrHome(1, n), Amount: 5})
-	if err = decode(shard1, local); err == nil {
-		t.Fatal("local xtransfer accepted")
-	}
-	xfer := signFor(t, k1, shard1.Chain(), Transaction{Kind: KindXTransfer, Shard: 1, Nonce: 1, To: addrHome(2, n), Amount: 5})
+	// T-WS-3: an xtransfer may target shard 0 and the sender's own address.
+	xfer := signFor(t, k, shard1.Chain(), Transaction{Kind: KindXTransfer, Shard: ShardID(1), DstShard: ShardID(0), Nonce: 1, To: sender, Amount: 5})
 	if err = decode(shard1, xfer); err != nil {
-		t.Fatal("xtransfer rejected", err)
+		t.Fatal("xtransfer to shard 0 rejected", err)
 	}
 	if err = decode(shard0, xfer); !errors.As(err, &wrong) || wrong.Expected != 1 {
 		t.Fatal("misdirected xtransfer", err)
@@ -117,7 +105,7 @@ func TestWrongShardRejected(t *testing.T) {
 		}
 	}
 	// A claim for shard 1 sent to shard 0 names shard 1.
-	var to assetcap.Address = addrHome(1, n)
+	to := sender
 	claim, err := ClaimTransaction(shard0.Chain(), shardcap.Claim{Proof: []byte{1}, Total: 1, Messages: []shardcap.ClaimedMessage{{Message: shardcap.Message{Src: 2, Dst: 1, Seq: 1, To: to, Amount: 1, TxID: make([]byte, 32)}}}})
 	if err != nil {
 		t.Fatal(err)
@@ -134,19 +122,42 @@ func TestWrongShardRejected(t *testing.T) {
 	if err = shard1.ValidateTransaction(ctx, home); err != nil {
 		t.Fatal("claim on its destination", err)
 	}
-	if home, self := shard0.ShardOf(s1); home != 1 || self != 0 {
-		t.Fatal(home, self)
-	}
-	if _, err = New(Config{Network: ShardNetwork(platform, 0), Signatures: gcked.Verifier{}, Shard: &ShardConfig{Platform: platform, ID: 0, Count: n}, Verifier: rejectAll{}, Allocations: []assetcap.Allocation{{Address: s1, Amount: 1}}}); err == nil {
-		t.Fatal("allocation on another shard accepted")
-	}
 	plain := testEngine(t, "plain")
-	if home, self := plain.ShardOf(s1); home != 0 || self != 0 {
-		t.Fatal("unsharded", home, self)
-	}
-	onShard := signFor(t, k1, plain.Chain(), Transaction{Shard: 1, Nonce: 1, To: addrHome(1, n), Amount: 5})
+	onShard := signFor(t, k, plain.Chain(), Transaction{Shard: ShardID(1), Nonce: 1, To: sender, Amount: 5})
 	if err = decode(plain, onShard); err == nil {
-		t.Fatal("shard field accepted on an unsharded chain")
+		t.Fatal("shard 1 accepted on an unsharded chain")
+	}
+	if err = decode(plain, signFor(t, k, plain.Chain(), Transaction{Shard: ShardID(0), Nonce: 1, To: sender, Amount: 5})); err != nil {
+		t.Fatal("explicit shard 0 rejected on an unsharded chain", err)
+	}
+}
+
+// TestShardFieldEncoding: a missing Shard never reads as 0, and the encoding
+// of both fields is canonical (protocol.md D4–D8 缺失与显式 0 不同).
+func TestShardFieldEncoding(t *testing.T) {
+	k := testKey(2)
+	e := testEngine(t, "enc")
+	zero := signFor(t, k, e.Chain(), Transaction{Shard: ShardID(0), Nonce: 1, To: assetcap.Address{1}, Amount: 1})
+	data, _ := json.Marshal(zero)
+	if !strings.Contains(string(data), `"Shard":0,`) || strings.Contains(string(data), "DstShard") {
+		t.Fatalf("encoding %s", data)
+	}
+	missing := strings.Replace(string(data), `"Shard":0,`, `"Shard":null,`, 1)
+	if _, err := e.DecodeTransaction([]byte(missing)); err == nil {
+		t.Fatal("null shard decoded as shard 0")
+	}
+	dropped := strings.Replace(string(data), `"Shard":0,`, ``, 1)
+	if _, err := e.DecodeTransaction([]byte(dropped)); err == nil {
+		t.Fatal("absent shard decoded as shard 0")
+	}
+	if _, err := e.DecodeTransaction(data); err != nil {
+		t.Fatal(err)
+	}
+	// Explicit and missing destination differ in the signed bytes.
+	x := Transaction{Kind: KindXTransfer, Shard: ShardID(1), DstShard: ShardID(0), Nonce: 1, To: assetcap.Address{1}, Amount: 1, PublicKey: k.Public().(ed25519.PublicKey)}
+	p0, err := x.SigningPayload()
+	if err != nil || !strings.Contains(string(p0), `"DstShard":0`) {
+		t.Fatalf("payload %s %v", p0, err)
 	}
 }
 
@@ -154,7 +165,7 @@ func TestWrongShardRejected(t *testing.T) {
 // for, even with the same key, shard number and network name.
 func TestCrossChainReplayRejected(t *testing.T) {
 	ctx := context.Background()
-	key := keyHome(t, 0, 1)
+	key := testKey(4)
 	sender := asset.AddressOf(key.Public().(ed25519.PublicKey))
 	a := testEngine(t, "same-name", assetcap.Allocation{Address: sender, Amount: 100})
 	b, err := New(Config{Network: "same-name", Signatures: gcked.Verifier{}, Allocations: []assetcap.Allocation{{Address: sender, Amount: 100}}})
@@ -164,7 +175,7 @@ func TestCrossChainReplayRejected(t *testing.T) {
 	if err = b.BindChain("another platform binding"); err != nil {
 		t.Fatal(err)
 	}
-	raw := signFor(t, key, a.Chain(), Transaction{Nonce: 1, To: assetcap.Address{1}, Amount: 5})
+	raw := signFor(t, key, a.Chain(), Transaction{Shard: ShardID(0), Nonce: 1, To: assetcap.Address{1}, Amount: 5})
 	if err = decode(a, raw); err != nil {
 		t.Fatal(err)
 	}
@@ -182,13 +193,23 @@ func TestCrossChainReplayRejected(t *testing.T) {
 	if err = b.ValidateTransaction(ctx, txB); !errors.Is(err, core.ErrInvalidTransaction) {
 		t.Fatal("re-wrapped foreign signature validated", err)
 	}
-	// Tampering with Shard breaks the signature too.
-	n2a := shardEngine(t, make([]byte, 32), 0, 2)
-	k := keyHome(t, 0, 2)
-	moved := signFor(t, k, n2a.Chain(), Transaction{Shard: 0, Nonce: 1, To: addrHome(0, 2), Amount: 1})
-	moved.Shard = 1
-	if err = decode(n2a, moved); err == nil {
-		t.Fatal("tampered shard accepted")
+	// Changing either shard number after signing breaks the signature.
+	n3 := shardEngine(t, make([]byte, 32), 1, 3)
+	k := testKey(3)
+	signed := signFor(t, k, n3.Chain(), Transaction{Kind: KindXTransfer, Shard: ShardID(1), DstShard: ShardID(2), Nonce: 1, To: assetcap.Address{4}, Amount: 1})
+	if err = decode(n3, signed); err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*Transaction){
+		"dst":         func(t *Transaction) { t.DstShard = ShardID(0) },
+		"shard":       func(t *Transaction) { t.Shard = ShardID(1); t.DstShard = ShardID(0) },
+		"shard moved": func(t *Transaction) { t.Shard, t.DstShard = ShardID(2), ShardID(1) },
+	} {
+		moved := signed.clone()
+		change(&moved)
+		if err = decode(n3, moved); err == nil {
+			t.Errorf("tampered %s accepted: %v", name, err)
+		}
 	}
 	if err = b.BindChain("again"); err == nil {
 		t.Fatal("rebinding accepted")

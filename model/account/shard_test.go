@@ -30,7 +30,7 @@ func TestShardConfigBinding(t *testing.T) {
 		{Network: "x", Shard: ok.Shard, Verifier: rejectAll{}},
 		{Network: ok.Network, Shard: ok.Shard},
 		{Network: ShardNetwork(platform, 2), Shard: &ShardConfig{Platform: platform, ID: 2, Count: 2}, Verifier: rejectAll{}},
-		{Network: ok.Network, Shard: ok.Shard, Verifier: rejectAll{}, Allocations: []assetcap.Allocation{{Address: assetcap.Address{}, Amount: 1}}},
+		{Network: ok.Network, Shard: ok.Shard, Verifier: rejectAll{}, Allocations: []assetcap.Allocation{{Address: assetcap.Address{}, Amount: 0}}},
 		{Network: ok.Network, Shard: ok.Shard, Verifier: rejectAll{}, Signatures: nil},
 	}
 	for i, c := range bad {
@@ -47,7 +47,7 @@ func TestUnshardedChainRejectsCrossShardKinds(t *testing.T) {
 	ctx := context.Background()
 	e := testEngine(t, "plain")
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
-	tx := signed(t, e, key, Transaction{Kind: KindXTransfer, Nonce: 1, To: assetcap.Address{1}, Amount: 1})
+	tx := signed(t, e, key, Transaction{Kind: KindXTransfer, DstShard: ShardID(1), Nonce: 1, To: assetcap.Address{1}, Amount: 1})
 	if err := e.ValidateTransaction(ctx, tx); err == nil || !strings.Contains(err.Error(), "unsharded") {
 		t.Fatal(err)
 	}

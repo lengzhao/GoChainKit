@@ -63,11 +63,14 @@ const KeyAlgorithm = "ed25519/gck-domain-v1"
 // Transaction v2 (protocol.md D4). Signed kinds sign the canonical JSON
 // without Signature under Domain(chain), where chain is the shard's genesis
 // binding, so a transaction never verifies on another shard or platform.
-// Shard is the executing shard: home(sender) for signed kinds, the
-// destination for claims, 0 on an unsharded chain.
+// Shard is the executing chain, signed and required for every kind (0 on an
+// unsharded chain; the destination for legacy claims). DstShard is the
+// destination of a cross-shard transfer and absent otherwise. Both encode
+// presence: a missing field never reads as shard 0 (protocol.md D4–D8).
 type Transaction struct {
-	Kind        uint8 `json:",omitempty"`
-	Shard       uint32
+	Kind        uint8   `json:",omitempty"`
+	Shard       *uint32 // executing chain; required, nil ≠ 0
+	DstShard    *uint32 `json:",omitempty"` // xtransfer destination; nil otherwise
 	Nonce       uint64
 	To          assetcap.Address
 	Amount, Fee uint64
@@ -102,11 +105,38 @@ func (e *WrongShardError) WrongShard() uint32 { return e.Expected }
 
 // Domain is the signing domain of account transactions on chain.
 func Domain(chain core.ID) signcap.Domain {
-	return signcap.Domain{Chain: chain, Purpose: "account/tx", Version: "2"}
+	return signcap.Domain{Chain: chain, Purpose: "account/tx", Version: "3"}
 }
 
 func (t *transaction) ID() core.ID { return t.id }
+
+// ShardID returns a pointer for Transaction.Shard and DstShard.
+func ShardID(v uint32) *uint32 { return &v }
+
+// checkShards: Shard is required; DstShard is required for and only for a
+// cross-shard transfer and must differ from Shard (the address may not).
+func (t Transaction) checkShards() error {
+	if t.Shard == nil {
+		return fmt.Errorf("transaction shard required")
+	}
+	if (t.Kind == KindXTransfer) != (t.DstShard != nil) {
+		return fmt.Errorf("destination shard required for and only for cross-shard transfers")
+	}
+	if t.DstShard != nil && *t.DstShard == *t.Shard {
+		return fmt.Errorf("cross-shard transfer to its own shard")
+	}
+	return nil
+}
+
 func (t Transaction) clone() Transaction {
+	if t.Shard != nil {
+		v := *t.Shard
+		t.Shard = &v
+	}
+	if t.DstShard != nil {
+		v := *t.DstShard
+		t.DstShard = &v
+	}
 	t.PublicKey = bytes.Clone(t.PublicKey)
 	t.Signature = bytes.Clone(t.Signature)
 	t.Claim = cloneClaim(t.Claim)
@@ -123,6 +153,9 @@ func (t Transaction) Sender() assetcap.Address { return asset.AddressOf(t.Public
 // are unsigned and return nil.
 func (t Transaction) SigningPayload() ([]byte, error) {
 	if t.Kind == KindClaim {
+		if t.Shard == nil || t.DstShard != nil {
+			return nil, fmt.Errorf("claim needs its destination shard only")
+		}
 		return nil, checkClaimShape(t)
 	}
 	if t.Kind != KindTransfer && t.Kind != KindXTransfer && !t.isContract() || t.Claim != nil {
@@ -130,6 +163,9 @@ func (t Transaction) SigningPayload() ([]byte, error) {
 	}
 	if t.Nonce == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("invalid account transaction")
+	}
+	if err := t.checkShards(); err != nil {
+		return nil, err
 	}
 	if err := t.checkShape(); err != nil {
 		return nil, err
@@ -164,7 +200,7 @@ func (t *Transaction) Sign(ctx context.Context, s signcap.Signer, chain core.ID)
 }
 
 // Wrap checks the structure and derives the chain-bound transaction ID:
-// sha256("gochainkit/account/tx/v2\0" ‖ chain ‖ canonical JSON). It does not
+// sha256("gochainkit/account/tx/v3\0" ‖ chain ‖ canonical JSON). It does not
 // verify the signature; the engine does on decode and validation.
 func Wrap(t Transaction, chain core.ID) (core.Transaction, error) {
 	if chain == "" {
@@ -178,7 +214,7 @@ func Wrap(t Transaction, chain core.ID) (core.Transaction, error) {
 		return nil, err
 	}
 	h := sha256.New()
-	h.Write([]byte("gochainkit/account/tx/v2\x00"))
+	h.Write([]byte("gochainkit/account/tx/v3\x00"))
 	h.Write([]byte(chain))
 	h.Write(data)
 	return &transaction{value: t.clone(), id: core.ID(string(h.Sum(nil)))}, nil

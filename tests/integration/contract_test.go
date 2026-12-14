@@ -144,8 +144,8 @@ func TestContractNodeDeployCallAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	deployID := submit(url, account.Transaction{Nonce: 1, Kind: account.KindDeploy, Code: code, GasLimit: 11_000_000, Fee: 11_000_000})
-	callID := submit(url, account.Transaction{Nonce: 2, Kind: account.KindCall, To: to, Input: incr(7), GasLimit: 1_000_000, Fee: 1_000_000})
+	deployID := submit(url, account.Transaction{Shard: account.ShardID(0), Nonce: 1, Kind: account.KindDeploy, Code: code, GasLimit: 11_000_000, Fee: 11_000_000})
+	callID := submit(url, account.Transaction{Shard: account.ShardID(0), Nonce: 2, Kind: account.KindCall, To: to, Input: incr(7), GasLimit: 1_000_000, Fee: 1_000_000})
 	deployed, called := receipt(url, deployID), receipt(url, callID)
 	if deployed.Status != account.StatusSuccess || deployed.Contract != string(address) {
 		t.Fatalf("deploy %+v", deployed)
@@ -163,7 +163,7 @@ func TestContractNodeDeployCallAndRestart(t *testing.T) {
 	// Restart on the same chain with an empty cache: code comes from state.
 	graph["contracts"] = map[string]any{"use": "contract/vm", "config": map[string]any{"cacheDir": filepath.Join(work, "cache-2")}}
 	url, _, stop = startAPIGraph(t, graph)
-	again := receipt(url, submit(url, account.Transaction{Nonce: 3, Kind: account.KindCall, To: to, Input: incr(1), GasLimit: 1_000_000, Fee: 1_000_000}))
+	again := receipt(url, submit(url, account.Transaction{Shard: account.ShardID(0), Nonce: 3, Kind: account.KindCall, To: to, Input: incr(1), GasLimit: 1_000_000, Fee: 1_000_000}))
 	if again.Status != account.StatusSuccess || contract.DecodeOutput(again.Output, &v) != nil || v != 8 {
 		t.Fatalf("call after restart %+v", again)
 	}

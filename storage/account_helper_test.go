@@ -24,7 +24,7 @@ func accountEngine(t testing.TB, network string, allocations ...assetcap.Allocat
 func accountTx(t testing.TB, m *account.Engine, key ed25519.PrivateKey, raw account.Transaction) core.Transaction {
 	t.Helper()
 	raw.Kind = account.KindTransfer
-	raw.Shard, _ = m.ShardOf(raw.To)
+	raw.Shard = account.ShardID(0) // unsharded chain
 	if e := raw.Sign(context.Background(), gcked.Key(key), m.Chain()); e != nil {
 		t.Fatal(e)
 	}
