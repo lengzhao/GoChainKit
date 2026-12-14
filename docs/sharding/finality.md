@@ -1,6 +1,8 @@
 # 区块确认与故障恢复（分片 03）
 
-日期：2026-12-13。依据 [protocol.md](protocol.md) 的 D13/D14 与 §11 故障假设。实现位于 `protocol/composed/poa`（`choice.go`、`voter.go`、`sealer.go`、`durable.go`）。
+> 本文记录已有实现和测试，未覆盖新协议的连续槽位和邻片依赖。目标行为见[分片协议](protocol.md)。
+
+日期：2026-12-13。依据 [protocol.md](protocol-v1.md) 的 D13/D14 与 §11 故障假设。实现位于 `protocol/composed/poa`（`choice.go`、`voter.go`、`sealer.go`、`durable.go`）。
 
 ## 1. 确认凭据
 
@@ -75,6 +77,6 @@
 
 ## 6. 尚未覆盖 / 交给其他任务
 
-- 多进程的 21 节点 kill -9 和分区（T-FN-6 E 层级、T-RC-1/2）：依赖分片 02 的组网脚本，由分片 10 在 E 层级复跑。
+- 多进程的 21 节点 kill -9 和分区（T-FN-6 E 层级、T-RC-1/2）：依赖分片 02 的组网脚本，按[新计划](development-plan.md)复跑并覆盖跨片回滚。
 - 出块者双签目前靠投票规则消化，还没有输出区块级举证（只对投票输出举证）。
 - 证书使用逐个 ed25519 签名（P6 默认方案），15×64 B，验证 < 1 ms。
