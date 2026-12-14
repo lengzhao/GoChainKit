@@ -245,6 +245,7 @@ type Revalidator interface {
 // importers and replay derive it from the same header links.
 type Block struct {
 	Layout   *Layout
+	Height   uint64 // local height of the block
 	Slot     uint64
 	Credits  []Envelope
 	Forwards []Envelope

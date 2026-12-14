@@ -214,7 +214,7 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 	if e != nil {
 		return nil, e
 	}
-	return &shardcap.Block{Layout: l, Slot: slot, Credits: in.Credits, Forwards: in.Forwards}, nil
+	return &shardcap.Block{Layout: l, Height: h.Height, Slot: slot, Credits: in.Credits, Forwards: in.Forwards}, nil
 }
 
 // NextReady reports whether the next block on parent, read with chain, has

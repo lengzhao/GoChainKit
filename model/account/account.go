@@ -583,7 +583,7 @@ func (e *Engine) transfer(ctx context.Context, st store, tx core.Transaction, t 
 		if quota.Reserve(m.Dst) != nil {
 			return reject(core.TransactionDeferred, "pair quota of this slot used up")
 		}
-		if err := record(ctx, st, m, TransferSent, b.Slot, t.Amount); err != nil {
+		if err := record(ctx, st, m, TransferSent, b, t.Amount); err != nil {
 			return nil, 0, 0, err
 		}
 		receipt = append([]byte{receiptEnvelope}, m.Encode()...)

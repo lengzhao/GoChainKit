@@ -1,8 +1,16 @@
 package poa
 
 import (
+	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/api"
+	accountapi "github.com/lengzhao/GoChainKit/api/http/account"
+	"github.com/lengzhao/GoChainKit/mempool"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -71,7 +79,7 @@ func TestMultiHopForwarding(t *testing.T) {
 			t.Fatalf("shard %d recorded the message before height %d", s, h)
 		}
 		r, ok := n.record(s, h, 3, x)
-		want := account.TransferRecord{Role: roles[i], Dst: 6, Slot: h, Amount: 100}
+		want := account.TransferRecord{Role: roles[i], Dst: 6, Slot: h, Height: h, Amount: 100}
 		if i+1 < len(hops) {
 			want.NextHop = hops[i+1].Shard
 		}
@@ -108,8 +116,52 @@ func TestMultiHopForwarding(t *testing.T) {
 			t.Fatalf("shard %d members disagree: %d heads", s, len(heads))
 		}
 	}
+	// The node API answers from the same records, names the block that
+	// processed the message on the queried chain and reports its finality
+	// by that chain's finalized block.
+	for i, hop := range hops {
+		s := int(hop.Shard)
+		v := n.transferView(s, 3, x)
+		if !v.Found || v.Role != roles[i].String() || v.Slot != hop.Slot || v.Height != hop.Slot || v.Block != hex.EncodeToString([]byte(n.atHeight(s, hop.Slot))) {
+			t.Fatalf("shard %d API answer %+v", s, v)
+		}
+		f := n.finalized(s)
+		if v.FinalizedHeight != f || v.Final != (hop.Slot <= f) || f == 0 || v.Finalized != hex.EncodeToString([]byte(n.atHeight(s, f))) {
+			t.Fatalf("shard %d finality %+v, finalized height %d", s, v, f)
+		}
+	}
 	n.replay(0, 225)
 	n.replay(6, 225)
+}
+
+// transferView asks shard s's member 0 over its account HTTP API for its
+// record of (origin, tx) at head.
+func (n *neighborNet) transferView(s int, origin uint32, tx core.Transaction) accountapi.TransferView {
+	n.t.Helper()
+	m := n.shards[s].nodes[0]
+	pool, e := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 8, MaxBytes: 1 << 20}, mempool.Deps{Protocol: m.p})
+	if e != nil {
+		n.t.Fatal(e)
+	}
+	q, e := api.New(api.Config{}, api.Deps{Protocol: m.p, Ledger: m.store, Pool: pool})
+	if e != nil {
+		n.t.Fatal(e)
+	}
+	routes, e := accountapi.New(accountapi.Config{}, accountapi.Deps{Protocol: m.p, Query: q})
+	if e != nil {
+		n.t.Fatal(e)
+	}
+	mux := http.NewServeMux()
+	for _, r := range routes.Routes() {
+		mux.Handle(r.Pattern, r.Handler)
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("GET", fmt.Sprintf("/v1/transfers/%d/%x", origin, []byte(tx.ID())), nil))
+	var v accountapi.TransferView
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &v) != nil {
+		n.t.Fatalf("shard %d API %d %s", s, w.Code, w.Body)
+	}
+	return v
 }
 
 // Reorg correction of the per-hop records: on the tree B–A, B–C (B = 0) A
@@ -148,6 +200,9 @@ func TestForwardRecordsFollowRollback(t *testing.T) {
 					t.Fatalf("before the reorg shard %d@%d: %+v %v", hop.s, hop.h, r, ok)
 				}
 			}
+			if v := n.transferView(shardC, shardA, x); !v.Found || v.Role != "credited" || v.Block != hex.EncodeToString([]byte(n.atHeight(shardC, 160))) {
+				t.Fatalf("C API before the reorg: %+v", v)
+			}
 			if n.account(shardC, n.atHeight(shardC, 160), alice).Balance != 40 {
 				t.Fatal("C160 did not credit the transfer")
 			}
@@ -164,6 +219,9 @@ func TestForwardRecordsFollowRollback(t *testing.T) {
 		}
 		if _, ok := n.record(s, 200, shardA, x); ok {
 			t.Fatalf("shard %d still records the replaced transfer", s)
+		}
+		if v := n.transferView(s, shardA, x); v.Found || v.Block != "" {
+			t.Fatalf("shard %d API still reports the replaced transfer: %+v", s, v)
 		}
 		if f := n.supply(s, n.atHeight(s, 200)); f != (account.Supply{}) {
 			t.Fatalf("shard %d supply %+v", s, f)

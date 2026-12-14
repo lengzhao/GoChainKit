@@ -43,6 +43,7 @@ type TransferRecord struct {
 	Dst     uint32 // final destination shard
 	NextHop uint32 // shard the message went to next; the destination has 0
 	Slot    uint64 // global slot of the block that processed it
+	Height  uint64 // that block's height on this chain
 	Amount  uint64
 }
 

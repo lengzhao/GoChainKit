@@ -475,3 +475,33 @@ func TestTransactionLookupAcrossImport(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// finalAt adds a finality rule to a protocol.
+type finalAt struct {
+	apiProtocol
+	id core.ID
+}
+
+func (f finalAt) Finalized(context.Context, core.ChainStore, core.Block) (core.ID, error) {
+	return f.id, nil
+}
+
+// On a ledger without a height index Place cannot locate a block and says
+// so with an empty answer rather than an error or a guess, finality rule or
+// not. Branch ledgers are covered by the sharded PoA tests.
+func TestPlaceWithoutHeightIndex(t *testing.T) {
+	ctx := context.Background()
+	p := testprotocol.New("api-place")
+	l, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	pool, _ := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 8, MaxBytes: 10000}, mempool.Deps{Protocol: p})
+	head, _ := l.Head(ctx)
+	for _, proto := range []api.Protocol{p, finalAt{apiProtocol: p, id: head}} {
+		s, e := api.New(api.Config{}, api.Deps{Protocol: proto, Ledger: l, Pool: pool})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if got, e := s.Place(ctx, head, 0); e != nil || got != (api.Placement{}) {
+			t.Fatalf("placement %+v %v", got, e)
+		}
+	}
+}

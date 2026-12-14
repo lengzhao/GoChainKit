@@ -30,7 +30,7 @@ const (
 	TransferCredited  = query.TransferCredited
 )
 
-const transferRecordSize = 1 + 4 + 4 + 8 + 8
+const transferRecordSize = 1 + 4 + 4 + 8 + 8 + 8
 
 func transferKey(origin uint32, tx [shardcap.HashSize]byte) string {
 	return "shard/msg/" + string(binary.BigEndian.AppendUint32(nil, origin)) + string(tx[:])
@@ -41,6 +41,7 @@ func encodeTransferRecord(r TransferRecord) []byte {
 	out = binary.BigEndian.AppendUint32(out, r.Dst)
 	out = binary.BigEndian.AppendUint32(out, r.NextHop)
 	out = binary.BigEndian.AppendUint64(out, r.Slot)
+	out = binary.BigEndian.AppendUint64(out, r.Height)
 	return binary.BigEndian.AppendUint64(out, r.Amount)
 }
 
@@ -49,19 +50,19 @@ func decodeTransferRecord(data []byte) (TransferRecord, error) {
 		return TransferRecord{}, fmt.Errorf("corrupt transfer record")
 	}
 	return TransferRecord{Role: TransferRole(data[0]), Dst: binary.BigEndian.Uint32(data[1:]), NextHop: binary.BigEndian.Uint32(data[5:]),
-		Slot: binary.BigEndian.Uint64(data[9:]), Amount: binary.BigEndian.Uint64(data[17:])}, nil
+		Slot: binary.BigEndian.Uint64(data[9:]), Height: binary.BigEndian.Uint64(data[17:]), Amount: binary.BigEndian.Uint64(data[25:])}, nil
 }
 
-// record stores what this shard did with m at slot; a message already
+// record stores what block b of this shard did with m; a message already
 // recorded on this chain is a duplicate and invalidates the block.
-func record(ctx context.Context, st store, m shardcap.Envelope, role TransferRole, slot, amount uint64) error {
+func record(ctx context.Context, st store, m shardcap.Envelope, role TransferRole, b *shardcap.Block, amount uint64) error {
 	k := transferKey(m.Origin, m.OriginTx)
 	if _, ok, err := st.Get(ctx, k); err != nil {
 		return err
 	} else if ok {
 		return fmt.Errorf("message %d/%x already processed on this chain", m.Origin, m.OriginTx[:4])
 	}
-	r := TransferRecord{Role: role, Dst: m.Dst, Slot: slot, Amount: amount}
+	r := TransferRecord{Role: role, Dst: m.Dst, Slot: b.Slot, Height: b.Height, Amount: amount}
 	if role != TransferCredited {
 		r.NextHop = m.NextHop
 	}
@@ -113,7 +114,7 @@ func (e *Engine) inbound(ctx context.Context, st store, b *shardcap.Block) (in, 
 		if err != nil {
 			return 0, 0, err
 		}
-		if err := record(ctx, st, m, TransferCredited, b.Slot, t.Amount); err != nil {
+		if err := record(ctx, st, m, TransferCredited, b, t.Amount); err != nil {
 			return 0, 0, err
 		}
 		balance, nonce, err := read(ctx, st, t.To)
@@ -138,7 +139,7 @@ func (e *Engine) inbound(ctx context.Context, st store, b *shardcap.Block) (in, 
 		if err != nil {
 			return 0, 0, err
 		}
-		if err := record(ctx, st, m, TransferForwarded, b.Slot, t.Amount); err != nil {
+		if err := record(ctx, st, m, TransferForwarded, b, t.Amount); err != nil {
 			return 0, 0, err
 		}
 		if in, err = asset.Add(in, t.Amount); err != nil {

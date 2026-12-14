@@ -46,7 +46,7 @@ func neighborEngine(t *testing.T, id uint32, slot uint64, fees FeeTable, allocat
 		genesis[i] = core.ID(string(make([]byte, 32)))
 	}
 	l := &shardcap.Layout{Platform: neighborPlatform, Shard: id, Delay: 3, PairMessages: 2, Activation: make([]uint64, 7), Genesis: genesis}
-	return e, blockEnv{height: slot, block: &shardcap.Block{Layout: l, Slot: slot}}
+	return e, blockEnv{height: slot, block: &shardcap.Block{Layout: l, Height: slot, Slot: slot}}
 }
 
 func genesisOf(t *testing.T, e *Engine) modeltest.Reader {
@@ -139,7 +139,7 @@ func TestNeighborOutbound(t *testing.T) {
 	}
 	var id [32]byte
 	copy(id[:], x(3, 6, 2).ID())
-	if r, ok, err := ReadTransfer(ctx, modeltest.Reader(tr.Writes), 1, id); err != nil || !ok || r != (TransferRecord{Role: TransferSent, Dst: 6, NextHop: 0, Slot: 10, Amount: 5}) {
+	if r, ok, err := ReadTransfer(ctx, modeltest.Reader(tr.Writes), 1, id); err != nil || !ok || r != (TransferRecord{Role: TransferSent, Dst: 6, NextHop: 0, Slot: 10, Height: 10, Amount: 5}) {
 		t.Fatalf("send record %+v %v %v", r, ok, err)
 	}
 	if p, _ := shardcap.DecodeTransfer(out[0].Payload); p.From != addr || p.To != addr || p.Amount != 5 {
@@ -239,10 +239,10 @@ func TestNeighborForwards(t *testing.T) {
 	if f, _ := ReadSupply(ctx, st); f.In != 47 || f.Out != 40 || f.Burned != 0 {
 		t.Fatalf("supply %+v", f)
 	}
-	if r, ok, _ := ReadTransfer(ctx, st, 3, [32]byte{1}); !ok || r != (TransferRecord{Role: TransferForwarded, Dst: 6, NextHop: 2, Slot: 10, Amount: 40}) {
+	if r, ok, _ := ReadTransfer(ctx, st, 3, [32]byte{1}); !ok || r != (TransferRecord{Role: TransferForwarded, Dst: 6, NextHop: 2, Slot: 10, Height: 10, Amount: 40}) {
 		t.Fatalf("forward record %+v", r)
 	}
-	if r, ok, _ := ReadTransfer(ctx, st, 1, [32]byte{2}); !ok || r != (TransferRecord{Role: TransferCredited, Dst: 0, Slot: 10, Amount: 7}) {
+	if r, ok, _ := ReadTransfer(ctx, st, 1, [32]byte{2}); !ok || r != (TransferRecord{Role: TransferCredited, Dst: 0, Slot: 10, Height: 10, Amount: 7}) {
 		t.Fatalf("credit record %+v", r)
 	}
 	if _, ok, _ := ReadTransfer(ctx, st, 3, [32]byte{9}); ok {

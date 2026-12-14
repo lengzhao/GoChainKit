@@ -51,9 +51,9 @@ func (r *Routes) Routes() []httpcap.Route {
 }
 
 // transfer reads this chain's record of cross-shard message (origin, tx)
-// (cross-shard.md D10) at head or ?at=: what the chain did with it and in
-// which slot. Records live in state, so a reorg removes replaced ones; a
-// finalized answer is read at a finalized block.
+// (cross-shard.md D10) at head or ?at=: what the chain did with it, in which
+// slot and block, and whether that block is final. Records live in state, so
+// a reorg removes replaced ones.
 func (r *Routes) transfer(w http.ResponseWriter, req *http.Request) {
 	origin, err := strconv.ParseUint(req.PathValue("origin"), 10, 32)
 	if err != nil || req.PathValue("origin") != strconv.FormatUint(origin, 10) {
@@ -84,22 +84,40 @@ func (r *Routes) transfer(w http.ResponseWriter, req *http.Request) {
 	}
 	out := TransferView{At: wire.Hex(anchor), Origin: uint32(origin), Tx: wire.Hex(id), Found: found}
 	if found {
-		out.Role, out.Dst, out.NextHop, out.Slot, out.Amount = rec.Role.String(), rec.Dst, rec.NextHop, rec.Slot, rec.Amount
+		out.Role, out.Dst, out.NextHop, out.Slot, out.Height, out.Amount = rec.Role.String(), rec.Dst, rec.NextHop, rec.Slot, rec.Height, rec.Amount
+		place, err := r.query.Place(req.Context(), anchor, rec.Height)
+		if err != nil {
+			wire.WriteError(w, err)
+			return
+		}
+		out.Block, out.Final = wire.Hex(place.Block), place.Final
+		if place.Finalized != "" {
+			out.Finalized, out.FinalizedHeight = wire.Hex(place.Finalized), place.FinalizedHeight
+		}
 	}
 	wire.WriteJSON(w, 200, out)
 }
 
-// TransferView is the JSON answer of GET /v1/transfers/{origin}/{tx}.
+// TransferView is the JSON answer of GET /v1/transfers/{origin}/{tx}. At is
+// the snapshot the answer was read at; Block is the block of At's chain that
+// processed the message (at Height), and Final tells whether that block is
+// final by At's chain, whose finalized block is Finalized. A wallet waits for
+// Final on the destination, or reads again with ?at=<Finalized>.
 type TransferView struct {
-	At      string `json:"at"`
-	Origin  uint32 `json:"origin"`
-	Tx      string `json:"tx"`
-	Found   bool   `json:"found"`
-	Role    string `json:"role,omitempty"`
-	Dst     uint32 `json:"dst"`
-	NextHop uint32 `json:"nextHop"`
-	Slot    uint64 `json:"slot,string"`
-	Amount  uint64 `json:"amount,string"`
+	At              string `json:"at"`
+	Origin          uint32 `json:"origin"`
+	Tx              string `json:"tx"`
+	Found           bool   `json:"found"`
+	Role            string `json:"role,omitempty"`
+	Dst             uint32 `json:"dst"`
+	NextHop         uint32 `json:"nextHop"`
+	Slot            uint64 `json:"slot,string"`
+	Height          uint64 `json:"height,string"`
+	Amount          uint64 `json:"amount,string"`
+	Block           string `json:"block,omitempty"`
+	Final           bool   `json:"final"`
+	Finalized       string `json:"finalized,omitempty"`
+	FinalizedHeight uint64 `json:"finalizedHeight,string"`
 }
 
 func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
