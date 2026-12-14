@@ -351,17 +351,50 @@ func TestNeighborUnavailableWaitsAndCatchesUp(t *testing.T) {
 	if st := n.syncs[1].Stats(); st.Hits == 0 || st.Unavailable == 0 {
 		t.Fatalf("cache and outage not both exercised: %+v", st)
 	}
-	// Finality recovers (finality-liveness.md): members vote for the
+	// Finality keeps moving (finality-liveness.md): members vote for the
 	// highest settled ancestor and J+1, so each shard's finality pulls the
-	// other's forward until both are back near the head. Under the frozen
-	// rules it stayed at 11/9 for good.
+	// other's forward. Under the frozen rules it stayed at 11/9 for good.
+	// With K=3 each exchange gains at most about K−1 heights, below the
+	// head's pace; the K=30 drill (TestLinkedRollbackAcrossThreeShards)
+	// shows full recovery.
+	f0, f1 := n.finalized(0), n.finalized(1)
 	for range 8 {
 		n.step()
 	}
 	g0, g1 := n.finalized(0), n.finalized(1)
-	t.Logf("finality %d/%d with heads at 30/30", g0, g1)
-	if g0 < 27 || g1 < 27 {
-		t.Fatalf("finality did not recover after the outage: %d/%d", g0, g1)
+	t.Logf("finality %d/%d → %d/%d over 8 slots", f0, f1, g0, g1)
+	if g0 < f0+3 || g1 < f1+3 {
+		t.Fatalf("finality does not advance after the outage: %d/%d → %d/%d", f0, f1, g0, g1)
 	}
 	n.replay(1, 30)
+}
+
+// Outage longer than K at the default K=30 (finality-liveness.md §4): shard
+// 1 loses shard 0's data for 40 slots. Both keep producing up to what their
+// dependencies allow, finality cannot cross the missing dependencies, and
+// after the data returns both shards finalize back up to their heads.
+func TestFinalityRecoversAfterOutageLongerThanK(t *testing.T) {
+	if testing.Short() {
+		t.Skip("130 slots on two PoA shards")
+	}
+	n := newNeighborNetWith(t, neighborSpec{k: 30, balances: []uint64{1_000_000, 0}})
+	var stalled [2]uint64
+	for slot := uint64(1); slot <= 130; slot++ {
+		switch slot {
+		case 40:
+			n.down[0].Store(true)
+		case 80:
+			stalled = [2]uint64{n.finalized(0), n.finalized(1)}
+			n.down[0].Store(false)
+		}
+		n.step()
+	}
+	for s := range 2 {
+		head := n.shards[s].head(n.shards[s].nodes[0]).Header.Height
+		f := n.finalized(s)
+		t.Logf("shard %d: finalized %d (%d at the end of the outage), head %d", s, f, stalled[s], head)
+		if head != 130 || f+3 < head {
+			t.Fatalf("shard %d did not recover: finalized %d head %d", s, f, head)
+		}
+	}
 }
