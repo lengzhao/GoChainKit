@@ -35,10 +35,12 @@ func TestCapacitySelectionAndOwnership(t *testing.T) {
 	if string(v.Body) != "value" {
 		t.Fatal("retained caller data")
 	}
-	v.Body[0] = 'x'
-	got, err = p.Candidates(ctx)
-	if err != nil || string(got[0].(testprotocol.Tx).Body) != "value" {
-		t.Fatal("leaked internal data", err)
+	// Listings share the pool's decoded copy: transactions are immutable
+	// (core.Transaction), and decoding every entry per listing re-verified
+	// the whole pool for each replication peer on every round.
+	again, err := p.Candidates(ctx)
+	if err != nil || len(again) != 1 || again[0].ID() != id {
+		t.Fatal("listing changed", err)
 	}
 	for range 2 {
 		if err := p.Remove(ctx, []core.ID{id}); err != nil {

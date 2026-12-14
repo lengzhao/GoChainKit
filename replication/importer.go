@@ -238,6 +238,13 @@ func rejectReason(e error) (string, bool) {
 }
 
 func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.ExecutionResult, stored *bool) (returnErr error) {
+	// Every synced peer serves each new block, so most imports are duplicates.
+	// Stored blocks were fully validated; skip the seal check, re-execution and
+	// transaction signature checks for them. Read faults fall through to the
+	// normal path, which reports them.
+	if have, e := p.Ledger.Block(ctx, b.ID()); e == nil && have != nil && have.ID() == b.ID() {
+		return core.ErrAlreadyCommitted
+	}
 	if e := p.precheckSeal(ctx, b); e != nil {
 		return e
 	}

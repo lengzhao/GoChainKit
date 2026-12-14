@@ -65,6 +65,16 @@ type chainSync struct {
 	// Latest canonical height claimed by each peer, guarded by mu. Kept only
 	// with an Observer and pruned to connected peers every round.
 	peerHeights map[string]uint64
+	// known holds, per peer, when this node last sent a transaction ID to it
+	// or received it from it, guarded by mu. A pooled transaction crosses a
+	// link once per ResendAfter instead of every round: re-sending the pool to
+	// every peer each interval costs O(peers × pool) signature checks per round
+	// and saturates a 21-member mesh at a few transactions per second. The
+	// periodic resend recovers entries a peer dropped (full pool, restart);
+	// included transactions leave the pool before it. Entries also leave with
+	// the transaction (it left the local pool) or the peer (disconnected for a
+	// round), after which the peer is served afresh.
+	known map[string]map[core.ID]time.Time
 }
 
 func init() { pluginkit.Register("replication/sync", NewSync) }
@@ -143,6 +153,7 @@ func (p *chainSync) Run(ctx context.Context) (returnErr error) {
 					}
 				}
 			}
+			p.forgetPeers(peers)
 			if p.Observer != nil {
 				p.reportSync(ctx, peers)
 			}
@@ -180,7 +191,7 @@ func (p *chainSync) reportSync(ctx context.Context, peers []string) {
 
 // serve links request cancellation with service shutdown and rejects new work
 // after Run stops. Run revokes its route and joins active handlers.
-func (p *chainSync) serve(ctx context.Context, _ string, raw []byte) ([]byte, error) {
+func (p *chainSync) serve(ctx context.Context, from string, raw []byte) ([]byte, error) {
 	p.runMu.Lock()
 	if !p.accepting {
 		p.runMu.Unlock()
@@ -194,7 +205,7 @@ func (p *chainSync) serve(ctx context.Context, _ string, raw []byte) ([]byte, er
 	stop := context.AfterFunc(run, cancel)
 	defer stop()
 	defer cancel()
-	return p.handle(request, raw)
+	return p.handle(request, from, raw)
 }
 func (p *chainSync) reportFatal(e error) {
 	p.fatalMu.Lock()
@@ -344,7 +355,7 @@ func (p *chainSync) canonicalIndex(ctx context.Context) ([]core.ID, error) {
 	p.chainIDs, p.chainHead = ids, head
 	return ids, nil
 }
-func (p *chainSync) handle(ctx context.Context, raw []byte) (out []byte, returnErr error) {
+func (p *chainSync) handle(ctx context.Context, peer string, raw []byte) (out []byte, returnErr error) {
 	defer func() {
 		var local *replicationcap.LocalServiceError
 		if !pureCancellation(returnErr) && errors.As(returnErr, &local) {
@@ -371,9 +382,13 @@ func (p *chainSync) handle(ctx context.Context, raw []byte) (out []byte, returnE
 		if e != nil {
 			return nil, e
 		}
+		if p.isKnown(peer, tx.ID()) {
+			continue
+		}
 		if e = p.Rules.ValidateTransaction(ctx, tx); e != nil {
 			return nil, e
 		}
+		p.markKnown(peer, tx.ID())
 		if e = p.admit(ctx, tx); e != nil {
 			return nil, e
 		}
@@ -428,7 +443,7 @@ func (p *chainSync) handle(ctx context.Context, raw []byte) (out []byte, returnE
 		resp.Blocks = append(resp.Blocks, v)
 		resp.Cursor = []byte(id)
 	}
-	resp.Transactions, e = p.pendingBytes(ctx, (11<<18)-encodedSize(resp.Blocks))
+	resp.Transactions, e = p.pendingBytes(ctx, peer, (11<<18)-encodedSize(resp.Blocks))
 	if e != nil {
 		return nil, localService(e)
 	}
@@ -455,7 +470,7 @@ func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([
 			}
 		}
 		if e == nil {
-			req.Transactions, e = p.pendingBytes(ctx, 2<<20)
+			req.Transactions, e = p.pendingBytes(ctx, peer, 2<<20)
 		}
 	}
 	p.mu.Unlock()
@@ -503,9 +518,13 @@ func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([
 		if e != nil {
 			return cursor, e
 		}
+		if p.isKnown(peer, tx.ID()) {
+			continue
+		}
 		if e = p.Rules.ValidateTransaction(ctx, tx); e != nil {
 			return cursor, e
 		}
+		p.markKnown(peer, tx.ID())
 		if e = p.admit(ctx, tx); e != nil {
 			return cursor, e
 		}
@@ -539,7 +558,7 @@ func (p *chainSync) admit(ctx context.Context, tx core.Transaction) error {
 // later transactions. The request budget accommodates a maximal KV transaction.
 // Pools exposing core.ExecutableMempool propagate only executable entries, so
 // entries deferred locally are not relayed for peers to hold.
-func (p *chainSync) pendingBytes(ctx context.Context, budget int) ([][]byte, error) {
+func (p *chainSync) pendingBytes(ctx context.Context, peer string, budget int) ([][]byte, error) {
 	list := p.Pool.Candidates
 	if executable, ok := p.Pool.(core.ExecutableMempool); ok {
 		list = executable.Executable
@@ -548,6 +567,7 @@ func (p *chainSync) pendingBytes(ctx context.Context, budget int) ([][]byte, err
 	if e != nil {
 		return nil, e
 	}
+	p.pruneKnown(peer, txs)
 	if len(txs) == 0 {
 		return nil, nil
 	}
@@ -557,6 +577,9 @@ func (p *chainSync) pendingBytes(ctx context.Context, budget int) ([][]byte, err
 	used := 0
 	for i := 0; i < len(txs); i++ {
 		tx := txs[(start+i)%len(txs)]
+		if p.isKnown(peer, tx.ID()) {
+			continue
+		}
 		data, e := p.Rules.EncodeTransaction(tx)
 		if e != nil {
 			return nil, e
@@ -566,6 +589,60 @@ func (p *chainSync) pendingBytes(ctx context.Context, budget int) ([][]byte, err
 		}
 		out = append(out, data)
 		used += len(data)
+		p.markKnown(peer, tx.ID())
 	}
 	return out, nil
+}
+
+// ResendAfter is how long a pooled transaction is not offered again to a peer
+// that already sent or received it.
+const ResendAfter = 10 * time.Second
+
+// isKnown, markKnown and pruneKnown require mu.
+func (p *chainSync) isKnown(peer string, id core.ID) bool {
+	at, ok := p.known[peer][id]
+	return ok && time.Since(at) < ResendAfter
+}
+func (p *chainSync) markKnown(peer string, id core.ID) {
+	if p.known == nil {
+		p.known = map[string]map[core.ID]time.Time{}
+	}
+	set := p.known[peer]
+	if set == nil {
+		set = map[core.ID]time.Time{}
+		p.known[peer] = set
+	}
+	set[id] = time.Now()
+}
+
+// pruneKnown keeps only IDs still offered by the local pool, bounding each
+// set by the pool size.
+func (p *chainSync) pruneKnown(peer string, pooled []core.Transaction) {
+	set := p.known[peer]
+	if len(set) == 0 {
+		return
+	}
+	live := make(map[core.ID]time.Time, len(pooled))
+	for _, tx := range pooled {
+		if at, ok := set[tx.ID()]; ok {
+			live[tx.ID()] = at
+		}
+	}
+	p.known[peer] = live
+}
+
+// forgetPeers drops state of peers that are no longer connected, so a
+// reconnecting (e.g. restarted, empty-pool) peer is served the pool again.
+func (p *chainSync) forgetPeers(peers []string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	connected := make(map[string]bool, len(peers))
+	for _, peer := range peers {
+		connected[peer] = true
+	}
+	for peer := range p.known {
+		if !connected[peer] {
+			delete(p.known, peer)
+		}
+	}
 }

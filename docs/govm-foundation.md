@@ -38,7 +38,7 @@ Signer 通过 `keyID` 指定已经存在的密钥，不生成密钥、不在构�
 
 第一版只接冻结成员，slot/epoch 参数和成员提供者身份绑定规则身份，再绑定精确创世。Genesis 构造期间的初始集合检查使用正在构造的创世头，是静态提供者的初始化特例；不据此宣称支持任意动态历史成员插件。动态集合需要后续显式父状态/祖先输入设计。
 
-slot 从 `(timestamp-genesisTime)/slotSeconds` 计算；slot 0 仅用于创世，生产者为有序成员的 `(slot-1) % 成员数`，epoch 为 `slot/epochSlots`。后继区块必须进入更大的 slot，允许跳过缺席轮次。参数时间单位为秒，轮值与签名校验不依赖节点本机时钟；另有与 PoW 相同的本地准入检查：已封印区块时间戳超过本机时钟 `futureDrift` 秒（默认 `max(15, 2×slotSeconds)`，取值 1..86400，不计入规则身份）即拒绝，到时后可重新导入，防止单个成员预签远期 slot 并凭按高度选链独自改写主链。选链先比较高度，再取字节序更小的区块 ID；无投票证书，`Finalized` 为空。这个开发级 PoA 尚无抗双签、罚没或 BFT 最终性保证。
+slot 从 `(timestamp-genesisTime)/slotSeconds` 计算；slot 0 仅用于创世，生产者为有序成员的 `(slot-1) % 成员数`，epoch 为 `slot/epochSlots`。后继区块必须进入更大的 slot，允许跳过缺席轮次。参数时间单位为秒，轮值与签名校验不依赖节点本机时钟；另有与 PoW 相同的本地准入检查：已封印区块时间戳超过本机时钟 `futureDrift` 秒（默认 `max(15, 2×slotSeconds)`，取值 1..86400，不计入规则身份）即拒绝，到时后可重新导入，防止单个成员预签远期 slot 并凭按高度选链独自改写主链。选链先比较头中记录的最高证成高度，再比较高度，最后取字节序更小的区块 ID。成员可运行 `protocol/composed/poa/voter` 对链头投票，法定人数 ⌊2n/3⌋+1 的同源同目标票组成证书，由下一个出块者写入 `Header.Finality`，从而得到 FFG 式最终性；不运行投票者时只终局创世，行为退化为按高度选链。投票锁与出块 slot 记录可以落盘，用以防止重启后双签。v1 能检测双签和环绕投票并输出举证，但不做罚没。详见 [sharding/finality.md](sharding/finality.md)。
 
 ## 启动单节点 PoA
 

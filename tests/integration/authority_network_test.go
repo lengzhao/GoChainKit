@@ -48,6 +48,8 @@ type authorityNode struct {
 	protocol *composed.Protocol
 	network  *network.Transport
 	api      *apihttp.Server
+	voter    *poa.Voter
+	choice   *poa.Choice
 	cancel   context.CancelFunc
 	done     chan struct{}
 	err      error // published by close(done)
@@ -91,6 +93,13 @@ func (n *authorityNode) stop(t *testing.T) {
 }
 func startAuthorityNode(t *testing.T, path string, producer int, clock func() time.Time, keys []ed25519.PrivateKey, owner assetcap.Address) *authorityNode {
 	t.Helper()
+	return startAuthority(t, path, producer, clock, keys, owner, false)
+}
+
+// startAuthority optionally runs a finality voter (with persisted vote lock
+// and sealer slot record under path) sharing the sync router.
+func startAuthority(t *testing.T, path string, producer int, clock func() time.Time, keys []ed25519.PrivateKey, owner assetcap.Address, vote bool) *authorityNode {
+	t.Helper()
 	ctx := context.Background()
 	must := func(e error) {
 		t.Helper()
@@ -112,7 +121,11 @@ func startAuthorityNode(t *testing.T, path string, producer int, clock func() ti
 	if producer >= 0 {
 		id = []byte(members[producer].ID)
 	}
-	p, e := composed.New(composed.Config{Network: "authority-network", GenesisTime: authorityGenesis, Producer: id, Clock: clock, StateCommitment: "state-tree/v1"}, model, rule, &choice.Choice{})
+	branch, e := choice.NewChoice(choice.ChoiceConfig{}, choice.ChoiceDeps{Members: roster, Verifier: &suite.Verifier{}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := composed.New(composed.Config{Network: "authority-network", GenesisTime: authorityGenesis, Producer: id, Clock: clock, StateCommitment: "state-tree/v1"}, model, rule, branch)
 	must(e)
 	s, e := store.NewKV(store.KVConfig{}, store.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(path, "chain.db")), Protocol: p})
 	must(e)
@@ -130,16 +143,30 @@ func startAuthorityNode(t *testing.T, path string, producer int, clock func() ti
 	must(e)
 	imp, e := replication.NewImporter(replication.ImportConfig{}, replication.ImportDeps{Rules: p, Ledger: s, Executor: ex, Pool: m})
 	must(e)
-	rep, e := replication.NewSync(replication.SyncConfig{Interval: "10ms"}, replication.SyncDeps{Rules: p, Ledger: s, Pool: m, Router: routertest.Start(t, n), Network: n, Importer: imp})
+	router := routertest.Start(t, n)
+	rep, e := replication.NewSync(replication.SyncConfig{Interval: "10ms"}, replication.SyncDeps{Rules: p, Ledger: s, Pool: m, Router: router, Network: n, Importer: imp})
 	must(e)
 	var signing consensus.AuthorityProducer
+	var workers []runtime.Worker
+	var voterSigner signcap.Signer
 	if producer >= 0 {
 		secret := keystore.NewMemory()
 		must(secret.Create(ctx, "authority", keys[producer]))
 		signer, e := custody.New(custody.Config{KeyID: "authority"}, custody.Deps{Store: secret})
 		must(e)
-		signing, e = seal.NewSealer(seal.SealerConfig{Clock: clock}, seal.SealerDeps{Rule: rule, Signer: signer})
+		slotFile := ""
+		if vote {
+			slotFile = filepath.Join(path, "sealer-slot.json")
+		}
+		signing, e = seal.NewSealer(seal.SealerConfig{Clock: clock, SlotFile: slotFile}, seal.SealerDeps{Rule: rule, Signer: signer})
 		must(e)
+		voterSigner = signer
+	}
+	var voter *poa.Voter
+	if vote {
+		voter, e = poa.NewVoter(poa.VoterConfig{LockFile: filepath.Join(path, "vote-lock.json"), Interval: "5ms", Rebroadcast: "100ms"}, poa.VoterDeps{Choice: branch, Ledger: s, Router: router, Signer: voterSigner})
+		must(e)
+		workers = append(workers, voter)
 	}
 	c, e := consensus.NewAuthority(consensus.AuthorityConfig{Interval: "5ms"}, consensus.AuthorityDeps{Protocol: p, Ledger: s, Builder: b, Importer: imp, Replication: rep, Producer: signing})
 	must(e)
@@ -149,10 +176,10 @@ func startAuthorityNode(t *testing.T, path string, producer int, clock func() ti
 	must(e)
 	http, e := apihttp.New(apihttp.Config{Listen: "127.0.0.1:0"}, apihttp.Deps{Query: query, Network: n, Modules: []httpcap.RouteProvider{routes}})
 	must(e)
-	runner, e := runtime.NewRunner(runtime.RunnerConfig{ShutdownTimeout: "5s"}, runtime.RunnerDeps{Ledger: s, Host: host, Consensus: c, Resources: []core.Lifecycle{n, http}, Workers: []runtime.Worker{http}})
+	runner, e := runtime.NewRunner(runtime.RunnerConfig{ShutdownTimeout: "5s"}, runtime.RunnerDeps{Ledger: s, Host: host, Consensus: c, Resources: []core.Lifecycle{n, http}, Workers: append(workers, http)})
 	must(e)
 	run, cancel := context.WithCancel(ctx)
-	out := &authorityNode{ledger: s, protocol: p, network: n, api: http, cancel: cancel, done: make(chan struct{})}
+	out := &authorityNode{ledger: s, protocol: p, network: n, api: http, voter: voter, choice: branch, cancel: cancel, done: make(chan struct{})}
 	go func() { out.err = runner.Run(run); close(out.done) }()
 	t.Cleanup(func() { out.stop(t) })
 	authorityWait(t, []*authorityNode{out}, func() bool { return len(n.Addresses()) > 0 && len(http.Addresses()) > 0 })

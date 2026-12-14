@@ -1,0 +1,163 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+
+	_ "github.com/lengzhao/GoChainKit/api"
+	_ "github.com/lengzhao/GoChainKit/api/http"
+	_ "github.com/lengzhao/GoChainKit/api/http/account"
+	_ "github.com/lengzhao/GoChainKit/api/http/ops"
+	_ "github.com/lengzhao/GoChainKit/api/metrics"
+	_ "github.com/lengzhao/GoChainKit/builder"
+	_ "github.com/lengzhao/GoChainKit/builder/selector"
+	_ "github.com/lengzhao/GoChainKit/consensus"
+	_ "github.com/lengzhao/GoChainKit/keystore"
+	_ "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	_ "github.com/lengzhao/GoChainKit/keystore/secret"
+	_ "github.com/lengzhao/GoChainKit/keystore/signer"
+	_ "github.com/lengzhao/GoChainKit/mempool"
+	_ "github.com/lengzhao/GoChainKit/model/account"
+	_ "github.com/lengzhao/GoChainKit/network"
+	_ "github.com/lengzhao/GoChainKit/network/identity"
+	_ "github.com/lengzhao/GoChainKit/network/router"
+	_ "github.com/lengzhao/GoChainKit/node"
+	_ "github.com/lengzhao/GoChainKit/node/application"
+	"github.com/lengzhao/GoChainKit/node/assembly"
+	_ "github.com/lengzhao/GoChainKit/node/capabilities"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+	_ "github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	_ "github.com/lengzhao/GoChainKit/replication"
+	"github.com/lengzhao/GoChainKit/shard"
+	_ "github.com/lengzhao/GoChainKit/storage"
+	_ "github.com/lengzhao/GoChainKit/storage/backend"
+	"github.com/lengzhao/pluginkit/app/launch"
+	"github.com/lengzhao/pluginkit/build"
+)
+
+// TestInitGeneratesAssemblableNetwork covers the generated identities,
+// manifest, layout and node graphs; the multi-process run is
+// scripts/shardnet-verify.sh.
+func TestInitGeneratesAssemblableNetwork(t *testing.T) {
+	t.Setenv(passwordEnv, "test-password")
+	ctx := context.Background()
+	out := filepath.Join(t.TempDir(), "net")
+	if e := runInit(ctx, []string{"--out", out, "--shards", "2", "--validators", "4", "--accounts", "2", "--genesis-time", "1700000000", "--p2p-port", "29000", "--api-port", "28000"}); e != nil {
+		t.Fatal(e)
+	}
+	mf, e := shard.Load(filepath.Join(out, "platform.yaml"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, e := os.ReadFile(filepath.Join(out, "network.json"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	var layout Layout
+	if e = json.Unmarshal(raw, &layout); e != nil {
+		t.Fatal(e)
+	}
+	if layout.PlatformID != hexID(mf) || len(layout.Shards) != 2 || mf.Quorum != 3 {
+		t.Fatalf("layout %+v", layout)
+	}
+	peers := map[string]bool{}
+	for _, sl := range layout.Shards {
+		if sl.Network != mf.Network(sl.ID) || len(sl.Nodes) != 4 || len(sl.Faucet.Accounts) != 2 || len(mf.Shards[sl.ID].Allocations) != 2 {
+			t.Fatalf("shard %d layout %+v", sl.ID, sl)
+		}
+		for i, n := range sl.Nodes {
+			peers[n.PeerID] = true
+			if want := 29000 + 100*int(sl.ID) + i; !strings.HasSuffix(n.P2P, "/tcp/"+itoa(want)) || n.API != "http://127.0.0.1:"+itoa(28000+100*int(sl.ID)+i) {
+				t.Fatalf("ports %+v", n)
+			}
+			// The keystore holds the manifest member's consensus key.
+			key, pid, e := identityOf(ctx, n.Directory, false)
+			if e != nil || pid != n.PeerID || !bytes.Equal(key.Bytes, mf.Shards[sl.ID].Members[i].Key.Bytes) {
+				t.Fatalf("identity of %s: %v", n.Member, e)
+			}
+			cfg, e := os.ReadFile(n.Config)
+			if e != nil {
+				t.Fatal(e)
+			}
+			// Seeds: the other members of the same shard only.
+			if c := strings.Count(string(cfg), "/p2p/"); c != 3 {
+				t.Fatalf("%s has %d seeds", n.Member, c)
+			}
+			if !strings.Contains(string(cfg), mf.Network(sl.ID)) || !strings.Contains(string(cfg), "unlocked: true") || !strings.Contains(string(cfg), "maxTransactions: 4000") {
+				t.Fatalf("%s config:\n%s", n.Member, cfg)
+			}
+			// Assembly opens chain.db and is never closed here; leave s1-v02 for
+			// the config regeneration below, which uses the same directory.
+			if n.Member != "s1-v02" {
+				assemble(t, n.Config, mf.Network(sl.ID))
+			}
+		}
+	}
+	if len(peers) != 8 {
+		t.Fatal("peer IDs are not unique")
+	}
+	for _, a := range layout.Shards[1].Faucet.Accounts {
+		var addr shard.HexAddress
+		if e = addr.UnmarshalText([]byte(a.Address)); e != nil || mf.Home([32]byte(addr)) != 1 {
+			t.Fatal("test account outside its shard", a, e)
+		}
+	}
+	if e = runInit(ctx, []string{"--out", out}); e == nil {
+		t.Fatal("init overwrote an existing network")
+	}
+
+	// config: regenerate one member's graph from the manifest and its keystore.
+	node := layout.Shards[1].Nodes[2]
+	target := filepath.Join(t.TempDir(), "node.yaml")
+	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "1", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID}); e != nil {
+		t.Fatal(e)
+	}
+	assemble(t, target, mf.Network(1))
+	other := layout.Shards[1].Nodes[3]
+	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "1", "--member", node.Member, "--dir", other.Directory, "--out", filepath.Join(t.TempDir(), "x.yaml")}); e == nil || !strings.Contains(e.Error(), "does not match") {
+		t.Fatalf("accepted another member's keystore: %v", e)
+	}
+	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "0", "--member", node.Member, "--dir", node.Directory}); e == nil {
+		t.Fatal("accepted a member of another shard")
+	}
+
+	// keygen: a fresh, independent member identity.
+	dir := filepath.Join(t.TempDir(), "member")
+	if e = runKeygen(ctx, []string{"--dir", dir}); e != nil {
+		t.Fatal(e)
+	}
+	if _, _, e = identityOf(ctx, dir, false); e != nil {
+		t.Fatal(e)
+	}
+}
+
+func assemble(t *testing.T, path, network string) {
+	t.Helper()
+	f, e := os.Open(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer f.Close()
+	_, result, e := assembly.Load(context.Background(), f)
+	if e != nil {
+		t.Fatal(path, e)
+	}
+	if _, e = build.RequireByID[launch.InvocationReceiver](result, "application entry", "main"); e != nil {
+		t.Fatal(e)
+	}
+	p, e := build.RequireByID[*composed.Protocol](result, "protocol", "protocol")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if got := p.Protocol().Network; got != network {
+		t.Fatalf("assembled network %q, want %q", got, network)
+	}
+}
+
+func itoa(i int) string { return strconv.Itoa(i) }

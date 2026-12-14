@@ -1,0 +1,44 @@
+// gochainkit-shard generates and observes sharded PoA networks described by a
+// platform manifest (docs/sharding/protocol.md, docs/sharding/network.md).
+//
+//	init    one-host network: N shards × n members, keys, manifest, node configs
+//	keygen  one member's encrypted keystore (consensus + p2p), prints its public identity
+//	config  node configuration for one manifest member and its existing keystore
+//	probe   watch running nodes: slots, missed blocks, drift, rotation, state roots
+package main
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+)
+
+const usage = "usage: gochainkit-shard init|keygen|config|probe [flags]"
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, usage)
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	var e error
+	switch os.Args[1] {
+	case "init":
+		e = runInit(ctx, os.Args[2:])
+	case "keygen":
+		e = runKeygen(ctx, os.Args[2:])
+	case "config":
+		e = runConfig(ctx, os.Args[2:])
+	case "probe":
+		e = runProbe(ctx, os.Args[2:])
+	default:
+		e = fmt.Errorf(usage)
+	}
+	if e != nil {
+		fmt.Fprintln(os.Stderr, e)
+		os.Exit(1)
+	}
+}

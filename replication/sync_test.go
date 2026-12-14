@@ -61,11 +61,11 @@ func (powTestPool) Candidates(context.Context) ([]core.Transaction, error) { ret
 func TestPoWHandlerDescriptorAndSideCursorFallback(t *testing.T) {
 	p := &chainSync{SyncDeps: SyncDeps{Rules: powTestProtocol{}, Ledger: powTestLedger{}, Pool: powTestPool{}}}
 	raw, _ := json.Marshal(syncMessage{})
-	if _, e := p.handle(context.Background(), raw); e == nil {
+	if _, e := p.handle(context.Background(), "test-peer", raw); e == nil {
 		t.Fatal("accepted wrong descriptor")
 	}
 	raw, _ = json.Marshal(syncMessage{Descriptor: p.Rules.Protocol(), Cursor: []byte("side-tip"), Locator: [][]byte{[]byte("genesis")}})
-	out, e := p.handle(context.Background(), raw)
+	out, e := p.handle(context.Background(), "test-peer", raw)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -94,11 +94,11 @@ func TestPoWLargeTransactionBudgetAndRotation(t *testing.T) {
 	small.Sign(key)
 	smallTx, _ := pow.WrapTransaction(small)
 	c := &chainSync{SyncDeps: SyncDeps{Rules: p, Pool: listPoWPool{txs: []core.Transaction{bigTx, smallTx}}}}
-	all, e := c.pendingBytes(context.Background(), 2<<20)
+	all, e := c.pendingBytes(context.Background(), "a", 2<<20)
 	if e != nil || len(all) != 2 {
 		t.Fatal("maximal legal transaction omitted", e)
 	}
-	limited, e := c.pendingBytes(context.Background(), 1024)
+	limited, e := c.pendingBytes(context.Background(), "b", 1024)
 	if e != nil || len(limited) != 1 {
 		t.Fatal("oversized candidate blocked later small transaction", e)
 	}
@@ -128,16 +128,76 @@ func TestPendingPropagatesOnlyExecutable(t *testing.T) {
 	ready, waiting := wrap(1), wrap(9)
 	want, _ := p.EncodeTransaction(ready)
 	c := &chainSync{SyncDeps: SyncDeps{Rules: p, Pool: executablePoWPool{listPoWPool{txs: []core.Transaction{ready, waiting}}, []core.Transaction{ready}}}}
-	for range 2 {
-		out, e := c.pendingBytes(context.Background(), 2<<20)
+	for _, peer := range []string{"a", "b"} {
+		out, e := c.pendingBytes(context.Background(), peer, 2<<20)
 		if e != nil || len(out) != 1 || string(out[0]) != string(want) {
 			t.Fatal("deferred entry propagated", len(out), e)
 		}
 	}
 	// Pools without the capability keep propagating all candidates.
 	c = &chainSync{SyncDeps: SyncDeps{Rules: p, Pool: listPoWPool{txs: []core.Transaction{ready, waiting}}}}
-	if out, e := c.pendingBytes(context.Background(), 2<<20); e != nil || len(out) != 2 {
+	if out, e := c.pendingBytes(context.Background(), "a", 2<<20); e != nil || len(out) != 2 {
 		t.Fatal("fallback to candidates", len(out), e)
+	}
+}
+
+// Each pooled transaction crosses each link once; a peer that disconnected
+// for a round, or a transaction that left and re-entered the pool, is offered again.
+func TestPendingSendsEachTransactionOncePerPeer(t *testing.T) {
+	p, _ := pow.New(pow.Config{ChainID: "once"})
+	key := ed25519.NewKeyFromSeed(make([]byte, 32))
+	wrap := func(nonce uint64) core.Transaction {
+		tx := pow.Transaction{ChainID: "once", Nonce: nonce, Key: []byte("k"), Value: []byte("v")}
+		tx.Sign(key)
+		out, _ := pow.WrapTransaction(tx)
+		return out
+	}
+	first, second := wrap(1), wrap(2)
+	pool := &listPoWPool{txs: []core.Transaction{first}}
+	c := &chainSync{SyncDeps: SyncDeps{Rules: p, Pool: pool}}
+	ctx := context.Background()
+	count := func(peer string) int {
+		t.Helper()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		out, e := c.pendingBytes(ctx, peer, 2<<20)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return len(out)
+	}
+	if count("a") != 1 || count("a") != 0 || count("b") != 1 {
+		t.Fatal("first transaction not sent exactly once per peer")
+	}
+	pool.txs = append(pool.txs, second)
+	if count("a") != 1 || count("a") != 0 {
+		t.Fatal("new transaction not sent exactly once")
+	}
+	// Received from c: never echoed back to it.
+	c.mu.Lock()
+	c.markKnown("c", first.ID())
+	c.mu.Unlock()
+	if count("c") != 1 {
+		t.Fatal("echoed a transaction to the peer it came from")
+	}
+	// Left the pool: forgotten, so a later re-entry is offered again.
+	pool.txs = []core.Transaction{second}
+	count("a")
+	pool.txs = []core.Transaction{first, second}
+	if count("a") != 1 {
+		t.Fatal("re-entered transaction not offered")
+	}
+	// Still pooled after ResendAfter: offered again (the peer may have dropped it).
+	c.mu.Lock()
+	c.known["a"][second.ID()] = time.Now().Add(-ResendAfter)
+	c.mu.Unlock()
+	if count("a") != 1 || count("a") != 0 {
+		t.Fatal("stale transaction not resent exactly once")
+	}
+	// Disconnected for a round: served afresh.
+	c.forgetPeers([]string{"b"})
+	if count("a") != 2 || count("b") != 1 { // b still knows first; only second is new to it
+		t.Fatal("peer state not reset on disconnect")
 	}
 }
 
@@ -165,7 +225,7 @@ func TestPoWHandlerRequestCancellationNotFatal(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	raw, _ := json.Marshal(p.message())
-	_, e := p.handle(ctx, raw)
+	_, e := p.handle(ctx, "test-peer", raw)
 	if !errors.Is(e, context.Canceled) {
 		t.Fatal(e)
 	}
@@ -360,7 +420,7 @@ func TestSyncServeReadsBoundedAndFollowsReorg(t *testing.T) {
 	request := func(locator core.ID) []string {
 		t.Helper()
 		raw, _ := json.Marshal(syncMessage{Descriptor: p.Rules.Protocol(), Locator: [][]byte{[]byte(locator)}})
-		out, e := p.handle(context.Background(), raw)
+		out, e := p.handle(context.Background(), "test-peer", raw)
 		if e != nil {
 			t.Fatal(e)
 		}

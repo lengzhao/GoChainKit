@@ -44,7 +44,7 @@ func TestSyncServesFromLedgerHeightIndex(t *testing.T) {
 			req.Cursor = []byte(cursor)
 		}
 		raw, _ := json.Marshal(req)
-		out, e := s.handle(ctx, raw)
+		out, e := s.handle(ctx, "test-peer", raw)
 		if e != nil {
 			t.Fatal(e)
 		}

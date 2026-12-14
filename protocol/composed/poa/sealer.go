@@ -27,17 +27,23 @@ type SealerDeps struct {
 	Observer observe.AuthorityObserver `json:"observer,omitempty"`
 }
 type SealerConfig struct {
-	Clock func() time.Time `json:"-"`
+	// SlotFile persists the highest signed slot before every signature, so a
+	// restarted sealer never signs a second block for the same slot. Empty
+	// keeps the guard in memory only (tests and throwaway devnets).
+	SlotFile string           `json:"slotFile,omitempty"`
+	Clock    func() time.Time `json:"-"`
 }
+type slotRecord struct{ Signed uint64 }
 type Sealer struct {
 	deps  SealerDeps
 	clock func() time.Time
 	// mu serializes Seal so that at most one block is signed per slot. signed
 	// is the highest slot this sealer has produced a signature for; a reorg
 	// within that slot must not cause a second, conflicting block (equivocation).
-	// The guard is process-local: a restart within the same slot is not covered.
+	// With SlotFile the guard is persisted before signing and reloaded on start.
 	mu     sync.Mutex
 	signed uint64
+	record durable
 	// tracked is the latest slot seen by Ready and assigned whether Ready
 	// found it to be this signer's turn. When Ready first sees a later slot,
 	// an assigned tracked slot that was not signed is reported as missed.
@@ -53,7 +59,13 @@ func NewSealer(c SealerConfig, d SealerDeps) (*Sealer, error) {
 	if c.Clock == nil {
 		c.Clock = time.Now
 	}
-	return &Sealer{deps: d, clock: c.Clock}, nil
+	s := &Sealer{deps: d, clock: c.Clock, record: durable{c.SlotFile}}
+	var r slotRecord
+	if _, e := s.record.load(&r); e != nil {
+		return nil, fmt.Errorf("authority sealer slot record: %w", e)
+	}
+	s.signed = r.Signed
+	return s, nil
 }
 
 func (s *Sealer) lastSigned() uint64 {
@@ -171,6 +183,11 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 	defer s.mu.Unlock()
 	if slot <= s.signed {
 		return nil, core.ErrNoProposal
+	}
+	// Record the slot before signing: a crash after this point can only lose
+	// the slot, never sign it twice.
+	if e = s.record.store(slotRecord{Signed: slot}); e != nil {
+		return nil, fmt.Errorf("authority sealer slot record: %w", e)
 	}
 	v.Proof, e = s.deps.Signer.Sign(ctx, domain, payload)
 	if e != nil {

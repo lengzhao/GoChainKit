@@ -12,6 +12,7 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
@@ -21,17 +22,34 @@ import (
 type Config struct {
 	Network     string
 	Allocations []assetcap.Allocation
+	// Shard enables cross-shard transfers and claims; nil keeps a plain chain.
+	Shard *ShardConfig
+	// Verifier checks claim source proofs; required with Shard.
+	Verifier shardcap.SourceVerifier
 }
 type Engine struct {
 	network     string
 	allocations []assetcap.Allocation
+	shard       *ShardConfig
+	verifier    shardcap.SourceVerifier
 }
+
+// Transaction kinds (protocol.md D4). Zero is the plain transfer.
+const (
+	KindTransfer  uint8 = 0
+	KindXTransfer uint8 = 2
+	KindClaim     uint8 = 5
+)
+
 type Transaction struct {
 	Network              string
+	Kind                 uint8 `json:",omitempty"`
 	Nonce                uint64
 	To                   assetcap.Address
 	Amount, Fee          uint64
 	PublicKey, Signature []byte
+	// Claim is the payload of KindClaim; claims are unsigned.
+	Claim *shardcap.Claim `json:",omitempty"`
 }
 type transaction struct {
 	value Transaction
@@ -42,9 +60,16 @@ func (t *transaction) ID() core.ID { return t.id }
 func (t Transaction) clone() Transaction {
 	t.PublicKey = bytes.Clone(t.PublicKey)
 	t.Signature = bytes.Clone(t.Signature)
+	t.Claim = cloneClaim(t.Claim)
 	return t
 }
 func (t Transaction) payload() ([]byte, error) {
+	if t.Kind == KindClaim {
+		return nil, checkClaimShape(t)
+	}
+	if t.Kind != KindTransfer && t.Kind != KindXTransfer || t.Claim != nil {
+		return nil, fmt.Errorf("invalid account transaction kind")
+	}
 	if t.Network == "" || len(t.Network) > 128 || t.Nonce == 0 || t.Amount == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("invalid account transaction")
 	}
@@ -72,7 +97,7 @@ func verify(t Transaction, network string) error {
 		return fmt.Errorf("wrong account network")
 	}
 	payload, err := t.payload()
-	if err != nil {
+	if err != nil || t.Kind == KindClaim {
 		return err
 	}
 	if len(t.Signature) != ed25519.SignatureSize || !ed25519.Verify(t.PublicKey, payload, t.Signature) {
@@ -115,7 +140,10 @@ func New(c Config) (*Engine, error) {
 			return nil, err
 		}
 	}
-	return &Engine{c.Network, append([]assetcap.Allocation(nil), c.Allocations...)}, nil
+	if err := checkShardConfig(c); err != nil {
+		return nil, err
+	}
+	return &Engine{network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), shard: c.Shard, verifier: c.Verifier}, nil
 }
 func (e *Engine) Protocol() core.ProtocolDescriptor {
 	return core.ProtocolDescriptor{Name: "account", Version: "1", Network: e.network}
@@ -182,12 +210,15 @@ func (e *Engine) EncodeTransaction(tx core.Transaction) ([]byte, error) {
 	return json.Marshal(t)
 }
 func (e *Engine) DecodeTransaction(data []byte) (core.Transaction, error) {
-	if len(data) > 4096 {
+	if len(data) > MaxClaimBytes {
 		return nil, fmt.Errorf("account transaction too large")
 	}
 	var t Transaction
 	if err := jsoncodec.Canonical(data, &t); err != nil {
 		return nil, err
+	}
+	if t.Kind != KindClaim && len(data) > MaxTransactionBytes {
+		return nil, fmt.Errorf("account transaction too large")
 	}
 
 	tx, err := Wrap(t)
@@ -197,7 +228,9 @@ func (e *Engine) DecodeTransaction(data []byte) (core.Transaction, error) {
 	if err := verify(t, e.network); err != nil {
 		return nil, err
 	}
-
+	if err := e.checkKind(t); err != nil {
+		return nil, err
+	}
 	return tx, nil
 }
 func (e *Engine) ValidateTransaction(ctx context.Context, tx core.Transaction) error {
@@ -208,6 +241,9 @@ func (e *Engine) ValidateTransaction(ctx context.Context, tx core.Transaction) e
 	if err == nil {
 		err = verify(t, e.network)
 	}
+	if err == nil {
+		err = e.checkKind(t)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", core.ErrInvalidTransaction, err)
 	}
@@ -217,11 +253,23 @@ func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []cor
 	state := view.New(parent)
 	out := model.Transition{Writes: map[string][]byte{}}
 	var fees uint64
+	var flow supplyFlow
 	for _, tx := range txs {
 		if err := e.ValidateTransaction(ctx, tx); err != nil {
 			return model.Transition{}, err
 		}
 		t, _ := Unwrap(tx)
+		if t.Kind == KindClaim {
+			credited, err := e.executeClaim(ctx, state, tx, t)
+			if err != nil {
+				return model.Transition{}, err
+			}
+			if flow.in, err = asset.Add(flow.in, credited); err != nil {
+				return model.Transition{}, err
+			}
+			out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: []byte{KindClaim}})
+			continue
+		}
 		sender := asset.AddressOf(t.PublicKey)
 		balance, nonce, err := read(ctx, state, sender)
 		if err != nil {
@@ -242,6 +290,17 @@ func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []cor
 		}
 		// Apply sender first so a self-transfer debits only the fee.
 		state.Set(key(sender), encodeAccount(balance-cost, t.Nonce))
+		if t.Kind == KindXTransfer {
+			msg, err := e.emit(ctx, state, tx, sender, t)
+			if err != nil {
+				return model.Transition{}, err
+			}
+			// Both totals are bounded by the 2^63 genesis supply.
+			fees, _ = asset.Add(fees, t.Fee)
+			flow.out, _ = asset.Add(flow.out, t.Amount)
+			out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: append([]byte{KindXTransfer}, msg.Encode()...)})
+			continue
+		}
 		receiverBalance, receiverNonce, err := read(ctx, state, t.To)
 		if err != nil {
 			return model.Transition{}, err
@@ -256,6 +315,12 @@ func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []cor
 			return reject(core.TransactionRejected, "fee total overflow")
 		}
 		out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: []byte{1}})
+	}
+	if e.shard != nil {
+		flow.burned = fees
+		if err := addSupply(ctx, state, flow); err != nil {
+			return model.Transition{}, err
+		}
 	}
 	out.Writes, _ = state.Changes()
 	out.Effects = []model.Effect{asset.Fee(fees)}
@@ -296,6 +361,9 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 		return core.Admission{}, err
 	}
 	t, _ := Unwrap(tx)
+	if t.Kind == KindClaim {
+		return e.admitClaim(ctx, s, tx, t)
+	}
 	sender := asset.AddressOf(t.PublicKey)
 	a, err := ReadAccount(ctx, s, sender)
 	if err != nil {
