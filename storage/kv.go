@@ -82,6 +82,7 @@ type KVStore struct {
 	// sideMu serializes branch imports and admission with the side index.
 	sideMu sync.Mutex
 	sides  sideIndex
+	blocks *blockCache
 	// sidesDirty asks the next admission to rebuild the side index; set by
 	// Prune without taking sideMu.
 	sidesDirty atomic.Bool
@@ -114,6 +115,9 @@ func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	policySafety, policyOK := policy.(chaincap.SideBranchPruning)
 	evict := protocolOK && policyOK && protocolSafety.AllowsSideBranchPruning() && policySafety.AllowsSideBranchPruning()
 	s := &KVStore{pins: make(map[statetree.NodeID]int), policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer, side: side, evictSides: evict, fullCheck: c.FullBranchCheck}
+	if body == nil {
+		s.blocks = newBlockCache()
+	}
 	s.nodes = newNodeStore(c.NodeCacheBytes, s.database)
 	return s, nil
 }
@@ -369,7 +373,14 @@ func (s *KVStore) Block(ctx context.Context, id core.ID) (core.Block, error) {
 	if e != nil {
 		return nil, e
 	}
-	return decodeLocalBlock(ctx, s.p, data, id, s.body)
+	if b := s.blocks.get(id, len(data)); b != nil {
+		return b, nil
+	}
+	b, e := decodeLocalBlock(ctx, s.p, data, id, s.body)
+	if e == nil {
+		s.blocks.put(id, len(data), b)
+	}
+	return b, e
 }
 func (s *KVStore) Receipt(ctx context.Context, id core.ID) (core.Receipt, error) {
 	var r core.Receipt

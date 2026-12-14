@@ -17,7 +17,7 @@ import (
 	"syscall"
 )
 
-const usage = "usage: gochainkit-shard init|keygen|config|probe|gateway|isolation [flags]"
+const usage = "usage: gochainkit-shard init|keygen|config|probe|bench|gateway|isolation [flags]"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -36,6 +36,8 @@ func main() {
 		e = runConfig(ctx, os.Args[2:])
 	case "probe":
 		e = runProbe(ctx, os.Args[2:])
+	case "bench":
+		e = runBench(ctx, os.Args[2:])
 	case "gateway":
 		e = runGateway(ctx, os.Args[2:])
 	case "isolation":

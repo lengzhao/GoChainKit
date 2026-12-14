@@ -33,6 +33,9 @@ type policy struct {
 	PerSender        int
 	SyncInterval     string
 	ConsensusTick    string
+	// BuildTime bounds block building to 40% of the slot so the producer
+	// seals and broadcasts inside it (shard 04).
+	BuildTime string
 }
 
 func defaultPolicy(m *shard.Manifest) policy {
@@ -42,6 +45,7 @@ func defaultPolicy(m *shard.Manifest) policy {
 		PerSender:        256,
 		SyncInterval:     "100ms",
 		ConsensusTick:    "100ms",
+		BuildTime:        fmt.Sprintf("%dms", m.SlotSeconds*400),
 	}
 }
 
@@ -91,7 +95,7 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 		"pool":        plugin("mempool/memory", map[string]any{"maxTransactions": pol.PoolTransactions, "maxBytes": pol.PoolBytes, "maxPerSender": pol.PerSender, "nonceWindow": pol.PerSender}, m("protocol", "protocol", "ledger", "ledger", "observer", "metrics")),
 		"executor":    plugin("protocol/composed/executor", nil, m("protocol", "protocol", "history", "ledger")),
 		"selector":    plugin("builder/selector/fifo", nil, m("protocol", "protocol")),
-		"builder":     plugin("builder/basic", map[string]any{"maxTransactionBytes": mf.Limits.MaxBlockBytes, "maxTransactions": mf.Limits.MaxBlockTransactions}, m("protocol", "protocol", "ledger", "ledger", "pool", "pool", "executor", "executor", "selector", "selector")),
+		"builder":     plugin("builder/basic", map[string]any{"maxTransactionBytes": mf.Limits.MaxBlockBytes, "maxTransactions": mf.Limits.MaxBlockTransactions, "maxBuildTime": pol.BuildTime}, m("protocol", "protocol", "ledger", "ledger", "pool", "pool", "executor", "executor", "selector", "selector")),
 		"host":        plugin("node/coordinator", nil, m("protocol", "protocol", "ledger", "ledger", "builder", "builder", "executor", "executor", "pool", "pool")),
 		"key-secret":  plugin("keystore/secret/env", map[string]any{"environment": "GOCHAINKIT_KEYSTORE_PASSWORD"}, nil),
 		"keys":        plugin("keystore/encrypted-file", map[string]any{"directory": filepath.Join(n.Directory, "keys")}, m("secret", "key-secret")),

@@ -333,7 +333,18 @@ func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.
 			p.Observer.Reorg(n)
 		}
 	}
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	ctx = cleanup
 	defer func() {
+		// Pool maintenance is best effort: a transaction not removed is
+		// evicted as consumed at the next refresh, and one not re-admitted
+		// from a detached block is resubmitted by its wallet. Running out of
+		// the cleanup budget under load therefore must not stop the node
+		// (shard 04: 21 members at 200 TPS lost 7 members this way).
+		if returnErr != nil && cleanup.Err() != nil && pureCancellation(returnErr) {
+			returnErr = nil
+		}
 		if returnErr != nil {
 			var committed *core.CommittedError
 			if !errors.As(returnErr, &committed) {
@@ -341,9 +352,6 @@ func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.
 			}
 		}
 	}()
-	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer stop()
-	ctx = cleanup
 	// Valid transactions on a stored noncanonical branch must remain eligible
 	// for the local chain. Independent miners may never select a weaker branch.
 	if change.OldHead == change.NewHead {

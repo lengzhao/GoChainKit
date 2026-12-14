@@ -51,6 +51,7 @@ type Engine struct {
 	verifier    shardcap.SourceVerifier
 	chain       atomic.Pointer[core.ID]
 	contracts   *contracts
+	verified    *sigCache
 }
 
 // Transaction kinds (protocol.md D4). Zero is the plain transfer.
@@ -257,7 +258,7 @@ func New(c Config) (*Engine, error) {
 	if err := checkShardConfig(c); err != nil {
 		return nil, err
 	}
-	e := &Engine{network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), signatures: c.Signatures, shard: c.Shard, verifier: c.Verifier}
+	e := &Engine{network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), signatures: c.Signatures, shard: c.Shard, verifier: c.Verifier, verified: newSigCache()}
 	if c.Contracts != nil {
 		var err error
 		if e.contracts, err = newContracts(*c.Contracts); err != nil {
@@ -307,8 +308,13 @@ func (e *Engine) check(ctx context.Context, t Transaction) error {
 	if chain == "" {
 		return fmt.Errorf("account engine not bound to a chain")
 	}
-	if err = e.signatures.Verify(ctx, signcap.PublicKey{Algorithm: KeyAlgorithm, Bytes: t.PublicKey}, Domain(chain), payload, t.Signature); err != nil {
-		return fmt.Errorf("invalid account signature: %w", err)
+	domain := Domain(chain)
+	k := sigKey(string(domain.Chain), domain.Purpose+"/"+domain.Version, t.PublicKey, payload, t.Signature)
+	if !e.verified.has(k) {
+		if err = e.signatures.Verify(ctx, signcap.PublicKey{Algorithm: KeyAlgorithm, Bytes: t.PublicKey}, domain, payload, t.Signature); err != nil {
+			return fmt.Errorf("invalid account signature: %w", err)
+		}
+		e.verified.add(k)
 	}
 	if t.isContract() {
 		if e.contracts == nil {
