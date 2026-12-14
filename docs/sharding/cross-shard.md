@@ -49,6 +49,34 @@ OutRoot = H(domain, platform, sourceShard, slot, nextHop, count, canonicalLength
 | 块承诺了错误高度、非法目的地或违反协议的消息 | 有充分证据后拒绝该候选块 |
 | 引用块被源片改选 | 按[联动回滚规则](protocol.md)重新选链与重放 |
 
+### D10 实现（S3）
+
+`replication/neighbor` 实现 NeighborSync / NeighborStore，编码无关；`protocol/composed/poa.NeighborVerifier` 和 `composed.(*Protocol).NeighborHeader/NeighborList` 提供 composed PoA 的具体编码（契约见 `cap/shard/neighbor.go`）。
+
+- **头**：`/blocks/{hash}` 返回 `{"shard","hash","raw"}`，`raw` 是 `composed.NeighborEnvelope{Header, Proof}` 的规范 JSON（不含区块体）。验证器按邻片清单身份检查 binding、父链与高度、出块人与签章、终局证书和 Links 结构（活跃边恰有条目、32 字节方向根、引用期前无引用、首个引用指向创世、此后必须有前驱）。邻片自身引用是否为其邻片的规范块由该片法定人数和终局证据负责，本片不递归验证。
+- **选链与终局**：每个邻片维护已验证头树，按 `(Justified, View, Height, ID 较小)` 选规范链，且不离开最高终局检查点。块 A 的终局证据为“已验证头链上存在 Y，`Y.Finalized` 覆盖 A”。两个互斥检查点触发 `ErrSafetyHalt`，依赖它的查询与 `Run` 停止。
+- **列表**：`/outbox/{nextHop}?page=N` 每页重复 `block/nextHop/pages/count`。取数端要求页号连续、全部页绑定同一块和方向、条数一致，然后按接收方方向重算 OutRoot。删改、重复、换序、混用分叉页、伪造空列表、换方向、伪造规范头、按错哈希返回块都记为提供者错误，降级该来源并换源；超时、404、缺页记为 `ErrUnavailable`，暂缓重试（`Wait` 指数退避），不当作空列表。
+- **缓存与归档**：按 (链, 块哈希, 方向) 缓存，归档写入 `cap/storage`（`neighbor/headers/v1`、`neighbor/lists/v1`），只写验证通过的数据。启动时重新验证归档头，读取缓存或归档列表前按头重算方向根，篡改的归档会被丢弃并重新取数。断网后已取齐的槽可直接重放；`Sync.Serving` 让归档节点作为其他节点的数据源。
+- **引用**：`Sync` 实现 `shardcap.ReferenceSource`：`Reference` 只读本地已验证视图，`VerifyReference` 检查高度、规范性（`ErrNotCanonical` 可随邻片改选撤销）与连续性（CV-18）。`Inputs(slot)` 按邻片 ID 升序给出引用块和完整列表，`Prefetch/Run` 利用 K 槽缓冲预取，并根据提供者链头发现较短的高视图重建分支。`Stats` 记录命中、未命中、提供者错误、不可用、重组和等待时间。
+- **网关**：`GET /v1/accounts/{addr}?shard=k` 与 `GET /v1/fees?shard=k` 必须显式指定片号，缺省不默认 0；不再按地址取模选片（见[路由](routing.md)）。
+
+**可复现示例**：`go test ./replication/neighbor -run ExampleHandler -v` 启动 D10 服务并打印按高度发现、按哈希取块、两页列表、创世空列表和链头以上高度的应答；`go test ./protocol/composed/poa -run TestNeighbor -v` 运行两组真实 PoA 分片（各 4 成员，K=3），双方经 HTTP 互取邻片数据出块与验证，并校验非空列表、终局证据、离线重放和伪造头拒绝。接口形态：
+
+```text
+GET /v1/shards/0/heights/1
+{"height":1,"ids":["<hex>"],"head":"<hex>","headHeight":1,"finalized":0}
+GET /v1/shards/0/blocks/<hex>
+{"shard":0,"hash":"<hex>","raw":"<base64 NeighborEnvelope>"}
+GET /v1/shards/0/blocks/<hex>/outbox/1?page=0
+{"block":"<hex>","nextHop":1,"index":0,"pages":2,"count":3,"items":["<base64 envelope>", ...]}
+```
+
+**节点装配**：多片清单生成的 `node.yaml` 启用邻片协议。`protocol` 绑定本片 Layout（进入创世绑定，`Bindings` 同步改为带 Layout 推导），`references` 指向 `replication/neighbor` 服务；该服务使用 `protocol/composed/poa/neighbor-verifier` 验证邻片头，归档写入成员目录下的 `neighbor.db`，作为节点资源和后台任务运行，首次查询时自动打开归档（账本恢复会在资源启动前验证链头）。`replication/neighbor/server` 作为 API 模块挂载上述三条只读路由，同时提供本链数据和本节点已验证的邻片归档。`init` 自动把邻片成员的 API 写入 `endpoints`；单独生成配置时用 `gochainkit-shard config --neighbor <片号>=http://host:port`（每个邻片至少一个），缺失则拒绝生成。构块时邻片数据未齐返回 `ErrNoProposal`，本槽不出块、稍后重试，节点不退出。
+
+真实进程验证（3 片 × 4 成员，`--delay-seconds 6`，K=3）：各片持续出块，片 1@52 的父向引用等于片 0@49 的规范块，片 1 节点能提供它归档的片 0 数据。停掉片 0 全部成员后，片 1、片 2 停在 70（片 0 最后高度 67 + K）且进程存活；片 0 重启后三片同步推进，邻片始终落后 K。网关按 `?shard=0/1/2` 查询同一地址得到三个独立账户，缺省片号返回 400，未知片号返回 404。
+
+账户模型尚未产生出站信封，真实节点上的列表为空；非空列表由 composed PoA 双片测试覆盖。旧的 Claim 流程在启用 Layout 后不再产生 Outbox 承诺，入站执行与清理分别在 S4、S7 完成。`/transfers/...` 查询属 S6。
+
 ## D11 确定性执行与重放
 
 1. 构块者和验证者使用相同规则解析邻片引用。取数层先取得并验证所有依赖，生成按块哈希固定的只读输入。提交前重查依赖版本，发生改选则放弃过期结果。

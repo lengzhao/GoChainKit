@@ -46,9 +46,16 @@ func Bindings(mf *shard.Manifest) ([]poa.SourceShard, error) {
 	}
 	defer done()
 	out := make([]poa.SourceShard, mf.ShardCount)
+	// Multi-shard nodes bind their neighbor layout into genesis (graph.go).
+	layouts := make([]*shardcap.Layout, mf.ShardCount)
+	if mf.ShardCount > 1 {
+		if layouts, e = Layouts(mf); e != nil {
+			return nil, e
+		}
+	}
 	for i := range mf.Shards {
 		s := &mf.Shards[i]
-		g, e := genesis(mf, s, nil, contracts)
+		g, e := genesis(mf, s, layouts[i], contracts)
 		if e != nil {
 			return nil, e
 		}

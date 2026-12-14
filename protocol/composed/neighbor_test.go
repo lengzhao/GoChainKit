@@ -307,7 +307,8 @@ func TestLinksAcrossWindow(t *testing.T) {
 			if e := blind.candidate(k, func(*composed.Header) {}); e != nil {
 				t.Fatalf("h=K needs no source: %v", e)
 			}
-			if _, _, e := c.build(); !errors.Is(e, shardcap.ErrUnavailable) {
+			// Drafting waits: no proposal this tick, never a fatal error.
+			if _, _, e := c.build(); !errors.Is(e, core.ErrNoProposal) || !strings.Contains(e.Error(), shardcap.ErrUnavailable.Error()) {
 				t.Fatalf("drafting K+2 without data: %v", e)
 			}
 			src.upTo = 2

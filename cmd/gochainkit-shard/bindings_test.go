@@ -46,8 +46,10 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if bytes.Equal(own.Header.Binding, plain[i].Binding) {
-				t.Fatalf("N=%d shard %d: layout outside the binding", n, i)
+			// Multi-shard bindings are those of the layout nodes run with; a
+			// one-shard platform runs as a plain chain without a layout.
+			if bytes.Equal(own.Header.Binding, plain[i].Binding) != (n > 1) {
+				t.Fatalf("N=%d shard %d: layout and derived binding disagree", n, i)
 			}
 			b, _ := composed.Wrap(own)
 			for _, other := range layouts {

@@ -427,15 +427,10 @@ func (d *isolation) checkRouting(ctx context.Context) {
 			d.check(fmt.Sprintf("shard %d routed transfer", s), false, "%v", e)
 			continue
 		}
+		// Accounts are per chain: any address can receive on shard s.
 		var to assetcap.Address
-		to[31] = 0x08
-		for i := uint64(1); ; i++ {
-			to[7], to[6] = byte(i), byte(i>>8)
-			if d.mf.Home(to) == s {
-				break
-			}
-		}
-		before, _ := d.balance(ctx, to)
+		to[31], to[30] = 0x08, byte(s)
+		before, _ := d.balance(ctx, s, to)
 		_, body, e := d.transfer(ctx, s, f, to)
 		clear(f.key)
 		if e != nil {
@@ -460,17 +455,17 @@ func (d *isolation) checkRouting(ctx context.Context) {
 			}
 			time.Sleep(500 * time.Millisecond)
 		}
-		after, _ := d.balance(ctx, to)
+		after, _ := d.balance(ctx, s, to)
 		st, _ := d.status(ctx, d.gateway+"/v1/transactions/"+id)
 		d.check(fmt.Sprintf("shard %d routed transfer", s), confirmed && after == before+1 && st == 200,
 			"tx %.16s… confirmed in block %.16v… after %s; recipient %d → %d; lookup without shard %d", id, where, time.Since(began).Round(100*time.Millisecond), before, after, st)
 	}
 }
 
-func (d *isolation) balance(ctx context.Context, a assetcap.Address) (uint64, error) {
+func (d *isolation) balance(ctx context.Context, s uint32, a assetcap.Address) (uint64, error) {
 	var acct struct {
 		Balance uint64 `json:"balance,string"`
 	}
-	e := d.c.get(ctx, d.gateway+"/v1/accounts/"+hex.EncodeToString(a[:]), &acct)
+	e := d.c.get(ctx, fmt.Sprintf("%s/v1/accounts/%x?shard=%d", d.gateway, a[:], s), &acct)
 	return acct.Balance, e
 }
