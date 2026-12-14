@@ -14,6 +14,7 @@ import (
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
@@ -168,7 +169,7 @@ func (c *chain) deploy(limit uint64) core.Transaction {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	return c.sign(account.Transaction{Code: code, GasLimit: limit, Fee: limit})
+	return c.sign(account.Transaction{Kind: account.KindDeploy, Code: code, GasLimit: limit, Fee: limit})
 }
 
 func (c *chain) call(address core.ID, limit uint64, fn string, args ...any) core.Transaction {
@@ -182,7 +183,7 @@ func (c *chain) call(address core.ID, limit uint64, fn string, args ...any) core
 		c.t.Fatal(err)
 	}
 	// Fee above GasLimit*GasPrice: the surplus is refunded with unused gas.
-	return c.sign(account.Transaction{To: to, Input: in, GasLimit: limit, Fee: limit + 7})
+	return c.sign(account.Transaction{Kind: account.KindCall, To: to, Input: in, GasLimit: limit, Fee: limit + 7})
 }
 
 // address names the contract deployed by this sender at nonce.
@@ -414,8 +415,8 @@ func TestDeployFailures(t *testing.T) {
 	bad[len(bad)/2] ^= 0xff
 	garbage := []byte("not deflate")
 	rs, blockFee := c.block(
-		c.sign(account.Transaction{Code: garbage, GasLimit: 1_000_000, Fee: 1_000_000}),
-		c.sign(account.Transaction{Code: bad, GasLimit: 15_000_000, Fee: 15_000_000}),
+		c.sign(account.Transaction{Kind: account.KindDeploy, Code: garbage, GasLimit: 1_000_000, Fee: 1_000_000}),
+		c.sign(account.Transaction{Kind: account.KindDeploy, Code: bad, GasLimit: 15_000_000, Fee: 15_000_000}),
 		c.deploy(5_000_000), // below intrinsic gas
 	)
 	for i, status := range []string{account.StatusRevert, account.StatusRevert, account.StatusOutOfGas} {
@@ -485,15 +486,17 @@ func TestDispositions(t *testing.T) {
 	in, _ := contract.EncodeCall("Count")
 	to, _ := account.ContractAddress(address)
 	for name, tx := range map[string]account.Transaction{
-		"amount":       {To: to, Input: in, GasLimit: 1, Fee: 1, Amount: 1},
-		"no fee":       {To: to, Input: in, GasLimit: 1},
-		"no gas":       {To: to, Input: in, Fee: 1},
-		"both":         {Code: []byte{1}, Input: in, GasLimit: 1, Fee: 1},
-		"call no to":   {Input: in, GasLimit: 1, Fee: 1},
-		"call salt":    {To: to, Input: in, Salt: make([]byte, 32), GasLimit: 1, Fee: 1},
-		"deploy to":    {To: to, Code: []byte{1}, GasLimit: 1, Fee: 1},
-		"short salt":   {Code: []byte{1}, Salt: []byte{1}, GasLimit: 1, Fee: 1},
+		"amount":       {Kind: account.KindCall, To: to, Input: in, GasLimit: 1, Fee: 1, Amount: 1},
+		"no fee":       {Kind: account.KindCall, To: to, Input: in, GasLimit: 1},
+		"no gas":       {Kind: account.KindCall, To: to, Input: in, Fee: 1},
+		"both":         {Kind: account.KindDeploy, Code: []byte{1}, Input: in, GasLimit: 1, Fee: 1},
+		"call no to":   {Kind: account.KindCall, Input: in, GasLimit: 1, Fee: 1},
+		"call salt":    {Kind: account.KindCall, To: to, Input: in, Salt: make([]byte, 32), GasLimit: 1, Fee: 1},
+		"deploy to":    {Kind: account.KindDeploy, To: to, Code: []byte{1}, GasLimit: 1, Fee: 1},
+		"short salt":   {Kind: account.KindDeploy, Code: []byte{1}, Salt: []byte{1}, GasLimit: 1, Fee: 1},
 		"transfer gas": {To: c.sender, Amount: 1, GasLimit: 1},
+		"call code":    {Kind: account.KindCall, To: to, Input: in, Code: []byte{1}, GasLimit: 1, Fee: 1},
+		"bad kind":     {Kind: 9, To: to, Input: in, GasLimit: 1, Fee: 1},
 	} {
 		tx.Network, tx.Nonce = network, 9
 		if err := tx.Sign(c.key); err == nil {
@@ -502,8 +505,8 @@ func TestDispositions(t *testing.T) {
 	}
 	max := account.DefaultGasSchedule.MaxGas
 	for name, tx := range map[string]account.Transaction{
-		"above max gas":   {To: to, Input: in, GasLimit: max + 1, Fee: max + 1},
-		"fee below limit": {To: to, Input: in, GasLimit: 1000, Fee: 999},
+		"above max gas":   {Kind: account.KindCall, To: to, Input: in, GasLimit: max + 1, Fee: max + 1},
+		"fee below limit": {Kind: account.KindCall, To: to, Input: in, GasLimit: 1000, Fee: 999},
 	} {
 		tx.Network, tx.Nonce = network, 9
 		if err := tx.Sign(c.key); err != nil {
@@ -599,7 +602,7 @@ func TestDeploySalt(t *testing.T) {
 	if want == c.address(1) {
 		t.Fatal("salt ignored")
 	}
-	rs, _ := c.block(c.sign(account.Transaction{Code: code, Salt: salt[:], GasLimit: 11_000_000, Fee: 11_000_000}))
+	rs, _ := c.block(c.sign(account.Transaction{Kind: account.KindDeploy, Code: code, Salt: salt[:], GasLimit: 11_000_000, Fee: 11_000_000}))
 	if rs[0].Status != account.StatusSuccess || rs[0].Contract != string(want) {
 		t.Fatalf("salted deploy %+v, want %s", rs[0], want)
 	}
@@ -653,7 +656,7 @@ func TestCodecAndBinding(t *testing.T) {
 		t.Fatalf("round trip: %v", err)
 	}
 	deploy := c.deploy(11_000_000)
-	if data, err := c.engine.EncodeTransaction(deploy); err != nil || len(data) > account.MaxTransactionBytes {
+	if data, err := c.engine.EncodeTransaction(deploy); err != nil || len(data) > account.MaxContractTransactionBytes {
 		t.Fatalf("deploy encoding %d bytes: %v", len(data), err)
 	} else if back, err := c.engine.DecodeTransaction(data); err != nil || back.ID() != deploy.ID() {
 		t.Fatalf("deploy round trip: %v", err)
@@ -679,5 +682,104 @@ func TestCodecAndBinding(t *testing.T) {
 	versions := map[string]bool{plain.Protocol().Version: true, c.engine.Protocol().Version: true, other.Protocol().Version: true}
 	if len(versions) != 3 || plain.Protocol().Version != "1" {
 		t.Fatalf("versions %v", versions)
+	}
+}
+
+type rejectSources struct{}
+
+func (rejectSources) VerifySource(context.Context, uint32, []byte) (shardcap.Source, error) {
+	return shardcap.Source{}, context.Canceled
+}
+
+// On a sharded chain (protocol.md D6/D7) contract transactions must originate
+// on the sender's shard, calls must target a local contract and deployments
+// must land on this shard; wallets choose Salt accordingly. Contract fees are
+// burned into the shard supply audit like transfer fees.
+func TestShardedContractRouting(t *testing.T) {
+	ctx := context.Background()
+	platform := bytes.Repeat([]byte{4}, 32)
+	const count = 2
+	net := account.ShardNetwork(platform, 0)
+	var key ed25519.PrivateKey
+	for i := byte(0); ; i++ {
+		key = ed25519.NewKeyFromSeed(bytes.Repeat([]byte{i}, 32))
+		if shardcap.Home(asset.AddressOf(key.Public().(ed25519.PublicKey)), count) == 0 {
+			break
+		}
+	}
+	sender := asset.AddressOf(key.Public().(ed25519.PublicKey))
+	rt, err := contract.Open(ctx, contract.Config{CacheDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
+	journals, _ := journal.New(journal.Config{})
+	e, err := account.New(account.Config{Network: net, Allocations: []assetcap.Allocation{{Address: sender, Amount: funds}},
+		Shard: &account.ShardConfig{Platform: platform, ID: 0, Count: count}, Verifier: rejectSources{},
+		Contracts: &account.ContractConfig{Runtime: rt, Journals: journals}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := e.Genesis(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sign := func(tx account.Transaction) core.Transaction {
+		t.Helper()
+		tx.Network = net
+		if err := tx.Sign(key); err != nil {
+			t.Fatal(err)
+		}
+		w, err := account.Wrap(tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w
+	}
+	// Salts placing the deployment on shard 0 and on shard 1.
+	salts := map[uint32][32]byte{}
+	for i := 0; len(salts) < 2; i++ {
+		salt := [32]byte{byte(i)}
+		a, err := contract.Address(counterPackage(t), account.Deployment(net, sender, 1, salt))
+		if err != nil {
+			t.Fatal(err)
+		}
+		to, _ := account.ContractAddress(a)
+		if _, ok := salts[shardcap.Home(to, count)]; !ok {
+			salts[shardcap.Home(to, count)] = salt
+		}
+	}
+	code, _ := account.CompressCode(counterPackage(t))
+	deploy := func(salt [32]byte) core.Transaction {
+		return sign(account.Transaction{Kind: account.KindDeploy, Nonce: 1, Code: code, Salt: salt[:], GasLimit: 11_000_000, Fee: 11_000_000})
+	}
+	var d *core.TransactionError
+	if _, err := e.ExecuteInContext(ctx, core.NewMapState(state, ""), []core.Transaction{deploy(salts[1])}, execContext{1}); !errors.As(err, &d) || d.Disposition != core.TransactionRejected || !strings.Contains(err.Error(), "wrong shard") {
+		t.Fatalf("foreign deployment address: %v", err)
+	}
+	out, err := e.ExecuteInContext(ctx, core.NewMapState(state, ""), []core.Transaction{deploy(salts[0])}, execContext{1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, _ := account.DecodeReceipt(out.Receipts[0].Data)
+	if r.Status != account.StatusSuccess {
+		t.Fatalf("local deployment %+v", r)
+	}
+	if state, err = core.ApplyStateChanges(ctx, state, out.Writes, out.Deletes); err != nil {
+		t.Fatal(err)
+	}
+	supply, err := account.ReadSupply(ctx, core.NewMapState(state, ""))
+	if err != nil || supply.Burned != r.Fee {
+		t.Fatalf("supply %+v, fee %d: %v", supply, r.Fee, err)
+	}
+
+	// A call to a contract address homed on the other shard is misrouted.
+	var foreign assetcap.Address
+	for i := byte(1); shardcap.Home(foreign, count) != 1; i++ {
+		foreign[7] = i // Home reads the first 8 bytes big-endian
+	}
+	in, _ := contract.EncodeCall("Count")
+	if err := e.ValidateTransaction(ctx, sign(account.Transaction{Kind: account.KindCall, Nonce: 2, To: foreign, Input: in, GasLimit: 1_000_000, Fee: 1_000_000})); !errors.Is(err, core.ErrInvalidTransaction) || !strings.Contains(err.Error(), "wrong shard") {
+		t.Fatalf("misrouted call: %v", err)
 	}
 }

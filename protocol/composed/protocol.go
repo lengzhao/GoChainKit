@@ -67,6 +67,8 @@ func clone(e Envelope) Envelope {
 	e.Header.ReceiptsRoot = bytes.Clone(e.Header.ReceiptsRoot)
 	e.Header.Producer = bytes.Clone(e.Header.Producer)
 	e.Header.Consensus = bytes.Clone(e.Header.Consensus)
+	e.Header.Finality = bytes.Clone(e.Header.Finality)
+	e.Header.Outbox = bytes.Clone(e.Header.Outbox)
 	e.Proof = bytes.Clone(e.Proof)
 	if e.Transactions != nil {
 		txs := make([][]byte, len(e.Transactions))
@@ -276,6 +278,11 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 		}
 	}
 	b.Header.TransactionsRoot = p.bodyRoot(b)
+	if f, ok := p.choice.(FinalityChoice); ok {
+		if b.Header.Finality, e = f.Certificate(ctx, old); e != nil {
+			return nil, e
+		}
+	}
 	b.Header.Consensus, e = p.rule.Draft(ctx, old, b.Header)
 	if e != nil {
 		return nil, e
@@ -295,6 +302,9 @@ func (p *Protocol) Finalize(ctx context.Context, d core.Block, r core.ExecutionR
 	}
 	b.Header.StateRoot = []byte(r.StateRoot)
 	b.Header.ReceiptsRoot = receiptRoot(r.Receipts)
+	if b.Header.Outbox, e = p.outboxRoot(r.Receipts); e != nil {
+		return nil, e
+	}
 	return Wrap(b)
 }
 func (p *Protocol) ValidateCandidate(ctx context.Context, history core.ChainStore, parent, b core.Block) error {
@@ -329,6 +339,9 @@ func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, pa
 	if v.Header.Version != 1 || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) {
 		return fmt.Errorf("invalid composed header")
 	}
+	if e = p.validateFinality(ctx, old, v); e != nil {
+		return e
+	}
 	return p.rule.Validate(ctx, history, old, v, true)
 }
 func (p *Protocol) common(ctx context.Context, parent, b core.Block) error {
@@ -349,6 +362,9 @@ func (p *Protocol) common(ctx context.Context, parent, b core.Block) error {
 	if v.Header.Version != 1 || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) || !bytes.Equal(p.bodyRoot(v), v.Header.TransactionsRoot) {
 		return fmt.Errorf("invalid composed header")
 	}
+	if e = p.validateFinality(ctx, old, v); e != nil {
+		return e
+	}
 	txs, e := p.Transactions(b)
 	if e != nil {
 		return e
@@ -360,6 +376,18 @@ func (p *Protocol) common(ctx context.Context, parent, b core.Block) error {
 	}
 	return nil
 }
+
+// validateFinality delegates Header.Finality to a FinalityChoice; any other
+// choice requires it empty so the field can never carry unchecked bytes.
+func (p *Protocol) validateFinality(ctx context.Context, parent, b Envelope) error {
+	if f, ok := p.choice.(FinalityChoice); ok {
+		return f.ValidateFinality(ctx, parent, b)
+	}
+	if len(b.Header.Finality) != 0 {
+		return fmt.Errorf("unexpected finality field")
+	}
+	return nil
+}
 func (p *Protocol) validate(ctx context.Context, chain core.ChainStore, parent, b core.Block, r core.ExecutionResult, sealed bool) error {
 	if e := p.common(ctx, parent, b); e != nil {
 		return e
@@ -368,6 +396,13 @@ func (p *Protocol) validate(ctx context.Context, chain core.ChainStore, parent, 
 	v, _ := Unwrap(b)
 	if r.Parent != parent.ID() || r.BlockID != b.ID() || !bytes.Equal(v.Header.StateRoot, []byte(r.StateRoot)) || !bytes.Equal(v.Header.ReceiptsRoot, receiptRoot(r.Receipts)) {
 		return fmt.Errorf("execution commitment mismatch")
+	}
+	outbox, e := p.outboxRoot(r.Receipts)
+	if e != nil {
+		return e
+	}
+	if !bytes.Equal(v.Header.Outbox, outbox) {
+		return fmt.Errorf("outbox commitment mismatch")
 	}
 	return p.rule.Validate(ctx, chain, old, v, sealed)
 }

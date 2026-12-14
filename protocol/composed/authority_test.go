@@ -77,7 +77,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			p, e := composed.New(composed.Config{Network: "mix", GenesisTime: 1000000000, Producer: producer, Clock: clock}, engine, rule, &choice.Choice{})
+			p, e := composed.New(composed.Config{Network: "mix", GenesisTime: 1000000000, Producer: producer, Clock: clock}, engine, rule, mustChoice(t, members))
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -202,7 +202,7 @@ func TestAuthorityInvalidRemoteCandidateBeforeExecution(t *testing.T) {
 	members, _ := static.NewMembers(static.MembersConfig{Members: []valcap.Member{{ID: "a", Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key[32:]}}}})
 	rule, _ := poa.New(poa.Config{GenesisTime: 100, SlotSeconds: 2, EpochSlots: 10}, poa.Deps{Members: members, Verifier: &suite.Verifier{}})
 	m, _ := account.New(account.Config{Network: "candidate"})
-	p, e := composed.New(composed.Config{Network: "candidate", GenesisTime: 100, Producer: []byte("a"), Clock: func() time.Time { return time.Unix(102, 0) }}, m, rule, &choice.Choice{})
+	p, e := composed.New(composed.Config{Network: "candidate", GenesisTime: 100, Producer: []byte("a"), Clock: func() time.Time { return time.Unix(102, 0) }}, m, rule, mustChoice(t, members))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -222,4 +222,13 @@ func TestAuthorityInvalidRemoteCandidateBeforeExecution(t *testing.T) {
 			t.Fatal("invalid remote schedule accepted")
 		}
 	}
+}
+
+func mustChoice(t *testing.T, members *static.Provider) *choice.Choice {
+	t.Helper()
+	c, e := choice.NewChoice(choice.ChoiceConfig{}, choice.ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	return c
 }

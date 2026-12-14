@@ -12,6 +12,7 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
@@ -22,22 +23,38 @@ import (
 type Config struct {
 	Network     string
 	Allocations []assetcap.Allocation
-	// Contracts enables contract transactions; nil accepts transfers only.
+	// Shard enables cross-shard transfers and claims; nil keeps a plain chain.
+	Shard *ShardConfig
+	// Verifier checks claim source proofs; required with Shard.
+	Verifier shardcap.SourceVerifier
+	// Contracts enables deploy and call transactions; nil rejects them.
 	Contracts *ContractConfig
 }
 type Engine struct {
 	network     string
 	allocations []assetcap.Allocation
+	shard       *ShardConfig
+	verifier    shardcap.SourceVerifier
 	contracts   *contracts
 }
 
-// Transaction is a transfer, a deployment (Code set) or a contract call
-// (Input set, To the contract). Contract fields are omitted from transfer
-// encodings, so transfer bytes, signatures and IDs do not depend on contract
-// support. A contract transaction moves no Amount; Fee caps what it pays,
-// GasUsed times the chain gas price (see contract.go).
+// Transaction kinds (protocol.md D4). Zero is the plain transfer.
+const (
+	KindTransfer  uint8 = 0
+	KindXTransfer uint8 = 2
+	KindDeploy    uint8 = 3
+	KindCall      uint8 = 4
+	KindClaim     uint8 = 5
+)
+
+// Transaction is a transfer, cross-shard transfer, deployment, contract call
+// or claim. Contract fields are omitted from other kinds' encodings, so their
+// bytes, signatures and IDs do not depend on contract support. A contract
+// transaction moves no Amount; Fee caps what it pays, GasUsed times the chain
+// gas price (see contract.go).
 type Transaction struct {
 	Network     string
+	Kind        uint8 `json:",omitempty"`
 	Nonce       uint64
 	To          assetcap.Address
 	Amount, Fee uint64
@@ -49,6 +66,8 @@ type Transaction struct {
 	Input                []byte `json:",omitempty"`
 	GasLimit             uint64 `json:",omitempty"`
 	PublicKey, Signature []byte
+	// Claim is the payload of KindClaim; claims are unsigned.
+	Claim *shardcap.Claim `json:",omitempty"`
 }
 type transaction struct {
 	value Transaction
@@ -59,12 +78,19 @@ func (t *transaction) ID() core.ID { return t.id }
 func (t Transaction) clone() Transaction {
 	t.PublicKey = bytes.Clone(t.PublicKey)
 	t.Signature = bytes.Clone(t.Signature)
+	t.Claim = cloneClaim(t.Claim)
 	t.Code = bytes.Clone(t.Code)
 	t.Salt = bytes.Clone(t.Salt)
 	t.Input = bytes.Clone(t.Input)
 	return t
 }
 func (t Transaction) payload() ([]byte, error) {
+	if t.Kind == KindClaim {
+		return nil, checkClaimShape(t)
+	}
+	if t.Kind != KindTransfer && t.Kind != KindXTransfer && !t.isContract() || t.Claim != nil {
+		return nil, fmt.Errorf("invalid account transaction kind")
+	}
 	if t.Network == "" || len(t.Network) > 128 || t.Nonce == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("invalid account transaction")
 	}
@@ -92,7 +118,7 @@ func verify(t Transaction, network string) error {
 		return fmt.Errorf("wrong account network")
 	}
 	payload, err := t.payload()
-	if err != nil {
+	if err != nil || t.Kind == KindClaim {
 		return err
 	}
 	if len(t.Signature) != ed25519.SignatureSize || !ed25519.Verify(t.PublicKey, payload, t.Signature) {
@@ -135,7 +161,10 @@ func New(c Config) (*Engine, error) {
 			return nil, err
 		}
 	}
-	e := &Engine{network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...)}
+	if err := checkShardConfig(c); err != nil {
+		return nil, err
+	}
+	e := &Engine{network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), shard: c.Shard, verifier: c.Verifier}
 	if c.Contracts != nil {
 		var err error
 		if e.contracts, err = newContracts(*c.Contracts); err != nil {
@@ -216,12 +245,15 @@ func (e *Engine) EncodeTransaction(tx core.Transaction) ([]byte, error) {
 	return json.Marshal(t)
 }
 func (e *Engine) DecodeTransaction(data []byte) (core.Transaction, error) {
-	if len(data) > maxTransferBytes && (e.contracts == nil || len(data) > MaxTransactionBytes) {
+	if len(data) > e.maxEncoded() {
 		return nil, fmt.Errorf("account transaction too large")
 	}
 	var t Transaction
 	if err := jsoncodec.Canonical(data, &t); err != nil {
 		return nil, err
+	}
+	if len(data) > maxEncoded(t.Kind) {
+		return nil, fmt.Errorf("account transaction too large")
 	}
 
 	tx, err := Wrap(t)
@@ -231,7 +263,9 @@ func (e *Engine) DecodeTransaction(data []byte) (core.Transaction, error) {
 	if err := e.validate(t); err != nil {
 		return nil, err
 	}
-
+	if err := e.checkKind(t); err != nil {
+		return nil, err
+	}
 	return tx, nil
 }
 func (e *Engine) ValidateTransaction(ctx context.Context, tx core.Transaction) error {
@@ -242,13 +276,16 @@ func (e *Engine) ValidateTransaction(ctx context.Context, tx core.Transaction) e
 	if err == nil {
 		err = e.validate(t)
 	}
+	if err == nil {
+		err = e.checkKind(t)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %v", core.ErrInvalidTransaction, err)
 	}
 	return nil
 }
 
-// validate applies signature, network and engine limits to one transaction.
+// validate applies signature, network and contract limits to one transaction.
 func (e *Engine) validate(t Transaction) error {
 	if err := verify(t, e.network); err != nil {
 		return err
@@ -265,9 +302,9 @@ func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []cor
 	return e.ExecuteInContext(ctx, parent, txs, nil)
 }
 
-// ExecuteInContext runs a batch in order. Transfer-only batches use a plain
-// read-through view; a batch with a contract transaction runs on one journal so
-// each contract transaction can be rolled back on its own.
+// ExecuteInContext runs a batch in order. Batches without contract
+// transactions use a plain read-through view; a batch with one runs on a
+// journal so each contract transaction can be rolled back on its own.
 func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, txs []core.Transaction, env model.ExecutionContext) (model.Transition, error) {
 	var (
 		st      store
@@ -286,6 +323,7 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 	}
 	out := model.Transition{}
 	var fees, gas uint64
+	var flow supplyFlow
 	for _, tx := range txs {
 		if err := e.ValidateTransaction(ctx, tx); err != nil {
 			return model.Transition{}, err
@@ -296,10 +334,20 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 			fee     uint64
 			err     error
 		)
-		if t.isContract() {
-			receipt, fee, err = e.contracts.execute(ctx, e.network, journal, env, tx, t, &gas)
-		} else {
-			receipt, fee, err = transfer(ctx, st, tx, t)
+		switch {
+		case t.Kind == KindClaim:
+			var credited uint64
+			if credited, err = e.executeClaim(ctx, st, tx, t); err == nil {
+				flow.in, err = asset.Add(flow.in, credited)
+				receipt = []byte{KindClaim}
+			}
+		case t.isContract():
+			receipt, fee, err = e.contracts.execute(ctx, e, journal, env, tx, t, &gas)
+		default:
+			var moved uint64
+			receipt, fee, moved, err = e.transfer(ctx, st, tx, t)
+			// Bounded by the 2^63 genesis supply.
+			flow.out, _ = asset.Add(flow.out, moved)
 		}
 		if err != nil {
 			return model.Transition{}, err
@@ -308,6 +356,12 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 			return model.Transition{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("fee total overflow")}
 		}
 		out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: receipt})
+	}
+	if e.shard != nil {
+		flow.burned = fees
+		if err := addSupply(ctx, st, flow); err != nil {
+			return model.Transition{}, err
+		}
 	}
 	if journal != nil {
 		changes, err := journal.Changes(ctx)
@@ -331,15 +385,16 @@ func (e *Engine) RequiresExecutionContext() bool { return e.contracts != nil }
 
 var _ model.ContextualEngine = (*Engine)(nil)
 
-// transfer applies one signed transfer and returns its receipt and fee.
-func transfer(ctx context.Context, st store, tx core.Transaction, t Transaction) ([]byte, uint64, error) {
+// transfer applies one signed transfer or cross-shard transfer and returns
+// its receipt, fee and the amount sent to another shard.
+func (e *Engine) transfer(ctx context.Context, st store, tx core.Transaction, t Transaction) ([]byte, uint64, uint64, error) {
 	sender := asset.AddressOf(t.PublicKey)
 	balance, nonce, err := read(ctx, st, sender)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
-	reject := func(disposition core.TransactionDisposition, cause string) ([]byte, uint64, error) {
-		return nil, 0, &core.TransactionError{TransactionID: tx.ID(), Disposition: disposition, Cause: fmt.Errorf("%s", cause)}
+	reject := func(disposition core.TransactionDisposition, cause string) ([]byte, uint64, uint64, error) {
+		return nil, 0, 0, &core.TransactionError{TransactionID: tx.ID(), Disposition: disposition, Cause: fmt.Errorf("%s", cause)}
 	}
 	if nonce == ^uint64(0) || t.Nonce <= nonce {
 		return reject(core.TransactionRejected, "nonce already consumed")
@@ -353,22 +408,28 @@ func transfer(ctx context.Context, st store, tx core.Transaction, t Transaction)
 	}
 	// Apply sender first so a self-transfer debits only the fee.
 	if err := st.Set(ctx, key(sender), encodeAccount(balance-cost, t.Nonce)); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
+	}
+	if t.Kind == KindXTransfer {
+		msg, err := e.emit(ctx, st, tx, sender, t)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		return append([]byte{KindXTransfer}, msg.Encode()...), t.Fee, t.Amount, nil
 	}
 	receiverBalance, receiverNonce, err := read(ctx, st, t.To)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
 	receiverBalance, err = asset.Add(receiverBalance, t.Amount)
 	if err != nil {
 		return reject(core.TransactionRejected, "recipient balance overflow")
 	}
 	if err := st.Set(ctx, key(t.To), encodeAccount(receiverBalance, receiverNonce)); err != nil {
-		return nil, 0, err
+		return nil, 0, 0, err
 	}
-	return []byte{1}, t.Fee, nil
+	return []byte{1}, t.Fee, 0, nil
 }
-
 func (e *Engine) Credit(ctx context.Context, parent core.StateReader, mint assetcap.Mint) (model.Transition, error) {
 	if err := ctx.Err(); err != nil {
 		return model.Transition{}, err
@@ -404,6 +465,9 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 		return core.Admission{}, err
 	}
 	t, _ := Unwrap(tx)
+	if t.Kind == KindClaim {
+		return e.admitClaim(ctx, s, tx, t)
+	}
 	sender := asset.AddressOf(t.PublicKey)
 	a, err := ReadAccount(ctx, s, sender)
 	if err != nil {

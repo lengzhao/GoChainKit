@@ -25,13 +25,14 @@ import (
 // Contract transaction rules
 //
 // A contract transaction is signed by an account like a transfer and consumes
-// the next nonce. Code deploys a package; Input calls the contract at To,
-// whose vm address is ContractID(To).
+// the next nonce. KindDeploy carries Code; KindCall carries Input for the
+// contract at To, whose vm address is ContractID(To).
 //
 //   - Address: vm deployment v1 over (engine network, sender, nonce, salt,
 //     package manifest digest). The network carries the chain and shard
-//     identity, so the same package and nonce differ across shards; wallets
-//     choose Salt, for example so the address lands on the sender's shard.
+//     identity, so the same package and nonce differ across shards. On a
+//     sharded chain the address must belong to this shard (protocol.md D6/D7:
+//     wallets search Salt); otherwise the transaction is rejected.
 //   - Reservation: Fee, which must cover GasLimit*GasPrice, is debited and
 //     the nonce advanced before execution. Too little balance, a nonce gap or
 //     a full block gas budget defers the transaction; nothing is charged.
@@ -49,12 +50,29 @@ import (
 //   - Local faults (storage, cancellation, timeouts) abort block execution and
 //     never become receipts.
 
-// MaxTransactionBytes bounds one encoded account transaction. Deploy packages
-// are carried compressed; a 4.8 MB Go contract compresses to about 1.3 MB.
-const MaxTransactionBytes = 3 << 20
+// MaxContractTransactionBytes bounds one encoded contract transaction. Deploy
+// packages are carried compressed; a 4.8 MB Go contract compresses to about
+// 1.3 MB.
+const MaxContractTransactionBytes = 3 << 20
 
-// maxTransferBytes bounds encodings on engines without contract support.
-const maxTransferBytes = 4096
+// maxEncoded bounds the encoding of one transaction kind.
+func maxEncoded(kind uint8) int {
+	switch kind {
+	case KindClaim:
+		return MaxClaimBytes
+	case KindDeploy, KindCall:
+		return MaxContractTransactionBytes
+	}
+	return MaxTransactionBytes
+}
+
+// maxEncoded bounds any encoding this engine may accept, before decoding.
+func (e *Engine) maxEncoded() int {
+	if e.contracts != nil {
+		return max(MaxClaimBytes, MaxContractTransactionBytes)
+	}
+	return MaxClaimBytes
+}
 
 const (
 	// MaxCodeBytes bounds the compressed package in a deploy transaction.
@@ -129,20 +147,18 @@ func newContracts(c ContractConfig) (*contracts, error) {
 	return &contracts{runtime: c.Runtime, journals: c.Journals, gas: g, binding: hex.EncodeToString(sum[:])}, nil
 }
 
-func (t Transaction) isContract() bool { return len(t.Code) != 0 || len(t.Input) != 0 }
+func (t Transaction) isContract() bool { return t.Kind == KindDeploy || t.Kind == KindCall }
 
-// checkShape enforces the engine-independent layout of each kind.
+// checkShape enforces the engine-independent layout of signed kinds.
 func (t Transaction) checkShape() error {
 	switch {
 	case !t.isContract():
-		if t.Amount == 0 || len(t.Salt) != 0 || t.GasLimit != 0 {
+		if t.Amount == 0 || len(t.Code) != 0 || len(t.Salt) != 0 || len(t.Input) != 0 || t.GasLimit != 0 {
 			return fmt.Errorf("invalid account transfer")
 		}
-	case len(t.Code) != 0 && len(t.Input) != 0:
-		return fmt.Errorf("deploy transactions carry no input")
-	case len(t.Code) != 0 && (t.To != (assetcap.Address{}) || (len(t.Salt) != 0 && len(t.Salt) != 32)):
+	case t.Kind == KindDeploy && (len(t.Code) == 0 || len(t.Input) != 0 || t.To != (assetcap.Address{}) || (len(t.Salt) != 0 && len(t.Salt) != 32)):
 		return fmt.Errorf("invalid deploy transaction")
-	case len(t.Input) != 0 && (t.To == (assetcap.Address{}) || len(t.Salt) != 0):
+	case t.Kind == KindCall && (len(t.Input) == 0 || len(t.Code) != 0 || t.To == (assetcap.Address{}) || len(t.Salt) != 0):
 		return fmt.Errorf("invalid call transaction")
 	case t.Amount != 0 || t.GasLimit == 0 || t.Fee == 0:
 		return fmt.Errorf("contract transactions need gas and fee and move no amount")
@@ -292,7 +308,7 @@ func (h *host) Emit(ctx context.Context, e capcontract.Event) error {
 
 // execute applies one contract transaction on j. blockGas accumulates the
 // GasLimit of the block's contract transactions.
-func (c *contracts) execute(ctx context.Context, network string, j capstate.Journal, env model.ExecutionContext, tx core.Transaction, t Transaction, blockGas *uint64) ([]byte, uint64, error) {
+func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, env model.ExecutionContext, tx core.Transaction, t Transaction, blockGas *uint64) ([]byte, uint64, error) {
 	sender := asset.AddressOf(t.PublicKey)
 	balance, nonce, err := read(ctx, j, sender)
 	if err != nil {
@@ -325,8 +341,8 @@ func (c *contracts) execute(ctx context.Context, network string, j capstate.Jour
 	}
 	h := &host{state: j, env: env}
 	r := Receipt{Status: StatusSuccess}
-	if len(t.Code) != 0 {
-		err = c.deploy(ctx, network, j, sender, t, &r)
+	if t.Kind == KindDeploy {
+		err = c.deploy(ctx, e, j, tx, sender, t, &r)
 	} else {
 		err = c.call(ctx, h, sender, t, &r)
 	}
@@ -384,7 +400,7 @@ func intrinsic(limit uint64, r *Receipt, parts ...[2]uint64) bool {
 	return true
 }
 
-func (c *contracts) deploy(ctx context.Context, network string, j capstate.Journal, sender assetcap.Address, t Transaction, r *Receipt) error {
+func (c *contracts) deploy(ctx context.Context, e *Engine, j capstate.Journal, tx core.Transaction, sender assetcap.Address, t Transaction, r *Receipt) error {
 	g := c.gas
 	if !intrinsic(t.GasLimit, r, [2]uint64{1, g.DeployGas}, [2]uint64{g.ByteGas, uint64(len(t.Code))}) {
 		return nil
@@ -399,13 +415,25 @@ func (c *contracts) deploy(ctx context.Context, network string, j capstate.Journ
 	}
 	var salt [32]byte
 	copy(salt[:], t.Salt)
-	address, err := c.runtime.Deploy(ctx, j, pkg, Deployment(network, sender, t.Nonce, salt))
+	address, err := c.runtime.Deploy(ctx, j, pkg, Deployment(e.network, sender, t.Nonce, salt))
 	if errors.Is(err, capcontract.ErrRejected) {
 		r.Status = StatusRevert
 		return nil
 	}
 	if err != nil {
 		return err
+	}
+	// protocol.md D6: a deployment must land on this shard. The address is
+	// known only after decoding the package, so this is checked here and
+	// rejects the transaction (a block including it is invalid).
+	if e.shard != nil {
+		a, err := ContractAddress(address)
+		if err != nil {
+			return err
+		}
+		if home := e.home(a); home != e.shard.ID {
+			return &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("wrong shard: contract address belongs to shard %d", home)}
+		}
 	}
 	r.Contract = string(address)
 	return nil

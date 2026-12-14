@@ -49,9 +49,13 @@ func TestCustody(t *testing.T) {
 		t.Fatal(e)
 	}
 	pub.Bytes[0] ^= 1
+	reads := f.calls
 	p2, e := s.PublicKey(ctx)
 	if e != nil || bytes.Equal(pub.Bytes, p2.Bytes) {
 		t.Fatal("public alias", e)
+	}
+	if f.calls != reads {
+		t.Fatal("public key not cached: store read again")
 	}
 	fault := errors.New("SECRET")
 	f.err = errors.Join(context.Canceled, fault)
@@ -64,7 +68,11 @@ func TestCustody(t *testing.T) {
 	}
 	f.err = nil
 	f.k[63] ^= 1
-	if _, e = s.PublicKey(ctx); e == nil {
+	fresh, e := custody.New(custody.Config{KeyID: "fresh"}, custody.Deps{Store: f})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = fresh.PublicKey(ctx); e == nil {
 		t.Fatal("malformed accepted")
 	}
 	if !bytes.Equal(f.last, make([]byte, len(f.last))) {
@@ -75,5 +83,42 @@ func TestCustody(t *testing.T) {
 	before := f.calls
 	if _, e = s.PublicKey(cancelled); !errors.Is(e, context.Canceled) || f.calls != before {
 		t.Fatal("cancel", e)
+	}
+}
+
+func TestUnlockedReadsStoreOnce(t *testing.T) {
+	ctx := context.Background()
+	f := &fake{k: ed25519.NewKeyFromSeed(make([]byte, 32))}
+	s, e := custody.New(custody.Config{KeyID: "k", Unlocked: true}, custody.Deps{Store: f})
+	if e != nil {
+		t.Fatal(e)
+	}
+	d := cap.Domain{Chain: "c", Purpose: "p", Version: "1"}
+	pub, e := s.PublicKey(ctx)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for range 3 {
+		sig, e := s.Sign(ctx, d, []byte("m"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = (suite.Verifier{}).Verify(ctx, pub, d, []byte("m"), sig); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if f.calls != 1 {
+		t.Fatalf("store read %d times, want 1", f.calls)
+	}
+	// A malformed key is never cached.
+	bad := &fake{k: make([]byte, 3)}
+	s, _ = custody.New(custody.Config{KeyID: "k", Unlocked: true}, custody.Deps{Store: bad})
+	for range 2 {
+		if _, e = s.Sign(ctx, d, nil); e == nil {
+			t.Fatal("malformed key accepted")
+		}
+	}
+	if bad.calls != 2 {
+		t.Fatal("malformed key cached")
 	}
 }

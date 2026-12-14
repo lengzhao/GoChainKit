@@ -4,6 +4,7 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/pluginkit"
 )
@@ -11,15 +12,20 @@ import (
 func init() { pluginkit.Register("model/account", newFactory) }
 
 // newFactory defers network-bound construction to the composed protocol.
-// Contract transactions are enabled by the optional contracts dependency
-// (contract/vm), which then requires journals (storage/journal).
 type pluginConfig struct {
 	Allocations []assetcap.Allocation
-	Gas         GasSchedule `json:"gas,omitempty"`
+	// Shard enables cross-shard transfers; it requires the verifier dependency.
+	Shard *ShardConfig `json:",omitempty"`
+	// Gas is the contract gas schedule; zero fields take the defaults.
+	Gas GasSchedule `json:"gas,omitempty"`
 }
+
+// Contract transactions are enabled by the optional contracts dependency
+// (contract/vm), which then requires journals (storage/journal).
 type pluginDeps struct {
-	Contracts capcontract.Engine `json:"contracts,omitempty"`
-	Journals  capstate.Factory   `json:"journals,omitempty"`
+	Verifier  shardcap.SourceVerifier `json:"verifier,omitempty"`
+	Contracts capcontract.Engine      `json:"contracts,omitempty"`
+	Journals  capstate.Factory        `json:"journals,omitempty"`
 }
 
 func newFactory(c pluginConfig, d pluginDeps) (model.Factory, error) {
@@ -31,6 +37,7 @@ func newFactory(c pluginConfig, d pluginDeps) (model.Factory, error) {
 		}
 	}
 	return func(network string) (model.Engine, error) {
-		return New(Config{Network: network, Allocations: c.Allocations, Contracts: contracts})
+		cfg := Config{Network: network, Allocations: c.Allocations, Shard: c.Shard, Verifier: d.Verifier, Contracts: contracts}
+		return New(cfg)
 	}, nil
 }

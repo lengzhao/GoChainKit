@@ -93,15 +93,15 @@ api:       {config: {maxRequestBytes: 5242880}}
 
 ### 交易格式
 
-在原有 `Transaction` 上增加可选字段，转账的编码、签名和交易 ID 不变（新字段 `omitempty`，显式写 0 值视为非规范编码并拒绝）：
+按分片协议 D4 使用 `Kind` 区分，在 `Transaction` 上增加可选字段 `Code`、`Salt`、`Input`、`GasLimit`。其他种类的编码、签名和交易 ID 不变（新字段 `omitempty`，显式写 0 值视为非规范编码并拒绝）：
 
-| 种类 | 判定 | 字段要求 |
+| 种类 | `Kind` | 字段要求 |
 | --- | --- | --- |
-| 转账 | `Code`、`Input` 都为空 | 与原来相同；不得带 `Salt`、`GasLimit` |
-| 部署 | `Code` 非空 | `Code` = `CompressCode(产物包)`（DEFLATE，解压后 ≤ 32 MiB，压缩后 ≤ 2 MiB）；`Salt` 为空或 32 字节；`To` 为零；`Amount` = 0 |
-| 调用 | `Input` 非空 | `To` = 合约 32 字节地址（vm 地址 `contract_<hex64>`，用 `ContractAddress` / `ContractID` 互转）；`Input` = `contract.EncodeCall(...)`，≤ 128 KiB；`Amount` = 0 |
+| 转账 / 跨片转账 | 0 / 2 | 与原来相同；不得带合约字段 |
+| 部署 | 3（`KindDeploy`） | `Code` = `CompressCode(产物包)`（DEFLATE，解压后 ≤ 32 MiB，压缩后 ≤ 2 MiB）；`Salt` 为空或 32 字节；`To` 为零；`Amount` = 0 |
+| 调用 | 4（`KindCall`） | `To` = 合约 32 字节地址（vm 地址 `contract_<hex64>`，用 `ContractAddress` / `ContractID` 互转）；`Input` = `contract.EncodeCall(...)`，≤ 128 KiB；`Amount` = 0 |
 
-合约交易都要求 `GasLimit > 0`、`GasLimit ≤ maxGas`，并且 `Fee ≥ GasLimit × gasPrice`。`Fee` 是这笔交易最多支付的费用（对应分片协议 D19 的“费用上限”）。单笔编码上限 `MaxTransactionBytes` = 3 MiB。产物包 4.8 MB，压缩后约 1.33 MB，这就是分片协议待定 P2 的处理方式：部署交易直接携带压缩正文，不另开正文路由。
+合约交易都要求 `GasLimit > 0`、`GasLimit ≤ maxGas`，并且 `Fee ≥ GasLimit × gasPrice`。`Fee` 是这笔交易最多支付的费用（对应分片协议 D19 的“费用上限”）。合约交易编码上限 `MaxContractTransactionBytes` = 3 MiB（其他种类仍是 4 KiB，claim 1 MiB）。产物包 4.8 MB，压缩后约 1.33 MB，这就是分片协议待定 P2 的处理方式：部署交易直接携带压缩正文，不另开正文路由。
 
 ### 执行与结算
 
@@ -118,6 +118,8 @@ api:       {config: {maxRequestBytes: 5242880}}
 6. 结算：收费 = `gasUsed × gasPrice`，计入区块手续费 Effect（有 Economics 时记给出块者，PoA 下按现状不记账，即销毁，对应待定 P4），退款 = `Fee − 收费` 退回发送方。OutOfGas 时 `gasUsed = GasLimit`。
 
 本地故障（存储、取消、超时、Journal 限额等）直接让整块执行返回 error，不产生回执，也不会部分提交。
+
+分片链（配置了 `Shard`）上按 D6 校验路由：发送方必须属于本分片；调用的 `To` 必须属于本分片（无状态校验，交易池、构块、导入都拒绝）；部署地址要解码产物后才知道，所以在执行时检查，不属于本分片时整笔交易判为 Rejected（包含它的区块非法）。钱包按 D7 搜索 `Salt` 让地址落在本分片。合约手续费与转账手续费一样计入 `shard/supply` 的 burned。
 
 嵌套调用：vm 中任一子调用失败会让整棵调用树失败，调用方无法捕获，所以子调用失败等于整笔交易回滚，包括调用方此前的写入、其他子调用已成功的写入和事件。同一块里其他交易不受影响。
 
@@ -155,6 +157,7 @@ api:       {config: {maxRequestBytes: 5242880}}
 - 产物损坏、非 DEFLATE、Gas 不足的部署：不写 `contract/` 任何 key
 - 余额不足、nonce 空洞、超出 blockGas 延后；nonce 已用拒绝；交易池准入同样按预留判断；格式错误和未启用合约时拒绝
 - Salt 改变地址；地址双向映射
+- 分片链：部署地址不在本分片时拒绝，在本分片时成功；调用外片合约被拒绝；合约手续费计入 supply burned
 - 从创世用新运行时（空缓存）重放三块，结果、回执、状态逐字一致；在第一块后换新运行时继续，结果一致
 - 转账编码和执行结果与未启用合约时完全相同；Gas 参数不同则模型版本不同
 
@@ -162,7 +165,7 @@ api:       {config: {maxRequestBytes: 5242880}}
 
 ## 已知限制（交给后续任务）
 
-- 分片协议 D4 的账户交易 v2（`Kind`、`Shard`、`cap/signer` 签名域、`Payload`）由 08/09 替换格式时合并：`Code`+`Salt` → 部署 `Payload`，`Input` → 调用 `Payload`，`To`、`Fee`、`GasLimit` 语义不变。部署/调用的错片校验（`home(派生合约地址)`、`home(To)`）也在 08 接入平台清单时加入。
+- 分片协议 D4 的签名域（`cap/signer`）和 `Shard` 字段尚未引入，交易仍按 `Network` 签名；合约字段沿用独立的 `Code`/`Salt`/`Input` 而不是单一 `Payload`。替换签名格式时一并调整。
 - Journal 的资源上限（条目数、字节数）仍以本地故障返回。`blockGas` 按默认 Journal 限额（64 MiB）设定，正常不会触达；调大 `blockGas` 时要同步调大 Journal 限额。
 - wazero 内存上限触发时 vm 报 PROCESS_FAILURE，目前按本地故障处理，偏保守；如果要改成确定性失败，需要 vm 区分这类错误码。
 - vm 的交易失败判定函数未导出，本包镜像了同一规则。vm 导出后应直接复用。
