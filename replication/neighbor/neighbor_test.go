@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
@@ -695,7 +696,7 @@ func TestFinalityEvidence(t *testing.T) {
 			t.Fatal("canonical chain dropped a finalized block")
 		}
 		// A reference to it is permanently invalid, not a wait.
-		if e := s.VerifyReference(ctx, nbr, 2, side, f.a.canon[1]); !errors.Is(e, ErrNotCanonical) || errors.Is(e, ErrUnavailable) {
+		if e := s.VerifyReference(ctx, nbr, 2, side, f.a.canon[1]); !errors.Is(e, ErrNotCanonical) || errors.Is(e, ErrUnavailable) || !errors.Is(e, chaincap.ErrDependency) {
 			t.Fatalf("reference conflicting with finality: %v", e)
 		}
 	})

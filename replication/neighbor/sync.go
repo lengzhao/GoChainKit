@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -523,7 +524,9 @@ func (s *Sync) VerifyReference(ctx context.Context, shard uint32, slot uint64, i
 			// The local view may still move back to it: wait, do not judge.
 			return fmt.Errorf("%w: %w: shard %d slot %d", shardcap.ErrDiverged, ErrNotCanonical, shard, slot)
 		}
-		return fmt.Errorf("%w: shard %d slot %d conflicts with its finality", ErrNotCanonical, shard, slot)
+		// Permanently invalid as a reference; a stored block holding it is
+		// still an intact record that linked rollback removes.
+		return fmt.Errorf("%w: %w: shard %d slot %d conflicts with its finality", ErrNotCanonical, chaincap.ErrDependency, shard, slot)
 	}
 	return nil
 }
