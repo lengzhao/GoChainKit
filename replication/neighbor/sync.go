@@ -166,7 +166,7 @@ func New(ctx context.Context, c Config, v Verifier, store *Store, providers ...P
 		if g.Shard != p.Shard || g.Height != 0 || g.ID == "" {
 			return nil, fmt.Errorf("neighbor sync: invalid genesis of shard %d", p.Shard)
 		}
-		s.chains[p.Shard], s.peers[p.Shard] = newChain(g.clone()), p
+		s.chains[p.Shard], s.peers[p.Shard] = newChain(g.Clone()), p
 		if e := s.replay(ctx, p.Shard); e != nil {
 			return nil, e
 		}
@@ -223,7 +223,7 @@ func (s *Sync) verify(ctx context.Context, shard uint32, raw []byte, archive boo
 	if h.Shard != shard || h.ID != hid || h.Parent != pid || h.Height != parent.Height+1 {
 		return Header{}, fmt.Errorf("%w: verifier result does not extend its parent", ErrProvider)
 	}
-	h = h.clone()
+	h = h.Clone()
 	h.Raw = bytes.Clone(raw)
 	s.mu.Lock()
 	old := c.head()

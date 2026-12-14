@@ -14,11 +14,10 @@
 package neighbor
 
 import (
-	"bytes"
-	"context"
 	"errors"
 	"fmt"
 
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -26,7 +25,7 @@ var (
 	// ErrUnavailable marks neighbor data that is not obtainable yet: timeout,
 	// 404, missing page, source not synced. Retry later or elsewhere; never
 	// reject a block because of it.
-	ErrUnavailable = errors.New("neighbor data unavailable")
+	ErrUnavailable = shardcap.ErrUnavailable
 	// ErrProvider marks a response contradicting verified commitments. The
 	// response is dropped and the provider demoted; the block itself is not
 	// judged by it.
@@ -37,69 +36,12 @@ var (
 	ErrSafetyHalt = errors.New("neighbor finality conflict")
 )
 
-// Score orders competing neighbor heads (consensus.md §4): justified height,
-// then view, then height; equal scores prefer the smaller block ID.
-type Score struct {
-	Justified, View, Height uint64
-}
-
-func (s Score) less(o Score) bool {
-	if s.Justified != o.Justified {
-		return s.Justified < o.Justified
-	}
-	if s.View != o.View {
-		return s.View < o.View
-	}
-	return s.Height < o.Height
-}
-
-// Header is the protocol-neutral view of one verified neighbor block header.
-// Raw is the material the Verifier accepted; it is what the archive keeps and
-// what an archive node serves again.
-type Header struct {
-	Shard  uint32
-	ID     core.ID
-	Parent core.ID
-	Height uint64 // local height of Shard
-	Score  Score
-	// Finalized is the checkpoint this header's (verified) finality record
-	// claims; zero height and empty ID when it claims none.
-	Finalized   uint64
-	FinalizedID core.ID
-	// Out maps each next hop this block commits a message list to onto the
-	// list's out root. A next hop missing here has no list in this block.
-	Out map[uint32][]byte
-	Raw []byte
-}
-
-func (h Header) clone() Header {
-	out := h
-	out.Raw = bytes.Clone(h.Raw)
-	out.Out = make(map[uint32][]byte, len(h.Out))
-	for k, v := range h.Out {
-		out.Out[k] = bytes.Clone(v)
-	}
-	return out
-}
-
-// Verifier is the protocol side: it decodes and checks neighbor material
-// against the platform manifest only (consensus.md §7). Implementations live
-// with the protocol's rules.
-type Verifier interface {
-	// Genesis returns the trusted genesis header of shard.
-	Genesis(shard uint32) (Header, error)
-	// Verify decodes raw as a header of shard and checks it against its
-	// verified parent: identity binding, height and parent link, proposer
-	// signature, timeout certificate, timestamp, finality certificate and
-	// the protocol's reference rules. The caller finds parent through Link.
-	Verify(ctx context.Context, shard uint32, raw []byte, parent Header) (Header, error)
-	// Link decodes raw only far enough to return its block ID and claimed
-	// parent ID, without verifying anything.
-	Link(shard uint32, raw []byte) (id, parent core.ID, err error)
-	// OutRoot validates every encoded envelope of the list h sends to
-	// nextHop and returns the list's root.
-	OutRoot(h Header, nextHop uint32, items [][]byte) ([]byte, error)
-}
+// Header and Score are the cap/shard neighbor contract types.
+type (
+	Header   = shardcap.NeighborHeader
+	Score    = shardcap.NeighborScore
+	Verifier = shardcap.NeighborVerifier
+)
 
 // chain is the verified header tree of one neighbor shard with its locally
 // selected canonical chain. Contents are keyed by block ID; only the
@@ -170,7 +112,7 @@ func (c *chain) add(h Header) (bool, error) {
 }
 
 func better(a, b Header) bool {
-	return b.Score.less(a.Score) || (a.Score == b.Score && a.ID < b.ID)
+	return b.Score.Less(a.Score) || (a.Score == b.Score && a.ID < b.ID)
 }
 
 // choose re-selects the best head among headers descending from the final

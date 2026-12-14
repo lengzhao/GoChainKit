@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	_ "github.com/lengzhao/GoChainKit/api"
+	_ "github.com/lengzhao/GoChainKit/api/height"
 	_ "github.com/lengzhao/GoChainKit/api/http"
 	_ "github.com/lengzhao/GoChainKit/api/http/account"
 	_ "github.com/lengzhao/GoChainKit/api/http/ops"
@@ -34,6 +35,7 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	_ "github.com/lengzhao/GoChainKit/replication"
+	_ "github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/shard"
 	_ "github.com/lengzhao/GoChainKit/storage"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
@@ -115,8 +117,14 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 	// config: regenerate one member's graph from the manifest and its keystore.
 	node := layout.Shards[1].Nodes[2]
 	target := filepath.Join(t.TempDir(), "node.yaml")
-	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "1", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID}); e != nil {
+	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "1", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID}); e == nil || !strings.Contains(e.Error(), "no API endpoints for neighbor shard 0") {
+		t.Fatal("config without neighbor endpoints:", e)
+	}
+	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "1", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID, "--neighbor", "0=" + layout.Shards[0].Nodes[0].API}); e != nil {
 		t.Fatal(e)
+	}
+	if cfg, _ := os.ReadFile(target); !strings.Contains(string(cfg), layout.Shards[0].Nodes[0].API) || !strings.Contains(string(cfg), "replication/neighbor") {
+		t.Fatalf("config lacks the neighbor service:\n%s", cfg)
 	}
 	assemble(t, target, mf, 1)
 	other := layout.Shards[1].Nodes[3]

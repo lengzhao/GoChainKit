@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/lengzhao/GoChainKit/cap/message"
 	cmodel "github.com/lengzhao/GoChainKit/cap/model"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
@@ -87,6 +88,9 @@ type cluster struct {
 	pool []core.Transaction
 	// genesis is the genesis block ID shared by all members.
 	genesis core.ID
+	// layout and refs enable the neighbor-reference protocol.
+	layout *shardcap.Layout
+	refs   shardcap.ReferenceSource
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -155,7 +159,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.p, e = composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, Producer: []byte(c.members[n.index].ID), StateCommitment: "state-tree/v1", Clock: c.clock}, model, n.rule, n.choice)
+	n.p, e = composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, Producer: []byte(c.members[n.index].ID), StateCommitment: "state-tree/v1", Clock: c.clock, Shard: c.layout, References: c.refs}, model, n.rule, n.choice)
 	if e != nil {
 		t.Fatal(e)
 	}

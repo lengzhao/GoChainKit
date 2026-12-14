@@ -32,6 +32,14 @@ const DefaultPageItems = 256
 // MaxResponseBytes bounds one decoded response.
 const MaxResponseBytes = 8 << 20
 
+// Sources resolves the Serving of one shard.
+type Sources func(shard uint32) (Serving, bool)
+
+// Static serves a fixed set of shards.
+func Static(m map[uint32]Serving) Sources {
+	return func(s uint32) (Serving, bool) { v, ok := m[s]; return v, ok }
+}
+
 // Handler serves cross-shard.md D10 for the shards in sources:
 //
 //	GET /v1/shards/{shard}/heights/{height}
@@ -40,7 +48,7 @@ const MaxResponseBytes = 8 << 20
 //
 // Hashes are lowercase hex. Block bodies are {"shard","hash","raw"} with raw
 // base64. An empty list is one page with count 0.
-func Handler(sources map[uint32]Serving, pageItems int) http.Handler {
+func Handler(sources Sources, pageItems int) http.Handler {
 	if pageItems <= 0 {
 		pageItems = DefaultPageItems
 	}
@@ -55,7 +63,7 @@ func Handler(sources map[uint32]Serving, pageItems int) http.Handler {
 			return
 		}
 		shard, e := strconv.ParseUint(parts[2], 10, 32)
-		src, ok := sources[uint32(shard)]
+		src, ok := sources(uint32(shard))
 		if e != nil || !ok {
 			http.Error(w, "unknown shard", http.StatusNotFound)
 			return

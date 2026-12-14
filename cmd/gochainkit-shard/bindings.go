@@ -38,9 +38,17 @@ func shardConfig(mf *shard.Manifest, id uint32) *account.ShardConfig {
 // other shards without trusting those peers.
 func Bindings(mf *shard.Manifest) ([]poa.SourceShard, error) {
 	out := make([]poa.SourceShard, mf.ShardCount)
+	// Multi-shard nodes bind their neighbor layout into genesis (graph.go).
+	layouts := make([]*shardcap.Layout, mf.ShardCount)
+	if mf.ShardCount > 1 {
+		var e error
+		if layouts, e = Layouts(mf); e != nil {
+			return nil, e
+		}
+	}
 	for i := range mf.Shards {
 		s := &mf.Shards[i]
-		g, e := genesis(mf, s, nil)
+		g, e := genesis(mf, s, layouts[i])
 		if e != nil {
 			return nil, e
 		}

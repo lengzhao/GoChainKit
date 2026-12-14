@@ -11,6 +11,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
@@ -245,6 +247,12 @@ func runInit(ctx context.Context, args []string) error {
 		return e
 	}
 	layout.PlatformID = hexID(&mf)
+	apis := map[uint32][]string{}
+	for _, sl := range layout.Shards {
+		for _, n := range sl.Nodes {
+			apis[sl.ID] = append(apis[sl.ID], "http://"+n.API)
+		}
+	}
 	for s := range layout.Shards {
 		sl := &layout.Shards[s]
 		sl.Network = mf.Network(sl.ID)
@@ -255,7 +263,11 @@ func runInit(ctx context.Context, args []string) error {
 					seeds = append(seeds, peer.P2P+"/p2p/"+peer.PeerID)
 				}
 			}
-			cfg, e := GraphYAML(&mf, sl.ID, n.Member, Node{Directory: n.Directory, P2P: n.P2P, API: n.API, Seeds: seeds})
+			neighbors := map[uint32][]string{}
+			for _, nb := range mf.Neighbors(sl.ID) {
+				neighbors[nb] = apis[nb]
+			}
+			cfg, e := GraphYAML(&mf, sl.ID, n.Member, Node{Directory: n.Directory, P2P: n.P2P, API: n.API, Seeds: seeds, Neighbors: neighbors})
 			if e != nil {
 				return e
 			}
@@ -328,8 +340,9 @@ func runConfig(ctx context.Context, args []string) error {
 	p2p := f.String("p2p", "/ip4/0.0.0.0/tcp/19600", "libp2p listen multiaddr")
 	api := f.String("api", "127.0.0.1:8080", "HTTP API listen address")
 	out := f.String("out", "", "node configuration path (default <dir>/node.yaml; must not exist)")
-	var seeds multi
+	var seeds, neighbor multi
 	f.Var(&seeds, "seed", "peer multiaddr with /p2p/<id> (repeatable)")
+	f.Var(&neighbor, "neighbor", "neighbor member API as <shard>=http://host:port (repeatable; every neighbor shard needs one)")
 	if e := f.Parse(args); e != nil {
 		return e
 	}
@@ -359,7 +372,16 @@ func runConfig(ctx context.Context, args []string) error {
 	if !bytes.Equal(key.Bytes, s.Members[i].Key.Bytes) {
 		return fmt.Errorf("keystore consensus key does not match manifest member %s", *member)
 	}
-	cfg, e := GraphYAML(mf, s.ID, *member, Node{Directory: abs, P2P: *p2p, API: *api, Seeds: seeds})
+	neighbors := map[uint32][]string{}
+	for _, v := range neighbor {
+		k, u, ok := strings.Cut(v, "=")
+		id, e := strconv.ParseUint(k, 10, 32)
+		if !ok || e != nil || u == "" {
+			return fmt.Errorf("--neighbor %q: want <shard>=<url>", v)
+		}
+		neighbors[uint32(id)] = append(neighbors[uint32(id)], u)
+	}
+	cfg, e := GraphYAML(mf, s.ID, *member, Node{Directory: abs, P2P: *p2p, API: *api, Seeds: seeds, Neighbors: neighbors})
 	if e != nil {
 		return e
 	}

@@ -33,7 +33,7 @@ func openBolt(t *testing.T) storagecap.Database {
 
 func TestHTTPRoundTrip(t *testing.T) {
 	f := newFixture(4)
-	srv := httptest.NewServer(Handler(map[uint32]Serving{nbr: f.a}, 2))
+	srv := httptest.NewServer(Handler(Static(map[uint32]Serving{nbr: f.a}), 2))
 	defer srv.Close()
 	c, e := NewClient(srv.URL, srv.Client())
 	if e != nil {
@@ -77,7 +77,7 @@ func TestHTTPRoundTrip(t *testing.T) {
 
 func TestHTTPServerDownIsUnavailable(t *testing.T) {
 	f := newFixture(4)
-	srv := httptest.NewServer(Handler(map[uint32]Serving{nbr: f.a}, 2))
+	srv := httptest.NewServer(Handler(Static(map[uint32]Serving{nbr: f.a}), 2))
 	c, _ := NewClient(srv.URL, srv.Client())
 	srv.Close()
 	s := f.sync(t, nil, c)
@@ -91,7 +91,7 @@ func TestHTTPServerDownIsUnavailable(t *testing.T) {
 // height, block by hash and the paged list toward shard 1.
 func ExampleHandler() {
 	f := newFixture(1)
-	srv := httptest.NewServer(Handler(map[uint32]Serving{nbr: f.a}, 2))
+	srv := httptest.NewServer(Handler(Static(map[uint32]Serving{nbr: f.a}), 2))
 	defer srv.Close()
 	get := func(path string) map[string]any {
 		resp, e := http.Get(srv.URL + path)

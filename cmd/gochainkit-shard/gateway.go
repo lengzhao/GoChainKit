@@ -18,15 +18,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/shard"
 )
 
 // Gateway routes client requests to the owning shard (docs/sharding/protocol.md
-// D6). It holds no keys and no state: transactions are routed by their Shard
-// field, accounts by home(address), and every shard's own API is reachable
+// D4–D8). It holds no keys and no state: transactions are routed by their
+// signed Shard field, account and fee queries by an explicit ?shard=, and no
+// shard is ever derived from an address. Every shard's own API is reachable
 // under /v1/shards/{id}/. Within a shard it fails over between members on
 // transport errors only; node answers (including 4xx) are passed through.
 type Gateway struct {
@@ -62,6 +62,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/shards", g.list)
 	mux.HandleFunc("GET /v1/shards/{id}/{path...}", g.perShard)
 	mux.HandleFunc("GET /v1/accounts/{address}", g.account)
+	mux.HandleFunc("GET /v1/fees", g.fees)
 	mux.HandleFunc("POST /v1/transactions", g.submit)
 	mux.HandleFunc("GET /v1/transactions/{id}", g.transaction)
 	return mux
@@ -162,13 +163,58 @@ func (g *Gateway) perShard(w http.ResponseWriter, r *http.Request) {
 	g.forward(w, r, s, "GET", withQuery("/v1/"+r.PathValue("path"), r), nil)
 }
 
+// queryShard reads the required ?shard= parameter (protocol.md D4: queries
+// name their chain explicitly). A missing parameter is an error, never 0.
+func (g *Gateway) queryShard(w http.ResponseWriter, r *http.Request) (uint32, bool) {
+	q := r.URL.Query()
+	if !q.Has("shard") {
+		gatewayError(w, http.StatusBadRequest, "shard_required", "query needs ?shard=<id>: accounts and fees are per chain")
+		return 0, false
+	}
+	v, e := strconv.ParseUint(q.Get("shard"), 10, 32)
+	if e != nil || q.Get("shard") != strconv.FormatUint(v, 10) {
+		gatewayError(w, http.StatusBadRequest, "invalid_input", "shard must be a decimal shard ID")
+		return 0, false
+	}
+	return g.shardID(w, q.Get("shard"))
+}
+
+// account reads (shard, address) from that shard: balance and nonce of one
+// chain's account. The same address on another shard is another account.
 func (g *Gateway) account(w http.ResponseWriter, r *http.Request) {
 	raw, e := hex.DecodeString(r.PathValue("address"))
 	if e != nil || len(raw) != 32 {
 		gatewayError(w, http.StatusBadRequest, "invalid_input", "address must be 64 hex digits")
 		return
 	}
-	g.forward(w, r, g.mf.Home(assetcap.Address(raw)), "GET", withQuery("/v1/accounts/"+r.PathValue("address"), r), nil)
+	s, ok := g.queryShard(w, r)
+	if !ok {
+		return
+	}
+	q := r.URL.Query()
+	q.Del("shard")
+	path := "/v1/accounts/" + r.PathValue("address")
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	g.forward(w, r, s, "GET", path, nil)
+}
+
+// fees answers one shard's fee table from the manifest (protocol.md 各链独立
+// 定价): the initial entry, in force from height 0.
+func (g *Gateway) fees(w http.ResponseWriter, r *http.Request) {
+	s, ok := g.queryShard(w, r)
+	if !ok {
+		return
+	}
+	sh, e := g.mf.Shard(s)
+	if e != nil {
+		gatewayError(w, http.StatusNotFound, "unknown_shard", e.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("X-Shard", strconv.FormatUint(uint64(s), 10))
+	_ = json.NewEncoder(w).Encode(map[string]any{"shard": s, "from": 0, "fees": sh.Fees})
 }
 
 // submit routes an account transaction to tx.Shard. Signature and the full

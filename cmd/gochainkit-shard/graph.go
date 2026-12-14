@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/shard"
 	"gopkg.in/yaml.v3"
 )
@@ -17,6 +19,9 @@ type Node struct {
 	P2P       string   // libp2p listen multiaddr
 	API       string   // HTTP listen host:port
 	Seeds     []string // full multiaddrs with /p2p/<peer ID>
+	// Neighbors maps each neighbor shard onto its members' API base URLs
+	// (http://host:port); the node reads neighbor blocks from them (D10).
+	Neighbors map[uint32][]string
 }
 
 // Production policy for one shard member, sized from protocol.md §13:
@@ -112,11 +117,72 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 		}
 		p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "shard": map[string]any{"platform": cfg.Platform, "id": cfg.ID, "count": cfg.Count}}, m("signatures", "verifier", "verifier", "sources"))
 		p["sources"] = plugin("protocol/composed/poa/source-verifier", map[string]any{"shards": bindings}, m("verifier", "verifier"))
+		if e := neighborGraph(p, mf, id, n); e != nil {
+			return nil, e
+		}
 	}
 	sources := []string{"ledger", "pool", "importer", "replication", "producer", "api"}
 	p["capability-snapshot"] = plugin("node/capabilities", map[string]any{"names": sources}, map[string]any{"sources": sources})
 	p["main"] = plugin("node/application", nil, map[string]any{"capabilities": "api-ops", "node": "node", "apis": []string{"api"}, "networks": []string{"network"}})
 	return p, nil
+}
+
+// neighborGraph enables the neighbor-reference protocol on a shard node
+// (protocol.md D3, cross-shard.md D10): the protocol binds its layout and
+// resolves references through replication/neighbor, which verifies neighbor
+// headers with the PoA neighbor verifier, archives them in neighbor.db and
+// prefetches from the neighbors' members. The node serves its own chain and
+// that archive on the read-only /v1/shards/{id}/... routes.
+func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) error {
+	layouts, raws, e := neighborIdentities(mf)
+	if e != nil {
+		return e
+	}
+	self := layouts[id]
+	var shards []map[string]any
+	endpoints := map[string][]string{}
+	for _, nb := range mf.Neighbors(id) {
+		urls := n.Neighbors[nb]
+		if len(urls) == 0 {
+			return fmt.Errorf("shard %d: no API endpoints for neighbor shard %d", id, nb)
+		}
+		endpoints[fmt.Sprint(nb)] = urls
+		shards = append(shards, map[string]any{"layout": layouts[nb], "members": mf.Shards[nb].Validators(), "genesis": raws[nb]})
+	}
+	proto := p["protocol"].(map[string]any)
+	proto["config"].(map[string]any)["shard"] = self
+	proto["deps"].(map[string]string)["references"] = "neighbors"
+	p["neighbor-verifier"] = plugin("protocol/composed/poa/neighbor-verifier", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "epochSlots": mf.EpochSlots, "shards": shards}, m("verifier", "verifier"))
+	p["neighbor-backend"] = plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(n.Directory, "neighbor.db")}, nil)
+	p["neighbors"] = plugin("replication/neighbor", map[string]any{"layout": self, "endpoints": endpoints}, m("verifier", "neighbor-verifier", "backend", "neighbor-backend"))
+	p["api-height"] = plugin("api/height", nil, m("protocol", "protocol", "ledger", "ledger"))
+	p["api-neighbor"] = plugin("replication/neighbor/server", map[string]any{"shard": id}, m("protocol", "protocol", "ledger", "ledger", "heights", "api-height", "neighbors", "neighbors"))
+	api := p["api"].(map[string]any)["deps"].(map[string]any)
+	api["modules"] = append(api["modules"].([]string), "api-neighbor")
+	node := p["node"].(map[string]any)["deps"].(map[string]any)
+	node["resources"] = append([]string{"neighbors"}, node["resources"].([]string)...)
+	node["workers"] = append(node["workers"].([]string), "neighbors")
+	return nil
+}
+
+// neighborIdentities returns every shard's layout and the neighbor encoding
+// of its genesis block.
+func neighborIdentities(mf *shard.Manifest) ([]*shardcap.Layout, [][]byte, error) {
+	layouts, e := Layouts(mf)
+	if e != nil {
+		return nil, nil, e
+	}
+	raws := make([][]byte, len(layouts))
+	for i, l := range layouts {
+		g, e := genesis(mf, &mf.Shards[i], l)
+		if e != nil {
+			return nil, nil, e
+		}
+		if raws[i], e = composed.EncodeNeighbor(g); e != nil {
+			return nil, nil, e
+		}
+	}
+	return layouts, raws, nil
 }
 
 // GraphYAML renders a graph through JSON first, so byte slices and fixed
