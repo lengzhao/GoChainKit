@@ -76,18 +76,13 @@ func startObservedGraph(t *testing.T, graph map[string]any) (string, string, *bu
 	}
 	appendName("resources")
 	appendName("workers")
-	public, result, _ := startAPIGraph(t, graph)
+	public, result, stop := startAPIGraph(t, graph)
 	admin, e := build.RequireByID[*apihttp.AdminServer](result, "admin", "admin")
 	if e != nil {
 		t.Fatal(e)
 	}
-	deadline := time.Now().Add(5 * time.Second)
-	for len(admin.Addresses()) == 0 {
-		if time.Now().After(deadline) {
-			t.Fatal("admin start timeout")
-		}
-		time.Sleep(time.Millisecond)
-	}
+	var noErr error
+	waitStarted(t, "admin API", func() bool { return len(admin.Addresses()) != 0 }, nil, &noErr, stop)
 	return public, admin.Addresses()[0], result
 }
 
