@@ -350,8 +350,8 @@ func TestNeighborUnavailableWaitsAndCatchesUp(t *testing.T) {
 		t.Fatalf("cache and outage not both exercised: %+v", st)
 	}
 	// Reproduction of the finality liveness gap (consensus.md §5.1 as
-	// frozen; development-plan.md S5 已知缺口): after an outage longer than
-	// about K slots each shard's head is beyond the other's finality + K,
+	// frozen; cross-shard.md D13 已知缺口): at K=3 the catch-up after the
+	// outage puts each shard's head beyond the other's finality + K,
 	// members vote only for settled heads and never for an ancestor, so
 	// finality stops for good while blocks keep coming. When the fix lands
 	// this assertion flips to "finality recovers".
