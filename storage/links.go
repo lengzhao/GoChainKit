@@ -139,6 +139,9 @@ type branchView struct {
 	canonical func(uint64) (core.ID, error)
 	// indexed returns the canonical block confirming tx, if any.
 	indexed func(core.ID) (core.ID, bool, error)
+	// floor is the persisted finality lower bound (Rewind): every canonical
+	// head must descend from it, whatever its own record finalizes.
+	floor core.ID
 }
 
 func (v *branchView) link(id core.ID) (branchLink, error) {
@@ -393,7 +396,12 @@ func mapView(graph map[core.ID]branchNode) *branchView {
 // storedView reads links, branch records, the canonical height index and the
 // confirmed-transaction index, each in its own read transaction.
 func (s *KVStore) storedView(ctx context.Context) *branchView {
+	var floor core.ID
+	if e := s.view(ctx, func(tx capstorage.Reader) error { return get(tx, "meta", []byte(floorKey), &floor) }); e != nil {
+		floor = ""
+	}
 	return &branchView{
+		floor:    floor,
 		links:    map[core.ID]branchLink{},
 		nodes:    map[core.ID]branchNode{},
 		loadLink: func(id core.ID) (branchLink, error) { return s.loadLink(ctx, id) },

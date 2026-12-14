@@ -38,9 +38,24 @@ func (s *KVStore) Rewind(ctx context.Context, to core.ID) (chaincap.BranchChange
 	if e != nil {
 		return chaincap.BranchChange{}, e
 	}
-	if hl.Finalized != "" {
-		if ok, e := v.isAncestor(hl.Finalized, to); e != nil || !ok {
+	// Finality observed on the old head survives the rewind even when the
+	// block whose certificate proved it is removed: the highest finalized
+	// block becomes a persisted floor that fork choice, further rewinds and
+	// restart validation enforce (to's own record may finalize less).
+	floor := v.floor
+	for _, f := range []core.ID{v.floor, hl.Finalized} {
+		if f == "" {
+			continue
+		}
+		if ok, e := v.isAncestor(f, to); e != nil || !ok {
 			return chaincap.BranchChange{}, errors.Join(chaincap.ErrBelowFinality, e)
+		}
+		if floor == "" {
+			floor = f
+		} else if above, e := v.isAncestor(floor, f); e != nil {
+			return chaincap.BranchChange{}, e
+		} else if above {
+			floor = f
 		}
 	}
 	plan, e := reorgPlan(v, head, to)
@@ -99,6 +114,11 @@ func (s *KVStore) Rewind(ctx context.Context, to core.ID) (chaincap.BranchChange
 		if e := evictSideRecords(tx, evict); e != nil {
 			return e
 		}
+		if floor != "" {
+			if e := put(tx, "meta", []byte(floorKey), floor); e != nil {
+				return e
+			}
+		}
 		if e := put(tx, "meta", []byte("head"), to); e != nil {
 			return e
 		}
@@ -113,5 +133,8 @@ func (s *KVStore) Rewind(ctx context.Context, to core.ID) (chaincap.BranchChange
 	}
 	return change, nil
 }
+
+// floorKey names the persisted finality floor in the meta namespace.
+const floorKey = "finalityFloor"
 
 var _ chaincap.Rewinder = (*KVStore)(nil)
