@@ -25,6 +25,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -180,15 +181,30 @@ func (c *BlockVotes) Score(ctx context.Context, _ core.ChainStore, b composed.En
 		return nil, e
 	}
 	if b.Header.Height > 0 {
-		if _, v, h, e := decodeScore(parent); e != nil || h != b.Header.Height-1 || v > b.Header.View {
+		if len(parent) != 32 {
+			return nil, fmt.Errorf("invalid parent score")
+		}
+		if _, v, h, e := decodeScore(parent[8:]); e != nil || h != b.Header.Height-1 || v > b.Header.View {
 			return nil, fmt.Errorf("invalid parent score")
 		}
 	}
-	return encodeScore(f.Justified.Height, b.Header.View, b.Header.Height), nil
+	// S5.1: the finalized height leads. A chain that carries a newer
+	// finality (for example the late block holding a round's 5th commit)
+	// always extends every other chain's finalized block (safety), and its
+	// holders cannot leave it (storage keeps finality), so everyone else must
+	// prefer it or the members split around it.
+	out := binary.BigEndian.AppendUint64(nil, f.Finalized.Height)
+	return append(out, encodeScore(f.Justified.Height, b.Header.View, b.Header.Height)...), nil
 }
 
 func (c *BlockVotes) Prefer(ctx context.Context, h core.ChainStore, a, b composed.Envelope, x, y []byte) (bool, error) {
-	return (&Choice{}).Prefer(ctx, h, a, b, x, y)
+	if len(x) != 32 || len(y) != 32 {
+		return false, fmt.Errorf("invalid block votes score")
+	}
+	if fx, fy := binary.BigEndian.Uint64(x), binary.BigEndian.Uint64(y); fx != fy {
+		return fy > fx, nil
+	}
+	return (&Choice{}).Prefer(ctx, h, a, b, x[8:], y[8:])
 }
 
 func (c *BlockVotes) Finalized(ctx context.Context, _ core.ChainStore, b composed.Envelope) (core.ID, error) {
