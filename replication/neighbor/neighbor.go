@@ -140,6 +140,13 @@ func (c *chain) add(h Header) (bool, error) {
 	if !ok || p.Height+1 != h.Height {
 		return false, fmt.Errorf("neighbor %d: header %x does not extend a known parent", c.shard, h.ID)
 	}
+	if h.ClaimID != "" {
+		// A declaration names a strict ancestor on the header's own chain
+		// (S5.9); anything else is not a valid header of that shard.
+		if a, ok := c.ancestor(h.Parent, h.Claim); h.Claim == 0 || h.Claim >= h.Height || !ok || a.ID != h.ClaimID {
+			return false, fmt.Errorf("neighbor %d: header %x declares a block outside its chain", c.shard, h.ID)
+		}
+	}
 	c.headers[h.ID] = h
 	c.leaves[h.ID] = true
 	delete(c.leaves, h.Parent)
@@ -446,4 +453,55 @@ func (c *chain) replaceable(id core.ID) bool {
 func (c *chain) finalized(id core.ID) bool {
 	h, ok := c.headers[id]
 	return ok && c.descends(c.final.ID, h)
+}
+
+// declaredTop returns the highest canonical height covered by need distinct
+// same-epoch declarations on the canonical branch (S5.9 D(P)), or false when
+// none reaches above floor. A declaration is a signed header's claim; it names
+// a strict ancestor on the header's chain, so a claim reaching h sits on a
+// header above h on this branch and covers the exact canonical block at h.
+// Claims at different heights merge on their common prefix (each signer
+// counts once, with its highest claim); unsigned headers count nothing;
+// epochs never pool. A claim of an epoch-e signer names a block produced in
+// e or earlier, so a later epoch may cover an earlier epoch's tail. The walk
+// stops where no lower header can raise the result.
+func (c *chain) declaredTop(need int, floor uint64) (Header, bool) {
+	if need <= 0 {
+		return Header{}, false
+	}
+	best := map[uint32]map[core.ID]uint64{}
+	top, found := floor, false
+	for x := c.headers[c.best]; x.Height > top+1; x = c.headers[x.Parent] {
+		if x.Signer == "" || x.ClaimID == "" || x.Claim <= top {
+			continue
+		}
+		m := best[x.Epoch]
+		if m == nil {
+			m = map[core.ID]uint64{}
+			best[x.Epoch] = m
+		}
+		if x.Claim <= m[x.Signer] {
+			continue
+		}
+		m[x.Signer] = x.Claim
+		if len(m) < need {
+			continue
+		}
+		cl := make([]uint64, 0, len(m))
+		for _, v := range m {
+			cl = append(cl, v)
+		}
+		slices.Sort(cl)
+		if h := cl[len(cl)-need]; h > top {
+			top, found = h, true
+		}
+	}
+	if !found {
+		return Header{}, false
+	}
+	id, ok := c.canonical(top)
+	if !ok {
+		return Header{}, false
+	}
+	return c.headers[id], true
 }

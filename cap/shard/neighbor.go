@@ -51,6 +51,12 @@ type NeighborHeader struct {
 	// height (S5x handover; 0 without a schedule). Support never mixes
 	// signers of different epochs.
 	Epoch uint32
+	// Claim and ClaimID are the signer's declaration of this shard's final
+	// prefix (S5.9): a strict ancestor on this header's chain. A child
+	// confirms its parent anchor only from enough same-epoch declarations;
+	// a single one proves nothing. Zero when the header declares none.
+	Claim   uint64
+	ClaimID core.ID
 	// Out maps each next hop this block commits a list to onto the list's
 	// out root. A next hop missing here has no list in this block.
 	Out map[uint32][]byte

@@ -828,6 +828,35 @@ func (s *Sync) FinalityPath(shard uint32, from uint64) ([][]byte, bool, error) {
 	return out, true, nil
 }
 
+// Declared returns the canonical block of shard at its local height when the
+// shard's own signers declared it final: need distinct same-epoch signed
+// headers on the canonical branch whose claims reach that height (S5.9; a
+// direct child confirms its parent anchor from the parent's headers only).
+// It returns the highest declared header too, false when height is above it.
+func (s *Sync) Declared(shard uint32, height uint64, need int) (Header, Header, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, _, e := s.chain(shard)
+	if e != nil {
+		return Header{}, Header{}, false, e
+	}
+	if c.halted != nil {
+		return Header{}, Header{}, false, c.halted
+	}
+	if height == 0 {
+		return c.genesis.Clone(), c.genesis.Clone(), true, nil
+	}
+	top, ok := c.declaredTop(need, height-1)
+	if !ok || top.Height < height {
+		return Header{}, Header{}, false, nil
+	}
+	h, ok := c.ancestor(top.ID, height)
+	if !ok {
+		return Header{}, Header{}, false, nil
+	}
+	return h.Clone(), top.Clone(), true, nil
+}
+
 // Halt is the SafetyHalt evidence of one neighbor (consensus.md §6.2): the
 // raw headers whose verified finality records contradict each other.
 type Halt struct {

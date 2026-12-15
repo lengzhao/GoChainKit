@@ -56,6 +56,7 @@ type clusterNode struct {
 	dir    string
 	p      *composed.Protocol
 	choice *Choice
+	claims *ClaimChoice
 	rule   *Rules
 	store  *storage.KVStore
 	exec   *composed.Executor
@@ -101,6 +102,9 @@ type cluster struct {
 	// on neighbor signer support (0: no gating).
 	bs2p         bool
 	bs2pMajority int
+	// claims runs S5.9 ClaimChoice: signed blocks declare the persisted
+	// finality floor.
+	claims bool
 	// voterConfig adjusts each member's voter configuration (S5x).
 	voterConfig func(*VoterConfig)
 	// placeholders runs the S5x placeholder mode: rules accept unsigned
@@ -210,6 +214,12 @@ func (c *cluster) start(n *clusterNode) {
 		t.Fatal(e)
 	}
 	var fc composed.Choice = n.choice
+	if c.claims && !c.bs2p {
+		if n.claims, e = NewClaimChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}}); e != nil {
+			t.Fatal(e)
+		}
+		n.choice, fc = n.claims.Choice, n.claims
+	}
 	if c.bs2p {
 		if n.bvotes, e = NewBlockVotes(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}}); e != nil {
 			t.Fatal(e)
@@ -226,6 +236,9 @@ func (c *cluster) start(n *clusterNode) {
 	}
 	if e = n.store.Start(c.ctx); e != nil {
 		t.Fatal(e)
+	}
+	if n.claims != nil {
+		n.claims.Bind(n.store)
 	}
 	if n.exec, e = composed.NewExecutor(n.p, n.store); e != nil {
 		t.Fatal(e)
