@@ -265,3 +265,155 @@ func TestLocalChainEvidence(t *testing.T) {
 		t.Fatalf("alerts %+v", cs)
 	}
 }
+
+// twoViews builds two providers of one 7-member neighbor (majority 4) that
+// share b1, b2 and each serve one branch above it as canonical: X signed by
+// xs, Y by ys ("" = placeholder).
+func twoViews(xs, ys []string) (x, y *fakeChain, xb, yb []core.ID, v fakeVerifier) {
+	build := func(signers []string, salt string) (*fakeChain, []core.ID) {
+		c, g := newFakeChain(nbr)
+		v = fakeVerifier{genesis: map[uint32][]byte{nbr: g}}
+		b1 := c.add(c.canon[0], msgs(1), blockOpt{signer: "m0", canonical: true})
+		p := c.add(b1, msgs(2), blockOpt{signer: "m1", canonical: true})
+		var out []core.ID
+		for _, sg := range signers {
+			p = c.add(p, msgs(c.byHash[p].Height+1), blockOpt{signer: sg, salt: salt, canonical: true})
+			out = append(out, p)
+		}
+		return c, out
+	}
+	x, xb = build(xs, "X")
+	y, yb = build(ys, "Y")
+	return
+}
+
+// Two nodes see X and Y, each with 4 of 7 signers, in opposite order
+// (each partitioned with one side first), then the network recovers and
+// both restart: they converge, because the choice is a function of the
+// verified headers (where each branch reaches its majority, then score and
+// ID), never of which branch arrived first.
+func TestDoubleMajorityConvergesInAnyOrder(t *testing.T) {
+	for name, tc := range map[string]struct {
+		xs, ys []string
+		want   string
+	}{
+		// X reaches 4 signers at height 6, Y only at 7 though Y is longer.
+		"earlier majority": {[]string{"m2", "m3", "m4", "m5"}, []string{"m6", "", "m0", "m2", "m3", "m4"}, "X"},
+		// Both reach 4 at height 6 with the same length: score tie, ID.
+		"tie": {[]string{"m2", "m3", "m4", "m5"}, []string{"m6", "m0", "m3", "m4"}, "id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			x, y, xb, yb, v := twoViews(tc.xs, tc.ys)
+			cfg := Config{Self: self, Delay: 3, Neighbors: []Peer{{Shard: nbr, Majority: 4}}, Timeout: time.Second, Interval: time.Millisecond}
+			px := &node{name: "x", chains: map[uint32]Serving{nbr: x}, page: 2}
+			py := &node{name: "y", chains: map[uint32]Serving{nbr: y}, page: 2}
+			dir := t.TempDir()
+			f := &majFixture{v: v, cfg: cfg}
+			n1, c1 := f.open(t, filepath.Join(dir, "n1.db"), px)
+			n2, c2 := f.open(t, filepath.Join(dir, "n2.db"), py)
+			prefetch(t, n1, 2)
+			prefetch(t, n2, 2)
+			if headOf(t, n1).ID != xb[len(xb)-1] || headOf(t, n2).ID != yb[len(yb)-1] {
+				t.Fatal("partitioned nodes do not each follow their side")
+			}
+			// Recovery: each node also reaches the other side.
+			n1.srcs = append(n1.srcs, source{p: py})
+			n2.srcs = append(n2.srcs, source{p: px})
+			for _, s := range []*Sync{n1, n2} {
+				prefetch(t, s, 2)
+				for _, id := range []core.ID{xb[len(xb)-1], yb[len(yb)-1]} {
+					if _, e := s.Header(ctx, nbr, id); e != nil {
+						t.Fatal(e)
+					}
+				}
+			}
+			h1, h2 := headOf(t, n1), headOf(t, n2)
+			want := xb[len(xb)-1]
+			if tc.want == "id" {
+				want = min(xb[len(xb)-1], yb[len(yb)-1])
+			}
+			if h1.ID != want || h2.ID != want {
+				t.Fatalf("not converged: n1 %d %x, n2 %d %x", h1.Height, h1.ID[:4], h2.Height, h2.ID[:4])
+			}
+			for _, s := range []*Sync{n1, n2} {
+				cs := s.Conflicts()
+				if len(cs) != 1 || cs[0].Kind != DoubleMajority || cs[0].Header.ID != want {
+					t.Fatalf("alerts %v", kinds(cs))
+				}
+			}
+			// Restart both offline.
+			c1()
+			c2()
+			for _, path := range []string{"n1.db", "n2.db"} {
+				r, cr := f.open(t, filepath.Join(dir, path))
+				if h := headOf(t, r); h.ID != want {
+					t.Fatalf("%s after restart: %d", path, h.Height)
+				}
+				cr()
+			}
+		})
+	}
+}
+
+// Without an anchor a node takes the safe choice (X, majority first); once
+// its own finalized chain references a block of Y (self is the neighbor's
+// direct parent), it obeys that anchor. An anchor that leaves the
+// neighbor's own finalized chain is an AnchorConflict alert and the
+// checkpoint is kept.
+func TestAnchorOverridesSafeChoice(t *testing.T) {
+	ctx := context.Background()
+	x, y, xb, yb, v := twoViews([]string{"m2", "m3", "m4", "m5"}, []string{"m6", "", "m0", "m2", "m3", "m4"})
+	f := &majFixture{v: v, cfg: Config{Self: self, Delay: 3, Neighbors: []Peer{{Shard: nbr, Majority: 4}}, Timeout: time.Second, Interval: time.Millisecond}}
+	px := &node{name: "x", chains: map[uint32]Serving{nbr: x}, page: 2}
+	py := &node{name: "y", chains: map[uint32]Serving{nbr: y}, page: 2}
+	dir := t.TempDir()
+	s, cs := f.open(t, filepath.Join(dir, "c.db"), px, py)
+	prefetch(t, s, 2)
+	if _, e := s.Header(ctx, nbr, yb[len(yb)-1]); e != nil {
+		t.Fatal(e)
+	}
+	if headOf(t, s).ID != xb[len(xb)-1] {
+		t.Fatal("safe choice without an anchor is not X")
+	}
+	anchor := map[uint32]core.ID{nbr: yb[1]}
+	if e := s.SetAnchors(ctx, func(context.Context) (map[uint32]core.ID, error) { return anchor, nil }); e != nil {
+		t.Fatal(e)
+	}
+	if h := headOf(t, s); h.ID != yb[len(yb)-1] {
+		t.Fatalf("anchor on Y not obeyed: %d", h.Height)
+	}
+	if e := s.VerifyReference(ctx, nbr, 4, yb[1], yb[0]); e != nil {
+		t.Fatalf("anchored reference: %v", e)
+	}
+	// Restart keeps it once the anchors are wired again.
+	cs()
+	r, cr := f.open(t, filepath.Join(dir, "c.db"))
+	defer cr()
+	if headOf(t, r).ID != xb[len(xb)-1] {
+		t.Fatal("restart without anchors: safe choice")
+	}
+	if e := r.SetAnchors(ctx, func(context.Context) (map[uint32]core.ID, error) { return anchor, nil }); e != nil {
+		t.Fatal(e)
+	}
+	if headOf(t, r).ID != yb[len(yb)-1] {
+		t.Fatal("restart with anchors")
+	}
+	// The neighbor's own finality on X beats a conflicting anchor.
+	fin := x.add(xb[len(xb)-1], msgs(7), blockOpt{signer: "m6", canonical: true, fin: xb[1], finHeight: 4})
+	if _, e := r.Header(ctx, nbr, fin); e == nil {
+		t.Fatal("offline node fetched")
+	}
+	o, co := f.open(t, filepath.Join(dir, "o.db"), px, py)
+	defer co()
+	prefetch(t, o, 2)
+	if e := o.SetAnchors(ctx, func(context.Context) (map[uint32]core.ID, error) { return anchor, nil }); e != nil {
+		t.Fatal(e)
+	}
+	if h := headOf(t, o); h.ID != fin {
+		t.Fatalf("finalized X dropped for the anchor: %d", h.Height)
+	}
+	if k := kinds(o.Conflicts()); len(k) == 0 || k[len(k)-1] != AnchorConflict {
+		t.Fatalf("alerts %v", k)
+	}
+}

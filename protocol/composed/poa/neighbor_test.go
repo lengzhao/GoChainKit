@@ -295,6 +295,11 @@ func (n *neighborNet) open(s int, online bool) *neighbor.Sync {
 		if e := sync.SetLocal(n.ctx, n.localChain(s)); e != nil {
 			n.t.Fatal(e)
 		}
+		if s == 0 {
+			if e := sync.SetAnchors(n.ctx, n.rootAnchors()); e != nil {
+				n.t.Fatal(e)
+			}
+		}
 	}
 	return sync
 }
@@ -317,6 +322,37 @@ func (n *neighborNet) localChain(s int) neighbor.LocalChain {
 			return cand.IDs[0], true, nil
 		}
 		return "", false, nil
+	}
+}
+
+// rootAnchors returns the child blocks the root's newest finalized block
+// references, on its first online member (S5.6: the direct parent's
+// finalized reference anchors the child's branch).
+func (n *neighborNet) rootAnchors() neighbor.LocalAnchors {
+	return func(ctx context.Context) (map[uint32]core.ID, error) {
+		c := n.shards[0]
+		for _, m := range c.nodes {
+			if !m.online {
+				continue
+			}
+			f, e := c.finality(c.head(m))
+			if e != nil || f.Finalized.Height == 0 {
+				return nil, e
+			}
+			b := c.block(m, core.ID(string(f.Finalized.ID)))
+			slot, e := n.layouts[0].Slot(b.Header.Height)
+			if e != nil {
+				return nil, e
+			}
+			out := map[uint32]core.ID{}
+			for d, link := range b.Header.Links {
+				if link != nil && len(link.Ref) != 0 {
+					out[n.layouts[0].Edge(slot, d).Neighbor] = core.ID(string(link.Ref))
+				}
+			}
+			return out, nil
+		}
+		return nil, nil
 	}
 }
 

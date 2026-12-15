@@ -141,15 +141,30 @@ type Input struct {
 // headers, prefetches the lists sent to Self and answers reference queries
 // from local, verified data only.
 type Sync struct {
-	c      Config
-	v      Verifier
-	store  *Store
-	mu     sync.Mutex
-	chains map[uint32]*chain
-	peers  map[uint32]Peer
-	srcs   []source
-	stats  Stats
-	local  LocalChain
+	c       Config
+	v       Verifier
+	store   *Store
+	mu      sync.Mutex
+	chains  map[uint32]*chain
+	peers   map[uint32]Peer
+	srcs    []source
+	stats   Stats
+	local   LocalChain
+	anchors LocalAnchors
+}
+
+// LocalAnchors returns, per neighbor, the block the newest local finalized
+// block references (the anchor a direct parent gives its child).
+type LocalAnchors func(ctx context.Context) (map[uint32]core.ID, error)
+
+// SetAnchors makes the local finalized references anchors of the neighbor
+// choice (S5.6; unset by default): only branches through the anchor are
+// selected. Applies at once and on every prefetch round.
+func (s *Sync) SetAnchors(ctx context.Context, fn LocalAnchors) error {
+	s.mu.Lock()
+	s.anchors = fn
+	s.mu.Unlock()
+	return s.refreshLocal(ctx)
 }
 
 // LocalChain returns the local canonical block at a local height, false
@@ -176,7 +191,7 @@ func (s *Sync) Conflicts() []DependencyConflict {
 	var out []DependencyConflict
 	for _, p := range s.c.Neighbors {
 		c := s.chains[p.Shard]
-		for _, x := range []*DependencyConflict{c.clash, c.split} {
+		for _, x := range []*DependencyConflict{c.clash, c.split, c.astray} {
 			if x != nil {
 				out = append(out, *x)
 			}
@@ -212,8 +227,33 @@ func (s *Sync) refreshLocal(ctx context.Context) error {
 			}
 		}
 	}
+	anchorsFn := s.anchors
 	s.mu.Unlock()
+	var anchors map[uint32]core.ID
+	if anchorsFn != nil {
+		var e error
+		if anchors, e = anchorsFn(ctx); e != nil {
+			return e
+		}
+		for shard, id := range anchors {
+			if _, ok := s.peers[shard]; ok && id != "" {
+				if _, e := s.Header(ctx, shard, id); e != nil {
+					delete(anchors, shard) // not verifiable yet: no anchor
+				}
+			}
+		}
+	}
+	if fn == nil && anchorsFn == nil {
+		return nil
+	}
 	if fn == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, p := range s.c.Neighbors {
+			if c := s.chains[p.Shard]; c.halted == nil {
+				s.rechooseWith(c, func() { c.anchor = anchors[p.Shard] })
+			}
+		}
 		return nil
 	}
 	local := map[uint64]core.ID{}
@@ -262,16 +302,22 @@ func (s *Sync) refreshLocal(ctx context.Context) error {
 		if c.halted != nil {
 			continue
 		}
-		old := c.head()
-		c.local, c.valid = local, nil
-		if c.rechoose() && !c.descends(c.best, old) {
-			s.stats.Reorgs++
-			if c.head().Height < old.Height {
-				s.stats.Lower++
-			}
-		}
+		s.rechooseWith(c, func() { c.local, c.valid, c.anchor = local, nil, anchors[p.Shard] })
 	}
 	return nil
+}
+
+// rechooseWith applies set to c and re-chooses, counting a reorg. Caller
+// holds s.mu.
+func (s *Sync) rechooseWith(c *chain, set func()) {
+	old := c.head()
+	set()
+	if c.rechoose() && !c.descends(c.best, old) {
+		s.stats.Reorgs++
+		if c.head().Height < old.Height {
+			s.stats.Lower++
+		}
+	}
 }
 
 // refHeight maps a header of neighbor p to the local height it references:

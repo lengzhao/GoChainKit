@@ -204,12 +204,13 @@ func maxFinal(m map[uint64]core.ID) uint64 {
 // replaced by partition as in s54x; B, which references A directly, follows
 // A's majority branch, returns to 129 and rebuilds (placeholders where its
 // members already signed, signed blocks above). The old B branch was signed
-// by B's majority first, so C never lets the temporary reselection delete
-// its anchored history or lock target C167: C's view keeps the old B, C
-// never rolls back, no member's lock target leaves C's chain. Once the
-// rebuilt B branch also carries a majority, C alerts DoubleMajority; B
-// alerts that C's finalized C160 references a B130 it no longer has, and
-// stops below 160+K instead of building on it.
+// by B's majority first (at lower heights), so the safe choice keeps it and
+// the temporary reselection never deletes C's anchored history or lock
+// target C167: C's view keeps the old B, C never rolls back, no member's
+// lock target leaves C's chain. B alerts that C's finalized C160 references a B130 it no longer has, and
+// stops below 160+K instead of building on it. C is B's direct parent:
+// once the root's finality covers a block referencing the old branch, that
+// reference anchors C's view and C obeys it.
 func TestS56C167CounterexampleKeepsLock(t *testing.T) {
 	if testing.Short() {
 		t.Skip("four PoA shards, 230 slots")
@@ -262,9 +263,16 @@ func TestS56C167CounterexampleKeepsLock(t *testing.T) {
 			t.Fatalf("root finalized %d off its chain", h)
 		}
 	}
-	cs := n.syncs[s4C].Conflicts()
-	if len(cs) != 1 || cs[0].Kind != neighbor.DoubleMajority || cs[0].Header.ID != r.views[top].ID {
+	// C is B's direct parent: once its finality covers a block referencing
+	// the old B branch, that reference anchors C's view (obedience); the
+	// rebuilt branch, not through the anchor, is no candidate at all.
+	if cs := n.syncs[s4C].Conflicts(); len(cs) != 0 {
 		t.Fatalf("C's alerts %+v", alertKinds(cs))
+	}
+	fb := C.block(C.nodes[0], r.finalC[maxFinal(r.finalC)])
+	anchor := refOf(fb, shardcap.Left)
+	if a, ok := ancestorHeader(n, r.views[top], fb.Header.Height-30); !ok || a != anchor || maxFinal(r.finalC) < 160 {
+		t.Fatalf("C's view of B does not go through its finalized anchor")
 	}
 	bs := n.syncs[s4B].Conflicts()
 	if len(bs) != 1 || bs[0].Kind != neighbor.FinalizedDroppedRef || bs[0].Header.ID != r.oldC160 || bs[0].Local != n.atHeight(s4B, 130) {
@@ -291,8 +299,8 @@ func TestS56C167CounterexampleKeepsLock(t *testing.T) {
 	}
 	n.sameViewsOffline(s4C)
 	n.sameViewsOffline(s4B)
-	t.Logf("C167 counterexample: C's view of B stays %d (old branch, majority first); heads B %d C %d; root final %d, lock target %d on chain; C alert %s (rebuilt B head %d), B alert %s: C%d references %x, B has %x",
-		r.views[top].Height, bh, ch, maxFinal(r.finalC), lock.Target.Height, cs[0].Kind, cs[0].Other.Height,
+	t.Logf("C167 counterexample: C's view of B stays %d (old branch: majority first, then anchored by root final %d → B%d); heads B %d C %d; lock target %d on chain; B alert %s: C%d references %x, B has %x",
+		r.views[top].Height, maxFinal(r.finalC), fb.Header.Height-30, bh, ch, lock.Target.Height,
 		bs[0].Kind, bs[0].Header.Height, []byte(bs[0].Header.Refs[s4B])[:4], []byte(bs[0].Local)[:4])
 }
 

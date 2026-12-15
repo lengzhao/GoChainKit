@@ -74,8 +74,13 @@ type chain struct {
 	self      uint32
 	local     map[uint64]core.ID
 	refHeight func(Header) (uint64, bool)
-	// clash and split are the current alerts (Sync.Conflicts).
-	clash, split *DependencyConflict
+	// anchor is the block of this neighbor that the local finalized chain
+	// references (Sync.SetAnchors): when self is the neighbor's direct
+	// parent, its finalized reference is the neighbor's anchor and the
+	// choice obeys it like a checkpoint. Empty without one.
+	anchor core.ID
+	// clash, split and astray are the current alerts (Sync.Conflicts).
+	clash, split, astray *DependencyConflict
 }
 
 // Conflict kinds (Sync.Conflicts).
@@ -84,8 +89,12 @@ const (
 	// references a local block the local chain no longer has.
 	FinalizedDroppedRef = "finalized-dropped-ref"
 	// DoubleMajority: two branches of the neighbor above its checkpoint each
-	// carry a signer majority; the one that reached it first is kept.
+	// carry a signer majority; the one whose blocks reach it at the lower
+	// height is selected (a property of the headers, not of arrival order).
 	DoubleMajority = "double-majority"
+	// AnchorConflict: the local finalized chain references a block of the
+	// neighbor that is not on the neighbor's verified finalized chain.
+	AnchorConflict = "anchor-conflict"
 )
 
 // DependencyConflict is an S5.6 alert about one neighbor. Header is the
@@ -195,7 +204,7 @@ func (c *chain) choose(added Header) bool {
 }
 
 // evidenced reports whether the S5.6 choice is on.
-func (c *chain) evidenced() bool { return c.majority > 0 || c.local != nil }
+func (c *chain) evidenced() bool { return c.majority > 0 || c.local != nil || c.anchor != "" }
 
 // rechoose is the S5.6 choice, from scratch over the header set (so arrival
 // order, duplicates and a replay give the same result):
@@ -203,30 +212,47 @@ func (c *chain) evidenced() bool { return c.majority > 0 || c.local != nil }
 //     block other than the local canonical one at that height is invalid
 //     with its descendants; each leaf contributes its highest valid
 //     ancestor;
-//   - signer majority: between two candidates, the branch whose part above
-//     their fork point reaches a majority of distinct signers wins, and if
-//     both do, the one that reached it at the lower height. So a shorter
-//     branch replaces a longer one only on a direct signer majority the
-//     longer lacks (no lower head without evidence), and a temporary
-//     reselection never displaces history the neighbor's majority signed
-//     first (the dependent's lock targets and anchors stay; DoubleMajority
-//     alerts);
-//   - otherwise the score, as without S5.6.
+//   - anchor: when the local finalized chain references a block of the
+//     neighbor (self is its direct parent), only branches through that
+//     block are candidates, like a checkpoint;
+//   - signer majority (safe choice without an anchor): between two
+//     candidates, the branch whose part above their fork point reaches a
+//     majority of distinct signers wins, and if both do, the one whose
+//     blocks reach it at the lower height. Both are properties of the
+//     verified headers, never of arrival order, so nodes that saw the
+//     branches in any order converge once they hold the same headers. A
+//     shorter branch replaces a longer one only on a direct signer majority
+//     the longer lacks (no lower head without evidence); a rebuild that
+//     gains its majority above heights the old majority already signed does
+//     not displace that history (DoubleMajority alerts);
+//   - otherwise the score, then the ID, as without S5.6.
 func (c *chain) rechoose() bool {
+	// The floor is the neighbor's own checkpoint, raised to the anchor the
+	// local finalized chain gives it when that extends the checkpoint.
+	floor := c.final
+	c.astray = nil
+	if a, ok := c.headers[c.anchor]; ok && c.anchor != "" {
+		switch {
+		case c.descends(a.ID, c.final):
+			floor = a
+		case !c.descends(c.final.ID, a):
+			c.astray = &DependencyConflict{Shard: c.shard, Kind: AnchorConflict, Header: a.Clone(), Other: c.final.Clone()}
+		}
+	}
 	var cands []Header
 	seen := map[core.ID]bool{}
 	for id := range c.leaves {
 		h := c.headers[id]
-		for h.Height > c.final.Height && !c.localValid(h) {
+		for h.Height > floor.Height && !c.localValid(h) {
 			h = c.headers[h.Parent]
 		}
-		if !seen[h.ID] && c.descends(h.ID, c.final) {
+		if !seen[h.ID] && c.descends(h.ID, floor) {
 			seen[h.ID] = true
 			cands = append(cands, h)
 		}
 	}
 	if len(cands) == 0 {
-		cands = []Header{c.final}
+		cands = []Header{floor}
 	}
 	slices.SortFunc(cands, func(a, b Header) int { return strings.Compare(string(a.ID), string(b.ID)) })
 	best := cands[0]
