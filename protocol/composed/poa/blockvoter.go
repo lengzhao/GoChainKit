@@ -7,7 +7,8 @@ package poa
 //   - before a commit vote the lock (r, T) is persisted;
 //   - a member locked on (rl, Tl) votes for a round-r target T only if T
 //     extends Tl, or its chain carries a prepare proof of a round rl < r' < r
-//     (the chain's justified checkpoint) that T extends;
+//     (the chain's justified checkpoint) that T extends, or, for a commit,
+//     the prepare proof P(T, r) itself (r > rl);
 //   - with support gating, T's neighbor references must have signer support
 //     (the child is never waited for to finalize).
 // The decision is recorded as an intent on BlockVotes for the head; the
@@ -192,7 +193,12 @@ func (v *BlockVoter) decide(ctx context.Context, head composed.Envelope) (bool, 
 		if e != nil {
 			return false, e
 		}
-		if !ext && !(hf.JRound > st.Round && hf.JRound < round) {
+		// A proof newer than the lock unlocks it: for a prepare, one from an
+		// earlier round on this chain; for a commit, also this round's own P
+		// (S5.1: requiring JRound < round there kept a member locked on an
+		// abandoned fork from ever committing again).
+		newer := hf.JRound > st.Round && (hf.JRound < round || (!prepare && hf.JRound == round && hf.Justified.equal(target)))
+		if !ext && !newer {
 			return false, nil
 		}
 	}
