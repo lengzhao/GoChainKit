@@ -34,6 +34,7 @@ type fakeHeader struct {
 	Cert      []byte            `json:"cert"`
 	Out       map[uint32][]byte `json:"out"`
 	Salt      string            `json:"salt"`
+	Signer    string            `json:"signer,omitempty"`
 	Sig       []byte            `json:"sig"`
 }
 
@@ -63,7 +64,8 @@ func (v fakeVerifier) decode(shard uint32, raw []byte) (fakeHeader, error) {
 
 func (v fakeVerifier) header(f fakeHeader, raw []byte) Header {
 	h := Header{Shard: f.Shard, ID: id(raw), Parent: core.ID(f.Parent), Height: f.Height,
-		Score: Score{Justified: f.Justified, View: f.View, Height: f.Height}, Finalized: f.Fin, FinalizedID: core.ID(f.FinID), Out: f.Out, Raw: raw}
+		Score: Score{Justified: f.Justified, View: f.View, Height: f.Height}, Finalized: f.Fin, FinalizedID: core.ID(f.FinID), Out: f.Out, Raw: raw,
+		Signer: core.ID(f.Signer)}
 	return h
 }
 
@@ -146,6 +148,8 @@ type blockOpt struct {
 	fin             core.ID
 	finHeight       uint64
 	badCert         bool
+	signer          string // block producer (S5x support)
+	badSig          bool   // proposer signature does not verify
 	canonical       bool
 }
 
@@ -164,7 +168,11 @@ func (c *fakeChain) add(parent core.ID, lists map[uint32][][]byte, o blockOpt) c
 			f.Cert = []byte("forged")
 		}
 	}
+	f.Signer = o.signer
 	f.Sig = f.sign()
+	if o.badSig {
+		f.Sig = []byte("forged")
+	}
 	raw, _ := json.Marshal(f)
 	h := id(raw)
 	c.raws[h], c.byHash[h], c.lists[h] = raw, f, lists
@@ -876,4 +884,55 @@ func TestConfigValidation(t *testing.T) {
 func fin(s *Sync, id core.ID) bool {
 	ok, e := s.Finalized(context.Background(), nbr, id)
 	return ok && e == nil
+}
+
+// S5x signer support: only distinct signers of verified blocks on the
+// canonical chain from the block up to the head count. A repeated signer
+// counts once, a fork's signers are never combined with the canonical
+// branch, and a header whose signature does not verify never counts.
+func TestSupportCountsDistinctVerifiedCanonicalSigners(t *testing.T) {
+	ctx := context.Background()
+	a, g := newFakeChain(nbr)
+	f := &fixture{a: a, v: fakeVerifier{genesis: map[uint32][]byte{nbr: g}}, cfg: Config{Self: self, Delay: 3, Neighbors: []Peer{{Shard: nbr}}, Timeout: time.Second, Interval: time.Millisecond}}
+	b1 := a.add(a.canon[0], msgs(1), blockOpt{signer: "m1", canonical: true})
+	b2 := a.add(b1, msgs(2), blockOpt{signer: "m1", view: 1, canonical: true}) // same signer again
+	b3 := a.add(b2, msgs(3), blockOpt{signer: "m2", view: 1, canonical: true})
+	// A fork from b1 signed by two other members.
+	x2 := a.add(b1, msgs(2), blockOpt{signer: "m3", salt: "fork"})
+	x3 := a.add(x2, msgs(3), blockOpt{signer: "m4", salt: "fork"})
+	s := f.sync(t, nil, f.honest("a"))
+	if e := s.Prefetch(ctx); e != nil {
+		t.Fatal(e)
+	}
+	for _, id := range []core.ID{x2, x3} {
+		if _, e := s.Header(ctx, nbr, id); e != nil {
+			t.Fatal(e)
+		}
+	}
+	count := func(id core.ID, need int) bool {
+		ok, e := s.Supported(ctx, nbr, id, need)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return ok
+	}
+	if !count(b1, 2) || count(b1, 3) {
+		t.Fatal("b1: m1 twice and m2 must count as 2 signers")
+	}
+	if count(b1, 4) {
+		t.Fatal("fork signers m3/m4 combined with the canonical branch")
+	}
+	if count(x2, 1) {
+		t.Fatal("a non-canonical block has support")
+	}
+	// A block whose signature does not verify is rejected and never counts.
+	forged := a.add(b3, msgs(4), blockOpt{signer: "m5", view: 1, badSig: true, canonical: true})
+	_ = s.Prefetch(ctx)
+	if _, e := s.Header(ctx, nbr, forged); e == nil {
+		t.Fatal("forged header accepted")
+	}
+	if count(b1, 3) {
+		t.Fatal("an unverified header's signer counted")
+	}
+	_ = b3
 }

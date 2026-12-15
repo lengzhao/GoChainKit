@@ -155,6 +155,9 @@ func (s *KVStore) finalityFloor(ctx context.Context) (core.ID, error) {
 	return floor, nil
 }
 
+// FinalityFloor returns the persisted finality floor, "" when none.
+func (s *KVStore) FinalityFloor(ctx context.Context) (core.ID, error) { return s.finalityFloor(ctx) }
+
 // checkFloor verifies at start-up that a persisted floor is the head or one
 // of its ancestors.
 func (s *KVStore) checkFloor(ctx context.Context, head core.ID) error {

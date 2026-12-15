@@ -16,6 +16,9 @@ EXPERIMENT=${EXPERIMENT:-}   # "" = rules of the checked-out code; s5x = signer 
 OFFLINE=${OFFLINE:-}         # members stopped for the whole run, e.g. "s1-v01 s1-v03"
 TOOLS=$(cd "$(dirname "$0")" && pwd)
 export SHARDNET_DIR=$OUT/net SHARDNET_BIN=$OUT/bin GOCHAINKIT_KEYSTORE_PASSWORD=development-only-change-me
+# Isolation: each run has its own keys, data directories and closed seed
+# list (fresh init under OUT); refuse to start next to any other node.
+if pgrep -f "bin/gochainkit --config" >/dev/null; then echo "another gochainkit node is running; stop it first" >&2; exit 1; fi
 rm -rf "$OUT/net" "$OUT"/*.log; mkdir -p "$OUT"
 [ -x "$OUT/bin/gochainkit" ] || (cd "$REPO" && scripts/shardnet.sh build)
 (cd "$REPO" && scripts/shardnet.sh init --shards 2 --validators "$VALIDATORS" --genesis-delay 60s --p2p-port 29600 --api-port 28600 --accounts 4 ${EXPERIMENT:+--experiment "$EXPERIMENT"}) >"$OUT/init.log"
@@ -28,6 +31,23 @@ python3 "$TOOLS/proxy.py" "$OUT/down-1" $(ports 1) >"$OUT/proxy1.log" 2>&1 & P1=
 if [ -n "$OFFLINE" ]; then (cd "$REPO" && scripts/shardnet.sh stop $OFFLINE) >>"$OUT/start.log"; fi
 genesis=$(grep -m1 genesisTime "$OUT/net/platform.yaml" | awk '{print $2}')
 python3 "$TOOLS/watch.py" "$OUT/net/network.json" "$OUT/heads.log" & W=$!
+# Record the mode every node actually loaded: voter options from its graph
+# and whether its support-finality tracker answers.
+( sleep $(( genesis + 10 - $(date +%s) ))
+  python3 - "$OUT/net/network.json" > "$OUT/mode.log" <<'PY'
+import json, sys, re, urllib.request
+net = json.load(open(sys.argv[1]))
+for sh in net["shards"]:
+    for n in sh["nodes"]:
+        y = open(n["config"]).read()
+        gating = re.search(r"gating: (\w+)", y); novotes = "noVotes: true" in y
+        try:
+            urllib.request.urlopen(n["api"] + "/v1/finality/support", timeout=2); tracker = "loaded"
+        except Exception as e:
+            tracker = "absent" if "404" in str(e) else f"unreachable ({e})"
+        print(f"{n['member']}: voter gating={gating.group(1) if gating else 'finality'} noVotes={novotes} support-finality={tracker}")
+PY
+) &
 # Transfers on both shards so state roots move (probe from the funded
 # accounts), started once the APIs serve the chain after genesis.
 ( sleep $(( genesis + 20 - $(date +%s) ))

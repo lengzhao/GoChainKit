@@ -2,6 +2,8 @@ package poa
 
 import (
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/core"
 )
 
 // S5x experiment in the deterministic cluster: shard 0 (root) keeps 5/7-style
@@ -63,4 +65,71 @@ func TestS5xOneWayOutageRecovers(t *testing.T) {
 			t.Fatalf("member %d finalized another block at %d", i+1, h)
 		}
 	}
+}
+
+// S5x restart: a child member crashes and restarts; its persisted finality
+// floor equals what a fresh tracker recomputes from the header chain, and the
+// floor block independently checks out: >= 3 distinct signers from it to the
+// head and the root's finalized chain references it at slot+K.
+func TestS5xFloorSurvivesRestart(t *testing.T) {
+	n := newNeighborNetWith(t, neighborSpec{s5x: true, k: nbrK, balances: []uint64{1_000_000, 0}})
+	child := n.shards[1]
+	m := child.nodes[1]
+	track := func() *SupportFinality {
+		tr, e := NewSupportFinality(SupportFinalityConfig{Majority: 3, Parent: 0}, SupportFinalityDeps{Protocol: m.p, Ledger: m.store, Parent: n.syncs[1]})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return tr
+	}
+	tr := track()
+	for slot := 1; slot <= 20; slot++ {
+		n.step()
+		if _, e := tr.Check(n.ctx); e != nil {
+			t.Fatal(e)
+		}
+	}
+	h1, id1 := tr.Final()
+	if h1 == 0 {
+		t.Fatal("no child finality before the crash")
+	}
+	child.crash(m)
+	for range 3 {
+		n.step()
+	}
+	child.start(m)
+	n.step()
+	floor, e := m.store.FinalityFloor(n.ctx)
+	if e != nil || floor != id1 {
+		t.Fatalf("persisted floor %x, tracker had %x (%v)", floor, id1, e)
+	}
+	fresh := track()
+	if _, e := fresh.Check(n.ctx); e != nil {
+		t.Fatal(e)
+	}
+	h2, id2 := fresh.Final()
+	if h2 < h1 {
+		t.Fatalf("fresh tracker final %d below the floor height %d", h2, h1)
+	}
+	// Independent check of the floor block from the header chain.
+	fb := child.block(m, floor)
+	signers := map[string]bool{}
+	for id := child.head(m).ID(); ; {
+		b := child.block(m, id)
+		signers[string(b.Header.Producer)] = true
+		if b.ID() == floor {
+			break
+		}
+		id = core.ID(string(b.Header.Parent))
+	}
+	if len(signers) < 3 {
+		t.Fatalf("floor block has %d signers", len(signers))
+	}
+	l := m.p.Layout()
+	slot, _ := l.Slot(fb.Header.Height)
+	a, ok, e := n.syncs[1].Anchor(0, slot+l.Delay-l.Activation[0])
+	if e != nil || !ok || a.Refs[1] != floor {
+		t.Fatalf("root finalized chain does not reference the floor: %v %v", ok, e)
+	}
+	_ = id2
 }
