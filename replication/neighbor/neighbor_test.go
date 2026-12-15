@@ -35,6 +35,7 @@ type fakeHeader struct {
 	Out       map[uint32][]byte `json:"out"`
 	Salt      string            `json:"salt"`
 	Signer    string            `json:"signer,omitempty"`
+	Refs      map[uint32][]byte `json:"refs,omitempty"`
 	Sig       []byte            `json:"sig"`
 }
 
@@ -66,6 +67,12 @@ func (v fakeVerifier) header(f fakeHeader, raw []byte) Header {
 	h := Header{Shard: f.Shard, ID: id(raw), Parent: core.ID(f.Parent), Height: f.Height,
 		Score: Score{Justified: f.Justified, View: f.View, Height: f.Height}, Finalized: f.Fin, FinalizedID: core.ID(f.FinID), Out: f.Out, Raw: raw,
 		Signer: core.ID(f.Signer)}
+	if len(f.Refs) > 0 {
+		h.Refs = map[uint32]core.ID{}
+		for k, v := range f.Refs {
+			h.Refs[k] = core.ID(v)
+		}
+	}
 	return h
 }
 
@@ -151,6 +158,7 @@ type blockOpt struct {
 	signer          string // block producer (S5x support)
 	badSig          bool   // proposer signature does not verify
 	canonical       bool
+	refs            map[uint32]core.ID
 }
 
 // add appends a block on parent with lists toward each hop.
@@ -169,6 +177,12 @@ func (c *fakeChain) add(parent core.ID, lists map[uint32][][]byte, o blockOpt) c
 		}
 	}
 	f.Signer = o.signer
+	for k, v := range o.refs {
+		if f.Refs == nil {
+			f.Refs = map[uint32][]byte{}
+		}
+		f.Refs[k] = []byte(v)
+	}
 	f.Sig = f.sign()
 	if o.badSig {
 		f.Sig = []byte("forged")

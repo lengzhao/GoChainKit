@@ -97,6 +97,9 @@ type neighborNet struct {
 	down []*atomic.Bool
 	// from picks the member of shard s whose ledger its neighbors read.
 	from []*atomic.Int32
+	// s56: every Sync uses the S5.6 choice (neighbor signer majority 3,
+	// the local chain as evidence).
+	s56 bool
 }
 
 func newNeighborNet(t *testing.T) *neighborNet {
@@ -122,8 +125,11 @@ type neighborSpec struct {
 	// signGate: every non-root member signs only blocks whose child
 	// references have signGate distinct signers (S5.5 upward support).
 	signGate int
-	k        uint64
-	shards   int
+	// s56 turns on the S5.6 neighbor choice: direct signer majority and
+	// local references only.
+	s56    bool
+	k      uint64
+	shards int
 	// handover reshapes shard handoverShard's cluster (default 1) before
 	// genesis (S5x pre-authorized member-set epochs).
 	handover      func(*cluster)
@@ -158,7 +164,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 	ctx := context.Background()
 	platform := sha256.Sum256([]byte("neighbor test platform"))
 	count := max(spec.shards, 2)
-	net := &neighborNet{t: t, ctx: ctx, k: spec.k, user: xsUser(0, 'n'),
+	net := &neighborNet{t: t, ctx: ctx, k: spec.k, user: xsUser(0, 'n'), s56: spec.s56,
 		layouts: make([]*shardcap.Layout, count), shards: make([]*cluster, count), syncs: make([]*neighbor.Sync, count), vs: make([]*NeighborVerifier, count),
 		dbs: make([]string, count), open_: make([]storagecap.Database, count), urls: make([]string, count)}
 	for range count {
@@ -297,11 +303,78 @@ func (n *neighborNet) open(s int, online bool) *neighbor.Sync {
 		}
 		providers = append(providers, c)
 	}
+	if n.s56 {
+		for i := range cfg.Neighbors {
+			cfg.Neighbors[i].Majority = 3
+		}
+	}
 	sync, e := neighbor.New(n.ctx, cfg, n.vs[s], store, providers...)
 	if e != nil {
 		n.t.Fatal(e)
 	}
+	if n.s56 {
+		if e := sync.SetLocal(n.ctx, n.localChain(s)); e != nil {
+			n.t.Fatal(e)
+		}
+		if s == 0 {
+			if e := sync.SetAnchors(n.ctx, n.rootAnchors()); e != nil {
+				n.t.Fatal(e)
+			}
+		}
+	}
 	return sync
+}
+
+// localChain is shard s's canonical chain on its first online member, the
+// local evidence of its Sync (S5.6).
+func (n *neighborNet) localChain(s int) neighbor.LocalChain {
+	return func(ctx context.Context, h uint64) (core.ID, bool, error) {
+		c := n.shards[s]
+		for i, m := range c.nodes {
+			if !m.online {
+				continue
+			}
+			from := new(atomic.Int32)
+			from.Store(int32(i))
+			cand, e := clusterServing{c: c, from: from}.Height(ctx, h)
+			if e != nil || len(cand.IDs) == 0 || h > cand.HeadHeight {
+				return "", false, nil
+			}
+			return cand.IDs[0], true, nil
+		}
+		return "", false, nil
+	}
+}
+
+// rootAnchors returns the child blocks the root's newest finalized block
+// references, on its first online member (S5.6: the direct parent's
+// finalized reference anchors the child's branch).
+func (n *neighborNet) rootAnchors() neighbor.LocalAnchors {
+	return func(ctx context.Context) (map[uint32]core.ID, error) {
+		c := n.shards[0]
+		for _, m := range c.nodes {
+			if !m.online {
+				continue
+			}
+			f, e := c.finality(c.head(m))
+			if e != nil || f.Finalized.Height == 0 {
+				return nil, e
+			}
+			b := c.block(m, core.ID(string(f.Finalized.ID)))
+			slot, e := n.layouts[0].Slot(b.Header.Height)
+			if e != nil {
+				return nil, e
+			}
+			out := map[uint32]core.ID{}
+			for d, link := range b.Header.Links {
+				if link != nil && len(link.Ref) != 0 {
+					out[n.layouts[0].Edge(slot, d).Neighbor] = core.ID(string(link.Ref))
+				}
+			}
+			return out, nil
+		}
+		return nil, nil
+	}
 }
 
 // transfer submits one cross-shard transfer of 1 from the user on shard 0 to

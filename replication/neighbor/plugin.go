@@ -34,6 +34,9 @@ type ServiceConfig struct {
 	// EvidenceFile, if set, receives one JSON Halt per line when a neighbor
 	// shows conflicting finality (consensus.md §6.2 SafetyHalt alert).
 	EvidenceFile string `json:"evidenceFile,omitempty"`
+	// Majority (S5.6 experiment, empty by default) maps a neighbor shard
+	// (decimal ID) onto its signer majority for the neighbor choice.
+	Majority map[string]int `json:"majority,omitempty"`
 }
 
 // ServiceDeps: the protocol's neighbor verifier and the archive backend.
@@ -82,6 +85,9 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 	}
 	if cfg.Timeout, e = duration(c.Timeout, 3*time.Second); e != nil {
 		return nil, e
+	}
+	for i, p := range cfg.Neighbors {
+		cfg.Neighbors[i].Majority = c.Majority[strconv.FormatUint(uint64(p.Shard), 10)]
 	}
 	s := &Service{cfg: cfg, v: d.Verifier, backend: d.Backend, started: make(chan struct{}), evidence: c.EvidenceFile}
 	known := map[uint32]bool{}

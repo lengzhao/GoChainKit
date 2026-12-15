@@ -57,6 +57,10 @@ type Provider interface {
 type Peer struct {
 	Shard      uint32 `json:"shard"`
 	Activation uint64 `json:"activation"`
+	// Majority (S5.6 experiment, 0 = off) is the neighbor's signer
+	// majority: a branch carrying it above a fork beats one that does not,
+	// the first to carry it beats a later one (chain.rechoose).
+	Majority int `json:"majority,omitempty"`
 }
 
 // Config bounds what one Sync fetches and trusts.
@@ -112,10 +116,13 @@ func (c *Config) defaults() error {
 
 // Stats are prefetch and source counters.
 type Stats struct {
-	Hits, Misses   uint64 // list reads served from cache/archive vs fetched
-	Faults         uint64 // responses dropped as provider errors
-	Unavailable    uint64 // reads that found no usable provider
-	Reorgs         uint64 // canonical head changes that dropped the old head
+	Hits, Misses uint64 // list reads served from cache/archive vs fetched
+	Faults       uint64 // responses dropped as provider errors
+	Unavailable  uint64 // reads that found no usable provider
+	Reorgs       uint64 // canonical head changes that dropped the old head
+	// Lower counts reorgs to a lower head (S5.6: a shorter branch with a
+	// signer majority, or local evidence).
+	Lower          uint64
 	Waits          uint64 // Wait calls that had to retry
 	WaitTime       time.Duration
 	ProviderFaults map[string]uint64
@@ -134,14 +141,196 @@ type Input struct {
 // headers, prefetches the lists sent to Self and answers reference queries
 // from local, verified data only.
 type Sync struct {
-	c      Config
-	v      Verifier
-	store  *Store
-	mu     sync.Mutex
-	chains map[uint32]*chain
-	peers  map[uint32]Peer
-	srcs   []source
-	stats  Stats
+	c       Config
+	v       Verifier
+	store   *Store
+	mu      sync.Mutex
+	chains  map[uint32]*chain
+	peers   map[uint32]Peer
+	srcs    []source
+	stats   Stats
+	local   LocalChain
+	anchors LocalAnchors
+}
+
+// LocalAnchors returns, per neighbor, the block the newest local finalized
+// block references (the anchor a direct parent gives its child).
+type LocalAnchors func(ctx context.Context) (map[uint32]core.ID, error)
+
+// SetAnchors makes the local finalized references anchors of the neighbor
+// choice (S5.6; unset by default): only branches through the anchor are
+// selected. Applies at once and on every prefetch round.
+func (s *Sync) SetAnchors(ctx context.Context, fn LocalAnchors) error {
+	s.mu.Lock()
+	s.anchors = fn
+	s.mu.Unlock()
+	return s.refreshLocal(ctx)
+}
+
+// LocalChain returns the local canonical block at a local height, false
+// above the local head.
+type LocalChain func(ctx context.Context, height uint64) (core.ID, bool, error)
+
+// SetLocal makes the local chain evidence for every neighbor's choice (S5.6
+// experiment; unset by default): above a neighbor's checkpoint, a header
+// referencing a local block other than the local canonical one at that
+// height is invalid with its descendants. It applies at once (a restart
+// re-chooses before the first query) and on every prefetch round.
+func (s *Sync) SetLocal(ctx context.Context, fn LocalChain) error {
+	s.mu.Lock()
+	s.local = fn
+	s.mu.Unlock()
+	return s.refreshLocal(ctx)
+}
+
+// Conflicts returns the current S5.6 alerts by neighbor ID: finalized
+// headers referencing a dropped local block, and double signer majorities.
+func (s *Sync) Conflicts() []DependencyConflict {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []DependencyConflict
+	for _, p := range s.c.Neighbors {
+		c := s.chains[p.Shard]
+		for _, x := range []*DependencyConflict{c.clash, c.split, c.astray} {
+			if x != nil {
+				out = append(out, *x)
+			}
+		}
+	}
+	return out
+}
+
+// refreshLocal reads the local canonical blocks the neighbors' headers
+// reference and re-chooses with them.
+func (s *Sync) refreshLocal(ctx context.Context) error {
+	s.mu.Lock()
+	fn := s.local
+	want := map[uint64]bool{}
+	// finals: per neighbor, finalized canonical headers referencing self,
+	// newest first, bounded.
+	finals := map[uint32][]Header{}
+	if fn != nil {
+		for _, p := range s.c.Neighbors {
+			c := s.chains[p.Shard]
+			c.self, c.refHeight = s.c.Self, s.refHeight(p)
+			for _, h := range c.headers {
+				if _, ok := h.Refs[s.c.Self]; ok && h.Height > c.final.Height {
+					if lh, ok := c.refHeight(h); ok {
+						want[lh] = true
+					}
+				}
+			}
+			for h := c.final; h.Height > 0 && len(finals[p.Shard]) < s.c.MaxAncestry; h = c.headers[h.Parent] {
+				if _, ok := h.Refs[s.c.Self]; ok {
+					finals[p.Shard] = append(finals[p.Shard], h)
+				}
+			}
+		}
+	}
+	anchorsFn := s.anchors
+	s.mu.Unlock()
+	var anchors map[uint32]core.ID
+	if anchorsFn != nil {
+		var e error
+		if anchors, e = anchorsFn(ctx); e != nil {
+			return e
+		}
+		for shard, id := range anchors {
+			if _, ok := s.peers[shard]; ok && id != "" {
+				if _, e := s.Header(ctx, shard, id); e != nil {
+					delete(anchors, shard) // not verifiable yet: no anchor
+				}
+			}
+		}
+	}
+	if fn == nil && anchorsFn == nil {
+		return nil
+	}
+	if fn == nil {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		for _, p := range s.c.Neighbors {
+			if c := s.chains[p.Shard]; c.halted == nil {
+				s.rechooseWith(c, func() { c.anchor = anchors[p.Shard] })
+			}
+		}
+		return nil
+	}
+	local := map[uint64]core.ID{}
+	read := func(lh uint64) (core.ID, bool, error) {
+		if id, ok := local[lh]; ok {
+			return id, true, nil
+		}
+		id, ok, e := fn(ctx, lh)
+		if ok && e == nil {
+			local[lh] = id
+		}
+		return id, ok, e
+	}
+	for lh := range want {
+		if _, _, e := read(lh); e != nil {
+			return e
+		}
+	}
+	// Mismatches sit at the top of the finalized chain (it was finalized
+	// on a branch the local chain left): the scan stops at the first match.
+	clash := map[uint32]*DependencyConflict{}
+	for shard, hs := range finals {
+		for _, h := range hs {
+			lh, ok := s.refHeight(s.peers[shard])(h)
+			if !ok {
+				continue
+			}
+			id, ok, e := read(lh)
+			if e != nil {
+				return e
+			}
+			if !ok {
+				continue
+			}
+			if id == h.Refs[s.c.Self] {
+				break
+			}
+			clash[shard] = &DependencyConflict{Shard: shard, Kind: FinalizedDroppedRef, Header: h.Clone(), Local: id}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, p := range s.c.Neighbors {
+		c := s.chains[p.Shard]
+		c.clash = clash[p.Shard]
+		if c.halted != nil {
+			continue
+		}
+		s.rechooseWith(c, func() { c.local, c.valid, c.anchor = local, nil, anchors[p.Shard] })
+	}
+	return nil
+}
+
+// rechooseWith applies set to c and re-chooses, counting a reorg. Caller
+// holds s.mu.
+func (s *Sync) rechooseWith(c *chain, set func()) {
+	old := c.head()
+	set()
+	if c.rechoose() && !c.descends(c.best, old) {
+		s.stats.Reorgs++
+		if c.head().Height < old.Height {
+			s.stats.Lower++
+		}
+	}
+}
+
+// refHeight maps a header of neighbor p to the local height it references:
+// its global slot minus K, while the edge references.
+func (s *Sync) refHeight(p Peer) func(Header) (uint64, bool) {
+	start := max(p.Activation, s.c.SelfActivation)
+	return func(h Header) (uint64, bool) {
+		slot := h.Height + p.Activation
+		if slot < start || slot-start < s.c.Delay || slot-s.c.Delay < s.c.SelfActivation {
+			return 0, false
+		}
+		return slot - s.c.Delay - s.c.SelfActivation, true
+	}
 }
 
 type source struct {
@@ -171,7 +360,9 @@ func New(ctx context.Context, c Config, v Verifier, store *Store, providers ...P
 		if g.Shard != p.Shard || g.Height != 0 || g.ID == "" {
 			return nil, fmt.Errorf("neighbor sync: invalid genesis of shard %d", p.Shard)
 		}
-		s.chains[p.Shard], s.peers[p.Shard] = newChain(g.Clone()), p
+		nc := newChain(g.Clone())
+		nc.majority = p.Majority
+		s.chains[p.Shard], s.peers[p.Shard] = nc, p
 		if e := s.replay(ctx, p.Shard); e != nil {
 			return nil, e
 		}
@@ -238,6 +429,9 @@ func (s *Sync) verify(ctx context.Context, shard uint32, raw []byte, archive boo
 	moved, e := c.add(h)
 	if moved && !c.descends(c.best, old) {
 		s.stats.Reorgs++
+		if c.head().Height < old.Height {
+			s.stats.Lower++
+		}
 	}
 	evidence := c.conflict[1].ID == h.ID
 	s.mu.Unlock()
@@ -809,7 +1003,7 @@ func (s *Sync) Wait(ctx context.Context, slot uint64) ([]Input, error) {
 // by providers and fetches the lists sent to Self for new canonical blocks,
 // using the K-slot buffer so execution reads local data.
 func (s *Sync) Prefetch(ctx context.Context) error {
-	var first error
+	first := s.refreshLocal(ctx)
 	for _, p := range s.c.Neighbors {
 		if e := s.prefetch(ctx, p.Shard); e != nil && first == nil {
 			first = e
