@@ -117,6 +117,13 @@ type cluster struct {
 	// conflicts, when non-nil, records a member's ErrFinalityConflict
 	// instead of failing (gap reproductions); the ledger stays untouched.
 	conflicts map[int]error
+	// signGate > 0 makes members sign only blocks whose child references
+	// (all neighbors but signParent) have signGate distinct signers (S5.5).
+	signGate   int
+	signParent *uint32
+	// regressions, when non-nil, records a member whose head's finality
+	// fell below its recorded checkpoint instead of failing (S5.5 gaps).
+	regressions map[int]string
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -214,7 +221,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.sealer, e = NewSealer(SealerConfig{SlotFile: filepath.Join(n.dir, "slot.json"), Clock: c.clock}, SealerDeps{Rule: n.rule, Signer: n.signer})
+	n.sealer, e = NewSealer(SealerConfig{SlotFile: filepath.Join(n.dir, "slot.json"), Clock: c.clock, SupportMajority: c.signGate, SupportParent: c.signParent}, SealerDeps{Rule: n.rule, Signer: n.signer, Support: n.p, Ledger: n.store})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -712,6 +719,12 @@ func (c *cluster) check() {
 		f, e := c.finality(c.head(n))
 		if e != nil {
 			c.t.Fatal(e)
+		}
+		if f.Finalized.Height < n.finalized.Height && c.regressions != nil {
+			// Gap reproduction: the head no longer carries the proof of
+			// the recorded checkpoint (a rewind below its proving blocks).
+			c.regressions[n.index] = fmt.Sprintf("%d→%d", n.finalized.Height, f.Finalized.Height)
+			continue
 		}
 		if f.Finalized.Height < n.finalized.Height {
 			c.t.Fatalf("m%02d finality regressed %d→%d", n.index, n.finalized.Height, f.Finalized.Height)

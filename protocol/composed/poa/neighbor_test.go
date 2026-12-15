@@ -117,7 +117,10 @@ type neighborSpec struct {
 	placeholders bool
 	// rootCap bounds consecutive placeholders on the root (shard 0) when
 	// placeholders are on (0: no cap); it enters the root's rule identity.
-	rootCap  uint64
+	rootCap uint64
+	// signGate: every non-root member signs only blocks whose child
+	// references have signGate distinct signers (S5.5 upward support).
+	signGate int
 	k        uint64
 	shards   int
 	balances []uint64
@@ -171,6 +174,10 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 			}
 		}
 		c.placeholders = spec.placeholders
+		if spec.signGate > 0 && s > 0 {
+			parent := (s - 1) / 2
+			c.signGate, c.signParent = spec.signGate, &parent
+		}
 		if s == 0 {
 			c.phCap = spec.rootCap
 		}

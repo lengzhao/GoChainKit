@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"slices"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -130,6 +131,13 @@ func (p *Protocol) Settled(ctx context.Context, b core.Block) error {
 // b must carry at least need distinct signers in its own shard (the block
 // and its canonical descendants), instead of being finalized.
 func (p *Protocol) Supported(ctx context.Context, b core.Block, need int) error {
+	return p.SupportedExcept(ctx, b, need)
+}
+
+// SupportedExcept is Supported over the references to every neighbor but
+// skip (S5.5: a non-root producer checks only its children, never waits on
+// its parent, so support flows strictly upward).
+func (p *Protocol) SupportedExcept(ctx context.Context, b core.Block, need int, skip ...uint32) error {
 	l := p.cfg.Shard
 	if l == nil {
 		return nil
@@ -150,7 +158,7 @@ func (p *Protocol) Supported(ctx context.Context, b core.Block, need int) error 
 	}
 	for d, link := range v.Header.Links {
 		edge := l.Edge(slot, d)
-		if edge.State != shardcap.Referencing || link == nil || edge.Target == l.Activation[edge.Neighbor] {
+		if edge.State != shardcap.Referencing || link == nil || edge.Target == l.Activation[edge.Neighbor] || slices.Contains(skip, edge.Neighbor) {
 			continue
 		}
 		ok, e := src.Supported(ctx, edge.Neighbor, core.ID(string(link.Ref)), need)

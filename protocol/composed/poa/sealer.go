@@ -25,6 +25,18 @@ type SealerDeps struct {
 	// Observer optionally receives the outcome of each position assigned to
 	// this signer: signed, or missed when the chain moved past it unsigned.
 	Observer observe.AuthorityObserver `json:"observer,omitempty"`
+	// Support, with SupportMajority, gates signing on child signer support
+	// (S5.5 experiment, see SealerConfig.SupportMajority).
+	Support ChildSupport `json:"support,omitempty"`
+	// Ledger reads the placeholders preceding a gated block (required with
+	// SupportMajority).
+	Ledger core.ChainStore `json:"ledger,omitempty"`
+}
+
+// ChildSupport reports whether a block's references, except to the skipped
+// neighbors, carry need distinct signers in their own shards.
+type ChildSupport interface {
+	SupportedExcept(ctx context.Context, b core.Block, need int, skip ...uint32) error
 }
 type SealerConfig struct {
 	// SlotFile persists the highest signed (View, Height) before every
@@ -32,6 +44,15 @@ type SealerConfig struct {
 	// Empty keeps the guard in memory only (tests and throwaway devnets).
 	SlotFile string           `json:"slotFile,omitempty"`
 	Clock    func() time.Time `json:"-"`
+	// SupportMajority > 0 (S5.5 experiment, not the default protocol): the
+	// member signs a block only when every reference to a child shard (all
+	// neighbors but SupportParent) has SupportMajority distinct signers in
+	// that child. Its signature then attests its children's support, so a
+	// parent counting this shard's signers transitively counts support of
+	// the whole subtree. Never waits on finality or on the parent. Unsigned
+	// placeholders fill the slot instead.
+	SupportMajority int     `json:"supportMajority,omitempty"`
+	SupportParent   *uint32 `json:"supportParent,omitempty"`
 }
 
 // slotRecord orders positions lexicographically by (View, Height): within a
@@ -56,6 +77,10 @@ type Sealer struct {
 	// assigned is the latest position Ready found to be this signer's; once
 	// the chain moves past its height unsigned it is reported as missed.
 	assigned *slotRecord
+	need     int
+	skip     []uint32
+	// Refused counts blocks not signed for lack of child support.
+	Refused int
 }
 
 func NewSealer(c SealerConfig, d SealerDeps) (*Sealer, error) {
@@ -65,7 +90,13 @@ func NewSealer(c SealerConfig, d SealerDeps) (*Sealer, error) {
 	if c.Clock == nil {
 		c.Clock = time.Now
 	}
-	s := &Sealer{deps: d, clock: c.Clock, record: durable{c.SlotFile}}
+	if c.SupportMajority > 0 && (d.Support == nil || d.Ledger == nil) {
+		return nil, fmt.Errorf("authority sealer: support gating needs a support source and ledger")
+	}
+	s := &Sealer{deps: d, clock: c.Clock, record: durable{c.SlotFile}, need: c.SupportMajority}
+	if c.SupportParent != nil {
+		s.skip = []uint32{*c.SupportParent}
+	}
 	if _, e := s.record.load(&s.signed); e != nil {
 		return nil, fmt.Errorf("authority sealer slot record: %w", e)
 	}
@@ -165,6 +196,14 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 	if len(v.Header.Timeout) != 0 && (len(v.Transactions) != 0 || len(v.References) != 0) {
 		return nil, fmt.Errorf("fill block with user transactions")
 	}
+	if s.need > 0 {
+		if e := s.childSupport(ctx, parent, b); e != nil {
+			s.mu.Lock()
+			s.Refused++
+			s.mu.Unlock()
+			return nil, fmt.Errorf("%w: child support: %v", core.ErrNoProposal, e)
+		}
+	}
 	domain, payload, e := Signing(v.Header)
 	if e != nil {
 		return nil, e
@@ -189,4 +228,29 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 		s.deps.Observer.AuthoritySlot(true)
 	}
 	return composed.Wrap(v)
+}
+
+// childSupport checks b's child references and those of every unsigned
+// placeholder directly preceding it: the signature of b is the first one
+// after them, so it attests their child references too (S5.5). The walk
+// stops at the first signed block (its own signature attested its run).
+func (s *Sealer) childSupport(ctx context.Context, parent, b core.Block) error {
+	if e := s.deps.Support.SupportedExcept(ctx, b, s.need, s.skip...); e != nil {
+		return e
+	}
+	for p := parent; ; {
+		v, e := composed.Unwrap(p)
+		if e != nil {
+			return e
+		}
+		if v.Header.Height == 0 || !composed.IsPlaceholder(v) {
+			return nil
+		}
+		if e := s.deps.Support.SupportedExcept(ctx, p, s.need, s.skip...); e != nil {
+			return fmt.Errorf("placeholder %d: %w", v.Header.Height, e)
+		}
+		if p, e = s.deps.Ledger.Block(ctx, core.ID(string(v.Header.Parent))); e != nil {
+			return e
+		}
+	}
 }

@@ -603,6 +603,37 @@ func (s *Sync) Anchor(shard uint32, height uint64) (Header, bool, error) {
 	return h.Clone(), true, nil
 }
 
+// FinalityPath returns the raw headers of shard from local height from up to
+// the header whose verified finality record proved the current checkpoint,
+// along that header's chain (S5.5: the segment a child forwards so that its
+// own children can re-verify this shard's finality). False when the
+// checkpoint is below from.
+func (s *Sync) FinalityPath(shard uint32, from uint64) ([][]byte, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, _, e := s.chain(shard)
+	if e != nil {
+		return nil, false, e
+	}
+	if c.halted != nil {
+		return nil, false, c.halted
+	}
+	if c.final.Height < from || c.finalBy.Height < from {
+		return nil, false, nil
+	}
+	out := make([][]byte, c.finalBy.Height-from+1)
+	for h := c.finalBy; ; h = c.headers[h.Parent] {
+		if len(h.Raw) == 0 {
+			return nil, false, nil // genesis: nothing to forward
+		}
+		out[h.Height-from] = bytes.Clone(h.Raw)
+		if h.Height == from {
+			break
+		}
+	}
+	return out, true, nil
+}
+
 // Halt is the SafetyHalt evidence of one neighbor (consensus.md §6.2): the
 // raw headers whose verified finality records contradict each other.
 type Halt struct {
