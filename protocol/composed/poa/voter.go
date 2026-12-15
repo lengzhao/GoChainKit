@@ -308,7 +308,7 @@ func (v *Voter) onHead(ctx context.Context, head core.ID) error {
 	if v.deps.Signer == nil || t.Header.Height == 0 {
 		return nil
 	}
-	ms, e := v.memberSet(ctx, head)
+	ms, e := v.memberSetOf(ctx, b)
 	if e != nil {
 		return e
 	}
@@ -380,13 +380,18 @@ func (v *Voter) onHead(ctx context.Context, head core.ID) error {
 }
 
 func (v *Voter) memberSet(ctx context.Context, anchor core.ID) ([]valcap.Member, error) {
+	return v.memberSetOf(ctx, anchorBlock(anchor))
+}
+
+func (v *Voter) memberSetOf(ctx context.Context, b core.Block) ([]valcap.Member, error) {
+	anchor := b.ID()
 	v.mu.Lock()
 	ms, ok := v.members[string(anchor)]
 	v.mu.Unlock()
 	if ok {
 		return ms, nil
 	}
-	ms, e := v.deps.Choice.members(ctx, anchor)
+	ms, e := v.deps.Choice.membersOf(ctx, b)
 	if e != nil {
 		return nil, e
 	}

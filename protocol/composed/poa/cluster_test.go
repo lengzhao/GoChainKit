@@ -114,6 +114,18 @@ type cluster struct {
 	// rewinds counts linked rollbacks per member index and the deepest one.
 	rewinds map[int]int
 	deepest int
+	// sets overrides the member configuration (S5x pre-authorized handover:
+	// nodes are all of members, the schedule picks who produces); serve is
+	// the node whose ledger the shard's neighbor API serves.
+	sets  *MembersConfig
+	serve int
+}
+
+func (c *cluster) memberConfig() MembersConfig {
+	if c.sets != nil {
+		return *c.sets
+	}
+	return MembersConfig{Members: c.members}
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -166,7 +178,7 @@ func (c *cluster) clock() time.Time { return time.Unix(c.now, 0) }
 // voting lock all persist across restarts.
 func (c *cluster) start(n *clusterNode) {
 	t := c.t
-	members, e := NewMembers(MembersConfig{Members: c.members})
+	members, e := NewMembers(c.memberConfig())
 	if e != nil {
 		t.Fatal(e)
 	}

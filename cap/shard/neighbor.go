@@ -47,6 +47,10 @@ type NeighborHeader struct {
 	// Signer is the member that signed (produced) this block; empty for an
 	// unsigned block. Non-root finality counts distinct signers (S5x).
 	Signer core.ID
+	// Epoch is the pre-authorized member-set epoch that produced this
+	// height (S5x handover; 0 without a schedule). Support never mixes
+	// signers of different epochs.
+	Epoch uint32
 	// Out maps each next hop this block commits a list to onto the list's
 	// out root. A next hop missing here has no list in this block.
 	Out map[uint32][]byte
@@ -144,4 +148,32 @@ func (l *Layout) UnmarshalJSON(b []byte) error {
 	}
 	*l = out
 	return nil
+}
+
+// Support accumulates the distinct signers of a block and its same-branch
+// descendants, kept apart per member-set epoch (S5x non-root finality).
+type Support map[uint32]map[core.ID]bool
+
+// Add records a signer of the given epoch; unsigned blocks add nothing.
+func (s Support) Add(epoch uint32, signer core.ID) {
+	if signer == "" {
+		return
+	}
+	if s[epoch] == nil {
+		s[epoch] = map[core.ID]bool{}
+	}
+	s[epoch][signer] = true
+}
+
+// Met reports whether a block produced in epoch is supported: a single epoch
+// at or after it holds need distinct signers. Epochs are never summed, so an
+// old and a new member set cannot pool signatures, and a later
+// pre-authorized set may cover the old set's tail.
+func (s Support) Met(epoch uint32, need int) bool {
+	for e, signers := range s {
+		if e >= epoch && len(signers) >= need {
+			return true
+		}
+	}
+	return false
 }

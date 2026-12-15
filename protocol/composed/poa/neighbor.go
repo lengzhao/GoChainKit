@@ -20,6 +20,8 @@ type NeighborShard struct {
 	// out-root domain.
 	Layout  *shardcap.Layout `json:"layout"`
 	Members []valcap.Member  `json:"members"`
+	// Epochs is the neighbor's pre-authorized handover schedule (S5x).
+	Epochs []MemberEpoch `json:"epochs,omitempty"`
 	// Genesis is composed.EncodeNeighbor of the neighbor's genesis block,
 	// whose ID must equal Layout.Genesis[Layout.Shard].
 	Genesis []byte `json:"genesis"`
@@ -51,7 +53,8 @@ type neighborShard struct {
 	choice  interface {
 		ValidateFinality(ctx context.Context, parent, b composed.Envelope) error
 	}
-	bs2p bool
+	bs2p    bool
+	members *Provider
 }
 
 // NeighborVerifier implements cap/shard.NeighborVerifier for composed PoA
@@ -81,7 +84,7 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 		if e != nil || g.Header.Height != 0 || g.ID() != s.Layout.Genesis[id] {
 			return nil, fmt.Errorf("neighbor verifier: shard %d genesis does not match its layout", id)
 		}
-		members, e := NewMembers(MembersConfig{Members: s.Members})
+		members, e := NewMembers(MembersConfig{Members: s.Members, Epochs: s.Epochs})
 		if e != nil {
 			return nil, e
 		}
@@ -89,7 +92,7 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 		if e != nil {
 			return nil, e
 		}
-		n := &neighborShard{layout: s.Layout, genesis: g, rule: rule, bs2p: s.Rule == "bs2p"}
+		n := &neighborShard{layout: s.Layout, genesis: g, rule: rule, bs2p: s.Rule == "bs2p", members: members}
 		if n.bs2p {
 			if n.choice, e = NewBlockVotes(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: v}); e != nil {
 				return nil, e
@@ -133,7 +136,7 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte) (shardcap.Neig
 		Score:     shardcap.NeighborScore{Justified: f.Justified.Height, View: env.Header.View, Height: env.Header.Height},
 		Finalized: f.Finalized.Height, FinalizedID: core.ID(string(f.Finalized.ID)),
 		Out: map[uint32][]byte{}, Refs: map[uint32]core.ID{}, Raw: bytes.Clone(raw),
-		Signer: core.ID(string(env.Header.Producer)),
+		Signer: core.ID(string(env.Header.Producer)), Epoch: n.members.EpochAt(env.Header.Height),
 	}
 	slot, e := n.layout.Slot(env.Header.Height)
 	if e != nil {
