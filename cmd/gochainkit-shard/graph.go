@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -31,6 +32,9 @@ type Node struct {
 	// "s5x-bs2p": as s5x, and the root finalizes with two-phase block
 	// signatures (choice-bs2p + block-voter) instead of vote messages; its
 	// choice ID gives the root an experiment-only genesis binding.
+	// "s5x-bs2p-ph[:N]": as s5x-bs2p, and missed slots on every shard get
+	// deterministic unsigned placeholders instead of timeout-certificate
+	// fills (no timeout votes); the root accepts at most N consecutive.
 	Experiment string
 }
 
@@ -179,6 +183,9 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) erro
 		if rootBS2P(n.Experiment, nb) {
 			entry["rule"] = "bs2p"
 		}
+		if ph, _ := placeholders(n.Experiment, nb); ph {
+			entry["placeholders"] = true
+		}
 		shards = append(shards, entry)
 	}
 	proto := p["protocol"].(map[string]any)
@@ -198,7 +205,7 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) erro
 	node := p["node"].(map[string]any)["deps"].(map[string]any)
 	node["resources"] = append([]string{"neighbors"}, node["resources"].([]string)...)
 	node["workers"] = append(node["workers"].([]string), "neighbors", "rollback")
-	if n.Experiment == "s5x" || n.Experiment == "s5x-bs2p" {
+	if n.Experiment == "s5x" || strings.HasPrefix(n.Experiment, "s5x-bs2p") {
 		voter := p["voter"].(map[string]any)["config"].(map[string]any)
 		majority := len(mf.Shards[id].Validators())/2 + 1
 		switch {
@@ -218,6 +225,16 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) erro
 			p["support-finality"] = plugin("protocol/composed/poa/support-finality", map[string]any{"majority": majority, "parent": mf.Neighbors(id)[0]}, m("protocol", "protocol", "ledger", "ledger", "parent", "neighbors"))
 			node["workers"] = append(node["workers"].([]string), "support-finality")
 			api["modules"] = append(api["modules"].([]string), "support-finality")
+		}
+		if ph, phCap := placeholders(n.Experiment, id); ph {
+			rule := p["rule"].(map[string]any)["config"].(map[string]any)
+			rule["placeholders"] = true
+			if phCap > 0 {
+				rule["placeholderCap"] = phCap
+			}
+			voter["noTimeouts"] = true
+			p["placeholder"] = plugin("protocol/composed/poa/placeholder", nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "importer", "importer", "rule", "rule"))
+			node["workers"] = append(node["workers"].([]string), "placeholder")
 		}
 	}
 	return nil

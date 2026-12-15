@@ -63,6 +63,7 @@ type clusterNode struct {
 	voter  *Voter
 	bvotes *BlockVotes
 	bvoter *BlockVoter
+	ph     *PlaceholderWorker
 	signer signcap.Signer
 	online bool
 	group  int
@@ -102,6 +103,11 @@ type cluster struct {
 	bs2pMajority int
 	// voterConfig adjusts each member's voter configuration (S5x).
 	voterConfig func(*VoterConfig)
+	// placeholders runs the S5x placeholder mode: rules accept unsigned
+	// deterministic placeholders (at most phCap consecutive when non-zero),
+	// voters send no timeouts and every member builds missed slots itself.
+	placeholders bool
+	phCap        uint64
 	// mute suppresses every vote (a shard that keeps producing but cannot
 	// finalize, so its recent blocks stay replaceable).
 	mute bool
@@ -164,7 +170,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.rule, e = New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Clock: c.clock}, Deps{Members: members, Verifier: &suite.Verifier{}})
+	n.rule, e = New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Clock: c.clock, Placeholders: c.placeholders, PlaceholderCap: c.phCap}, Deps{Members: members, Verifier: &suite.Verifier{}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -217,6 +223,12 @@ func (c *cluster) start(n *clusterNode) {
 	vc := VoterConfig{LockFile: filepath.Join(n.dir, "vote-lock.json"), Clock: c.clock}
 	if c.voterConfig != nil {
 		c.voterConfig(&vc)
+	}
+	if c.placeholders {
+		vc.NoTimeouts = true
+		if n.ph, e = NewPlaceholderWorker(PlaceholderConfig{Clock: c.clock}, PlaceholderDeps{Protocol: n.p, Ledger: n.store, Executor: n.exec, Importer: clusterImporter{c, n}, Rule: n.rule}); e != nil {
+			t.Fatal(e)
+		}
 	}
 	n.voter, e = NewVoter(vc, VoterDeps{Choice: n.choice, Ledger: n.store, Router: nopRouter{}, Signer: n.signer, Rules: n.rule, Inputs: n.p})
 	if e != nil {
@@ -564,6 +576,15 @@ func (c *cluster) settle() {
 				}
 			}
 		}
+		for _, n := range c.nodes {
+			if n.online && n.ph != nil {
+				built, e := n.ph.Step(c.ctx)
+				if e != nil {
+					c.t.Fatalf("m%02d placeholder: %v", n.index, e)
+				}
+				progressed = progressed || built
+			}
+		}
 		c.syncAll()
 		c.vote()
 		if c.timeouts() {
@@ -751,4 +772,17 @@ func (c *cluster) finality(e composed.Envelope) (Finality, error) {
 	}
 	b, err := BlockVotesState(e)
 	return Finality{Justified: b.Justified, Finalized: b.Finalized}, err
+}
+
+// clusterImporter imports a node's own placeholder through deliver (full
+// candidate and block validation, then the ledger import).
+type clusterImporter struct {
+	c *cluster
+	n *clusterNode
+}
+
+func (i clusterImporter) Protocol() core.ProtocolDescriptor { return i.n.p.Protocol() }
+func (i clusterImporter) LedgerID() *core.LedgerIdentity    { return i.n.store.LedgerID() }
+func (i clusterImporter) Import(_ context.Context, b core.Block, _ *core.ExecutionResult) error {
+	return i.c.deliver(i.n, b)
 }

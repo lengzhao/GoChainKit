@@ -56,7 +56,7 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 		return core.ExecutionResult{}, e
 	}
 	writes, deletes := next.Changes()
-	if p.economics != nil {
+	if p.economics != nil && !IsPlaceholder(v) { // S5x placeholders earn nothing
 		economics := p.economics
 		currency := p.currency
 		reward, e := economics.Reward(v.Header.Height)

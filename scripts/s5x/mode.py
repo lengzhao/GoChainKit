@@ -25,4 +25,6 @@ for sh in net["shards"]:
         except Exception as e:
             rule = "unknown"
         bv = "block-voter" if "protocol/composed/poa/block-voter" in y else "-"
+        if "protocol/composed/poa/placeholder" in y:
+            bv += " placeholder-worker noTimeouts=" + str("noTimeouts: true" in y)
         print(f"{time.strftime('%T')} [{label}] {n['member']}: voter gating={gating.group(1) if gating else 'finality'} noVotes={novotes} {bv} head-finality={rule} support-finality={tracker}", flush=True)

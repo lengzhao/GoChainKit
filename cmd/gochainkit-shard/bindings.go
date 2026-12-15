@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
+	"strings"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/contract"
@@ -150,7 +152,8 @@ func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contra
 	if e != nil {
 		return composed.Envelope{}, e
 	}
-	rule, e := poa.New(poa.Config{GenesisTime: mf.GenesisTime, SlotSeconds: mf.SlotSeconds}, poa.Deps{Members: members, Verifier: verifier})
+	ph, phCap := placeholders(experiment, s.ID)
+	rule, e := poa.New(poa.Config{GenesisTime: mf.GenesisTime, SlotSeconds: mf.SlotSeconds, Placeholders: ph, PlaceholderCap: phCap}, poa.Deps{Members: members, Verifier: verifier})
 	if e != nil {
 		return composed.Envelope{}, e
 	}
@@ -174,5 +177,23 @@ func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contra
 	return composed.Unwrap(g)
 }
 
-// rootBS2P reports whether shard id runs the S5x phase 2 root rule.
-func rootBS2P(experiment string, id uint32) bool { return experiment == "s5x-bs2p" && id == 0 }
+// rootBS2P reports whether shard id runs the S5x phase 2 root rule
+// (experiments "s5x-bs2p" and "s5x-bs2p-ph[:cap]").
+func rootBS2P(experiment string, id uint32) bool {
+	return strings.HasPrefix(experiment, "s5x-bs2p") && id == 0
+}
+
+// placeholders reports whether shard id accepts S5x deterministic
+// placeholders and the root's consecutive cap: "s5x-bs2p-ph" (no cap) or
+// "s5x-bs2p-ph:N" (root at most N consecutive; other shards unbounded).
+func placeholders(experiment string, id uint32) (bool, uint64) {
+	rest, ok := strings.CutPrefix(experiment, "s5x-bs2p-ph")
+	if !ok {
+		return false, 0
+	}
+	var cap uint64
+	if n, ok := strings.CutPrefix(rest, ":"); ok && id == 0 {
+		cap, _ = strconv.ParseUint(n, 10, 64)
+	}
+	return true, cap
+}

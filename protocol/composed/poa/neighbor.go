@@ -26,6 +26,9 @@ type NeighborShard struct {
 	// Rule selects the finality rule of this neighbor: "" (FFG votes) or
 	// "bs2p" (S5x block-signature votes).
 	Rule string `json:"rule,omitempty"`
+	// Placeholders accepts the neighbor's S5x deterministic placeholders
+	// (unsigned; the consecutive cap is enforced by that shard's own nodes).
+	Placeholders bool `json:"placeholders,omitempty"`
 }
 
 // NeighborVerifierConfig carries the platform-wide PoA rule parameters.
@@ -82,7 +85,7 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 		if e != nil {
 			return nil, e
 		}
-		rule, e := New(Config{GenesisTime: c.GenesisTime, SlotSeconds: c.SlotSeconds}, Deps{Members: members, Verifier: v})
+		rule, e := New(Config{GenesisTime: c.GenesisTime, SlotSeconds: c.SlotSeconds, Placeholders: s.Placeholders}, Deps{Members: members, Verifier: v})
 		if e != nil {
 			return nil, e
 		}

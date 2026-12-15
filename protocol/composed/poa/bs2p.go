@@ -211,11 +211,23 @@ func (c *BlockVotes) ValidateFinality(ctx context.Context, parent, b composed.En
 	if e != nil {
 		return e
 	}
+	var want BlockFinality
+	if composed.IsPlaceholder(b) {
+		// No producer, no vote: the parent's round state carried over.
+		raw, e := c.PlaceholderFinality(ctx, parent)
+		if e != nil {
+			return e
+		}
+		if !bytes.Equal(raw, b.Header.Finality) {
+			return fmt.Errorf("placeholder finality field mismatch")
+		}
+		return nil
+	}
 	idx, n, e := c.producer(ctx, parent, b.Header.Producer)
 	if e != nil {
 		return e
 	}
-	want, e := nextBlock(parent, b.Header.Height, idx, n, f.Vote)
+	want, e = nextBlock(parent, b.Header.Height, idx, n, f.Vote)
 	if e != nil {
 		return e
 	}
@@ -256,6 +268,21 @@ func (c *BlockVotes) Certificate(ctx context.Context, parent composed.Envelope) 
 		if e != nil {
 			return nil, e
 		}
+	}
+	return json.Marshal(f)
+}
+
+// PlaceholderFinality is an S5x placeholder's field: the round state of the
+// parent advanced to the next height with no vote (a placeholder never adds
+// a prepare or commit, whoever builds it).
+func (c *BlockVotes) PlaceholderFinality(ctx context.Context, parent composed.Envelope) ([]byte, error) {
+	ms, e := c.members(ctx, parent.ID())
+	if e != nil {
+		return nil, e
+	}
+	f, e := nextBlock(parent, parent.Header.Height+1, 0, len(ms), false)
+	if e != nil {
+		return nil, e
 	}
 	return json.Marshal(f)
 }

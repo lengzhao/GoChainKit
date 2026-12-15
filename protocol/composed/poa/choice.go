@@ -265,6 +265,11 @@ func (c *Choice) Prefer(ctx context.Context, _ core.ChainStore, a, b composed.En
 	case bh != ah:
 		return bh > ah, nil
 	}
+	// S5x placeholders carry no weight: at an equal score the normal block
+	// wins (never reached under default rules, which reject placeholders).
+	if pa, pb := composed.IsPlaceholder(a), composed.IsPlaceholder(b); pa != pb {
+		return pa, nil
+	}
 	return bytes.Compare([]byte(b.ID()), []byte(a.ID())) < 0, nil
 }
 
@@ -290,6 +295,9 @@ func (c *Choice) ValidateFinality(ctx context.Context, parent, b composed.Envelo
 	f, e := HeaderFinality(b)
 	if e != nil {
 		return e
+	}
+	if f.Certificate != nil && composed.IsPlaceholder(b) {
+		return fmt.Errorf("placeholder carries a certificate")
 	}
 	want, e := next(parent, f.Certificate)
 	if e != nil {
@@ -331,6 +339,19 @@ func (c *Choice) Certificate(ctx context.Context, parent composed.Envelope) ([]b
 	}
 	c.mu.Unlock()
 	f, e := next(parent, cert)
+	if e != nil {
+		return nil, e
+	}
+	return json.Marshal(f)
+}
+
+// PlaceholderFinality is an S5x placeholder's field: the parent's state
+// carried over, no certificate.
+func (c *Choice) PlaceholderFinality(ctx context.Context, parent composed.Envelope) ([]byte, error) {
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	f, e := next(parent, nil)
 	if e != nil {
 		return nil, e
 	}

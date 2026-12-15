@@ -58,6 +58,7 @@ echo "$(date +%T) cut end (slot $(slot))" | tee -a "$OUT/events.log"
 sleep "$AFTER"
 echo "$(date +%T) done (slot $(slot))" | tee -a "$OUT/events.log"
 python3 "$TOOLS/mode.py" "$OUT/net/network.json" end >> "$OUT/mode.log" || true
+python3 "$TOOLS/blocks.py" "$OUT/net/network.json" > "$OUT/blocks.log" 2>&1 || true
 # Load verdict: a run whose probes submitted or included (in a block) no
 # transfer, or whose shard produced no block, is a failed run.
 python3 - "$OUT" > "$OUT/verdict.log" <<'PY' || true

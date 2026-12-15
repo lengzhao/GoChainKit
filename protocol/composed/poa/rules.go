@@ -49,6 +49,12 @@ type Config struct {
 	// EvidenceFile, if set, receives one JSON BlockEvidence per line.
 	EvidenceFile string           `json:"evidenceFile,omitempty"`
 	Clock        func() time.Time `json:"-"`
+	// Placeholders (S5x experiment) accepts deterministic placeholder
+	// blocks (composed.IsPlaceholder): no producer, signature or timeout
+	// certificate. PlaceholderCap, if non-zero, bounds consecutive
+	// placeholders on a chain. Both enter the rule identity when set.
+	Placeholders   bool   `json:"placeholders,omitempty"`
+	PlaceholderCap uint64 `json:"placeholderCap,omitempty"`
 }
 
 // MaxFutureDrift bounds FutureDrift so clock arithmetic cannot overflow.
@@ -56,8 +62,10 @@ const MaxFutureDrift = 86400
 
 // identityConfig keeps the rule identity independent of local policy.
 type identityConfig struct {
-	GenesisTime int64 `json:"genesisTime"`
-	SlotSeconds int64 `json:"slotSeconds"`
+	GenesisTime    int64  `json:"genesisTime"`
+	SlotSeconds    int64  `json:"slotSeconds"`
+	Placeholders   bool   `json:"placeholders,omitempty"`
+	PlaceholderCap uint64 `json:"placeholderCap,omitempty"`
 }
 type Verifier interface {
 	signcap.Verifier
@@ -121,7 +129,7 @@ func New(c Config, d Deps) (*Rules, error) {
 	data, _ := json.Marshal(struct {
 		Config  identityConfig
 		Members []byte
-	}{identityConfig{c.GenesisTime, c.SlotSeconds}, []byte(d.Members.Identity())})
+	}{identityConfig{c.GenesisTime, c.SlotSeconds, c.Placeholders, c.PlaceholderCap}, []byte(d.Members.Identity())})
 	r.id = "rotating-poa/v2/" + hex.EncodeToString(composed.DoubleHash(data))
 	return r, nil
 }
@@ -333,10 +341,13 @@ func (r *Rules) Draft(ctx context.Context, parent composed.Envelope, h composed.
 	_, b, e := r.Expected(ctx, parent, h)
 	return b, localSchedule(e)
 }
-func (r *Rules) ValidateCandidate(ctx context.Context, _ core.ChainStore, parent, b composed.Envelope) error {
+func (r *Rules) ValidateCandidate(ctx context.Context, h core.ChainStore, parent, b composed.Envelope) error {
 	m, expected, e := r.Expected(ctx, parent, b.Header)
 	if e != nil {
 		return e
+	}
+	if composed.IsPlaceholder(b) {
+		return r.validatePlaceholder(ctx, h, parent, b, expected)
 	}
 	if !bytes.Equal(expected, b.Header.Consensus) || !bytes.Equal(b.Header.Producer, []byte(m.ID)) {
 		return &ScheduleError{Reason: "invalid member/position/set"}
@@ -345,6 +356,39 @@ func (r *Rules) ValidateCandidate(ctx context.Context, _ core.ChainStore, parent
 		return fmt.Errorf("PoA fill block carries user transactions")
 	}
 	return r.verifyTimeout(ctx, parent, b.Header)
+}
+
+// validatePlaceholder checks an S5x placeholder: accepted only when the rule
+// opts in, at the exact slot position in the parent's view (Expected), with
+// no transactions, and within PlaceholderCap consecutive placeholders when a
+// chain store is given (neighbor header checks pass none).
+func (r *Rules) validatePlaceholder(ctx context.Context, h core.ChainStore, parent, b composed.Envelope, expected []byte) error {
+	if !r.cfg.Placeholders {
+		return &ScheduleError{Reason: "placeholders are not enabled"}
+	}
+	if !bytes.Equal(expected, b.Header.Consensus) {
+		return &ScheduleError{Reason: "invalid placeholder position/set"}
+	}
+	if len(b.Transactions) != 0 || len(b.References) != 0 {
+		return fmt.Errorf("PoA placeholder carries transactions")
+	}
+	if r.cfg.PlaceholderCap == 0 || h == nil {
+		return nil
+	}
+	run := uint64(1)
+	for p := parent; composed.IsPlaceholder(p); run++ {
+		if run >= r.cfg.PlaceholderCap {
+			return &ScheduleError{Reason: fmt.Sprintf("more than %d consecutive placeholders", r.cfg.PlaceholderCap)}
+		}
+		blk, e := h.Block(ctx, core.ID(string(p.Header.Parent)))
+		if e != nil {
+			return e
+		}
+		if p, e = composed.Unwrap(blk); e != nil {
+			return e
+		}
+	}
+	return nil
 }
 
 // Signing binds the entire execution-finalized header and exact chain binding.
@@ -373,6 +417,12 @@ func (r *Rules) Validate(ctx context.Context, h core.ChainStore, parent, b compo
 			return fmt.Errorf("proposal already sealed")
 		}
 		return nil
+	}
+	if composed.IsPlaceholder(b) {
+		if len(b.Proof) != 0 {
+			return fmt.Errorf("PoA placeholder carries a seal")
+		}
+		return nil // unsigned by definition; no producer to observe
 	}
 	m, _, e := r.Expected(ctx, parent, b.Header)
 	if e != nil {

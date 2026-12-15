@@ -73,6 +73,9 @@ type VoterConfig struct {
 	Gating   string `json:"gating,omitempty"`
 	Majority int    `json:"majority,omitempty"`
 	NoVotes  bool   `json:"noVotes,omitempty"`
+	// NoTimeouts never signs timeout votes (S5x placeholder mode: missed
+	// slots get deterministic placeholders, not TC fill blocks).
+	NoTimeouts bool `json:"noTimeouts,omitempty"`
 	// Clock drives timeout votes only (consensus.md §3.2); never validation.
 	Clock func() time.Time `json:"-"`
 }
@@ -120,6 +123,7 @@ type Voter struct {
 	gating                string
 	majority              int
 	noVotes               bool
+	noTimeouts            bool
 	interval, rebroadcast time.Duration
 	lock                  durable
 	evidenceFile          string
@@ -173,7 +177,7 @@ func NewVoter(c VoterConfig, d VoterDeps) (*Voter, error) {
 	if c.Gating == "support" && c.Majority <= 0 {
 		return nil, fmt.Errorf("PoA voter: support gating needs majority")
 	}
-	v := &Voter{gating: c.Gating, majority: c.Majority, noVotes: c.NoVotes, deps: d, interval: interval, rebroadcast: rebroadcast, lock: durable{c.LockFile}, evidenceFile: c.EvidenceFile,
+	v := &Voter{gating: c.Gating, majority: c.Majority, noVotes: c.NoVotes, noTimeouts: c.NoTimeouts, deps: d, interval: interval, rebroadcast: rebroadcast, lock: durable{c.LockFile}, evidenceFile: c.EvidenceFile,
 		byMember: map[string][]SignedVote{}, groups: map[string]map[int][]byte{}, members: map[string][]valcap.Member{},
 		reported: map[string]bool{}, outbox: make(chan SignedVote, 1024)}
 	v.pacer = newPacer(c.Clock)

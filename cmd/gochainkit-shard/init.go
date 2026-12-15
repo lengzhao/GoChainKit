@@ -163,7 +163,7 @@ func runInit(ctx context.Context, args []string) error {
 	accounts := f.Int("accounts", 32, "funded test accounts per shard (0: none)")
 	balance := f.Uint64("balance", 1_000_000_000_000, "genesis balance of each test account")
 	contracts := f.Bool("contracts", false, "enable Go contract transactions (contract/vm) on every shard")
-	experiment := f.String("experiment", "", "node-local experiment graph: s5x (no chain identity change) or s5x-bs2p (experiment-only root genesis)")
+	experiment := f.String("experiment", "", "node-local experiment graph: s5x (no chain identity change) or s5x-bs2p, s5x-bs2p-ph[:cap] (experiment-only genesis)")
 	if e := f.Parse(args); e != nil {
 		return e
 	}
