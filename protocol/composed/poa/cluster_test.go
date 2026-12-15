@@ -21,6 +21,7 @@ import (
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/storage"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -114,6 +115,12 @@ type cluster struct {
 	// rewinds counts linked rollbacks per member index and the deepest one.
 	rewinds map[int]int
 	deepest int
+	// onSeal observes every block a member signs (S5.1 vote audit).
+	onSeal func(*clusterNode, core.Block)
+	// skipRejected drops side branches storage rejects (fork_depth) instead
+	// of failing, counting them in rejected.
+	skipRejected bool
+	rejected     int
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -326,6 +333,9 @@ func (c *cluster) produceOn(n *clusterNode, parent core.ID) (core.Block, error) 
 	if b, e = n.sealer.Seal(ctx, pb, b); e != nil {
 		return nil, e
 	}
+	if c.onSeal != nil {
+		c.onSeal(n, b)
+	}
 	return b, c.deliver(n, b)
 }
 
@@ -441,6 +451,10 @@ func (c *cluster) sync(from, to *clusterNode) {
 	}
 	for i := len(missing) - 1; i >= 0; i-- {
 		if e := c.deliver(to, missing[i]); e != nil {
+			if c.skipRejected && strings.Contains(e.Error(), "side branch rejected") {
+				c.rejected++
+				return // the node drops the branch, as the replication importer does
+			}
 			c.t.Fatalf("sync m%02d→m%02d: %v", from.index, to.index, e)
 		}
 	}
