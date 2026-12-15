@@ -15,13 +15,22 @@ WARM=${WARM:-120}; OUTAGE=${OUTAGE:-160}; AFTER=${AFTER:-240}; CUT=${CUT:-0}; VA
 EXPERIMENT=${EXPERIMENT:-}   # "" = rules of the checked-out code; s5x = signer finality experiment
 OFFLINE=${OFFLINE:-}         # members stopped for the whole run, e.g. "s1-v01 s1-v03"
 TOOLS=$(cd "$(dirname "$0")" && pwd)
+# Version pinning: the scripts, node binaries, probe and inspect of a run
+# all come from one clean commit of REPO; the scripts must be REPO's own.
+REPO=$(cd "$REPO" && pwd)
+[ "$TOOLS" = "$REPO/scripts/s5x" ] || { echo "drill.sh must run from REPO/scripts/s5x ($TOOLS vs $REPO)" >&2; exit 2; }
+[ -z "$(git -C "$REPO" status --porcelain)" ] || { echo "REPO has uncommitted changes; pin a clean commit (series.sh)" >&2; exit 2; }
+COMMIT=$(git -C "$REPO" rev-parse HEAD)
 export SHARDNET_DIR=$OUT/net SHARDNET_BIN=$OUT/bin GOCHAINKIT_KEYSTORE_PASSWORD=development-only-change-me
 # Isolation: each run has its own keys, data directories and closed seed
 # list (fresh init under OUT); refuse to start next to any other node.
 if pgrep -f "^[^ ]*/bin/gochainkit --config" >/dev/null; then echo "another gochainkit node is running; stop it first" >&2; exit 1; fi
 rm -rf "$OUT/net" "$OUT"/*.log; mkdir -p "$OUT"
-[ -x "$OUT/bin/gochainkit" ] || (cd "$REPO" && scripts/shardnet.sh build)
-[ -x "$OUT/bin/gochainkit-storage" ] || (cd "$REPO" && go build -o "$OUT/bin/gochainkit-storage" ./cmd/gochainkit-storage)
+# Fresh binaries from COMMIT every run, stamped with it.
+rm -rf "$OUT/bin"; mkdir -p "$OUT/bin"
+(cd "$REPO" && go build -ldflags "-X main.buildCommit=$COMMIT" -o "$OUT/bin/" ./cmd/gochainkit ./cmd/gochainkit-shard ./cmd/gochainkit-storage)
+{ echo "commit $COMMIT"; go version; (cd "$OUT/bin" && shasum -a 256 gochainkit gochainkit-shard gochainkit-storage)
+  (cd "$TOOLS" && shasum -a 256 *.sh *.py); } > "$OUT/version.log"
 (cd "$REPO" && scripts/shardnet.sh init --shards 2 --validators "$VALIDATORS" --genesis-delay 60s --p2p-port 29600 --api-port 28600 --accounts 4 ${EXPERIMENT:+--experiment "$EXPERIMENT"}) >"$OUT/init.log"
 for f in "$OUT"/net/nodes/*/node.yaml; do sed -i '' 's#http://127.0.0.1:28\([67]\)#http://127.0.0.1:38\1#' "$f"; done
 ports() { for i in $(seq 0 $((VALIDATORS - 1))); do printf '%d ' $((28600 + 100 * $1 + i)); done; }
@@ -79,7 +88,7 @@ done
 cat "$OUT/offline.log"
 echo "$(date +%T) restart s0-v01 s1-v01 for the online check" | tee -a "$OUT/events.log"
 (cd "$REPO" && scripts/shardnet.sh start s0-v01 s1-v01) >>"$OUT/start.log" 2>&1
-python3 "$TOOLS/recheck.py" "$OUT/net/network.json" "$OUT" s0-v01 s1-v01 > "$OUT/recheck.log" 2>&1 || true
+python3 "$TOOLS/recheck.py" --commit "$COMMIT" "$OUT/net/network.json" "$OUT" s0-v01 s1-v01 > "$OUT/recheck.log" 2>&1 || true
 cat "$OUT/recheck.log"
 # Load verdict: a run whose probes submitted or included (in a block) no
 # transfer, or whose shard produced no block, is a failed run.

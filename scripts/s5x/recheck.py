@@ -7,9 +7,17 @@ included). Every expected member must exist and answer; for each:
     recorded receipt bytes.
 Transfers that were only included (possibly above finality, the unfinalized
 suffix) are reported separately and do not decide the result.
-Usage: recheck.py <network.json> <out dir> member..."""
+The record's format and commit must equal the run's (--commit): a record
+from another version is a hard error, never a pass or a silent miss.
+Usage: recheck.py --commit C <network.json> <out dir> member..."""
 import base64, json, sys, time, urllib.request
-net = json.load(open(sys.argv[1])); out = sys.argv[2]; expected = sys.argv[3:]
+FORMAT = "s5x-record/2"
+if len(sys.argv) < 5 or sys.argv[1] != "--commit":
+    sys.exit("usage: recheck.py --commit C <network.json> <out dir> member...")
+commit = sys.argv[2]
+net = json.load(open(sys.argv[3])); out = sys.argv[4]; expected = sys.argv[5:]
+if not expected:
+    sys.exit("recheck: no members to check")
 def get(url):
     return json.load(urllib.request.urlopen(url, timeout=3))
 def final(api):
@@ -29,6 +37,10 @@ for member in expected:
         rec = json.load(open(f"{out}/probe-s{s}.json.txs.json"))
     except Exception as e:
         print(f"{member}: no probe record ({e}) -> FAILED"); bad += 1; continue
+    if rec.get("format") != FORMAT or rec.get("commit") != commit:
+        print(f"{member}: record version mismatch (format {rec.get('format')!r} commit {rec.get('commit')!r}; "
+              f"recheck expects {FORMAT!r} commit {commit!r}) -> FAILED")
+        bad += 1; continue
     want, want_id = rec.get("finalHeight", 0), rec.get("finalBlockId", "")
     succ, inc = rec.get("finalSuccess") or {}, rec.get("included") or {}
     f, deadline = -1, time.time() + 90
@@ -71,3 +83,4 @@ for member in expected:
           f"final success transfers same block {same}/{len(succ)}, same receipt {receipts}/{len(succ)} -> {'OK' if ok else 'FAILED'} | "
           f"not final at record time (unfinalized suffix, informational): {suffix_same}/{suffix} still in the same block")
 print("RECHECK OK" if bad == 0 else "RECHECK FAILED")
+sys.exit(1 if bad else 0)

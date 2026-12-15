@@ -115,8 +115,16 @@ func (c client) block(ctx context.Context, api, id string) (header, error) {
 	return decodeHeader(r.ID, r.Data)
 }
 
+// buildCommit is set by the drill build (-ldflags -X main.buildCommit=...);
+// the restart checks refuse records written by another commit.
+var buildCommit = "dev"
+
+// recordFormat versions the restart-check record (.txs.json).
+const recordFormat = "s5x-record/2"
+
 // Report is the probe result written as JSON.
 type Report struct {
+	Commit        string        `json:"commit"`
 	Platform      string        `json:"platformId"`
 	Shard         uint32        `json:"shard"`
 	Members       int           `json:"members"`
@@ -273,7 +281,7 @@ func runProbe(ctx context.Context, args []string) error {
 	for _, n := range sl.Nodes {
 		p.nodes = append(p.nodes, &nodeState{NodeLayout: n})
 	}
-	rep := Report{Platform: layout.PlatformID, Shard: sh.ID, Members: len(sh.Members), SlotSeconds: mf.SlotSeconds, Started: time.Now(), PollInterval: poll.String(), Failures: []string{}}
+	rep := Report{Commit: buildCommit, Platform: layout.PlatformID, Shard: sh.ID, Members: len(sh.Members), SlotSeconds: mf.SlotSeconds, Started: time.Now(), PollInterval: poll.String(), Failures: []string{}}
 
 	p.tick(ctx)
 	p.startHeight = p.maxHeight
@@ -317,7 +325,7 @@ func runProbe(ctx context.Context, args []string) error {
 		if *out != "" {
 			// Record for the restart checks: the final block before the
 			// restart and the transfers final with a success receipt.
-			raw, _ := json.MarshalIndent(map[string]any{"finalNode": tx.FinalNode, "finalHeight": tx.FinalHeight, "finalBlockId": tx.FinalBlockID,
+			raw, _ := json.MarshalIndent(map[string]any{"format": recordFormat, "commit": buildCommit, "finalNode": tx.FinalNode, "finalHeight": tx.FinalHeight, "finalBlockId": tx.FinalBlockID,
 				"included": blocks, "finalSuccess": success}, "", " ")
 			if e = os.WriteFile(*out+".txs.json", raw, 0644); e != nil {
 				return e

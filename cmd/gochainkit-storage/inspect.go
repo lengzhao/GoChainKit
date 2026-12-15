@@ -22,7 +22,15 @@ import (
 	"github.com/lengzhao/pluginkit/build"
 )
 
+// buildCommit is set by the drill build; inspect refuses records written by
+// another commit or format.
+var buildCommit = "dev"
+
+const recordFormat = "s5x-record/2"
+
 type inspectRecord struct {
+	Format       string `json:"format"`
+	Commit       string `json:"commit"`
 	FinalHeight  uint64 `json:"finalHeight"`
 	FinalBlockID string `json:"finalBlockId"`
 	FinalSuccess map[string]struct {
@@ -39,6 +47,9 @@ func inspect(ctx context.Context, path, ledgerID, recordPath string, out io.Writ
 	var rec inspectRecord
 	if err := json.Unmarshal(raw, &rec); err != nil {
 		return fmt.Errorf("record: %w", err)
+	}
+	if rec.Format != recordFormat || rec.Commit != buildCommit {
+		return fmt.Errorf("record version mismatch: format %q commit %q, inspect expects %q commit %q", rec.Format, rec.Commit, recordFormat, buildCommit)
 	}
 	if rec.FinalBlockID == "" {
 		return fmt.Errorf("record has no final block")
