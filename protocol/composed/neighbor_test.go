@@ -375,7 +375,7 @@ func TestOutRootCommitment(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	outs, e := c.p.Outputs(1, r.Receipts)
+	outs, e := c.p.Outputs(ctx, v.Header, r.Receipts)
 	if e != nil || len(outs[0]) != 1 || len(outs[1]) != 2 || outs[2] != nil {
 		t.Fatalf("outputs %+v %v", outs, e)
 	}

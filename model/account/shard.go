@@ -442,44 +442,9 @@ func (e *Engine) block(env model.ExecutionContext) (*shardcap.Block, error) {
 	return b, nil
 }
 
-// credit applies the inbound transfers of b before any transaction (D11):
-// each adds its amount to the recipient on this chain, never touching a
-// nonce or charging a fee. It returns the total credited.
-func (e *Engine) credit(ctx context.Context, st store, b *shardcap.Block) (uint64, error) {
-	if b == nil {
-		return 0, nil
-	}
-	var total uint64
-	for _, m := range b.Credits {
-		if m.Dst != e.shard.ID || m.Kind != shardcap.KindTransfer {
-			return 0, fmt.Errorf("inbound message %d/%x is not a transfer to shard %d", m.Origin, m.OriginTx[:4], e.shard.ID)
-		}
-		t, err := shardcap.DecodeTransfer(m.Payload)
-		if err != nil {
-			return 0, err
-		}
-		balance, nonce, err := read(ctx, st, t.To)
-		if err != nil {
-			return 0, err
-		}
-		// Platform supply is below 2^63, so neither sum can wrap on a valid
-		// history; an overflow means corrupt input.
-		if balance, err = asset.Add(balance, t.Amount); err != nil {
-			return 0, fmt.Errorf("inbound credit overflows the recipient balance")
-		}
-		if total, err = asset.Add(total, t.Amount); err != nil {
-			return 0, fmt.Errorf("inbound credits overflow")
-		}
-		if err := st.Set(ctx, key(t.To), encodeAccount(balance, nonce)); err != nil {
-			return 0, err
-		}
-	}
-	return total, nil
-}
-
-// route builds the first-hop envelope of cross-shard transfer t. Until
-// multi-hop forwarding is executed (S6) the destination must be a live
-// neighbor, which then credits it K slots later.
+// route builds the first-hop envelope of cross-shard transfer t toward its
+// signed destination; shards on the tree path forward it (cross-shard.md
+// D12) and the destination credits it K slots per hop later.
 func (e *Engine) route(tx core.Transaction, sender assetcap.Address, t Transaction, b *shardcap.Block) (shardcap.Envelope, error) {
 	if b == nil {
 		return shardcap.Envelope{}, fmt.Errorf("cross-shard transfer outside a sharded block")
@@ -493,9 +458,6 @@ func (e *Engine) route(tx core.Transaction, sender assetcap.Address, t Transacti
 	m, err := b.Layout.Route(b.Slot, shardcap.KindTransfer, id, *t.DstShard, payload)
 	if err != nil {
 		return shardcap.Envelope{}, err
-	}
-	if m.NextHop != m.Dst {
-		return shardcap.Envelope{}, fmt.Errorf("shard %d is not a neighbor of shard %d", m.Dst, e.shard.ID)
 	}
 	return m, nil
 }
@@ -515,10 +477,7 @@ func (e *Engine) admitRules(t Transaction, next model.ExecutionContext) error {
 	if err != nil || b == nil || t.Kind != KindXTransfer {
 		return err
 	}
-	m, err := b.Layout.Route(b.Slot, shardcap.KindTransfer, [shardcap.HashSize]byte{}, *t.DstShard, shardcap.Transfer{To: t.To, Amount: t.Amount}.Encode())
-	if err == nil && m.NextHop != m.Dst {
-		err = fmt.Errorf("shard %d is not a neighbor of shard %d", m.Dst, e.shard.ID)
-	}
+	_, err = b.Layout.Route(b.Slot, shardcap.KindTransfer, [shardcap.HashSize]byte{}, *t.DstShard, shardcap.Transfer{To: t.To, Amount: t.Amount}.Encode())
 	return err
 }
 

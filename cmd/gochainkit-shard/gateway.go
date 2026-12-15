@@ -14,10 +14,12 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	accountapi "github.com/lengzhao/GoChainKit/api/http/account"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/shard"
@@ -67,6 +69,7 @@ func (g *Gateway) Handler() http.Handler {
 	mux.HandleFunc("GET /v1/fees", g.fees)
 	mux.HandleFunc("POST /v1/transactions", g.submit)
 	mux.HandleFunc("GET /v1/transactions/{id}", g.transaction)
+	mux.HandleFunc("GET /v1/transfers/{origin}/{tx}", g.transfer)
 	return mux
 }
 
@@ -394,4 +397,186 @@ func runGateway(ctx context.Context, args []string) error {
 		return e
 	}
 	return nil
+}
+
+// TransferHop is one shard of a tracked cross-shard message.
+type TransferHop struct {
+	Shard uint32 `json:"shard"`
+	// Slot is when the shard must process the message on the schedule:
+	// origin slot + i×K for hop i.
+	Slot uint64 `json:"slot,string"`
+	// Verified: the shard's record matches the message and the schedule
+	// (identity, destination, amount, slot, role and next hop).
+	Verified bool `json:"verified"`
+	// The shard's own answer: what it recorded, read at snapshot At.
+	Found      bool   `json:"found"`
+	Role       string `json:"role,omitempty"`
+	ActualSlot uint64 `json:"actualSlot,string,omitempty"`
+	Height     uint64 `json:"height,string,omitempty"`
+	Block      string `json:"block,omitempty"` // block that processed it
+	Final      bool   `json:"final"`
+	At         string `json:"at,omitempty"`
+	// Conflict explains a record that does not match; Error a failed read.
+	Conflict string `json:"conflict,omitempty"`
+	Error    string `json:"error,omitempty"`
+}
+
+// TransferStatus is the gateway's per-hop view of a cross-shard message.
+//
+// Status is unknown (the origin has no send record), in_flight (a verified
+// prefix of hops, the rest not yet processed), incomplete (a hop could not
+// be read or conflicts, or a later hop answered while an earlier one is
+// missing) or credited (every hop verified). Final is set only when
+// credited and every hop's block is final on its shard.
+type TransferStatus struct {
+	Origin uint32        `json:"origin"`
+	Tx     string        `json:"tx"`
+	Dst    uint32        `json:"dst"`
+	Amount uint64        `json:"amount,string"`
+	Status string        `json:"status"`
+	Final  bool          `json:"final"`
+	Hops   []TransferHop `json:"hops"`
+}
+
+// check compares one shard's answer with what hop i of the message must
+// look like; it returns why it does not match, empty when it does.
+func check(v accountapi.TransferView, origin uint32, tx string, dst uint32, amount uint64, role string, slot uint64, next uint32) string {
+	switch {
+	case v.Origin != origin || !strings.EqualFold(v.Tx, tx):
+		return fmt.Sprintf("record of another message %d/%s", v.Origin, v.Tx)
+	case v.Role != role:
+		return fmt.Sprintf("role %q, want %q", v.Role, role)
+	case v.Dst != dst:
+		return fmt.Sprintf("destination %d, want %d", v.Dst, dst)
+	case v.Amount != amount:
+		return fmt.Sprintf("amount %d, want %d", v.Amount, amount)
+	case v.Slot != slot:
+		return fmt.Sprintf("processed at slot %d, scheduled %d (another branch)", v.Slot, slot)
+	case v.NextHop != next:
+		return fmt.Sprintf("next hop %d, want %d", v.NextHop, next)
+	}
+	return ""
+}
+
+// transfer tracks message (origin, tx) along its route (cross-shard.md
+// D10/D12): the origin's send record gives the signed destination, amount
+// and send slot; the tree path and K give every hop and its slot; each shard
+// answers from its own canonical state and every answer is checked against
+// that schedule. The gateway decides nothing: it reports what it observed
+// and claims a credit only when every hop verifies.
+func (g *Gateway) transfer(w http.ResponseWriter, r *http.Request) {
+	origin, ok := g.shardID(w, r.PathValue("origin"))
+	if !ok {
+		return
+	}
+	tx := r.PathValue("tx")
+	if raw, e := hex.DecodeString(tx); e != nil || len(raw) != 32 {
+		gatewayError(w, http.StatusBadRequest, "invalid_input", "transaction ID must be 64 hex digits")
+		return
+	}
+	path := "/v1/transfers/" + strconv.FormatUint(uint64(origin), 10) + "/" + tx
+	first, e := g.hop(r.Context(), origin, path)
+	if e != nil {
+		gatewayError(w, http.StatusBadGateway, "shard_unavailable", e.Error())
+		return
+	}
+	out := TransferStatus{Origin: origin, Tx: tx, Status: "unknown", Hops: []TransferHop{observed(TransferHop{Shard: origin}, first)}}
+	if !first.Found {
+		writeJSON(w, out)
+		return
+	}
+	if first.Role != "sent" || first.Dst >= g.mf.ShardCount || first.Dst == origin {
+		out.Status, out.Hops[0].Conflict = "incomplete", fmt.Sprintf("origin record %q to shard %d is not a send", first.Role, first.Dst)
+		writeJSON(w, out)
+		return
+	}
+	layout, e := g.mf.Layout(origin)
+	if e != nil {
+		gatewayError(w, http.StatusInternalServerError, "internal", e.Error())
+		return
+	}
+	hops, e := layout.Hops(origin, first.Dst, first.Slot)
+	if e != nil {
+		gatewayError(w, http.StatusInternalServerError, "internal", e.Error())
+		return
+	}
+	out.Dst, out.Amount, out.Hops = first.Dst, first.Amount, nil
+	verified, missing, broken, final := 0, false, false, true
+	for i, h := range hops {
+		hop := TransferHop{Shard: h.Shard, Slot: h.Slot}
+		v := first
+		if i > 0 {
+			if v, e = g.hop(r.Context(), h.Shard, path); e != nil {
+				hop.Error, broken = e.Error(), true
+				out.Hops = append(out.Hops, hop)
+				continue
+			}
+		}
+		hop = observed(hop, v)
+		role, next := "forwarded", uint32(0)
+		switch {
+		case i == 0:
+			role = "sent"
+		case i == len(hops)-1:
+			role = "credited"
+		}
+		if i+1 < len(hops) {
+			next = hops[i+1].Shard
+		}
+		switch {
+		case !v.Found:
+			missing = true
+		case missing:
+			// A later hop answered while an earlier one has no record.
+			hop.Conflict, broken = "recorded while an earlier hop has no record", true
+		default:
+			if hop.Conflict = check(v, origin, tx, first.Dst, first.Amount, role, h.Slot, next); hop.Conflict != "" {
+				broken = true
+			} else {
+				hop.Verified = true
+				verified++
+				final = final && v.Final
+			}
+		}
+		out.Hops = append(out.Hops, hop)
+	}
+	switch {
+	case broken:
+		out.Status = "incomplete"
+	case verified == len(hops):
+		out.Status, out.Final = "credited", final
+	default:
+		out.Status = "in_flight"
+	}
+	writeJSON(w, out)
+}
+
+// observed copies a shard's answer onto its hop.
+func observed(h TransferHop, v accountapi.TransferView) TransferHop {
+	h.Found, h.At = v.Found, v.At
+	if v.Found {
+		h.Role, h.ActualSlot, h.Height, h.Block, h.Final = v.Role, v.Slot, v.Height, v.Block, v.Final
+	}
+	return h
+}
+
+// hop reads one shard's record of a message.
+func (g *Gateway) hop(ctx context.Context, s uint32, path string) (accountapi.TransferView, error) {
+	var v accountapi.TransferView
+	rep, e := g.do(ctx, g.shards[s], "GET", path, nil)
+	if e != nil {
+		return v, e
+	}
+	if rep.status != http.StatusOK {
+		return v, fmt.Errorf("shard %d answered %d: %s", s, rep.status, bytes.TrimSpace(rep.body))
+	}
+	if e := json.Unmarshal(rep.body, &v); e != nil {
+		return v, fmt.Errorf("shard %d: %w", s, e)
+	}
+	return v, nil
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
 }

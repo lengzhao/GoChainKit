@@ -41,8 +41,8 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 		if err != nil {
 			return core.ExecutionResult{}, err
 		}
-		if block != nil && len(block.Credits) != 0 {
-			return core.ExecutionResult{}, fmt.Errorf("model cannot credit %d inbound messages without execution context", len(block.Credits))
+		if block != nil && len(block.Credits)+len(block.Forwards) != 0 {
+			return core.ExecutionResult{}, fmt.Errorf("model cannot process %d inbound messages without execution context", len(block.Credits)+len(block.Forwards))
 		}
 		transition, e = p.engine.Execute(ctx, s, txs)
 	}

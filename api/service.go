@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/query"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -292,6 +293,62 @@ func (s *Service) Snapshot(ctx context.Context, at core.ID) (core.ID, core.State
 		return "", nil, err
 	}
 	return at, snap, nil
+}
+
+// Placement locates a block of anchor's chain and the finality anchor's
+// chain reports. Empty IDs mean the ledger or protocol cannot tell: no
+// height index, no finality rule, or nothing finalized yet.
+type Placement struct {
+	Block           core.ID // ancestor of anchor at the requested height
+	Finalized       core.ID // finalized block of anchor's chain
+	FinalizedHeight uint64
+	Final           bool // Block is Finalized or one of its ancestors
+}
+
+// finalizer is the optional finality rule of a branch protocol.
+type finalizer interface {
+	Finalized(context.Context, core.ChainStore, core.Block) (core.ID, error)
+}
+
+// Place returns the block at ledger height on anchor's chain and whether it
+// is final by the finality anchor's chain reports. Both are fixed by anchor,
+// never by a moving head.
+func (s *Service) Place(ctx context.Context, anchor core.ID, height uint64) (Placement, error) {
+	var out Placement
+	index, ok := s.ledger.(chaincap.AncestorIndex)
+	if !ok {
+		return out, nil
+	}
+	id, err := index.AncestorAt(ctx, anchor, height)
+	switch {
+	case err == nil:
+		out.Block = id
+	case errors.Is(err, chaincap.ErrNoHeightIndex) || errors.Is(err, core.ErrNotFound):
+		return out, nil
+	default:
+		return out, err
+	}
+	f, ok := s.p.(finalizer)
+	chain, isChain := s.ledger.(core.ChainStore)
+	if !ok || !isChain {
+		return out, nil
+	}
+	b, err := s.ledger.Block(ctx, anchor)
+	if err != nil {
+		return out, err
+	}
+	final, err := f.Finalized(ctx, chain, b)
+	if err != nil || final == "" {
+		return out, err
+	}
+	fh, err := index.LedgerHeight(ctx, final)
+	if err != nil {
+		return out, err
+	}
+	// Block and Finalized are both ancestors of anchor, so the lower one is
+	// an ancestor of the other.
+	out.Finalized, out.FinalizedHeight, out.Final = final, fh, height <= fh
+	return out, nil
 }
 
 var _ query.Submitter = (*Service)(nil)

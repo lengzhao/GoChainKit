@@ -79,7 +79,7 @@ func (p *Protocol) NeighborList(ctx context.Context, chain core.ChainStore, b co
 			return nil, fmt.Errorf("receipt %x: %w", t.ID(), e)
 		}
 	}
-	outs, e := p.Outputs(v.Header.Height, receipts)
+	outs, e := p.Outputs(ctx, v.Header, receipts)
 	if e != nil {
 		return nil, e
 	}

@@ -468,7 +468,7 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 	if err != nil {
 		return model.Transition{}, err
 	}
-	if flow.in, err = e.credit(ctx, st, b); err != nil {
+	if flow.in, flow.out, err = e.inbound(ctx, st, b); err != nil {
 		return model.Transition{}, err
 	}
 	rule, err := e.feesAt(env)
@@ -582,6 +582,9 @@ func (e *Engine) transfer(ctx context.Context, st store, tx core.Transaction, t 
 		}
 		if quota.Reserve(m.Dst) != nil {
 			return reject(core.TransactionDeferred, "pair quota of this slot used up")
+		}
+		if err := record(ctx, st, m, TransferSent, b, t.Amount); err != nil {
+			return nil, 0, 0, err
 		}
 		receipt = append([]byte{receiptEnvelope}, m.Encode()...)
 	}

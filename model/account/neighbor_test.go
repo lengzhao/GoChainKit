@@ -46,7 +46,7 @@ func neighborEngine(t *testing.T, id uint32, slot uint64, fees FeeTable, allocat
 		genesis[i] = core.ID(string(make([]byte, 32)))
 	}
 	l := &shardcap.Layout{Platform: neighborPlatform, Shard: id, Delay: 3, PairMessages: 2, Activation: make([]uint64, 7), Genesis: genesis}
-	return e, blockEnv{height: slot, block: &shardcap.Block{Layout: l, Slot: slot}}
+	return e, blockEnv{height: slot, block: &shardcap.Block{Layout: l, Height: slot, Slot: slot}}
 }
 
 func genesisOf(t *testing.T, e *Engine) modeltest.Reader {
@@ -114,8 +114,9 @@ func TestNeighborCreditsBeforeTransactions(t *testing.T) {
 	}
 }
 
-// Cross-shard transfers name a live neighbor, emit one envelope each through
-// the receipt, respect the per-pair quota and pay this chain's minimum.
+// Cross-shard transfers name any shard of the tree, emit one first-hop
+// envelope each through the receipt, record the send, respect the per-pair
+// quota and pay this chain's minimum.
 func TestNeighborOutbound(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
@@ -124,35 +125,43 @@ func TestNeighborOutbound(t *testing.T) {
 	x := func(nonce uint64, dst uint32, fee uint64) core.Transaction {
 		return signed(t, e, key, Transaction{Kind: KindXTransfer, DstShard: ShardID(dst), Nonce: nonce, To: addr, Amount: 5, Fee: fee})
 	}
-	tr, err := e.ExecuteInContext(ctx, genesisOf(t, e), []core.Transaction{x(1, 0, 2), x(2, 3, 2)}, env)
+	tr, err := e.ExecuteInContext(ctx, genesisOf(t, e), []core.Transaction{x(1, 0, 2), x(2, 3, 2), x(3, 6, 2)}, env)
 	if err != nil {
 		t.Fatal(err)
 	}
 	out, err := e.OutboundEnvelopes(tr.Receipts)
-	if err != nil || len(out) != 2 || out[0].Dst != 0 || out[1].Dst != 3 || string(out[0].OriginTx[:]) != string(x(1, 0, 2).ID()) {
+	if err != nil || len(out) != 3 || out[0].Dst != 0 || out[1].Dst != 3 || string(out[0].OriginTx[:]) != string(x(1, 0, 2).ID()) {
 		t.Fatalf("envelopes %+v %v", out, err)
+	}
+	// 1→6 leaves through the parent: 1→0→2→6.
+	if out[2].Dst != 6 || out[2].NextHop != 0 {
+		t.Fatalf("multi-hop envelope %+v", out[2])
+	}
+	var id [32]byte
+	copy(id[:], x(3, 6, 2).ID())
+	if r, ok, err := ReadTransfer(ctx, modeltest.Reader(tr.Writes), 1, id); err != nil || !ok || r != (TransferRecord{Role: TransferSent, Dst: 6, NextHop: 0, Slot: 10, Height: 10, Amount: 5}) {
+		t.Fatalf("send record %+v %v %v", r, ok, err)
 	}
 	if p, _ := shardcap.DecodeTransfer(out[0].Payload); p.From != addr || p.To != addr || p.Amount != 5 {
 		t.Fatalf("payload %+v", p)
 	}
-	if a, _ := ReadAccount(ctx, modeltest.Reader(tr.Writes), addr); a.Balance != 86 || a.Nonce != 2 {
+	if a, _ := ReadAccount(ctx, modeltest.Reader(tr.Writes), addr); a.Balance != 79 || a.Nonce != 3 {
 		t.Fatalf("sender %+v", a)
 	}
 	for name, c := range map[string]struct {
 		txs  []core.Transaction
 		want core.TransactionDisposition
 	}{
-		"non-neighbor": {[]core.Transaction{x(1, 2, 2)}, core.TransactionRejected},
-		"below fee":    {[]core.Transaction{x(1, 0, 1)}, core.TransactionRejected},
-		"quota":        {[]core.Transaction{x(1, 0, 2), x(2, 0, 2), x(3, 0, 2)}, core.TransactionDeferred},
+		"below fee": {[]core.Transaction{x(1, 0, 1)}, core.TransactionRejected},
+		"quota":     {[]core.Transaction{x(1, 0, 2), x(2, 0, 2), x(3, 0, 2)}, core.TransactionDeferred},
 	} {
 		if _, err := e.ExecuteInContext(ctx, genesisOf(t, e), c.txs, env); !is(err, c.want) {
 			t.Fatalf("%s: %v", name, err)
 		}
 	}
 	// Pools apply the route and fee of the next block.
-	if _, err := e.CheckAdmission(ctx, modeltest.Reader(tr.Writes), x(3, 2, 2), env); !is(err, core.TransactionRejected) {
-		t.Fatalf("pool admitted a non-neighbor destination: %v", err)
+	if _, err := e.CheckAdmission(ctx, modeltest.Reader(tr.Writes), x(4, 2, 2), env); err != nil {
+		t.Fatalf("pool refused a multi-hop destination: %v", err)
 	}
 }
 
@@ -201,5 +210,75 @@ func TestNeighborRejectsClaims(t *testing.T) {
 	}
 	if _, err := e.ExecuteInContext(context.Background(), genesisOf(t, e), []core.Transaction{claim}, env); err == nil {
 		t.Fatal("claim executed")
+	}
+}
+
+func forward(origin, dst, next uint32, tag byte, to assetcap.Address, amount uint64) shardcap.Envelope {
+	m := credit(origin, dst, tag, to, amount)
+	m.NextHop = next
+	return m
+}
+
+// Forwards pass through: the shard records them and counts them in and out,
+// balances, nonces and fees stay untouched. A message seen before on this
+// chain — in an earlier block or twice in one — makes the block invalid.
+func TestNeighborForwards(t *testing.T) {
+	ctx := context.Background()
+	addr := assetcap.Address{5}
+	e, env := neighborEngine(t, 0, 10, FeeTable{{CrossTransfer: 9}}, assetcap.Allocation{Address: addr, Amount: 50})
+	fwd := forward(3, 6, 2, 1, addr, 40) // 3→1→0→2→6, at the root
+	env.block.Forwards = []shardcap.Envelope{fwd}
+	tr, err := e.ExecuteInContext(ctx, genesisOf(t, e), nil, env.with(credit(1, 0, 2, addr, 7)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := modeltest.Reader(tr.Writes)
+	if a, _ := ReadAccount(ctx, st, addr); a.Balance != 57 || a.Nonce != 0 {
+		t.Fatalf("account %+v: only the credit may change it", a)
+	}
+	if f, _ := ReadSupply(ctx, st); f.In != 47 || f.Out != 40 || f.Burned != 0 {
+		t.Fatalf("supply %+v", f)
+	}
+	if r, ok, _ := ReadTransfer(ctx, st, 3, [32]byte{1}); !ok || r != (TransferRecord{Role: TransferForwarded, Dst: 6, NextHop: 2, Slot: 10, Height: 10, Amount: 40}) {
+		t.Fatalf("forward record %+v", r)
+	}
+	if r, ok, _ := ReadTransfer(ctx, st, 1, [32]byte{2}); !ok || r != (TransferRecord{Role: TransferCredited, Dst: 0, Slot: 10, Height: 10, Amount: 7}) {
+		t.Fatalf("credit record %+v", r)
+	}
+	if _, ok, _ := ReadTransfer(ctx, st, 3, [32]byte{9}); ok {
+		t.Fatal("record for an unknown message")
+	}
+	// The same message again in a later block.
+	if _, err := e.ExecuteInContext(ctx, st, nil, env.with()); err == nil {
+		t.Fatal("forwarded a message twice")
+	}
+	again := env.with(credit(3, 0, 1, addr, 1)) // same identity as fwd
+	if _, err := e.ExecuteInContext(ctx, genesisOf(t, e), nil, again); err == nil {
+		t.Fatal("one message both forwarded and credited")
+	}
+	unknown := fwd
+	unknown.Kind = 9
+	env.block.Forwards = []shardcap.Envelope{unknown}
+	if _, err := e.ExecuteInContext(ctx, genesisOf(t, e), nil, env.with()); err == nil {
+		t.Fatal("forwarded an unknown kind")
+	}
+	env.block.Forwards = []shardcap.Envelope{forward(3, 0, 0, 3, addr, 1)}
+	if _, err := e.ExecuteInContext(ctx, genesisOf(t, e), nil, env.with()); err == nil {
+		t.Fatal("forwarded a message for this shard")
+	}
+}
+
+// A destination raising its fees while a transfer is in flight still
+// credits the full amount: inbound processing never reads the fee table.
+func TestNeighborFeeChangeInFlight(t *testing.T) {
+	ctx := context.Background()
+	addr := assetcap.Address{6}
+	e, env := neighborEngine(t, 6, 0, FeeTable{{Transfer: 1, CrossTransfer: 1}, {From: 20, Transfer: 50, CrossTransfer: 50}})
+	tr, err := e.ExecuteInContext(ctx, genesisOf(t, e), nil, env.at(25).with(credit(2, 6, 1, addr, 30)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a, _ := ReadAccount(ctx, modeltest.Reader(tr.Writes), addr); a.Balance != 30 {
+		t.Fatalf("credited %d of 30", a.Balance)
 	}
 }
