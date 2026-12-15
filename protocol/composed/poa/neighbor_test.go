@@ -102,7 +102,9 @@ type neighborSpec struct {
 	// s5x: root (shard 0) votes once child references have a signer
 	// majority; non-root shards do not vote (finality from signers and the
 	// parent's anchor, tracked by SupportFinality).
-	s5x      bool
+	s5x bool
+	// bs2p: the root finalizes with block-signature votes (S5x phase 2).
+	bs2p     bool
 	k        uint64
 	shards   int
 	balances []uint64
@@ -145,7 +147,10 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		}
 		c := newClusterSpec(t, 4, byte(s+1))
 		if spec.s5x {
-			if s == 0 {
+			if s == 0 && spec.bs2p {
+				c.bs2p, c.bs2pMajority = true, 3
+				c.voterConfig = func(v *VoterConfig) { v.NoVotes = true }
+			} else if s == 0 {
 				c.voterConfig = func(v *VoterConfig) { v.Gating, v.Majority = "support", 3 }
 			} else {
 				c.voterConfig = func(v *VoterConfig) { v.NoVotes = true }
@@ -172,7 +177,11 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		}
 		members, _ := NewMembers(MembersConfig{Members: c.members})
 		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot}, Deps{Members: members, Verifier: &suite.Verifier{}})
-		choice, _ := NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
+		var choice composed.Choice
+		choice, _ = NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
+		if spec.bs2p && s == 0 {
+			choice, _ = NewBlockVotes(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
+		}
 		p, e := composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, StateCommitment: "state-tree/v1", Shard: l}, engine, rule, choice)
 		if e != nil {
 			t.Fatal(e)
@@ -194,7 +203,11 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		var shards []NeighborShard
 		serving := map[uint32]neighbor.Serving{}
 		for _, o := range treeNeighbors(s, count) {
-			shards = append(shards, NeighborShard{Layout: net.layouts[o], Members: net.shards[o].members, Genesis: raws[o]})
+			ns := NeighborShard{Layout: net.layouts[o], Members: net.shards[o].members, Genesis: raws[o]}
+			if spec.bs2p && o == 0 {
+				ns.Rule = "bs2p"
+			}
+			shards = append(shards, ns)
 			serving[uint32(o)] = clusterServing{c: net.shards[o], down: net.down[o]}
 		}
 		v, e := NewNeighborVerifier(NeighborVerifierConfig{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Shards: shards}, NeighborVerifierDeps{Verifier: &suite.Verifier{}})

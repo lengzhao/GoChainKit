@@ -61,6 +61,8 @@ type clusterNode struct {
 	exec   *composed.Executor
 	sealer *Sealer
 	voter  *Voter
+	bvotes *BlockVotes
+	bvoter *BlockVoter
 	signer signcap.Signer
 	online bool
 	group  int
@@ -93,6 +95,11 @@ type cluster struct {
 	// also run the linked rollback check every round.
 	layout *shardcap.Layout
 	refs   shardcap.ReferenceSource
+	// bs2p runs the S5x phase 2 rule: BlockVotes finality decided by
+	// BlockVoter (votes ride in block signatures); bs2pMajority gates them
+	// on neighbor signer support (0: no gating).
+	bs2p         bool
+	bs2pMajority int
 	// voterConfig adjusts each member's voter configuration (S5x).
 	voterConfig func(*VoterConfig)
 	// mute suppresses every vote (a shard that keeps producing but cannot
@@ -169,7 +176,14 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.p, e = composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, Producer: []byte(c.members[n.index].ID), StateCommitment: "state-tree/v1", Clock: c.clock, Shard: c.layout, References: c.refs}, model, n.rule, n.choice)
+	var fc composed.Choice = n.choice
+	if c.bs2p {
+		if n.bvotes, e = NewBlockVotes(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}}); e != nil {
+			t.Fatal(e)
+		}
+		fc = n.bvotes
+	}
+	n.p, e = composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, Producer: []byte(c.members[n.index].ID), StateCommitment: "state-tree/v1", Clock: c.clock, Shard: c.layout, References: c.refs}, model, n.rule, fc)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -194,6 +208,11 @@ func (c *cluster) start(n *clusterNode) {
 	n.sealer, e = NewSealer(SealerConfig{SlotFile: filepath.Join(n.dir, "slot.json"), Clock: c.clock}, SealerDeps{Rule: n.rule, Signer: n.signer})
 	if e != nil {
 		t.Fatal(e)
+	}
+	if c.bs2p {
+		if n.bvoter, e = NewBlockVoter(BlockVoterConfig{LockFile: filepath.Join(n.dir, "block-lock.json"), Majority: c.bs2pMajority}, BlockVoterDeps{Choice: n.bvotes, Ledger: n.store, Signer: n.signer, Inputs: n.p}); e != nil {
+			t.Fatal(e)
+		}
 	}
 	vc := VoterConfig{LockFile: filepath.Join(n.dir, "vote-lock.json"), Clock: c.clock}
 	if c.voterConfig != nil {
@@ -431,6 +450,18 @@ func (c *cluster) vote() {
 	if c.mute {
 		return
 	}
+	if c.bs2p {
+		for _, n := range c.nodes {
+			if !n.online {
+				continue
+			}
+			head, _ := n.store.Head(c.ctx)
+			if _, e := n.bvoter.Decide(c.ctx, head); e != nil {
+				c.t.Fatal(e)
+			}
+		}
+		return
+	}
 	var out []struct {
 		from *clusterNode
 		sv   SignedVote
@@ -645,7 +676,7 @@ func (c *cluster) check() {
 		if !n.online {
 			continue
 		}
-		f, e := HeaderFinality(c.head(n))
+		f, e := c.finality(c.head(n))
 		if e != nil {
 			c.t.Fatal(e)
 		}
@@ -682,7 +713,7 @@ func (c *cluster) progress() (minHead, maxHead, minFinal, maxFinal uint64) {
 			continue
 		}
 		h := c.head(n)
-		f, _ := HeaderFinality(h)
+		f, _ := c.finality(h)
 		minHead, maxHead = min(minHead, h.Header.Height), max(maxHead, h.Header.Height)
 		minFinal, maxFinal = min(minFinal, f.Finalized.Height), max(maxFinal, f.Finalized.Height)
 	}
@@ -706,4 +737,13 @@ func (c *cluster) close() {
 			_ = n.store.Stop(c.ctx)
 		}
 	}
+}
+
+// finality reads a header's finality state under the cluster's rule.
+func (c *cluster) finality(e composed.Envelope) (Finality, error) {
+	if !c.bs2p {
+		return HeaderFinality(e)
+	}
+	b, err := BlockVotesState(e)
+	return Finality{Justified: b.Justified, Finalized: b.Finalized}, err
 }

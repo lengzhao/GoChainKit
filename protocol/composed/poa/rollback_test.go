@@ -54,7 +54,7 @@ func (n *neighborNet) replace(s int, h uint64) composed.Envelope {
 
 // finalized is the finalized height at shard s's head on member 0.
 func (n *neighborNet) finalized(s int) uint64 {
-	f, e := HeaderFinality(n.shards[s].head(n.shards[s].nodes[0]))
+	f, e := n.shards[s].finality(n.shards[s].head(n.shards[s].nodes[0]))
 	if e != nil {
 		n.t.Fatal(e)
 	}

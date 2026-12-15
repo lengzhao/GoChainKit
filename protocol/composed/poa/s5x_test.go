@@ -12,7 +12,13 @@ import (
 // anchor. The one-way outage that stalls the frozen rules for good
 // (TestNeighborUnavailableWaitsAndCatchesUp: 11/9 forever at K=3) recovers.
 func TestS5xOneWayOutageRecovers(t *testing.T) {
-	n := newNeighborNetWith(t, neighborSpec{s5x: true, k: nbrK, balances: []uint64{1_000_000, 0}})
+	for _, bs2p := range []bool{false, true} {
+		t.Run(map[bool]string{false: "root FFG votes", true: "root block signatures"}[bs2p], func(t *testing.T) { s5xOneWay(t, bs2p) })
+	}
+}
+
+func s5xOneWay(t *testing.T, bs2p bool) {
+	n := newNeighborNetWith(t, neighborSpec{s5x: true, bs2p: bs2p, k: nbrK, balances: []uint64{1_000_000, 0}})
 	child := n.shards[1]
 	trackers := make([]*SupportFinality, len(child.nodes))
 	for i, m := range child.nodes {
@@ -51,10 +57,14 @@ func TestS5xOneWayOutageRecovers(t *testing.T) {
 			child.head(child.nodes[0]).Header.Height, childFinal())
 	}
 	rootHead := n.shards[0].head(n.shards[0].nodes[0]).Header.Height
-	if f := n.finalized(0); f+3 < rootHead {
+	lag := uint64(3)
+	if bs2p {
+		lag = 2*8 + 2 // a round is 2n = 8 heights
+	}
+	if f := n.finalized(0); f+lag < rootHead {
 		t.Fatalf("root finality did not recover: %d at head %d", f, rootHead)
 	}
-	if f := childFinal(); f+nbrK+4 < rootHead {
+	if f := childFinal(); f+nbrK+lag+1 < rootHead {
 		t.Fatalf("child finality did not recover: %d at head %d", f, rootHead)
 	}
 	// Every child member found the same final block at the same height.
@@ -132,4 +142,29 @@ func TestS5xFloorSurvivesRestart(t *testing.T) {
 		t.Fatalf("root finalized chain does not reference the floor: %v %v", ok, e)
 	}
 	_ = id2
+}
+
+// S5x phase 2: a single PoA cluster finalizing with block-signature votes
+// (BlockVotes): finality advances round by round, never conflicts
+// (cluster.check), and every member ends on the same finalized block.
+func TestBS2PFinalizesWithBlockSignatures(t *testing.T) {
+	c := newClusterSpec(t, 4, 0)
+	c.bs2p = true
+	c.voterConfig = func(v *VoterConfig) { v.NoVotes = true }
+	c.boot()
+	defer c.close()
+	for slot := 1; slot <= 60; slot++ {
+		c.step()
+		if slot%8 == 0 {
+			_, maxHead, minFinal, maxFinal := c.progress()
+			t.Logf("slot %2d: head %2d finalized %d..%d", slot, maxHead, minFinal, maxFinal)
+		}
+	}
+	_, maxHead, minFinal, _ := c.progress()
+	if minFinal+24 < maxHead || minFinal == 0 {
+		t.Fatalf("finality %d lags head %d", minFinal, maxHead)
+	}
+	if len(c.heads()) != 1 {
+		t.Fatal("members disagree")
+	}
 }

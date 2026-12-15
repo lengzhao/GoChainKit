@@ -23,6 +23,9 @@ type NeighborShard struct {
 	// Genesis is composed.EncodeNeighbor of the neighbor's genesis block,
 	// whose ID must equal Layout.Genesis[Layout.Shard].
 	Genesis []byte `json:"genesis"`
+	// Rule selects the finality rule of this neighbor: "" (FFG votes) or
+	// "bs2p" (S5x block-signature votes).
+	Rule string `json:"rule,omitempty"`
 }
 
 // NeighborVerifierConfig carries the platform-wide PoA rule parameters.
@@ -42,7 +45,10 @@ type neighborShard struct {
 	genesis composed.Envelope
 	head    shardcap.NeighborHeader
 	rule    *Rules
-	choice  *Choice
+	choice  interface {
+		ValidateFinality(ctx context.Context, parent, b composed.Envelope) error
+	}
+	bs2p bool
 }
 
 // NeighborVerifier implements cap/shard.NeighborVerifier for composed PoA
@@ -80,11 +86,14 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 		if e != nil {
 			return nil, e
 		}
-		choice, e := NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: v})
-		if e != nil {
+		n := &neighborShard{layout: s.Layout, genesis: g, rule: rule, bs2p: s.Rule == "bs2p"}
+		if n.bs2p {
+			if n.choice, e = NewBlockVotes(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: v}); e != nil {
+				return nil, e
+			}
+		} else if n.choice, e = NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: v}); e != nil {
 			return nil, e
 		}
-		n := &neighborShard{layout: s.Layout, genesis: g, rule: rule, choice: choice}
 		if n.head, e = n.header(g, s.Genesis); e != nil {
 			return nil, e
 		}
@@ -103,9 +112,18 @@ func (v *NeighborVerifier) shard(id uint32) (*neighborShard, error) {
 
 // header maps a checked envelope onto the neutral header.
 func (n *neighborShard) header(env composed.Envelope, raw []byte) (shardcap.NeighborHeader, error) {
-	f, e := HeaderFinality(env)
-	if e != nil {
-		return shardcap.NeighborHeader{}, e
+	var f Finality
+	if n.bs2p {
+		b, e := BlockVotesState(env)
+		if e != nil {
+			return shardcap.NeighborHeader{}, e
+		}
+		f = Finality{Justified: b.Justified, Finalized: b.Finalized}
+	} else {
+		var e error
+		if f, e = HeaderFinality(env); e != nil {
+			return shardcap.NeighborHeader{}, e
+		}
 	}
 	h := shardcap.NeighborHeader{
 		Shard: n.layout.Shard, ID: env.ID(), Parent: core.ID(string(env.Header.Parent)), Height: env.Header.Height,

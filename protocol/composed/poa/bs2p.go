@@ -1,0 +1,269 @@
+package poa
+
+// S5x phase 2 experiment (not part of the default protocol): the root shard
+// finalizes with its normal block signatures instead of vote messages.
+//
+// Rounds and phases follow the height: with n members, round r covers the
+// R = 2n heights [r·R, (r+1)·R); its first n heights are the prepare phase,
+// the last n the commit phase. The round's target T is the block just before
+// the round (the parent of its first block), so every block of the round on
+// one chain shares T.
+//
+// Every block's producer signature is that member's vote, and the block's
+// finality field says whether it votes. The field also carries the round's
+// tally as bitmaps over the ordered member set, so the state is a pure
+// function of the parent's state and this header:
+//   - a voting block in the prepare phase adds its producer to Prepares;
+//   - a voting block in the commit phase needs |Prepares| >= Q (the prepare
+//     proof P(T, r) is on its own chain) and adds its producer to Commits;
+//   - |Prepares| >= Q justifies T (round r); |Commits| >= Q finalizes T.
+// A new round starts with empty bitmaps. Locks (who may vote) are enforced
+// by honest members (BlockVoter), not by validation: like vote locks, they
+// protect a member's own signatures.
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"math/bits"
+	"sync"
+
+	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+	"github.com/lengzhao/pluginkit"
+)
+
+func init() { pluginkit.Register("protocol/composed/poa/choice-bs2p", NewBlockVotes) }
+
+// BlockFinality is Header.Finality under BlockVotes.
+type BlockFinality struct {
+	Round             uint64
+	Target            Checkpoint
+	Prepares, Commits []byte
+	Vote              bool
+	Justified         Checkpoint
+	JRound            uint64
+	Finalized         Checkpoint
+}
+
+// BlockVotes is the experimental FinalityChoice.
+type BlockVotes struct {
+	deps ChoiceDeps
+	id   string
+	mu   sync.Mutex
+	// intent maps a parent block ID to whether this node's next block on it
+	// votes (set by BlockVoter).
+	intent map[string]bool
+	self   []byte
+}
+
+func NewBlockVotes(_ ChoiceConfig, d ChoiceDeps) (*BlockVotes, error) {
+	if d.Members == nil || d.Verifier == nil || d.Members.Identity() == "" {
+		return nil, fmt.Errorf("block votes: members and verifier required")
+	}
+	h := sha256.Sum256(append([]byte("gochainkit/poa/block-votes/s5x/v1\x00"), []byte(d.Members.Identity())...))
+	return &BlockVotes{deps: d, id: "justified-view-height-id/block-votes/s5x/v1/" + hex.EncodeToString(h[:]), intent: map[string]bool{}}, nil
+}
+
+func (c *BlockVotes) ID() string { return c.id }
+
+func (c *BlockVotes) members(ctx context.Context, anchor core.ID) ([]valcap.Member, error) {
+	s, e := c.deps.Members.Members(ctx, anchorBlock(anchor))
+	if e != nil {
+		return nil, e
+	}
+	if s.Anchor != anchor || len(s.Members) == 0 {
+		return nil, fmt.Errorf("invalid membership anchor/set")
+	}
+	return s.Members, nil
+}
+
+// BlockVotesState decodes the finality field; genesis is round 0 targeting
+// itself, justified and final.
+func BlockVotesState(e composed.Envelope) (BlockFinality, error) {
+	if len(e.Header.Finality) == 0 {
+		if e.Header.Height != 0 {
+			return BlockFinality{}, fmt.Errorf("missing finality field")
+		}
+		g := checkpointOf(e)
+		return BlockFinality{Target: g, Justified: g, Finalized: g}, nil
+	}
+	var f BlockFinality
+	if e := jsoncodec.Canonical(e.Header.Finality, &f); e != nil {
+		return BlockFinality{}, fmt.Errorf("finality field: %w", e)
+	}
+	return f, nil
+}
+
+func popcount(b []byte) int {
+	n := 0
+	for _, x := range b {
+		n += bits.OnesCount8(x)
+	}
+	return n
+}
+
+// Phase reports a height's round and whether it is in the prepare phase.
+func Phase(height uint64, n int) (round uint64, prepare bool) {
+	r := uint64(2 * n)
+	return height / r, height%r < uint64(n)
+}
+
+// nextBlock derives the child state of parent for a block at height h by
+// member index idx (of n) that votes or not.
+func nextBlock(parent composed.Envelope, h uint64, idx, n int, vote bool) (BlockFinality, error) {
+	pf, e := BlockVotesState(parent)
+	if e != nil {
+		return BlockFinality{}, e
+	}
+	if idx < 0 || idx >= n {
+		return BlockFinality{}, fmt.Errorf("producer outside the member set")
+	}
+	round, prepare := Phase(h, n)
+	out := BlockFinality{Round: round, Target: pf.Target, Justified: pf.Justified, JRound: pf.JRound, Finalized: pf.Finalized,
+		Prepares: bytes.Clone(pf.Prepares), Commits: bytes.Clone(pf.Commits), Vote: vote}
+	if parent.Header.Height == 0 || round != pf.Round {
+		out.Target = checkpointOf(parent)
+		out.Prepares, out.Commits = make([]byte, (n+7)/8), make([]byte, (n+7)/8)
+	}
+	if len(out.Prepares) != (n+7)/8 || len(out.Commits) != (n+7)/8 {
+		return BlockFinality{}, fmt.Errorf("tally size mismatch")
+	}
+	q := Quorum(n)
+	if vote {
+		switch {
+		case prepare:
+			out.Prepares[idx/8] |= 0x80 >> (idx % 8)
+		case popcount(out.Prepares) >= q:
+			out.Commits[idx/8] |= 0x80 >> (idx % 8)
+		default:
+			return BlockFinality{}, fmt.Errorf("commit vote without a prepare proof")
+		}
+	}
+	if popcount(out.Prepares) >= q && (out.JRound < round || out.Justified.Height < out.Target.Height) {
+		out.Justified, out.JRound = out.Target, round
+	}
+	if popcount(out.Commits) >= q && out.Target.Height > out.Finalized.Height {
+		out.Finalized = out.Target
+	}
+	return out, nil
+}
+
+func (c *BlockVotes) producer(ctx context.Context, parent composed.Envelope, producer []byte) (int, int, error) {
+	ms, e := c.members(ctx, parent.ID())
+	if e != nil {
+		return 0, 0, e
+	}
+	for i, m := range ms {
+		if string(m.ID) == string(producer) {
+			return i, len(ms), nil
+		}
+	}
+	return -1, len(ms), fmt.Errorf("producer %q is not a member", producer)
+}
+
+func (c *BlockVotes) Score(ctx context.Context, _ core.ChainStore, b composed.Envelope, parent []byte) ([]byte, error) {
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	f, e := BlockVotesState(b)
+	if e != nil {
+		return nil, e
+	}
+	if b.Header.Height > 0 {
+		if _, v, h, e := decodeScore(parent); e != nil || h != b.Header.Height-1 || v > b.Header.View {
+			return nil, fmt.Errorf("invalid parent score")
+		}
+	}
+	return encodeScore(f.Justified.Height, b.Header.View, b.Header.Height), nil
+}
+
+func (c *BlockVotes) Prefer(ctx context.Context, h core.ChainStore, a, b composed.Envelope, x, y []byte) (bool, error) {
+	return (&Choice{}).Prefer(ctx, h, a, b, x, y)
+}
+
+func (c *BlockVotes) Finalized(ctx context.Context, _ core.ChainStore, b composed.Envelope) (core.ID, error) {
+	if e := ctx.Err(); e != nil {
+		return "", e
+	}
+	if b.Header.Height == 0 {
+		return "", nil
+	}
+	f, e := BlockVotesState(b)
+	if e != nil {
+		return "", e
+	}
+	return core.ID(string(f.Finalized.ID)), nil
+}
+
+// ValidateFinality recomputes b's state from its parent and its producer.
+func (c *BlockVotes) ValidateFinality(ctx context.Context, parent, b composed.Envelope) error {
+	f, e := BlockVotesState(b)
+	if e != nil {
+		return e
+	}
+	idx, n, e := c.producer(ctx, parent, b.Header.Producer)
+	if e != nil {
+		return e
+	}
+	want, e := nextBlock(parent, b.Header.Height, idx, n, f.Vote)
+	if e != nil {
+		return e
+	}
+	raw, e := json.Marshal(want)
+	if e != nil {
+		return e
+	}
+	if !bytes.Equal(raw, b.Header.Finality) {
+		return fmt.Errorf("finality field mismatch")
+	}
+	return nil
+}
+
+// Certificate fills the next header's field on parent with this node's
+// producer and the vote intent BlockVoter recorded for parent.
+func (c *BlockVotes) Certificate(ctx context.Context, parent composed.Envelope) ([]byte, error) {
+	c.mu.Lock()
+	vote, self := c.intent[string(parent.ID())], c.self
+	c.mu.Unlock()
+	idx, n, e := c.producer(ctx, parent, self)
+	if e != nil {
+		// Not a member: the block cannot be sealed anyway; draft abstains.
+		idx, n = 0, max(n, 1)
+		vote = false
+	}
+	f, e := nextBlock(parent, parent.Header.Height+1, idx, n, vote)
+	if e != nil {
+		f, e = nextBlock(parent, parent.Header.Height+1, idx, n, false)
+		if e != nil {
+			return nil, e
+		}
+	}
+	return json.Marshal(f)
+}
+
+// SetSelf names this node's member ID (the producer of its drafts).
+func (c *BlockVotes) SetSelf(id []byte) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.self = bytes.Clone(id)
+}
+
+// SetIntent records whether this node's next block on parent votes.
+func (c *BlockVotes) SetIntent(parent core.ID, vote bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.intent) > 64 {
+		c.intent = map[string]bool{}
+	}
+	c.intent[string(parent)] = vote
+}
+
+func (c *BlockVotes) AllowsSideBranchPruning() bool { return true }
+
+var _ composed.FinalityChoice = (*BlockVotes)(nil)
