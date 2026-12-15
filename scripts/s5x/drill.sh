@@ -21,6 +21,7 @@ export SHARDNET_DIR=$OUT/net SHARDNET_BIN=$OUT/bin GOCHAINKIT_KEYSTORE_PASSWORD=
 if pgrep -f "^[^ ]*/bin/gochainkit --config" >/dev/null; then echo "another gochainkit node is running; stop it first" >&2; exit 1; fi
 rm -rf "$OUT/net" "$OUT"/*.log; mkdir -p "$OUT"
 [ -x "$OUT/bin/gochainkit" ] || (cd "$REPO" && scripts/shardnet.sh build)
+[ -x "$OUT/bin/gochainkit-storage" ] || (cd "$REPO" && go build -o "$OUT/bin/gochainkit-storage" ./cmd/gochainkit-storage)
 (cd "$REPO" && scripts/shardnet.sh init --shards 2 --validators "$VALIDATORS" --genesis-delay 60s --p2p-port 29600 --api-port 28600 --accounts 4 ${EXPERIMENT:+--experiment "$EXPERIMENT"}) >"$OUT/init.log"
 for f in "$OUT"/net/nodes/*/node.yaml; do sed -i '' 's#http://127.0.0.1:28\([67]\)#http://127.0.0.1:38\1#' "$f"; done
 ports() { for i in $(seq 0 $((VALIDATORS - 1))); do printf '%d ' $((28600 + 100 * $1 + i)); done; }
@@ -59,9 +60,25 @@ sleep "$AFTER"
 echo "$(date +%T) done (slot $(slot))" | tee -a "$OUT/events.log"
 python3 "$TOOLS/mode.py" "$OUT/net/network.json" end >> "$OUT/mode.log" || true
 python3 "$TOOLS/blocks.py" "$OUT/net/network.json" > "$OUT/blocks.log" 2>&1 || true
-# Restart recheck: restart one member per shard, compare with the probe record.
-echo "$(date +%T) restart s0-v01 s1-v01 for recheck" | tee -a "$OUT/events.log"
-(cd "$REPO" && scripts/shardnet.sh stop s0-v01 s1-v01 && scripts/shardnet.sh start s0-v01 s1-v01) >>"$OUT/start.log" 2>&1
+# Restart checks against the probe record (final block before the restart,
+# final success transfers): first offline on the stopped members' disks
+# (gochainkit-storage inspect re-derives every block, no network), then
+# online after they rejoin and catch up.
+echo "$(date +%T) stop s0-v01 s1-v01 for the offline check" | tee -a "$OUT/events.log"
+(cd "$REPO" && scripts/shardnet.sh stop s0-v01 s1-v01) >>"$OUT/start.log" 2>&1
+: > "$OUT/offline.log"; offline_ok=1
+for m in s0-v01 s1-v01; do
+	s=${m:1:1}
+	if "$OUT/bin/gochainkit-storage" inspect --config "$OUT/net/nodes/$m/node.yaml" --record "$OUT/probe-s$s.json.txs.json" >>"$OUT/offline.log" 2>&1; then
+		echo "$m offline OK" >>"$OUT/offline.log"
+	else
+		echo "$m offline FAILED" >>"$OUT/offline.log"; offline_ok=0
+	fi
+done
+[ $offline_ok = 1 ] && echo "OFFLINE OK" >>"$OUT/offline.log" || echo "OFFLINE FAILED" >>"$OUT/offline.log"
+cat "$OUT/offline.log"
+echo "$(date +%T) restart s0-v01 s1-v01 for the online check" | tee -a "$OUT/events.log"
+(cd "$REPO" && scripts/shardnet.sh start s0-v01 s1-v01) >>"$OUT/start.log" 2>&1
 python3 "$TOOLS/recheck.py" "$OUT/net/network.json" "$OUT" s0-v01 s1-v01 > "$OUT/recheck.log" 2>&1 || true
 cat "$OUT/recheck.log"
 # Load verdict: a run whose probes submitted or included (in a block) no
@@ -125,3 +142,4 @@ for s, sh in enumerate(net["shards"]):
 PY
 grep -q "^LOAD OK" "$OUT/verdict.log"
 grep -q "^RECHECK OK" "$OUT/recheck.log"
+grep -q "^OFFLINE OK" "$OUT/offline.log"

@@ -51,6 +51,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/protocol/powkv"
 	_ "github.com/lengzhao/GoChainKit/replication"
 	_ "github.com/lengzhao/GoChainKit/replication/body"
+	_ "github.com/lengzhao/GoChainKit/replication/neighbor" // shard ledgers resolve neighbor references
 	_ "github.com/lengzhao/GoChainKit/replication/materializer"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	_ "github.com/lengzhao/GoChainKit/storage/admin"
@@ -73,6 +74,9 @@ const usage = `Usage:
       Open the ledger described by the node configuration and re-derive every
       stored block (state tree, commitment, records). It does not modify an
       existing ledger; point it at the real data path.
+  gochainkit-storage inspect --config NODE.yaml --record FILE [--ledger ledger]
+      S5x drill: verify a stopped node's ledger offline, then check a recorded
+      final block and final transactions (block and receipt) against it.
   gochainkit-storage prune --config NODE.yaml --retain N [--ledger ledger]
       Stop the node first, then prune states outside the finality and retention boundaries.`
 
@@ -120,6 +124,14 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return usageError{errors.New("migrate requires --db")}
 		}
 		return migrate(ctx, *db, out)
+	case "inspect":
+		config := flags.String("config", "", "node configuration")
+		ledger := flags.String("ledger", "ledger", "ledger plugin id in the configuration")
+		record := flags.String("record", "", "record JSON (finalHeight, finalBlockId, finalSuccess)")
+		if err := flags.Parse(args[1:]); err != nil || *config == "" || *record == "" || flags.NArg() != 0 {
+			return usageError{errors.New("inspect requires --config and --record")}
+		}
+		return inspect(ctx, *config, *ledger, *record, out)
 	case "verify":
 		config := flags.String("config", "", "node configuration")
 		ledger := flags.String("ledger", "ledger", "ledger plugin id in the configuration")

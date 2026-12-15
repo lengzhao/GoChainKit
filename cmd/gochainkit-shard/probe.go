@@ -200,13 +200,14 @@ type TxStats struct {
 	// success); Receipts those with a success receipt in the same block;
 	// Occurrences counts our transfer IDs found decoding every final-chain
 	// body and Duplicates the IDs found more than once.
-	FinalNode   string   `json:"finalNode"`
-	FinalHeight uint64   `json:"finalHeight"`
-	FinalChain  int      `json:"finalChain"`
-	Receipts    int      `json:"receipts"`
-	Occurrences int      `json:"occurrences"`
-	Duplicates  int      `json:"duplicates"`
-	Errors      []string `json:"errors,omitempty"`
+	FinalNode    string   `json:"finalNode"`
+	FinalHeight  uint64   `json:"finalHeight"`
+	FinalBlockID string   `json:"finalBlockId"`
+	FinalChain   int      `json:"finalChain"`
+	Receipts     int      `json:"receipts"`
+	Occurrences  int      `json:"occurrences"`
+	Duplicates   int      `json:"duplicates"`
+	Errors       []string `json:"errors,omitempty"`
 }
 
 type nodeState struct {
@@ -311,10 +312,13 @@ func runProbe(ctx context.Context, args []string) error {
 	if tx != nil {
 		var blocks map[string]string
 		tx.Included, blocks = p.included(ctx, txIDs)
-		p.finalChain(ctx, blocks, tx)
+		success := p.finalChain(ctx, blocks, tx)
 		rep.Transfers = tx
 		if *out != "" {
-			raw, _ := json.MarshalIndent(blocks, "", " ")
+			// Record for the restart checks: the final block before the
+			// restart and the transfers final with a success receipt.
+			raw, _ := json.MarshalIndent(map[string]any{"finalNode": tx.FinalNode, "finalHeight": tx.FinalHeight, "finalBlockId": tx.FinalBlockID,
+				"included": blocks, "finalSuccess": success}, "", " ")
 			if e = os.WriteFile(*out+".txs.json", raw, 0644); e != nil {
 				return e
 			}
@@ -849,7 +853,10 @@ func (p *probe) included(ctx context.Context, ids []string) (int, map[string]str
 // finalChain checks the included transfers against the finalized chain of
 // the first reachable node (head finality field; S5x non-root shards report
 // signer finality on /v1/finality/support).
-func (p *probe) finalChain(ctx context.Context, blocks map[string]string, st *TxStats) {
+// It returns the final transfers with a success receipt: ID -> block and
+// receipt bytes.
+func (p *probe) finalChain(ctx context.Context, blocks map[string]string, st *TxStats) map[string]finalTx {
+	success := map[string]finalTx{}
 	for _, n := range p.nodes {
 		var hr headReply
 		if p.c.get(ctx, n.API+"/v1/chain/head", &hr) != nil {
@@ -877,6 +884,9 @@ func (p *probe) finalChain(ctx context.Context, blocks map[string]string, st *Tx
 			continue
 		}
 		st.FinalNode, st.FinalHeight = n.Member, height
+		if b, ok := chain[height]; ok {
+			st.FinalBlockID = b.ID
+		}
 		final := map[string]bool{}
 		for h := uint64(1); h <= height; h++ {
 			if b, ok := chain[h]; ok {
@@ -894,6 +904,7 @@ func (p *probe) finalChain(ctx context.Context, blocks map[string]string, st *Tx
 			}
 			if p.c.get(ctx, n.API+"/v1/receipts/"+id, &r) == nil && r.BlockID == bid && bytes.Equal(r.Data, account.TransferReceipt) {
 				st.Receipts++
+				success[id] = finalTx{BlockID: bid, Receipt: r.Data}
 			}
 		}
 		// Every final-chain body, decoded: each of our transfers exactly once.
@@ -932,6 +943,12 @@ func (p *probe) finalChain(ctx context.Context, blocks map[string]string, st *Tx
 				st.Duplicates++
 			}
 		}
-		return
+		return success
 	}
+	return success
+}
+
+type finalTx struct {
+	BlockID string `json:"blockId"`
+	Receipt []byte `json:"receipt"`
 }
