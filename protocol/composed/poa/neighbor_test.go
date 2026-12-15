@@ -37,6 +37,8 @@ const nbrK = 3
 type clusterServing struct {
 	c    *cluster
 	down *atomic.Bool
+	// from, when set, picks the member whose ledger is served.
+	from *atomic.Int32
 }
 
 func (s clusterServing) local() (*neighbor.Local, error) {
@@ -44,6 +46,9 @@ func (s clusterServing) local() (*neighbor.Local, error) {
 		return nil, fmt.Errorf("%w: shard offline", shardcap.ErrUnavailable)
 	}
 	n := s.c.nodes[0]
+	if s.from != nil {
+		n = s.c.nodes[s.from.Load()]
+	}
 	idx, e := heightapi.New(heightapi.Config{}, heightapi.Deps{Protocol: n.p, Ledger: n.store})
 	if e != nil {
 		return nil, e
@@ -89,6 +94,8 @@ type neighborNet struct {
 	urls    []string
 	// down makes shard s's neighbor API unavailable to its neighbors.
 	down []*atomic.Bool
+	// from picks the member of shard s whose ledger its neighbors read.
+	from []*atomic.Int32
 }
 
 func newNeighborNet(t *testing.T) *neighborNet {
@@ -143,6 +150,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		dbs: make([]string, count), open_: make([]storagecap.Database, count), urls: make([]string, count)}
 	for range count {
 		net.down = append(net.down, new(atomic.Bool))
+		net.from = append(net.from, new(atomic.Int32))
 	}
 	raws := make([][]byte, count)
 	ids := make([]core.ID, count)
@@ -219,7 +227,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 			}
 			ns.Placeholders = spec.placeholders
 			shards = append(shards, ns)
-			serving[uint32(o)] = clusterServing{c: net.shards[o], down: net.down[o]}
+			serving[uint32(o)] = clusterServing{c: net.shards[o], down: net.down[o], from: net.from[o]}
 		}
 		v, e := NewNeighborVerifier(NeighborVerifierConfig{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Shards: shards}, NeighborVerifierDeps{Verifier: &suite.Verifier{}})
 		if e != nil {

@@ -114,6 +114,9 @@ type cluster struct {
 	// rewinds counts linked rollbacks per member index and the deepest one.
 	rewinds map[int]int
 	deepest int
+	// conflicts, when non-nil, records a member's ErrFinalityConflict
+	// instead of failing (gap reproductions); the ledger stays untouched.
+	conflicts map[int]error
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -613,8 +616,12 @@ func (c *cluster) rollback() bool {
 		if errors.Is(e, shardcap.ErrUnavailable) {
 			continue
 		}
+		if errors.Is(e, neighbor.ErrFinalityConflict) && c.conflicts != nil {
+			c.conflicts[n.index] = e
+			continue
+		}
 		if e != nil {
-			c.t.Fatalf("m%02d rollback: %v", n.index, e)
+			c.t.Fatalf("shard %d m%02d rollback: %v", c.shardID(), n.index, e)
 		}
 		if len(change.Detached) == 0 {
 			continue
