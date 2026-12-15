@@ -67,6 +67,9 @@ type clusterNode struct {
 	signer signcap.Signer
 	online bool
 	group  int
+	// observer is a non-member full node: no producer identity, it never
+	// produces or votes but builds placeholders (S5x) for every slot.
+	observer bool
 	// finalized is the last finalized checkpoint observed, to check monotonicity.
 	finalized Checkpoint
 }
@@ -189,7 +192,11 @@ func (c *cluster) start(n *clusterNode) {
 		}
 		fc = n.bvotes
 	}
-	n.p, e = composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, Producer: []byte(c.members[n.index].ID), StateCommitment: "state-tree/v1", Clock: c.clock, Shard: c.layout, References: c.refs}, model, n.rule, fc)
+	producer := []byte(c.members[n.index].ID)
+	if n.observer {
+		producer = nil
+	}
+	n.p, e = composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, Producer: producer, StateCommitment: "state-tree/v1", Clock: c.clock, Shard: c.layout, References: c.refs}, model, n.rule, fc)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -554,7 +561,7 @@ func (c *cluster) settle() {
 	for range 256 {
 		progressed := c.rollback()
 		for _, n := range c.nodes {
-			if !n.online {
+			if !n.online || n.observer {
 				continue
 			}
 			b, e := c.produce(n)

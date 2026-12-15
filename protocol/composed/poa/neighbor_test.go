@@ -43,7 +43,17 @@ func (s clusterServing) local() (*neighbor.Local, error) {
 	if s.down != nil && s.down.Load() {
 		return nil, fmt.Errorf("%w: shard offline", shardcap.ErrUnavailable)
 	}
-	n := s.c.nodes[0]
+	// Any online node of the shard serves it (members or observers).
+	var n *clusterNode
+	for _, m := range s.c.nodes {
+		if m.online {
+			n = m
+			break
+		}
+	}
+	if n == nil {
+		return nil, fmt.Errorf("%w: no node of the shard online", shardcap.ErrUnavailable)
+	}
 	idx, e := heightapi.New(heightapi.Config{}, heightapi.Deps{Protocol: n.p, Ledger: n.store})
 	if e != nil {
 		return nil, e

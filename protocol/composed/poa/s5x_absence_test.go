@@ -1,6 +1,7 @@
 package poa
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/core"
@@ -495,5 +496,221 @@ func TestPlaceholderRootOverCapWithPermanentAbsence(t *testing.T) {
 	a.checkMembers(0, rchain, rh)
 	a.checkMembers(1, cchain, ch)
 	t.Logf("root longest run %d; child rewinds %v (deepest %d), %d placeholders crediting; %d of %d transfers included once", rrun, child.rewinds, child.deepest, credited, included, a.sent)
+	a.replay(1, ch)
+}
+
+// addObserver starts a non-member full node of c in group, synced from src.
+func (a *absenceNet) addObserver(c *cluster, src *clusterNode, group int, name string) *clusterNode {
+	o := &clusterNode{index: 0, dir: filepath.Join(a.t.TempDir(), name), observer: true}
+	c.start(o)
+	c.sync(src, o)
+	o.group = group
+	c.nodes = append(c.nodes, o)
+	return o
+}
+
+// Non-root, the whole member set offline for more than 2048 slots: members
+// cannot fill anything, so the child's slots are kept by non-member full
+// nodes (observers: no producer identity, never produce or vote), which
+// build every slot's placeholder. Two observers in separate partitions build
+// the run independently and end on the same head; one restarts from its
+// disk mid-way. The run is > 2048 consecutive unsigned placeholders, each
+// crediting the root's transfer of its slot; child finality cannot pass the
+// last member-signed height. m00–m02 return (m03 never), re-execute the run
+// from an observer, and child finality catches up in batches of at most
+// Depth anchors.
+func TestPlaceholderChildFullOutageObserversFill(t *testing.T) {
+	if testing.Short() {
+		t.Skip("2100 slots on two PoA shards")
+	}
+	const outage = 2048 + 52
+	a := newAbsenceNet(t, 0)
+	child := a.shards[1]
+	for range 32 {
+		a.slot()
+	}
+	f0 := a.childFinal()
+	if f0 == 0 {
+		t.Fatal("no child finality before the outage")
+	}
+	members := append([]*clusterNode(nil), child.nodes...)
+	oa := a.addObserver(child, members[0], 0, "observer-a")
+	ob := a.addObserver(child, members[0], 1, "observer-b")
+	before := a.headOf(1)
+	for _, m := range members {
+		child.crash(m)
+	}
+	// Member-signed support ends at the last pre-outage block of the
+	// fourth-to-last distinct signer; placeholders add none.
+	cchain := chainOf(t, child, oa)
+	signers := map[string]bool{}
+	var cap_ uint64
+	for h := before; h > 0 && len(signers) < 3; h-- {
+		if p := cchain[h].Header.Producer; len(p) != 0 {
+			signers[string(p)] = true
+			cap_ = h
+		}
+	}
+	for i := range outage {
+		if i == outage/2 {
+			child.crash(oa)
+			a.slot()
+			child.start(oa)
+		}
+		a.slot()
+		if f := a.childFinal(); f > cap_ {
+			t.Fatalf("child finality %d passed %d with every member offline", f, cap_)
+		}
+	}
+	// Independently built: the same block at every common height (one may
+	// trail by the slots its restart cost: the simulated clock stands still
+	// within a slot, so a node builds at most one placeholder per slot).
+	ha, hb := child.head(oa), child.head(ob)
+	ca, cb := chainOf(t, child, oa), chainOf(t, child, ob)
+	common := min(ha.Header.Height, hb.Header.Height)
+	for h := uint64(0); h <= common; h++ {
+		if ca[h].ID() != cb[h].ID() {
+			t.Fatalf("independent observers diverged at %d", h)
+		}
+	}
+	if common+4 < max(ha.Header.Height, hb.Header.Height) {
+		t.Fatalf("observer heads %d and %d", ha.Header.Height, hb.Header.Height)
+	}
+	if oa.ph.Built == 0 || ob.ph.Built < outage/2 {
+		t.Fatalf("observers built %d and %d placeholders", oa.ph.Built, ob.ph.Built)
+	}
+	h1, f1 := common, a.childFinal()
+	t.Logf("before %d (final %d, last 3-signer %d); all members offline %d slots: observers agree up to %d (heads %d/%d, built %d since restart/%d), final %d; root head %d final %d", before, f0, cap_, outage, h1, ha.Header.Height, hb.Header.Height, oa.ph.Built, ob.ph.Built, f1, a.headOf(0), a.finalized(0))
+	ob.group = 0
+	child.sync(ob, oa)
+	for _, m := range members[:3] {
+		child.start(m)
+		child.sync(ob, m) // a returning member syncs before it produces
+	}
+	var maxAdv uint64
+	for range 40 {
+		maxAdv = max(maxAdv, a.slot())
+	}
+	h2, f2 := a.headOf(1), a.childFinal()
+	t.Logf("m00-m02 back: child head %d final %d (largest single advance %d), root head %d final %d", h2, f2, maxAdv, a.headOf(0), a.finalized(0))
+	if f2 <= h1 || f2+nbrK+2*8+4 < h2 || maxAdv > 2048 {
+		t.Fatalf("child finality did not catch up in batches: %d at head %d (advance %d)", f2, h2, maxAdv)
+	}
+	cchain = chainOf(t, child, members[0])
+	rchain := chainOf(t, a.shards[0], a.shards[0].nodes[0])
+	top := h2
+	phs, run := checkUnsigned(t, cchain, top)
+	if run <= 2048 {
+		t.Fatalf("longest placeholder run %d, want > 2048", run)
+	}
+	credited := a.checkSlotCredits(cchain, rchain, top)
+	included := a.checkRootOnce(rchain, a.headOf(0))
+	checkFinalSupport(t, cchain, f2, top)
+	a.checkMembers(1, cchain, top) // members, both observers
+	a.checkMembers(0, rchain, a.headOf(0))
+	t.Logf("child: %d placeholders, longest run %d, %d crediting; root: %d of %d transfers included once", phs, run, credited, included, a.sent)
+	a.replay(1, top)
+}
+
+// Non-root, the whole shard down with no node of it running: nobody can
+// build its slots (root members hold neither the child's state nor its
+// rule's local view), so the child head stops and the root, which needs the
+// child's reference at h-K, waits at child head + K. A returning member
+// then builds the other members' missed slots as placeholders and its own
+// as normal blocks; both chains move again.
+func TestPlaceholderChildFullOutageNobodyFills(t *testing.T) {
+	if testing.Short() {
+		t.Skip("PoA shards with the child down")
+	}
+	a := newAbsenceNet(t, 0)
+	child := a.shards[1]
+	for range 32 {
+		a.slot()
+	}
+	ch := a.headOf(1)
+	for _, m := range child.nodes {
+		child.crash(m)
+	}
+	for range 20 {
+		a.transfer()
+		a.sent++
+		a.step()
+	}
+	rh := a.headOf(0)
+	t.Logf("child down at %d: root head %d after 20 slots", ch, rh)
+	if rh > ch+nbrK {
+		t.Fatalf("root head %d beyond child %d + K", rh, ch)
+	}
+	child.start(child.nodes[0])
+	for range 20 {
+		a.slot()
+	}
+	ch2 := a.headOf(1)
+	cchain := chainOf(t, child, child.nodes[0])
+	phs, _ := checkUnsigned(t, cchain, ch2)
+	t.Logf("m00 back: child head %d (%d placeholders built by m00), root head %d", ch2, child.nodes[0].ph.Built, a.headOf(0))
+	if ch2 <= ch || phs == 0 || a.headOf(0) <= rh {
+		t.Fatal("no progress after a member returned")
+	}
+	for h := ch + 1; h <= ch2; h++ {
+		b := cchain[h]
+		own := Proposer(h, 0, 4) == 0
+		if own == composed.IsPlaceholder(b) {
+			t.Fatalf("height %d: own slot %v, placeholder %v", h, own, composed.IsPlaceholder(b))
+		}
+	}
+	a.checkSlotCredits(cchain, chainOf(t, a.shards[0], a.shards[0].nodes[0]), ch2)
+}
+
+// Root over the cap, back-fill by the run's last member alone: m03 (the
+// over-cap slot's member) is gone for good; m02 returns, syncs the run and
+// re-produces its own slot (the run's last) on the run's first placeholder
+// at the fixed timestamp. The same height as the placeholder run, the tie
+// goes to the normal block, the run shrinks to 1 and m03's slot takes a
+// placeholder: the root moves again. (A back-fill by m01, the run's first
+// slot, is one height short and loses: TestPlaceholderRootOverCapWithPermanentAbsence.)
+// Nodes do not do this by themselves today (they adopt the run and wait).
+func TestPlaceholderRootOverCapLastRunMemberBackfills(t *testing.T) {
+	if testing.Short() {
+		t.Skip("PoA shards over the root placeholder cap")
+	}
+	a := newAbsenceNet(t, 2)
+	root, child := a.shards[0], a.shards[1]
+	stuck := rootOutage(t, a)
+	m1, m2 := root.nodes[1], root.nodes[2]
+	root.start(m1)
+	root.start(m2)
+	root.syncAll()
+	for range 10 {
+		a.slot()
+	}
+	if a.headOf(0) != stuck {
+		t.Fatal("root moved without a back-fill")
+	}
+	rchain := chainOf(t, root, root.nodes[0])
+	if _, e := root.produceOn(m2, rchain[stuck-1].ID()); e != nil {
+		t.Fatalf("m02 back-fill: %v", e)
+	}
+	root.syncAll()
+	for range 40 {
+		a.slot()
+	}
+	rh, rf, ch, cf := a.headOf(0), a.finalized(0), a.headOf(1), a.childFinal()
+	t.Logf("m02 back-filled %d: root head %d final %d, child head %d final %d", stuck, rh, rf, ch, cf)
+	if rh <= stuck+30 || rf+2*8+2 < rh || cf+nbrK+2*8+4 < ch {
+		t.Fatalf("no recovery: root %d/%d, child %d/%d", rh, rf, ch, cf)
+	}
+	rchain = chainOf(t, root, root.nodes[0])
+	cchain := chainOf(t, child, child.nodes[0])
+	if !composed.IsPlaceholder(rchain[stuck-1]) || composed.IsPlaceholder(rchain[stuck]) || string(rchain[stuck].Header.Producer) != string(root.members[2].ID) || !composed.IsPlaceholder(rchain[stuck+1]) {
+		t.Fatal("want m01's placeholder, m02's back-filled block, then a placeholder in m03's slot")
+	}
+	_, rrun := checkUnsigned(t, rchain, rh)
+	checkPlaceholders(t, rchain)
+	credited := a.checkSlotCredits(cchain, rchain, ch)
+	included := a.checkRootOnce(rchain, rh)
+	a.checkMembers(0, rchain, rh)
+	a.checkMembers(1, cchain, ch)
+	t.Logf("root longest run %d; child rewinds %v; %d placeholders crediting; %d of %d transfers included once", rrun, child.rewinds, credited, included, a.sent)
 	a.replay(1, ch)
 }
