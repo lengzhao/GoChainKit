@@ -12,6 +12,7 @@ package poa
 // fewer than 5 members.
 
 import (
+	"context"
 	"fmt"
 	"math/rand"
 	"sort"
@@ -54,7 +55,7 @@ func (c *cluster) level(n *clusterNode, a, b composed.Envelope) (string, bool, b
 	if e != nil {
 		c.t.Fatal(e)
 	}
-	ma, mb, e := n.bvotes.lmdMajority(c.ctx, n.store, a, b)
+	ma, mb, e := n.bvotes.pairMajority(c.ctx, n.store, a, b)
 	if e != nil {
 		c.t.Fatal(e)
 	}
@@ -242,18 +243,20 @@ func TestS58NeitherSideMajority(t *testing.T) {
 		x, y := c.head(c.nodes[0]), c.head(c.nodes[3])
 		n := c.observer(c.nodes[0], c.nodes[3])
 		lv, ma, mb := c.level(n, x, y)
-		with, e := n.bvotes.Prefer(c.ctx, n.store, x, y, scoreOf(t, x), scoreOf(t, y))
-		if e != nil {
-			t.Fatal(e)
-		}
-		n.bvotes.noLMD = true
 		without, e := n.bvotes.Prefer(c.ctx, n.store, x, y, scoreOf(t, x), scoreOf(t, y))
-		n.bvotes.noLMD = c.noLMD
 		if e != nil {
 			t.Fatal(e)
 		}
-		t.Logf("3|3: level %s maj %v|%v; prefer 3-side B: with %v, without %v", lv, ma, mb, with, without)
-		if ma || mb || with != without {
+		with := without
+		if id, ok, e := n.bvotes.ChooseHead(c.ctx, n.store, []composed.Envelope{x, y}); e != nil {
+			t.Fatal(e)
+		} else if ok {
+			with = id == y.ID()
+		}
+		t.Logf("3|3: tips x h%d %x, y h%d %x; level %s maj %v|%v; prefer 3-side B: with %v, without %v", x.Header.Height, []byte(x.ID())[:4], y.Header.Height, []byte(y.ID())[:4], lv, ma, mb, with, without)
+		if x.ID() == y.ID() {
+			t.Log("both sides stalled at the fork (no 5 timeouts on either side): one tip, nothing to choose")
+		} else if ma || mb || with != without {
 			t.Fatalf("no majority must fall back to the base order: %v|%v %v/%v", ma, mb, with, without)
 		}
 		c.start(c.nodes[6])
@@ -484,7 +487,7 @@ func TestS58PlaceholdersCarryNoWeight(t *testing.T) {
 				id = core.ID(string(b.Header.Parent))
 			}
 			parent := c.block(o, core.ID(string(ph.Header.Parent)))
-			mp, mq, e := o.bvotes.lmdMajority(c.ctx, o.store, ph, parent)
+			mp, mq, e := o.bvotes.pairMajority(c.ctx, o.store, ph, parent)
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -604,7 +607,8 @@ func TestS58CommonViewConverges(t *testing.T) {
 				var calls, blocks int64
 				var leaves int
 				var byLevel map[string]int
-				var cycles []string
+				var chosen core.ID
+				var oldCycles int
 				const replays = 8
 				for r := range replays {
 					o := &clusterNode{index: 0, dir: t.TempDir()}
@@ -626,7 +630,7 @@ func TestS58CommonViewConverges(t *testing.T) {
 					calls += o.bvotes.lmdCalls.Load()
 					blocks += o.bvotes.lmdBlocks.Load()
 					if r == replays-1 {
-						leaves, byLevel, cycles = c.leafOrder(o, all)
+						leaves, byLevel, chosen, oldCycles = c.leafOrder(o, all)
 					}
 					_ = o.store.Stop(c.ctx)
 				}
@@ -635,12 +639,12 @@ func TestS58CommonViewConverges(t *testing.T) {
 					ids = append(ids, fmt.Sprintf("%x×%d", []byte(id)[:4], k))
 				}
 				sort.Strings(ids)
-				t.Logf("%d blocks, %d leaves (pairs decided by %v), %d replays → heads %v; per replay %.0f ms, %d majority comparisons, %d blocks read", len(all), leaves, byLevel, replays, ids, float64(dur.Milliseconds())/replays, calls/replays, blocks/replays)
+				t.Logf("%d blocks, %d leaves (pairs decided by %v; ba2f6ec pairwise cycles %d), %d replays → heads %v, candidate-set choice %x; per replay %.0f ms, %d choices, %d blocks read", len(all), leaves, byLevel, oldCycles, replays, ids, []byte(chosen)[:4], float64(dur.Milliseconds())/replays, calls/replays, blocks/replays)
 				if len(heads) != 1 {
 					t.Errorf("ORDER-DEPENDENT: %d distinct heads over %d replays", len(heads), replays)
 				}
-				if len(cycles) > 0 {
-					t.Errorf("NON-TRANSITIVE leaf order: %v", cycles)
+				if heads[chosen] != replays {
+					t.Errorf("replay heads %v differ from the candidate-set choice over all leaves %x", ids, []byte(chosen)[:4])
 				}
 			})
 		}
@@ -682,11 +686,11 @@ func topoShuffle(t *testing.T, n *clusterNode, all []core.Block, rng *rand.Rand)
 	return out
 }
 
-// leafOrder compares every pair of leaves of the replayed tree on o and
-// reports the leaf count, the rule deciding each pair and any preference
-// cycle among three leaves (the pairwise order must be transitive for the
-// final head not to depend on arrival order).
-func (c *cluster) leafOrder(o *clusterNode, all []core.Block) (int, map[string]int, []string) {
+// leafOrder reports, for the replayed tree on o, the leaf count, the rule
+// deciding each pair of leaves, the candidate-set choice over all leaves and
+// the number of preference cycles ba2f6ec's pairwise rule would have among
+// three leaves (diagnostic).
+func (c *cluster) leafOrder(o *clusterNode, all []core.Block) (int, map[string]int, core.ID, int) {
 	parent := map[core.ID]bool{}
 	for _, b := range all {
 		p, _ := o.p.Parent(b)
@@ -702,37 +706,117 @@ func (c *cluster) leafOrder(o *clusterNode, all []core.Block) (int, map[string]i
 		}
 	}
 	n := len(leaves)
-	better := make([][]bool, n) // better[i][j]: j preferred over i
+	old := make([][]bool, n) // old[i][j]: ba2f6ec prefers j over i
 	byLevel := map[string]int{}
 	for i := range leaves {
-		better[i] = make([]bool, n)
+		old[i] = make([]bool, n)
 		for j := range leaves {
 			if i == j {
 				continue
+			}
+			mi, mj, e := o.bvotes.pairMajority(c.ctx, o.store, leaves[i], leaves[j])
+			if e != nil {
+				c.t.Fatal(e)
 			}
 			v, e := o.bvotes.Prefer(c.ctx, o.store, leaves[i], leaves[j], scoreOf(c.t, leaves[i]), scoreOf(c.t, leaves[j]))
 			if e != nil {
 				c.t.Fatal(e)
 			}
-			better[i][j] = v
+			fi, _ := BlockVotesState(leaves[i])
+			fj, _ := BlockVotesState(leaves[j])
+			if mi != mj && fi.Finalized.Height == fj.Finalized.Height && fi.Justified.Height == fj.Justified.Height {
+				v = mj
+			}
+			old[i][j] = v
 			if i < j {
 				lv, _, _ := c.level(o, leaves[i], leaves[j])
 				byLevel[lv]++
 			}
 		}
 	}
-	var cycles []string
+	cycles := 0
 	for i := range leaves {
 		for j := range leaves {
-			if i != j && better[i][j] == better[j][i] {
-				cycles = append(cycles, fmt.Sprintf("not antisymmetric %d,%d", i, j))
-			}
 			for k := range leaves {
-				if i != j && j != k && i != k && better[i][j] && better[j][k] && !better[i][k] {
-					cycles = append(cycles, fmt.Sprintf("leaf %d<%d<%d but not %d<%d", i, j, k, i, k))
+				if i != j && j != k && i != k && old[i][j] && old[j][k] && old[k][i] {
+					cycles++
 				}
 			}
 		}
 	}
-	return n, byLevel, cycles
+	chosen, ok, e := o.bvotes.ChooseHead(c.ctx, o.store, leaves)
+	if e != nil || !ok {
+		c.t.Fatalf("choose: %v %v", ok, e)
+	}
+	return n, byLevel, chosen, cycles / 3
+}
+
+// pairMajority is ba2f6ec's pairwise rule, kept in the tests for
+// diagnostics only: whether a strict member majority has its latest normal
+// signature on each fork suffix of a and b (for two tips ChooseHead decides
+// the same way).
+func (c *BlockVotes) pairMajority(ctx context.Context, h core.ChainStore, a, b composed.Envelope) (bool, bool, error) {
+	type mark struct {
+		ts     int64
+		height uint64
+		side   int // 1 = a, 2 = b, 3 = both
+	}
+	latest := map[string]mark{}
+	note := func(e composed.Envelope, side int) {
+		if composed.IsPlaceholder(e) || len(e.Header.Producer) == 0 {
+			return
+		}
+		k := string(e.Header.Producer)
+		m, ok := latest[k]
+		switch {
+		case !ok || e.Header.Timestamp > m.ts || (e.Header.Timestamp == m.ts && e.Header.Height > m.height):
+			latest[k] = mark{e.Header.Timestamp, e.Header.Height, side}
+		case e.Header.Timestamp == m.ts && e.Header.Height == m.height:
+			latest[k] = mark{m.ts, m.height, m.side | side}
+		}
+	}
+	parent := func(e composed.Envelope) (composed.Envelope, error) {
+		blk, err := h.Block(ctx, core.ID(string(e.Header.Parent)))
+		if err != nil {
+			return composed.Envelope{}, err
+		}
+		return composed.Unwrap(blk)
+	}
+	xa, xb := a, b
+	var e error
+	for xa.ID() != xb.ID() {
+		if e = ctx.Err(); e != nil {
+			return false, false, e
+		}
+		if xa.Header.Height == 0 && xb.Header.Height == 0 {
+			return false, false, fmt.Errorf("block votes: no common ancestor")
+		}
+		if xa.Header.Height >= xb.Header.Height {
+			note(xa, 1)
+			if xa, e = parent(xa); e != nil {
+				return false, false, e
+			}
+		} else {
+			note(xb, 2)
+			if xb, e = parent(xb); e != nil {
+				return false, false, e
+			}
+		}
+	}
+	ms, e := c.members(ctx, xa.ID())
+	if e != nil {
+		return false, false, e
+	}
+	var na, nb int
+	for _, m := range ms {
+		s := latest[string(m.ID)].side
+		if s&1 != 0 {
+			na++
+		}
+		if s&2 != 0 {
+			nb++
+		}
+	}
+	need := len(ms)/2 + 1
+	return na >= need, nb >= need, nil
 }

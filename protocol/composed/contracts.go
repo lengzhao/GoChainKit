@@ -79,6 +79,12 @@ type Choice interface {
 	Finalized(context.Context, core.ChainStore, Envelope) (core.ID, error)
 }
 
+// HeadChooser is an optional Choice selecting the head from all candidate
+// tips (cap/chain.HeadChooser); ok=false defers to Prefer.
+type HeadChooser interface {
+	ChooseHead(ctx context.Context, h core.ChainStore, tips []Envelope) (core.ID, bool, error)
+}
+
 // FinalityChoice is an optional Choice whose justification and finality are
 // committed in Header.Finality, so that Score and Finalized stay pure functions
 // of headers. Certificate returns the bytes a proposer places in the next

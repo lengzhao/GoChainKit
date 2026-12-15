@@ -66,9 +66,9 @@ type BlockVotes struct {
 	// (a block that just arrived, such as a late fill, and is built on at
 	// once); it persists the voter's lock before the block is signed.
 	decide func(context.Context, core.ID) (bool, error)
-	// noLMD turns the S5.8 majority step off (comparison runs only).
+	// noLMD turns the S5.8 candidate-set choice off (pairwise order only).
 	noLMD bool
-	// lmdCalls and lmdBlocks count majority comparisons and the blocks
+	// lmdCalls and lmdBlocks count candidate-set choices and the blocks
 	// they read (S5.8 cost evidence).
 	lmdCalls, lmdBlocks atomic.Int64
 }
@@ -210,97 +210,186 @@ func (c *BlockVotes) Prefer(ctx context.Context, h core.ChainStore, a, b compose
 	if fx, fy := binary.BigEndian.Uint64(x), binary.BigEndian.Uint64(y); fx != fy {
 		return fy > fx, nil
 	}
-	// S5.8: between candidates at one safety level (same finalized and
-	// justified heights), a strict member majority of latest signatures on
-	// the fork suffixes decides. It only orders heads: votes stay under the
-	// lock rules (BlockVoter) and finality still needs Quorum (5/7).
-	if aj, _, _, e := decodeScore(x[8:]); e == nil && !c.noLMD && h != nil {
-		if bj, _, _, e := decodeScore(y[8:]); e == nil && aj == bj {
-			ma, mb, e := c.lmdMajority(ctx, h, a, b)
-			if e != nil {
-				return false, e
-			}
-			if ma != mb {
-				return mb, nil
-			}
-		}
-	}
+	// Pairwise order: (Finalized, Justified, View, Height, placeholder, ID),
+	// transitive. The S5.8 majority step runs over the whole candidate set
+	// in ChooseHead, never pairwise.
 	return (&Choice{}).Prefer(ctx, h, a, b, x[8:], y[8:])
 }
 
-// lmdMajority walks a and b back to their fork point and reports, for each
-// side, whether a strict majority of the members has its latest normal
-// block on that side's suffix. Latest is by (slot timestamp, height); a
-// member with equally late blocks on both sides (an equivocation) counts on
-// both. Placeholders carry no signature and no weight. The walk reads only
-// the blocks above the fork point (bounded by the store's fork depth); b
-// itself may not be stored yet.
-func (c *BlockVotes) lmdMajority(ctx context.Context, h core.ChainStore, a, b composed.Envelope) (bool, bool, error) {
+// ChooseHead is the S5.8 majority choice over the whole candidate set (every
+// stored tip), a deterministic function of that set:
+//  1. keep the tips with the highest finalized height, then the highest
+//     justified height (the safety level);
+//  2. walk them down to their common ancestor R; over all blocks of that
+//     tree, take each member's latest normal signature (by slot timestamp,
+//     then height; equally late blocks on several branches, an
+//     equivocation, all count). Placeholders carry no signature and no
+//     weight;
+//  3. from R, descend into the child subtree holding the latest signature
+//     of a strict member majority (4 of 7) while exactly one child does;
+//  4. pick the best tip under the node reached by the base order (View,
+//     Height, placeholder, ID).
+//
+// The counting scope (the tree above R) and the latest signatures depend on
+// the candidate set only, not on a pair, so the result does not depend on
+// the import order. Votes stay under BlockVoter's locks and finality under
+// Quorum: this only orders heads.
+func (c *BlockVotes) ChooseHead(ctx context.Context, h core.ChainStore, tips []composed.Envelope) (core.ID, bool, error) {
+	if c.noLMD || len(tips) == 0 {
+		return "", false, nil
+	}
+	c.lmdCalls.Add(1)
+	type level struct{ f, j uint64 }
+	lv := make([]level, len(tips))
+	var top level
+	for i, t := range tips {
+		st, e := BlockVotesState(t)
+		if e != nil {
+			return "", false, e
+		}
+		lv[i] = level{st.Finalized.Height, st.Justified.Height}
+		if lv[i].f > top.f || (lv[i].f == top.f && lv[i].j > top.j) {
+			top = lv[i]
+		}
+	}
+	var cands []composed.Envelope
+	for i, t := range tips {
+		if lv[i] == top {
+			cands = append(cands, t)
+		}
+	}
+	if len(cands) == 1 {
+		return cands[0].ID(), true, nil
+	}
+	// The tree above the common ancestor R of the candidates.
+	tree := map[core.ID]composed.Envelope{}
+	cur := make([]composed.Envelope, len(cands))
+	copy(cur, cands)
+	for {
+		if e := ctx.Err(); e != nil {
+			return "", false, e
+		}
+		same, maxH := true, cur[0].Header.Height
+		for _, x := range cur[1:] {
+			same = same && x.ID() == cur[0].ID()
+			maxH = max(maxH, x.Header.Height)
+		}
+		if same {
+			break
+		}
+		if maxH == 0 {
+			return "", false, fmt.Errorf("block votes: candidates share no ancestor")
+		}
+		for i, x := range cur {
+			if x.Header.Height != maxH {
+				continue
+			}
+			if _, ok := tree[x.ID()]; !ok {
+				tree[x.ID()] = x
+				c.lmdBlocks.Add(1)
+			}
+			blk, e := h.Block(ctx, core.ID(string(x.Header.Parent)))
+			if e != nil {
+				return "", false, e
+			}
+			if cur[i], e = composed.Unwrap(blk); e != nil {
+				return "", false, e
+			}
+		}
+	}
+	root := cur[0].ID()
+	parent := func(id core.ID) core.ID { return core.ID(string(tree[id].Header.Parent)) }
+	// Latest normal signatures per member over the tree.
 	type mark struct {
 		ts     int64
 		height uint64
-		side   int // 1 = a, 2 = b, 3 = both
+		blocks []core.ID
 	}
-	latest := map[string]mark{}
-	c.lmdCalls.Add(1)
-	note := func(e composed.Envelope, side int) {
-		c.lmdBlocks.Add(1)
+	latest := map[string]*mark{}
+	for id, e := range tree {
 		if composed.IsPlaceholder(e) || len(e.Header.Producer) == 0 {
-			return
+			continue
 		}
 		k := string(e.Header.Producer)
-		m, ok := latest[k]
+		m := latest[k]
 		switch {
-		case !ok || e.Header.Timestamp > m.ts || (e.Header.Timestamp == m.ts && e.Header.Height > m.height):
-			latest[k] = mark{e.Header.Timestamp, e.Header.Height, side}
+		case m == nil || e.Header.Timestamp > m.ts || (e.Header.Timestamp == m.ts && e.Header.Height > m.height):
+			latest[k] = &mark{e.Header.Timestamp, e.Header.Height, []core.ID{id}}
 		case e.Header.Timestamp == m.ts && e.Header.Height == m.height:
-			latest[k] = mark{m.ts, m.height, m.side | side}
+			m.blocks = append(m.blocks, id)
 		}
 	}
-	parent := func(e composed.Envelope) (composed.Envelope, error) {
-		blk, err := h.Block(ctx, core.ID(string(e.Header.Parent)))
-		if err != nil {
-			return composed.Envelope{}, err
-		}
-		return composed.Unwrap(blk)
-	}
-	xa, xb := a, b
-	var e error
-	for xa.ID() != xb.ID() {
-		if e = ctx.Err(); e != nil {
-			return false, false, e
-		}
-		if xa.Header.Height == 0 && xb.Header.Height == 0 {
-			return false, false, fmt.Errorf("block votes: no common ancestor")
-		}
-		if xa.Header.Height >= xb.Header.Height {
-			note(xa, 1)
-			if xa, e = parent(xa); e != nil {
-				return false, false, e
-			}
-		} else {
-			note(xb, 2)
-			if xb, e = parent(xb); e != nil {
-				return false, false, e
-			}
-		}
-	}
-	ms, e := c.members(ctx, xa.ID())
+	ms, e := c.members(ctx, root)
 	if e != nil {
-		return false, false, e
+		return "", false, e
 	}
-	var na, nb int
+	// weight[x]: members with a latest signature in x's subtree.
+	weight := map[core.ID]map[string]bool{}
 	for _, m := range ms {
-		s := latest[string(m.ID)].side
-		if s&1 != 0 {
-			na++
+		lm := latest[string(m.ID)]
+		if lm == nil {
+			continue
 		}
-		if s&2 != 0 {
-			nb++
+		for _, id := range lm.blocks {
+			for x := id; x != root; x = parent(x) {
+				if weight[x] == nil {
+					weight[x] = map[string]bool{}
+				}
+				weight[x][string(m.ID)] = true
+			}
 		}
+	}
+	children := map[core.ID][]core.ID{}
+	for id := range tree {
+		children[parent(id)] = append(children[parent(id)], id)
 	}
 	need := len(ms)/2 + 1
-	return na >= need, nb >= need, nil
+	node := root
+	for {
+		var heavy []core.ID
+		for _, ch := range children[node] {
+			if len(weight[ch]) >= need {
+				heavy = append(heavy, ch)
+			}
+		}
+		if len(heavy) != 1 {
+			break
+		}
+		node = heavy[0]
+	}
+	// Best candidate under node by the base order.
+	under := func(t composed.Envelope) bool {
+		for x := t.ID(); ; x = parent(x) {
+			if x == node {
+				return true
+			}
+			if x == root {
+				return false
+			}
+		}
+	}
+	var best *composed.Envelope
+	for i := range cands {
+		t := cands[i]
+		if !under(t) {
+			continue
+		}
+		if best == nil {
+			best = &cands[i]
+			continue
+		}
+		better, e := (&Choice{}).Prefer(ctx, h, *best, t, encodeScore(top.j, best.Header.View, best.Header.Height), encodeScore(top.j, t.Header.View, t.Header.Height))
+		if e != nil {
+			return "", false, e
+		}
+		if better {
+			best = &cands[i]
+		}
+	}
+	if best == nil {
+		return "", false, fmt.Errorf("block votes: no candidate under the chosen node")
+	}
+	return best.ID(), true, nil
 }
 
 func (c *BlockVotes) Finalized(ctx context.Context, _ core.ChainStore, b composed.Envelope) (core.ID, error) {

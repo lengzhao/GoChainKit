@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"math/big"
+	"slices"
 	"sort"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
@@ -434,6 +435,11 @@ func (s *KVStore) noteBranchCommit(p chaincap.BranchProtocol, head, parent core.
 	}
 	for _, id := range plan.Attached {
 		delete(idx.parents, id)
+	}
+	// A HeadChooser may switch to another tip: the imported block stays a
+	// side block.
+	if b != nil && b.ID() != plan.Head && !slices.Contains(plan.Attached, b.ID()) {
+		idx.parents[b.ID()] = parent
 	}
 }
 

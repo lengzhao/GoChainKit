@@ -9,6 +9,7 @@ import (
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/statetree"
+	"slices"
 )
 
 type branchNode struct {
@@ -219,11 +220,18 @@ func (s *KVStore) importBlock(ctx context.Context, parent core.ID, b core.Block,
 			return chaincap.BranchChange{}, e
 		}
 	}
-	n, link, plan, change, e := prepareBranchImport(ctx, p, s.policy, s, s.nodes, s.storedView(ctx), head, parent, b, r, linear, s.body)
+	v := s.storedView(ctx)
+	n, link, plan, change, e := prepareBranchImport(ctx, p, s.policy, s, s.nodes, v, head, parent, b, r, linear, s.body)
 	if e != nil {
 		return change, e
 	}
-	evict, e := s.sideAdmission(ctx, b, plan.Head == head, fork)
+	if hc, ok := s.policy.(chaincap.HeadChooser); ok && !linear && b != nil {
+		if plan, change, e = s.chooseHead(ctx, p, hc, v, head, parent, b, plan, change); e != nil {
+			return change, e
+		}
+	}
+	side := plan.Head == head || (b != nil && !slices.Contains(plan.Attached, b.ID()))
+	evict, e := s.sideAdmission(ctx, b, side, fork)
 	if e != nil {
 		return chaincap.BranchChange{}, e
 	}

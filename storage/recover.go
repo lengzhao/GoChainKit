@@ -392,7 +392,9 @@ func (s *KVStore) checkBranchRecord(ctx context.Context, p chaincap.BranchProtoc
 	if final != l.Finalized {
 		return fmt.Errorf("branch finality mismatch")
 	}
-	if id != x.head {
+	// A HeadChooser selects among all tips at once (checked by VerifyAll);
+	// the pairwise order does not bind its head.
+	if _, chooser := s.policy.(chaincap.HeadChooser); id != x.head && !chooser {
 		plan, e := planBranch(ctx, p, s.policy, s, v, x.head, id, s.body)
 		if e != nil {
 			return e
@@ -559,6 +561,13 @@ func (s *KVStore) VerifyAll(ctx context.Context) error {
 		}
 		if _, e := s.validateBranches(ctx, p, s.genesis, true); e != nil {
 			return fmt.Errorf("branch graph: %w", e)
+		}
+		if want, ok, e := s.HeadChoice(ctx); e != nil {
+			return fmt.Errorf("head choice: %w", e)
+		} else if head, e := s.Head(ctx); e != nil {
+			return e
+		} else if ok && want != head {
+			return fmt.Errorf("canonical head %x is not the chosen head %x", []byte(head), []byte(want))
 		}
 	}
 	var ids []core.ID
