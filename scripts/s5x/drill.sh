@@ -58,8 +58,8 @@ echo "$(date +%T) cut end (slot $(slot))" | tee -a "$OUT/events.log"
 sleep "$AFTER"
 echo "$(date +%T) done (slot $(slot))" | tee -a "$OUT/events.log"
 python3 "$TOOLS/mode.py" "$OUT/net/network.json" end >> "$OUT/mode.log" || true
-# Load verdict: a run whose probes submitted or included no transfer is a
-# failed run, not a zero-load result.
+# Load verdict: a run whose probes submitted or included (in a block) no
+# transfer, or whose shard produced no block, is a failed run.
 python3 - "$OUT" > "$OUT/verdict.log" <<'PY' || true
 import json, sys, os
 bad = []
@@ -69,6 +69,12 @@ for s in (0, 1):
         t = json.load(open(p)).get("transfers") or {}
     except Exception as e:
         bad.append(f"shard {s}: no probe report ({e})"); continue
+    rep = json.load(open(p))
+    h = rep.get("heights") or [0, 0]
+    produced = (rep.get("slots") or {}).get("produced", 0)
+    print(f"shard {s}: probe heights {h[0]}..{h[1]}, blocks produced {produced}")
+    if produced == 0:
+        bad.append(f"shard {s}: no blocks produced during the probe")
     sub, inc = t.get("submitted", 0), t.get("included", 0)
     print(f"shard {s}: transfers submitted {sub}, rejected {t.get('rejected', 0)}, included {inc}, errors {t.get('errors', [])[:3]}")
     if sub == 0 or inc == 0:

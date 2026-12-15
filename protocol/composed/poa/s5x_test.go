@@ -168,3 +168,74 @@ func TestBS2PFinalizesWithBlockSignatures(t *testing.T) {
 		t.Fatal("members disagree")
 	}
 }
+
+// S5x phase 2 regression (s5x7 stall at root height 2): the member scheduled
+// for height 3 of the first round is absent. Its slot is filled under a
+// timeout certificate; the fill block must not count as a vote of the absent
+// member, must keep the round's tally, and finality must still advance.
+func TestBS2PAbsentProducerInFirstRound(t *testing.T) {
+	c := newClusterSpec(t, 4, 0)
+	c.bs2p = true
+	c.voterConfig = func(v *VoterConfig) { v.NoVotes = true }
+	c.boot()
+	defer c.close()
+	absent := c.nodes[Proposer(3, 0, 4)]
+	c.crash(absent)
+	for slot := 1; slot <= 40; slot++ {
+		c.step()
+		if slot%8 == 0 {
+			_, maxHead, minFinal, maxFinal := c.progress()
+			t.Logf("slot %2d: head %2d finalized %d..%d", slot, maxHead, minFinal, maxFinal)
+		}
+	}
+	n := c.online()
+	head := c.head(n)
+	if head.Header.Height < 30 {
+		t.Fatalf("chain stalled at %d", head.Header.Height)
+	}
+	// Walk the chain: blocks by the absent member never appear, fills keep
+	// the tally of their parent's round (no bit of the absent member).
+	absentIdx := absent.index
+	for id := head.ID(); ; {
+		b := c.block(n, id)
+		if b.Header.Height == 0 {
+			break
+		}
+		f, e := BlockVotesState(b)
+		if e != nil {
+			t.Fatal(e)
+		}
+		bit := byte(0x80 >> (absentIdx % 8))
+		if f.Prepares[absentIdx/8]&bit != 0 || f.Commits[absentIdx/8]&bit != 0 {
+			t.Fatalf("height %d counts the absent member", b.Header.Height)
+		}
+		id = core.ID(string(b.Header.Parent))
+	}
+	// Height 3 is a timeout fill by another member; it keeps the round's
+	// state: same round and target as its parent, tallies equal to the
+	// parent's plus at most the filler's own bit.
+	fill := c.block(n, mustAncestor(t, c, n, head.ID(), 3))
+	if len(fill.Header.Timeout) == 0 || string(fill.Header.Producer) == string(c.members[absentIdx].ID) {
+		t.Fatalf("height 3 is not a timeout fill by another member")
+	}
+	pf, _ := BlockVotesState(c.block(n, core.ID(string(fill.Header.Parent))))
+	ff, _ := BlockVotesState(fill)
+	if ff.Round != pf.Round || !ff.Target.equal(pf.Target) {
+		t.Fatalf("fill lost the round state: %+v after %+v", ff, pf)
+	}
+	if popcount(ff.Prepares) > popcount(pf.Prepares)+1 {
+		t.Fatalf("fill added more than the filler's own prepare")
+	}
+	_, _, minFinal, _ := c.progress()
+	if minFinal == 0 {
+		t.Fatal("no finality with one absent member")
+	}
+}
+
+func mustAncestor(t *testing.T, c *cluster, n *clusterNode, head core.ID, h uint64) core.ID {
+	id, e := n.store.AncestorAt(c.ctx, head, h)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return id
+}

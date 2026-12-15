@@ -735,8 +735,6 @@ func (p *probe) load(ctx context.Context, f Faucet, rate float64, st *TxStats) [
 	}
 }
 
-// included counts submitted transfers found on a reachable node, waiting up
-// to 20 s for the last ones to be included.
 // submit posts one encoded transfer to the sender's node. A transport
 // failure moves the sender to the next node and marks it for resubmission.
 func (p *probe) submit(ctx context.Context, s *sender, data []byte) error {
@@ -785,6 +783,8 @@ func (p *probe) resubmit(ctx context.Context, s *sender) bool {
 	return true
 }
 
+// included counts submitted transfers found in a block on a reachable node,
+// waiting up to 20 s for the last ones to be included.
 func (p *probe) included(ctx context.Context, ids []string) int {
 	var apis []string
 	p.mu.Lock()
@@ -806,8 +806,13 @@ func (p *probe) included(ctx context.Context, ids []string) int {
 			if found[i] {
 				continue
 			}
-			var out map[string]any
-			if p.c.get(ctx, api+"/v1/transactions/"+id, &out) == nil {
+			// Only a transfer in a block counts: the lookup also answers
+			// for pooled ones ("pending").
+			var out struct {
+				Status  string `json:"status"`
+				BlockID string `json:"blockId"`
+			}
+			if p.c.get(ctx, api+"/v1/transactions/"+id, &out) == nil && out.BlockID != "" && out.Status != "pending" {
 				found[i] = true
 				count++
 			}

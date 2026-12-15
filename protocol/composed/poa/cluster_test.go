@@ -456,6 +456,11 @@ func (c *cluster) vote() {
 				continue
 			}
 			head, _ := n.store.Head(c.ctx)
+			// The vote-message voter still sees every head (as Voter.Run
+			// does): it must read BlockVotes headers to keep pacing timeouts.
+			if e := n.voter.onHead(c.ctx, head); e != nil {
+				c.t.Fatal(e)
+			}
 			if _, e := n.bvoter.Decide(c.ctx, head); e != nil {
 				c.t.Fatal(e)
 			}

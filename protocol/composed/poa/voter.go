@@ -269,6 +269,20 @@ func (v *Voter) Run(ctx context.Context) error {
 	}
 }
 
+// finalizedHeight reads the finalized height from a header of either
+// finality format: FFG certificates, or (S5x phase 2, where this voter only
+// sends timeouts) BlockVotes tallies.
+func finalizedHeight(t composed.Envelope) (uint64, error) {
+	f, e := HeaderFinality(t)
+	if e == nil {
+		return f.Finalized.Height, nil
+	}
+	if bf, e2 := BlockVotesState(t); e2 == nil {
+		return bf.Finalized.Height, nil
+	}
+	return 0, e
+}
+
 // onHead updates local progress and, for members, votes for the new head.
 // Only local failures (storage, lock persistence, signer) are returned.
 func (v *Voter) onHead(ctx context.Context, head core.ID) error {
@@ -280,12 +294,12 @@ func (v *Voter) onHead(ctx context.Context, head core.ID) error {
 	if e != nil {
 		return e
 	}
-	f, e := HeaderFinality(t)
+	fin, e := finalizedHeight(t)
 	if e != nil {
 		return e
 	}
 	v.mu.Lock()
-	v.head, v.finalized = t.Header.Height, f.Finalized.Height
+	v.head, v.finalized = t.Header.Height, fin
 	v.mu.Unlock()
 	if v.deps.Signer == nil || t.Header.Height == 0 {
 		return nil
@@ -329,6 +343,10 @@ func (v *Voter) onHead(ctx context.Context, head core.ID) error {
 	v.mu.Lock()
 	v.unsettled = ""
 	v.mu.Unlock()
+	f, e := HeaderFinality(t) // vote messages exist only under FFG headers
+	if e != nil {
+		return e
+	}
 	vote := Vote{Source: f.Justified, Target: checkpointOf(t)}
 	domain, payload, e := VoteSigning(t.Header.Binding, vote)
 	if e != nil {
