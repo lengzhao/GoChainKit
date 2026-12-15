@@ -172,4 +172,36 @@ func (s *KVStore) checkFloor(ctx context.Context, head core.ID) error {
 	return nil
 }
 
+// RaiseFloor persists id as the finality floor when it is the head or an
+// ancestor of it and descends the current floor (S5x: a non-root shard's
+// finality comes from signer support and the parent's anchor, not from its
+// headers, so the tracker records it here; fork choice, rewinds and restart
+// validation then enforce it like a rewind floor). Lower floors are kept.
+func (s *KVStore) RaiseFloor(ctx context.Context, id core.ID) error {
+	s.sideMu.Lock()
+	defer s.sideMu.Unlock()
+	head, e := s.Head(ctx)
+	if e != nil {
+		return e
+	}
+	v := s.storedView(ctx)
+	if v.floorErr != nil {
+		return v.floorErr
+	}
+	if ok, e := v.isAncestor(id, head); e != nil || !ok {
+		return errors.Join(fmt.Errorf("floor %x is not on the canonical chain", []byte(id)), e)
+	}
+	if v.floor != "" {
+		if ok, e := v.isAncestor(v.floor, id); e != nil || !ok {
+			return e // not above the current floor: keep it
+		}
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return core.ErrClosed
+	}
+	return s.db.Update(ctx, func(tx capstorage.Writer) error { return put(tx, "meta", []byte(floorKey), id) })
+}
+
 var _ chaincap.Rewinder = (*KVStore)(nil)

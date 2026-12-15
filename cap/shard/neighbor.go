@@ -44,6 +44,9 @@ type NeighborHeader struct {
 	// claims; zero height and empty ID when it claims none.
 	Finalized   uint64
 	FinalizedID core.ID
+	// Signer is the member that signed (produced) this block; empty for an
+	// unsigned block. Non-root finality counts distinct signers (S5x).
+	Signer core.ID
 	// Out maps each next hop this block commits a list to onto the list's
 	// out root. A next hop missing here has no list in this block.
 	Out map[uint32][]byte

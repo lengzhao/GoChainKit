@@ -112,6 +112,7 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte) (shardcap.Neig
 		Score:     shardcap.NeighborScore{Justified: f.Justified.Height, View: env.Header.View, Height: env.Header.Height},
 		Finalized: f.Finalized.Height, FinalizedID: core.ID(string(f.Finalized.ID)),
 		Out: map[uint32][]byte{}, Refs: map[uint32]core.ID{}, Raw: bytes.Clone(raw),
+		Signer: core.ID(string(env.Header.Producer)),
 	}
 	slot, e := n.layout.Slot(env.Header.Height)
 	if e != nil {

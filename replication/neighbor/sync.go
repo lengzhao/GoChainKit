@@ -566,6 +566,43 @@ func (s *Sync) Finalized(_ context.Context, shard uint32, id core.ID) (bool, err
 	return c.finalized(id), nil
 }
 
+// Supported reports whether shard's block id and its canonical descendants
+// carry at least need distinct signers (S5x: a parent votes for a head only
+// when the child block it references is supported, never waiting for the
+// child's finality).
+func (s *Sync) Supported(_ context.Context, shard uint32, id core.ID, need int) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, _, e := s.chain(shard)
+	if e != nil {
+		return false, e
+	}
+	if c.halted != nil {
+		return false, c.halted
+	}
+	return c.support(id) >= need, nil
+}
+
+// Anchor returns the block of shard at its local height on the chain of
+// the shard's finality checkpoint, and whether that block is finalized, so
+// a child can check its parent's finalized reference (S5x).
+func (s *Sync) Anchor(shard uint32, height uint64) (Header, bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, _, e := s.chain(shard)
+	if e != nil {
+		return Header{}, false, e
+	}
+	if c.halted != nil {
+		return Header{}, false, c.halted
+	}
+	h, ok := c.ancestor(c.final.ID, height)
+	if !ok {
+		return Header{}, false, nil
+	}
+	return h.Clone(), true, nil
+}
+
 // Halt is the SafetyHalt evidence of one neighbor (consensus.md §6.2): the
 // raw headers whose verified finality records contradict each other.
 type Halt struct {

@@ -93,6 +93,8 @@ type cluster struct {
 	// also run the linked rollback check every round.
 	layout *shardcap.Layout
 	refs   shardcap.ReferenceSource
+	// voterConfig adjusts each member's voter configuration (S5x).
+	voterConfig func(*VoterConfig)
 	// mute suppresses every vote (a shard that keeps producing but cannot
 	// finalize, so its recent blocks stay replaceable).
 	mute bool
@@ -193,7 +195,11 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.voter, e = NewVoter(VoterConfig{LockFile: filepath.Join(n.dir, "vote-lock.json"), Clock: c.clock}, VoterDeps{Choice: n.choice, Ledger: n.store, Router: nopRouter{}, Signer: n.signer, Rules: n.rule, Inputs: n.p})
+	vc := VoterConfig{LockFile: filepath.Join(n.dir, "vote-lock.json"), Clock: c.clock}
+	if c.voterConfig != nil {
+		c.voterConfig(&vc)
+	}
+	n.voter, e = NewVoter(vc, VoterDeps{Choice: n.choice, Ledger: n.store, Router: nopRouter{}, Signer: n.signer, Rules: n.rule, Inputs: n.p})
 	if e != nil {
 		t.Fatal(e)
 	}

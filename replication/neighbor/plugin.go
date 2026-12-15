@@ -283,6 +283,24 @@ func (s *Service) Finalized(ctx context.Context, shard uint32, id core.ID) (bool
 	return y.Finalized(ctx, shard, id)
 }
 
+// Anchor delegates to Sync.Anchor (S5x).
+func (s *Service) Anchor(shard uint32, height uint64) (shardcap.NeighborHeader, bool, error) {
+	y := s.Sync()
+	if y == nil {
+		return shardcap.NeighborHeader{}, false, ErrUnavailable
+	}
+	return y.Anchor(shard, height)
+}
+
+// Supported delegates to Sync.Supported (S5x).
+func (s *Service) Supported(ctx context.Context, shard uint32, id core.ID, need int) (bool, error) {
+	y, e := s.open(ctx)
+	if e != nil {
+		return false, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+	}
+	return y.Supported(ctx, shard, id, need)
+}
+
 var _ shardcap.ReferenceSource = (*Service)(nil)
 
 // ServerConfig names the shard the node serves.

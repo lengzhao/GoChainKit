@@ -185,6 +185,29 @@ func (c *chain) fork(id core.ID) (uint64, bool) {
 	}
 }
 
+// support counts the distinct signers of the canonical blocks from id up to
+// the canonical head (S5x non-root finality: id and its same-branch
+// descendants). A block off the canonical chain has no support.
+func (c *chain) support(id core.ID) int {
+	h, ok := c.headers[id]
+	if !ok {
+		return 0
+	}
+	if got, ok := c.canonical(h.Height); !ok || got != id {
+		return 0
+	}
+	seen := map[core.ID]bool{}
+	for x := c.headers[c.best]; ; x = c.headers[x.Parent] {
+		if x.Signer != "" {
+			seen[x.Signer] = true
+		}
+		if x.ID == id || x.Height == 0 {
+			break
+		}
+	}
+	return len(seen)
+}
+
 // replaceable reports whether a known header that is not canonical may still
 // become canonical: only blocks descending from the finality checkpoint can.
 // Others are permanently invalid as references (consensus.md §4).

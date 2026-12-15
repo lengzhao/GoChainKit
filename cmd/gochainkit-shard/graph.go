@@ -23,6 +23,12 @@ type Node struct {
 	// Neighbors maps each neighbor shard onto its members' API base URLs
 	// (http://host:port); the node reads neighbor blocks from them (D10).
 	Neighbors map[uint32][]string
+	// Experiment selects a node-local experiment graph ("" for none).
+	// "s5x": the root shard gates votes on child signer support, non-root
+	// shards stop voting and track finality from signer majority plus the
+	// root's finalized anchor (protocol/composed/poa SupportFinality). It
+	// changes no manifest field and no chain identity.
+	Experiment string
 }
 
 // Production policy for one shard member, sized from protocol.md §13:
@@ -185,6 +191,18 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) erro
 	node := p["node"].(map[string]any)["deps"].(map[string]any)
 	node["resources"] = append([]string{"neighbors"}, node["resources"].([]string)...)
 	node["workers"] = append(node["workers"].([]string), "neighbors", "rollback")
+	if n.Experiment == "s5x" {
+		voter := p["voter"].(map[string]any)["config"].(map[string]any)
+		majority := len(mf.Shards[id].Validators())/2 + 1
+		if id == 0 {
+			voter["gating"], voter["majority"] = "support", majority
+		} else {
+			voter["noVotes"] = true
+			p["support-finality"] = plugin("protocol/composed/poa/support-finality", map[string]any{"majority": majority, "parent": mf.Neighbors(id)[0]}, m("protocol", "protocol", "ledger", "ledger", "parent", "neighbors"))
+			node["workers"] = append(node["workers"].([]string), "support-finality")
+			api["modules"] = append(api["modules"].([]string), "support-finality")
+		}
+	}
 	return nil
 }
 

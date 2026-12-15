@@ -126,6 +126,44 @@ func (p *Protocol) Settled(ctx context.Context, b core.Block) error {
 	return nil
 }
 
+// Supported is the S5x experiment's vote gating: every neighbor reference of
+// b must carry at least need distinct signers in its own shard (the block
+// and its canonical descendants), instead of being finalized.
+func (p *Protocol) Supported(ctx context.Context, b core.Block, need int) error {
+	l := p.cfg.Shard
+	if l == nil {
+		return nil
+	}
+	src, ok := p.cfg.References.(interface {
+		Supported(ctx context.Context, shard uint32, id core.ID, need int) (bool, error)
+	})
+	if !ok {
+		return fmt.Errorf("%w: reference source reports no signer support", shardcap.ErrUnavailable)
+	}
+	v, e := Unwrap(b)
+	if e != nil {
+		return e
+	}
+	slot, e := l.Slot(v.Header.Height)
+	if e != nil {
+		return e
+	}
+	for d, link := range v.Header.Links {
+		edge := l.Edge(slot, d)
+		if edge.State != shardcap.Referencing || link == nil || edge.Target == l.Activation[edge.Neighbor] {
+			continue
+		}
+		ok, e := src.Supported(ctx, edge.Neighbor, core.ID(string(link.Ref)), need)
+		if e != nil {
+			return fmt.Errorf("shard %d@%d: %w", edge.Neighbor, edge.Target, e)
+		}
+		if !ok {
+			return fmt.Errorf("shard %d@%d: %w: reference %x lacks %d signers", edge.Neighbor, edge.Target, shardcap.ErrUnavailable, link.Ref, need)
+		}
+	}
+	return nil
+}
+
 func (p *Protocol) storedEnvelope(ctx context.Context, chain core.ChainStore, id core.ID) (Envelope, error) {
 	b, e := chain.Block(ctx, id)
 	if e != nil {

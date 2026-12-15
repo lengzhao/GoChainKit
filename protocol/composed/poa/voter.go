@@ -64,6 +64,15 @@ type VoterConfig struct {
 	// partition, still receive it (default 1s).
 	Interval    string `json:"interval,omitempty"`
 	Rebroadcast string `json:"rebroadcast,omitempty"`
+	// Experiment S5x (node-local, not part of the protocol):
+	// Gating "support" votes for a head once every neighbor block it
+	// references has Majority distinct signers (default "finality": the
+	// references must be finalized). NoVotes keeps timeouts but never votes
+	// (a non-root shard whose finality comes from signatures and its
+	// parent's anchor).
+	Gating   string `json:"gating,omitempty"`
+	Majority int    `json:"majority,omitempty"`
+	NoVotes  bool   `json:"noVotes,omitempty"`
 	// Clock drives timeout votes only (consensus.md §3.2); never validation.
 	Clock func() time.Time `json:"-"`
 }
@@ -81,6 +90,11 @@ type VoterDeps struct {
 	// block (neighbor references); without them a member waits instead. It
 	// also gates votes on the head's references being final.
 	Inputs Inputs `json:"inputs,omitempty"`
+}
+
+// supportInputs is implemented by protocols offering S5x support gating.
+type supportInputs interface {
+	Supported(ctx context.Context, b core.Block, need int) error
 }
 
 // Inputs reports the neighbor dependencies of blocks (consensus.md §3.2,
@@ -103,6 +117,9 @@ type voteLock struct{ Target, Source uint64 }
 // records equivocation evidence.
 type Voter struct {
 	deps                  VoterDeps
+	gating                string
+	majority              int
+	noVotes               bool
 	interval, rebroadcast time.Duration
 	lock                  durable
 	evidenceFile          string
@@ -150,7 +167,13 @@ func NewVoter(c VoterConfig, d VoterDeps) (*Voter, error) {
 	if e != nil {
 		return nil, e
 	}
-	v := &Voter{deps: d, interval: interval, rebroadcast: rebroadcast, lock: durable{c.LockFile}, evidenceFile: c.EvidenceFile,
+	if c.Gating != "" && c.Gating != "finality" && c.Gating != "support" {
+		return nil, fmt.Errorf("PoA voter: unknown gating %q", c.Gating)
+	}
+	if c.Gating == "support" && c.Majority <= 0 {
+		return nil, fmt.Errorf("PoA voter: support gating needs majority")
+	}
+	v := &Voter{gating: c.Gating, majority: c.Majority, noVotes: c.NoVotes, deps: d, interval: interval, rebroadcast: rebroadcast, lock: durable{c.LockFile}, evidenceFile: c.EvidenceFile,
 		byMember: map[string][]SignedVote{}, groups: map[string]map[int][]byte{}, members: map[string][]valcap.Member{},
 		reported: map[string]bool{}, outbox: make(chan SignedVote, 1024)}
 	v.pacer = newPacer(c.Clock)
@@ -284,8 +307,19 @@ func (v *Voter) onHead(ctx context.Context, head core.ID) error {
 	if self < 0 {
 		return nil
 	}
+	if v.noVotes {
+		return nil
+	}
 	if v.deps.Inputs != nil {
-		if e := v.deps.Inputs.Settled(ctx, b); e != nil {
+		settled := v.deps.Inputs.Settled
+		if v.gating == "support" {
+			s, ok := v.deps.Inputs.(supportInputs)
+			if !ok {
+				return fmt.Errorf("PoA voter: support gating needs a protocol with Supported")
+			}
+			settled = func(ctx context.Context, b core.Block) error { return s.Supported(ctx, b, v.majority) }
+		}
+		if e := settled(ctx, b); e != nil {
 			v.mu.Lock()
 			v.unsettled = head
 			v.mu.Unlock()

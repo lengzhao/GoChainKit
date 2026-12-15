@@ -163,6 +163,7 @@ func runInit(ctx context.Context, args []string) error {
 	accounts := f.Int("accounts", 32, "funded test accounts per shard (0: none)")
 	balance := f.Uint64("balance", 1_000_000_000_000, "genesis balance of each test account")
 	contracts := f.Bool("contracts", false, "enable Go contract transactions (contract/vm) on every shard")
+	experiment := f.String("experiment", "", "node-local experiment graph (s5x); changes no chain identity")
 	if e := f.Parse(args); e != nil {
 		return e
 	}
@@ -271,7 +272,7 @@ func runInit(ctx context.Context, args []string) error {
 			for _, nb := range mf.Neighbors(sl.ID) {
 				neighbors[nb] = apis[nb]
 			}
-			cfg, e := GraphYAML(&mf, sl.ID, n.Member, Node{Directory: n.Directory, P2P: n.P2P, API: n.API, Seeds: seeds, Neighbors: neighbors})
+			cfg, e := GraphYAML(&mf, sl.ID, n.Member, Node{Directory: n.Directory, P2P: n.P2P, API: n.API, Seeds: seeds, Neighbors: neighbors, Experiment: *experiment})
 			if e != nil {
 				return e
 			}

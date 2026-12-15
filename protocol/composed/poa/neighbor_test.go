@@ -99,6 +99,10 @@ func newNeighborNet(t *testing.T) *neighborNet {
 // 0-rooted binary tree (default 2), the user's genesis balance on each shard
 // (the same address on every chain) and each chain's fee table.
 type neighborSpec struct {
+	// s5x: root (shard 0) votes once child references have a signer
+	// majority; non-root shards do not vote (finality from signers and the
+	// parent's anchor, tracked by SupportFinality).
+	s5x      bool
 	k        uint64
 	shards   int
 	balances []uint64
@@ -140,6 +144,13 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 			l.Genesis = append(l.Genesis, core.ID(make([]byte, 32)))
 		}
 		c := newClusterSpec(t, 4, byte(s+1))
+		if spec.s5x {
+			if s == 0 {
+				c.voterConfig = func(v *VoterConfig) { v.Gating, v.Majority = "support", 3 }
+			} else {
+				c.voterConfig = func(v *VoterConfig) { v.NoVotes = true }
+			}
+		}
 		c.network = account.ShardNetwork(platform[:], s)
 		var alloc []assetcap.Allocation
 		if int(s) < len(spec.balances) && spec.balances[s] != 0 {
