@@ -36,6 +36,9 @@ type BranchPolicy interface {
 // pairwise Prefer decision in place. Callbacks get read-only history in
 // which the imported block is already visible.
 type HeadChooser interface {
+	// ChoosesHead reports whether ChooseHead is in effect; when false the
+	// store keeps the pairwise path and never lists candidates.
+	ChoosesHead() bool
 	ChooseHead(ctx context.Context, h core.ChainStore, tips []core.Block) (id core.ID, ok bool, e error)
 }
 

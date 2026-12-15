@@ -570,6 +570,12 @@ func (p *Protocol) Prefer(ctx context.Context, h core.ChainStore, a, b core.Bloc
 	return p.choice.Prefer(ctx, h, av, bv, bytes.Clone(x), bytes.Clone(y))
 }
 
+// ChoosesHead reports whether the choice selects heads from candidate sets.
+func (p *Protocol) ChoosesHead() bool {
+	hc, ok := p.choice.(HeadChooser)
+	return ok && hc.ChoosesHead()
+}
+
 // ChooseHead forwards to a HeadChooser choice; other choices defer to Prefer.
 func (p *Protocol) ChooseHead(ctx context.Context, h core.ChainStore, tips []core.Block) (core.ID, bool, error) {
 	hc, ok := p.choice.(HeadChooser)

@@ -234,6 +234,9 @@ func (c *BlockVotes) Prefer(ctx context.Context, h core.ChainStore, a, b compose
 // the candidate set only, not on a pair, so the result does not depend on
 // the import order. Votes stay under BlockVoter's locks and finality under
 // Quorum: this only orders heads.
+// ChoosesHead is false with the S5.8 step off (tests' baseline).
+func (c *BlockVotes) ChoosesHead() bool { return !c.noLMD }
+
 func (c *BlockVotes) ChooseHead(ctx context.Context, h core.ChainStore, tips []composed.Envelope) (core.ID, bool, error) {
 	if c.noLMD || len(tips) == 0 {
 		return "", false, nil

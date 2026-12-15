@@ -394,7 +394,7 @@ func (s *KVStore) checkBranchRecord(ctx context.Context, p chaincap.BranchProtoc
 	}
 	// A HeadChooser selects among all tips at once (checked by VerifyAll);
 	// the pairwise order does not bind its head.
-	if _, chooser := s.policy.(chaincap.HeadChooser); id != x.head && !chooser {
+	if hc, chooser := s.policy.(chaincap.HeadChooser); id != x.head && (!chooser || !hc.ChoosesHead()) {
 		plan, e := planBranch(ctx, p, s.policy, s, v, x.head, id, s.body)
 		if e != nil {
 			return e

@@ -225,7 +225,7 @@ func (s *KVStore) importBlock(ctx context.Context, parent core.ID, b core.Block,
 	if e != nil {
 		return change, e
 	}
-	if hc, ok := s.policy.(chaincap.HeadChooser); ok && !linear && b != nil {
+	if hc, ok := s.policy.(chaincap.HeadChooser); ok && hc.ChoosesHead() && !linear && b != nil {
 		if plan, change, e = s.chooseHead(ctx, p, hc, v, head, parent, b, plan, change); e != nil {
 			return change, e
 		}

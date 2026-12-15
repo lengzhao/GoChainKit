@@ -103,7 +103,7 @@ func (s *KVStore) chooseHead(ctx context.Context, p chaincap.BranchProtocol, hc 
 func (s *KVStore) HeadChoice(ctx context.Context) (core.ID, bool, error) {
 	hc, ok := s.policy.(chaincap.HeadChooser)
 	p, bok := s.p.(chaincap.BranchProtocol)
-	if !ok || !bok {
+	if !ok || !bok || !hc.ChoosesHead() {
 		return "", false, nil
 	}
 	s.sideMu.Lock()

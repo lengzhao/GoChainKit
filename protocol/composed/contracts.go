@@ -82,6 +82,7 @@ type Choice interface {
 // HeadChooser is an optional Choice selecting the head from all candidate
 // tips (cap/chain.HeadChooser); ok=false defers to Prefer.
 type HeadChooser interface {
+	ChoosesHead() bool
 	ChooseHead(ctx context.Context, h core.ChainStore, tips []Envelope) (core.ID, bool, error)
 }
 
