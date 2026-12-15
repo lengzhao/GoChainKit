@@ -536,6 +536,24 @@ func (s *KVStore) LedgerHeight(ctx context.Context, id core.ID) (uint64, error) 
 	return l.Height, e
 }
 
+// canonicalAt reports whether id is the canonical block at its height.
+func (s *KVStore) canonicalAt(ctx context.Context, id core.ID) (bool, error) {
+	var out bool
+	e := s.view(ctx, func(tx capstorage.Reader) error {
+		l, e := getLink(tx, id)
+		if e != nil {
+			return e
+		}
+		c, e := getCanonical(tx, l.Height)
+		if e == core.ErrNotFound {
+			return nil
+		}
+		out = c == id
+		return e
+	})
+	return out, e
+}
+
 // AncestorAt implements chain.AncestorIndex. It walks links from anchor until
 // it reaches a block that is canonical at its height and then reads the
 // canonical height index, all in one read transaction, so a concurrent reorg

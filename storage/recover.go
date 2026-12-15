@@ -600,6 +600,16 @@ func (s *KVStore) VerifyAll(ctx context.Context) error {
 			return e
 		}
 		prepared, e := prepareCommit(ctx, s.p, s, s.nodes, result.Parent, b, result, s.body)
+		if errors.Is(e, chaincap.ErrDependency) && s.policy != nil {
+			// A side block whose external dependency is gone (a neighbor
+			// replaced the block it referenced: linked rollback) can never
+			// become canonical again; only canonical blocks must re-derive.
+			if canonical, ce := s.canonicalAt(ctx, id); ce != nil {
+				return fmt.Errorf("block %x: %w", []byte(id), errors.Join(e, ce))
+			} else if !canonical {
+				continue
+			}
+		}
 		if e != nil {
 			return fmt.Errorf("block %x: %w", []byte(id), e)
 		}
