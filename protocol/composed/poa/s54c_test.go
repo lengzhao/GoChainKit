@@ -202,8 +202,8 @@ type s54cResult struct {
 	stall                     map[int]uint64
 }
 
-func runS54c(t *testing.T, cs s54cCase) *s54cResult {
-	x := newS54cNet(t)
+func runS54c(t *testing.T, cs s54cCase, mods ...func(*neighborSpec)) *s54cResult {
+	x := newS54cNet(t, mods...)
 	n := x.n
 	alice := n.user.addr
 	A, B, C := n.shards[s4A], n.shards[s4B], n.shards[s4C]
