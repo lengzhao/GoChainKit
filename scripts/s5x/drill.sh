@@ -76,7 +76,7 @@ for s in (0, 1):
     if produced == 0:
         bad.append(f"shard {s}: no blocks produced during the probe")
     sub, inc = t.get("submitted", 0), t.get("included", 0)
-    print(f"shard {s}: transfers submitted {sub}, rejected {t.get('rejected', 0)}, included {inc}, errors {t.get('errors', [])[:3]}")
+    print(f"shard {s}: transfers submitted {sub}, rejected {t.get('rejected', 0)}, in a block (blockId) {inc}, finalized {t.get('finalized', 0)} (final height {t.get('finalHeight', 0)}), errors {t.get('errors', [])[:3]}")
     if sub == 0 or inc == 0:
         bad.append(f"shard {s}: zero transfers (submitted {sub}, included {inc})")
 print("FAILED: " + "; ".join(bad) if bad else "LOAD OK")

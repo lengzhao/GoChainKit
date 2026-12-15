@@ -190,11 +190,15 @@ type Outage struct {
 	CatchUpMs int64     `json:"catchUpMs"` // up → height ≥ network head; -1 never
 }
 type TxStats struct {
-	Rate      float64  `json:"rate"`
-	Submitted int      `json:"submitted"`
-	Rejected  int      `json:"rejected"`
-	Included  int      `json:"included"`
-	Errors    []string `json:"errors,omitempty"`
+	Rate      float64 `json:"rate"`
+	Submitted int     `json:"submitted"`
+	Rejected  int     `json:"rejected"`
+	Included  int     `json:"included"` // in a block (lookup returned a block ID)
+	// Finalized counts included transfers whose block is canonical at or
+	// below FinalHeight, the node's finalized height at the end.
+	Finalized   int      `json:"finalized"`
+	FinalHeight uint64   `json:"finalHeight"`
+	Errors      []string `json:"errors,omitempty"`
 }
 
 type nodeState struct {
@@ -297,7 +301,9 @@ func runProbe(ctx context.Context, args []string) error {
 	rep.Ended = time.Now()
 	p.analyse(ctx, &rep, end, *maxMiss)
 	if tx != nil {
-		tx.Included = p.included(ctx, txIDs)
+		var blocks map[string]string
+		tx.Included, blocks = p.included(ctx, txIDs)
+		tx.Finalized, tx.FinalHeight = p.finalized(ctx, blocks)
 		rep.Transfers = tx
 		if tx.Submitted == 0 || tx.Included < tx.Submitted {
 			rep.Failures = append(rep.Failures, fmt.Sprintf("transfers: %d submitted, %d included", tx.Submitted, tx.Included))
@@ -588,7 +594,7 @@ func summarize(r Report) {
 		}
 	}
 	if r.Transfers != nil {
-		fmt.Printf("transfers: %.1f/s, %d submitted, %d rejected, %d included\n", r.Transfers.Rate, r.Transfers.Submitted, r.Transfers.Rejected, r.Transfers.Included)
+		fmt.Printf("transfers: %.1f/s, %d submitted, %d rejected, %d included (in a block), %d finalized (final height %d)\n", r.Transfers.Rate, r.Transfers.Submitted, r.Transfers.Rejected, r.Transfers.Included, r.Transfers.Finalized, r.Transfers.FinalHeight)
 	}
 	if r.Pass {
 		fmt.Println("PASS")
@@ -785,7 +791,7 @@ func (p *probe) resubmit(ctx context.Context, s *sender) bool {
 
 // included counts submitted transfers found in a block on a reachable node,
 // waiting up to 20 s for the last ones to be included.
-func (p *probe) included(ctx context.Context, ids []string) int {
+func (p *probe) included(ctx context.Context, ids []string) (int, map[string]string) {
 	var apis []string
 	p.mu.Lock()
 	for _, n := range p.nodes {
@@ -795,10 +801,11 @@ func (p *probe) included(ctx context.Context, ids []string) int {
 	}
 	p.mu.Unlock()
 	if len(apis) == 0 {
-		return 0
+		return 0, nil
 	}
 	api := apis[0]
 	found := make([]bool, len(ids))
+	blocks := map[string]string{} // tx ID -> block ID
 	count := 0
 	deadline := time.Now().Add(20 * time.Second)
 	for {
@@ -814,12 +821,53 @@ func (p *probe) included(ctx context.Context, ids []string) int {
 			}
 			if p.c.get(ctx, api+"/v1/transactions/"+id, &out) == nil && out.BlockID != "" && out.Status != "pending" {
 				found[i] = true
+				blocks[id] = out.BlockID
 				count++
 			}
 		}
 		if count == len(ids) || time.Now().After(deadline) || ctx.Err() != nil {
-			return count
+			return count, blocks
 		}
 		time.Sleep(time.Second)
 	}
+}
+
+// finalized counts the transfers whose block is canonical at or below the
+// finalized height of the first reachable node (head finality field; S5x
+// non-root shards report signer finality on /v1/finality/support).
+func (p *probe) finalized(ctx context.Context, blocks map[string]string) (int, uint64) {
+	for _, n := range p.nodes {
+		var hr headReply
+		if p.c.get(ctx, n.API+"/v1/chain/head", &hr) != nil {
+			continue
+		}
+		var env composed.Envelope
+		if json.Unmarshal(hr.Data, &env) != nil {
+			continue
+		}
+		var fin struct{ Finalized struct{ Height uint64 } }
+		_ = json.Unmarshal(env.Header.Finality, &fin)
+		height := fin.Finalized.Height
+		var support struct {
+			Height uint64 `json:"height"`
+		}
+		if p.c.get(ctx, n.API+"/v1/finality/support", &support) == nil {
+			height = support.Height
+		}
+		chain, e := p.chain(ctx, n, 0)
+		if e != nil {
+			continue
+		}
+		count := 0
+		for _, bid := range blocks {
+			for h := uint64(0); h <= height; h++ {
+				if b, ok := chain[h]; ok && b.ID == bid {
+					count++
+					break
+				}
+			}
+		}
+		return count, height
+	}
+	return 0, 0
 }
