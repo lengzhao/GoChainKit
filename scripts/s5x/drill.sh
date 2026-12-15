@@ -18,7 +18,7 @@ TOOLS=$(cd "$(dirname "$0")" && pwd)
 export SHARDNET_DIR=$OUT/net SHARDNET_BIN=$OUT/bin GOCHAINKIT_KEYSTORE_PASSWORD=development-only-change-me
 # Isolation: each run has its own keys, data directories and closed seed
 # list (fresh init under OUT); refuse to start next to any other node.
-if pgrep -f "bin/gochainkit --config" >/dev/null; then echo "another gochainkit node is running; stop it first" >&2; exit 1; fi
+if pgrep -f "^[^ ]*/bin/gochainkit --config" >/dev/null; then echo "another gochainkit node is running; stop it first" >&2; exit 1; fi
 rm -rf "$OUT/net" "$OUT"/*.log; mkdir -p "$OUT"
 [ -x "$OUT/bin/gochainkit" ] || (cd "$REPO" && scripts/shardnet.sh build)
 (cd "$REPO" && scripts/shardnet.sh init --shards 2 --validators "$VALIDATORS" --genesis-delay 60s --p2p-port 29600 --api-port 28600 --accounts 4 ${EXPERIMENT:+--experiment "$EXPERIMENT"}) >"$OUT/init.log"
