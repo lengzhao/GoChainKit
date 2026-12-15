@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
 
@@ -198,7 +199,6 @@ func TestPlaceholderCapStallsUntilTheSlotsMemberReturns(t *testing.T) {
 	h2 := c.head(c.nodes[0]).Header.Height
 	t.Logf("height 4's member returns: head %d", h2)
 
-
 	if h2 <= head {
 		t.Fatalf("chain did not resume: %d", h2)
 	}
@@ -221,5 +221,93 @@ func TestPlaceholderLosesTiesToNormalBlocks(t *testing.T) {
 	}
 	if b, e := c.Prefer(t.Context(), nil, normal, ph, score, score); e != nil || b {
 		t.Fatalf("placeholder preferred over a normal block: %v %v", b, e)
+	}
+}
+
+// Placeholders and mandatory cross-shard inbound: the root sends the child a
+// transfer every slot, and the child's absent member's slots are
+// placeholders. A placeholder's links reference the root at the fixed delay
+// like any block, so it must credit those transfers: it executes them, its
+// committed state root matches local execution on every member, a member
+// that was offline the whole time replays the chain from genesis to the
+// same blocks and roots, and the child's balance equals what the root sent
+// up to the head's reference point.
+func TestPlaceholderCreditsMandatoryInbound(t *testing.T) {
+	n := newNeighborNetWith(t, neighborSpec{s5x: true, bs2p: true, placeholders: true, k: nbrK, balances: []uint64{1_000_000, 0}})
+	child := n.shards[1]
+	absent := child.nodes[1]
+	child.crash(absent)
+	for range 40 {
+		n.transfer()
+		n.step()
+	}
+	m := child.nodes[0]
+	chain := chainOf(t, child, m)
+	balance := func(node *clusterNode, id core.ID) uint64 {
+		r, e := node.store.Snapshot(n.ctx, id)
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer r.Close()
+		b, e := account.Balance(n.ctx, r, n.user.addr)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return b
+	}
+	credited := 0
+	var top uint64
+	for h := range chain {
+		top = max(top, h)
+	}
+	for h := uint64(1); h <= top; h++ {
+		b := chain[h]
+		if !composed.IsPlaceholder(b) {
+			continue
+		}
+		r, e := m.store.Snapshot(n.ctx, b.ID())
+		if e != nil {
+			t.Fatal(e)
+		}
+		if string(r.Root()) != string(b.Header.StateRoot) {
+			t.Fatalf("placeholder %d: committed root differs from local execution", h)
+		}
+		r.Close()
+		if balance(m, b.ID()) > balance(m, chain[h-1].ID()) {
+			credited++
+		}
+	}
+	t.Logf("child head %d, placeholders crediting inbound transfers: %d", top, credited)
+	if credited < 5 {
+		t.Fatalf("only %d placeholders credited inbound transfers", credited)
+	}
+	// Conservation: the child's balance is what the root committed at or
+	// below the head's reference height (each transfer moves 1).
+	root := n.shards[0]
+	rchain := chainOf(t, root, root.nodes[0])
+	ref := top - nbrK
+	sent := 0
+	for h := uint64(1); h <= ref; h++ {
+		sent += len(rchain[h].Transactions)
+	}
+	if got := balance(m, chain[top].ID()); got != uint64(sent) {
+		t.Fatalf("child balance %d, root sent %d up to height %d", got, sent, ref)
+	}
+	// Replay: the absent member restarts and re-executes everything.
+	child.start(absent)
+	for range 3 {
+		n.step()
+	}
+	if len(child.heads()) != 1 {
+		t.Fatal("replaying member disagrees")
+	}
+	replayed := chainOf(t, child, absent)
+	for h := uint64(1); h <= top; h++ {
+		if replayed[h].ID() != chain[h].ID() || string(replayed[h].Header.StateRoot) != string(chain[h].Header.StateRoot) {
+			t.Fatalf("replay differs at %d", h)
+		}
+	}
+	if balance(absent, chain[top].ID()) != balance(m, chain[top].ID()) {
+		t.Fatal("replayed balance differs")
 	}
 }

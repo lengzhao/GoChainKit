@@ -104,11 +104,14 @@ type neighborSpec struct {
 	// parent's anchor, tracked by SupportFinality).
 	s5x bool
 	// bs2p: the root finalizes with block-signature votes (S5x phase 2).
-	bs2p     bool
-	k        uint64
-	shards   int
-	balances []uint64
-	fees     []account.FeeTable
+	bs2p bool
+	// placeholders: every shard fills missed slots with S5x deterministic
+	// placeholders (no timeout certificates).
+	placeholders bool
+	k            uint64
+	shards       int
+	balances     []uint64
+	fees         []account.FeeTable
 }
 
 // treeNeighbors lists the neighbors of shard s in a tree of n shards.
@@ -156,6 +159,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 				c.voterConfig = func(v *VoterConfig) { v.NoVotes = true }
 			}
 		}
+		c.placeholders = spec.placeholders
 		c.network = account.ShardNetwork(platform[:], s)
 		var alloc []assetcap.Allocation
 		if int(s) < len(spec.balances) && spec.balances[s] != 0 {
@@ -176,7 +180,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 			t.Fatal(e)
 		}
 		members, _ := NewMembers(MembersConfig{Members: c.members})
-		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot}, Deps{Members: members, Verifier: &suite.Verifier{}})
+		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Placeholders: spec.placeholders}, Deps{Members: members, Verifier: &suite.Verifier{}})
 		var choice composed.Choice
 		choice, _ = NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
 		if spec.bs2p && s == 0 {
@@ -207,6 +211,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 			if spec.bs2p && o == 0 {
 				ns.Rule = "bs2p"
 			}
+			ns.Placeholders = spec.placeholders
 			shards = append(shards, ns)
 			serving[uint32(o)] = clusterServing{c: net.shards[o], down: net.down[o]}
 		}

@@ -194,10 +194,18 @@ type TxStats struct {
 	Submitted int     `json:"submitted"`
 	Rejected  int     `json:"rejected"`
 	Included  int     `json:"included"` // in a block (lookup returned a block ID)
-	// Finalized counts included transfers whose block is canonical at or
-	// below FinalHeight, the node's finalized height at the end.
-	Finalized   int      `json:"finalized"`
+	// Final-chain checks on one reachable node at the end (FinalNode), up
+	// to its finalized height FinalHeight: FinalChain counts included
+	// transfers whose block is on that chain (inclusion, not yet execution
+	// success); Receipts those with a success receipt in the same block;
+	// Occurrences counts our transfer IDs found decoding every final-chain
+	// body and Duplicates the IDs found more than once.
+	FinalNode   string   `json:"finalNode"`
 	FinalHeight uint64   `json:"finalHeight"`
+	FinalChain  int      `json:"finalChain"`
+	Receipts    int      `json:"receipts"`
+	Occurrences int      `json:"occurrences"`
+	Duplicates  int      `json:"duplicates"`
 	Errors      []string `json:"errors,omitempty"`
 }
 
@@ -303,8 +311,14 @@ func runProbe(ctx context.Context, args []string) error {
 	if tx != nil {
 		var blocks map[string]string
 		tx.Included, blocks = p.included(ctx, txIDs)
-		tx.Finalized, tx.FinalHeight = p.finalized(ctx, blocks)
+		p.finalChain(ctx, blocks, tx)
 		rep.Transfers = tx
+		if *out != "" {
+			raw, _ := json.MarshalIndent(blocks, "", " ")
+			if e = os.WriteFile(*out+".txs.json", raw, 0644); e != nil {
+				return e
+			}
+		}
 		if tx.Submitted == 0 || tx.Included < tx.Submitted {
 			rep.Failures = append(rep.Failures, fmt.Sprintf("transfers: %d submitted, %d included", tx.Submitted, tx.Included))
 		}
@@ -594,7 +608,7 @@ func summarize(r Report) {
 		}
 	}
 	if r.Transfers != nil {
-		fmt.Printf("transfers: %.1f/s, %d submitted, %d rejected, %d included (in a block), %d finalized (final height %d)\n", r.Transfers.Rate, r.Transfers.Submitted, r.Transfers.Rejected, r.Transfers.Included, r.Transfers.Finalized, r.Transfers.FinalHeight)
+		fmt.Printf("transfers: %.1f/s, %d submitted, %d rejected, %d in a block; final chain of %s up to %d: %d included, %d success receipts, %d occurrences, %d duplicated\n", r.Transfers.Rate, r.Transfers.Submitted, r.Transfers.Rejected, r.Transfers.Included, r.Transfers.FinalNode, r.Transfers.FinalHeight, r.Transfers.FinalChain, r.Transfers.Receipts, r.Transfers.Occurrences, r.Transfers.Duplicates)
 	}
 	if r.Pass {
 		fmt.Println("PASS")
@@ -832,10 +846,10 @@ func (p *probe) included(ctx context.Context, ids []string) (int, map[string]str
 	}
 }
 
-// finalized counts the transfers whose block is canonical at or below the
-// finalized height of the first reachable node (head finality field; S5x
-// non-root shards report signer finality on /v1/finality/support).
-func (p *probe) finalized(ctx context.Context, blocks map[string]string) (int, uint64) {
+// finalChain checks the included transfers against the finalized chain of
+// the first reachable node (head finality field; S5x non-root shards report
+// signer finality on /v1/finality/support).
+func (p *probe) finalChain(ctx context.Context, blocks map[string]string, st *TxStats) {
 	for _, n := range p.nodes {
 		var hr headReply
 		if p.c.get(ctx, n.API+"/v1/chain/head", &hr) != nil {
@@ -854,20 +868,70 @@ func (p *probe) finalized(ctx context.Context, blocks map[string]string) (int, u
 		if p.c.get(ctx, n.API+"/v1/finality/support", &support) == nil {
 			height = support.Height
 		}
+		chainID, e := p.c.chain(ctx, n.API, p.mf.Network(p.sh.ID))
+		if e != nil {
+			continue
+		}
 		chain, e := p.chain(ctx, n, 0)
 		if e != nil {
 			continue
 		}
-		count := 0
-		for _, bid := range blocks {
-			for h := uint64(0); h <= height; h++ {
-				if b, ok := chain[h]; ok && b.ID == bid {
-					count++
-					break
+		st.FinalNode, st.FinalHeight = n.Member, height
+		final := map[string]bool{}
+		for h := uint64(1); h <= height; h++ {
+			if b, ok := chain[h]; ok {
+				final[b.ID] = true
+			}
+		}
+		for id, bid := range blocks {
+			if !final[bid] {
+				continue
+			}
+			st.FinalChain++
+			var r struct {
+				Data    []byte `json:"data"`
+				BlockID string `json:"blockId"`
+			}
+			if p.c.get(ctx, n.API+"/v1/receipts/"+id, &r) == nil && r.BlockID == bid && bytes.Equal(r.Data, account.TransferReceipt) {
+				st.Receipts++
+			}
+		}
+		// Every final-chain body, decoded: each of our transfers exactly once.
+		seen := map[string]int{}
+		for h := uint64(1); h <= height; h++ {
+			b, ok := chain[h]
+			if !ok {
+				continue
+			}
+			var r headReply
+			if p.c.get(ctx, n.API+"/v1/blocks/"+b.ID, &r) != nil {
+				continue
+			}
+			var benv composed.Envelope
+			if json.Unmarshal(r.Data, &benv) != nil {
+				continue
+			}
+			for _, raw := range benv.Transactions {
+				var t account.Transaction
+				if json.Unmarshal(raw, &t) != nil {
+					continue
+				}
+				w, e := account.Wrap(t, chainID)
+				if e != nil {
+					continue
+				}
+				id := hex.EncodeToString([]byte(w.ID()))
+				if _, ours := blocks[id]; ours {
+					seen[id]++
 				}
 			}
 		}
-		return count, height
+		for _, c := range seen {
+			st.Occurrences += c
+			if c > 1 {
+				st.Duplicates++
+			}
+		}
+		return
 	}
-	return 0, 0
 }

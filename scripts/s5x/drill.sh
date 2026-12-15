@@ -59,6 +59,11 @@ sleep "$AFTER"
 echo "$(date +%T) done (slot $(slot))" | tee -a "$OUT/events.log"
 python3 "$TOOLS/mode.py" "$OUT/net/network.json" end >> "$OUT/mode.log" || true
 python3 "$TOOLS/blocks.py" "$OUT/net/network.json" > "$OUT/blocks.log" 2>&1 || true
+# Restart recheck: restart one member per shard, compare with the probe record.
+echo "$(date +%T) restart s0-v01 s1-v01 for recheck" | tee -a "$OUT/events.log"
+(cd "$REPO" && scripts/shardnet.sh stop s0-v01 s1-v01 && scripts/shardnet.sh start s0-v01 s1-v01) >>"$OUT/start.log" 2>&1
+python3 "$TOOLS/recheck.py" "$OUT/net/network.json" "$OUT" s0-v01 s1-v01 > "$OUT/recheck.log" 2>&1 || true
+cat "$OUT/recheck.log"
 # Load verdict: a run whose probes submitted or included (in a block) no
 # transfer, or whose shard produced no block, is a failed run.
 python3 - "$OUT" > "$OUT/verdict.log" <<'PY' || true
@@ -77,7 +82,13 @@ for s in (0, 1):
     if produced == 0:
         bad.append(f"shard {s}: no blocks produced during the probe")
     sub, inc = t.get("submitted", 0), t.get("included", 0)
-    print(f"shard {s}: transfers submitted {sub}, rejected {t.get('rejected', 0)}, in a block (blockId) {inc}, finalized {t.get('finalized', 0)} (final height {t.get('finalHeight', 0)}), errors {t.get('errors', [])[:3]}")
+    print(f"shard {s}: transfers submitted {sub}, rejected {t.get('rejected', 0)}, in a block (blockId) {inc}; "
+          f"final chain of {t.get('finalNode')} up to {t.get('finalHeight', 0)}: included {t.get('finalChain', 0)}, success receipts {t.get('receipts', 0)}, "
+          f"occurrences {t.get('occurrences', 0)}, duplicated {t.get('duplicates', 0)}; errors {t.get('errors', [])[:3]}")
+    if t.get("duplicates", 0):
+        bad.append(f"shard {s}: {t['duplicates']} transfers on the final chain twice")
+    if t.get("receipts", 0) != t.get("finalChain", 0) or t.get("occurrences", 0) != t.get("finalChain", 0):
+        bad.append(f"shard {s}: final-chain transfers {t.get('finalChain', 0)} vs receipts {t.get('receipts', 0)} / occurrences {t.get('occurrences', 0)}")
     if sub == 0 or inc == 0:
         bad.append(f"shard {s}: zero transfers (submitted {sub}, included {inc})")
 print("FAILED: " + "; ".join(bad) if bad else "LOAD OK")
@@ -113,3 +124,4 @@ for s, sh in enumerate(net["shards"]):
         print(f"shard {s} height {h}: {len(sh['nodes'])} members -> {len(roots)} distinct (root/id) {sorted(roots)}")
 PY
 grep -q "^LOAD OK" "$OUT/verdict.log"
+grep -q "^RECHECK OK" "$OUT/recheck.log"
