@@ -74,6 +74,7 @@ func NewBlockVoter(c BlockVoterConfig, d BlockVoterDeps) (*BlockVoter, error) {
 	if _, e := v.lock.load(&v.state); e != nil {
 		return nil, fmt.Errorf("block voter lock: %w", e)
 	}
+	d.Choice.SetDecider(v.Decide)
 	return v, nil
 }
 
@@ -114,7 +115,12 @@ func (v *BlockVoter) Decide(ctx context.Context, head core.ID) (bool, error) {
 	if e != nil {
 		return false, e
 	}
-	if v.self == nil {
+	// Decide runs on the worker and, through BlockVotes.Certificate, on the
+	// producer: member identity and lock updates are serialized.
+	v.mu.Lock()
+	self := v.self
+	v.mu.Unlock()
+	if self == nil {
 		key, e := v.d.Signer.PublicKey(ctx)
 		if e != nil {
 			return false, e
@@ -125,13 +131,16 @@ func (v *BlockVoter) Decide(ctx context.Context, head core.ID) (bool, error) {
 		}
 		for _, m := range ms {
 			if m.Key.Algorithm == key.Algorithm && bytes.Equal(m.Key.Bytes, key.Bytes) {
-				v.self = []byte(m.ID)
+				self = []byte(m.ID)
 			}
 		}
-		if v.self == nil {
+		if self == nil {
 			return false, nil
 		}
-		v.d.Choice.SetSelf(v.self)
+		v.mu.Lock()
+		v.self = self
+		v.mu.Unlock()
+		v.d.Choice.SetSelf(self)
 	}
 	vote, e := v.decide(ctx, env)
 	if e != nil {

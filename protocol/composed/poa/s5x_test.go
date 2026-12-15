@@ -239,3 +239,27 @@ func mustAncestor(t *testing.T, c *cluster, n *clusterNode, head core.ID, h uint
 	}
 	return id
 }
+
+// S5x phase 2 regression (s5x8: root finality stalled while 2 of 7 members
+// were offline): the member after each timeout fill builds on it at once,
+// before its BlockVoter recorded an intent for that new head, and the draft
+// abstained, so no round reached 5 prepares. Certificate now decides
+// synchronously when no intent is recorded; with 2 absent members every
+// round finalizes.
+func TestBS2PTwoAbsentFinalizesEveryRound(t *testing.T) {
+	c := newClusterSpec(t, 7, 0)
+	c.bs2p = true
+	c.voterConfig = func(v *VoterConfig) { v.NoVotes = true }
+	c.boot()
+	defer c.close()
+	c.crash(c.nodes[2])
+	c.crash(c.nodes[6])
+	for slot := 1; slot <= 70; slot++ {
+		c.step()
+	}
+	_, maxHead, minFinal, _ := c.progress()
+	t.Logf("head %d finalized %d", maxHead, minFinal)
+	if minFinal == 0 || minFinal+2*14 < maxHead {
+		t.Fatalf("finality %d lags head %d by more than two rounds", minFinal, maxHead)
+	}
+}

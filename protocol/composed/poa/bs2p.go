@@ -60,6 +60,10 @@ type BlockVotes struct {
 	// votes (set by BlockVoter).
 	intent map[string]bool
 	self   []byte
+	// decide, set by BlockVoter, decides on a parent with no recorded intent
+	// (a block that just arrived, such as a late fill, and is built on at
+	// once); it persists the voter's lock before the block is signed.
+	decide func(context.Context, core.ID) (bool, error)
 }
 
 func NewBlockVotes(_ ChoiceConfig, d ChoiceDeps) (*BlockVotes, error) {
@@ -229,7 +233,16 @@ func (c *BlockVotes) ValidateFinality(ctx context.Context, parent, b composed.En
 // producer and the vote intent BlockVoter recorded for parent.
 func (c *BlockVotes) Certificate(ctx context.Context, parent composed.Envelope) ([]byte, error) {
 	c.mu.Lock()
-	vote, self := c.intent[string(parent.ID())], c.self
+	vote, decided := c.intent[string(parent.ID())]
+	decide := c.decide
+	c.mu.Unlock()
+	if !decided && decide != nil {
+		if v, e := decide(ctx, parent.ID()); e == nil {
+			vote = v
+		}
+	}
+	c.mu.Lock()
+	self := c.self
 	c.mu.Unlock()
 	idx, n, e := c.producer(ctx, parent, self)
 	if e != nil {
@@ -252,6 +265,13 @@ func (c *BlockVotes) SetSelf(id []byte) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.self = bytes.Clone(id)
+}
+
+// SetDecider installs the decision for parents without a recorded intent.
+func (c *BlockVotes) SetDecider(f func(context.Context, core.ID) (bool, error)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.decide = f
 }
 
 // SetIntent records whether this node's next block on parent votes.
