@@ -105,6 +105,9 @@ type cluster struct {
 	// claims runs S5.9 ClaimChoice: signed blocks declare the persisted
 	// finality floor.
 	claims bool
+	// descent (S5.10) wraps the ClaimChoice in a DescentChoice with this
+	// signer majority (0: score only); nil keeps the pairwise choice.
+	descent *int
 	// voterConfig adjusts each member's voter configuration (S5x).
 	voterConfig func(*VoterConfig)
 	// placeholders runs the S5x placeholder mode: rules accept unsigned
@@ -222,6 +225,9 @@ func (c *cluster) start(n *clusterNode) {
 			t.Fatal(e)
 		}
 		n.choice, fc = n.claims.Choice, n.claims
+		if c.descent != nil {
+			fc = NewDescentChoice(n.claims, *c.descent)
+		}
 	}
 	if c.bs2p {
 		if n.bvotes, e = NewBlockVotes(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}}); e != nil {

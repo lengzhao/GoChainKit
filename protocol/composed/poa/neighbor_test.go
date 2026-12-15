@@ -84,6 +84,7 @@ func (s clusterServing) Outbox(ctx context.Context, id core.ID, hop uint32) ([][
 
 type neighborNet struct {
 	t       *testing.T
+	spec    neighborSpec
 	ctx     context.Context
 	k       uint64
 	layouts []*shardcap.Layout
@@ -145,9 +146,16 @@ type neighborSpec struct {
 	childMajority int
 	// claims turns on S5.9 signed finality declarations on every non-root
 	// shard.
-	claims   bool
-	balances []uint64
-	fees     []account.FeeTable
+	claims bool
+	// descent (S5.10): "majority" runs DescentChoice with the shard's
+	// majority on every non-root shard and Peer.Descent with the neighbor's
+	// majority in every Sync; "final" is the score-only control (majority
+	// 0 on both sides: only finalized parent anchors constrain the choice).
+	descent string
+	// neighborMajority overrides the S5.6 neighbor signer majority (3).
+	neighborMajority int
+	balances         []uint64
+	fees             []account.FeeTable
 }
 
 // treeNeighbors lists the neighbors of shard s in a tree of n shards.
@@ -171,7 +179,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 	ctx := context.Background()
 	platform := sha256.Sum256([]byte("neighbor test platform"))
 	count := max(spec.shards, 2)
-	net := &neighborNet{t: t, ctx: ctx, k: spec.k, user: xsUser(0, 'n'), s56: spec.s56,
+	net := &neighborNet{t: t, spec: spec, ctx: ctx, k: spec.k, user: xsUser(0, 'n'), s56: spec.s56,
 		layouts: make([]*shardcap.Layout, count), shards: make([]*cluster, count), syncs: make([]*neighbor.Sync, count), vs: make([]*NeighborVerifier, count),
 		dbs: make([]string, count), open_: make([]storagecap.Database, count), urls: make([]string, count)}
 	for range count {
@@ -187,6 +195,13 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		}
 		c := newClusterSpec(t, cmp.Or(spec.members, 4), byte(s+1))
 		c.claims = spec.claims && s != 0
+		if c.claims && spec.descent != "" {
+			m := 0
+			if spec.descent == "majority" {
+				m = cmp.Or(spec.members, 4)/2 + 1
+			}
+			c.descent = &m
+		}
 		if spec.s5x {
 			if s == 0 && spec.bs2p {
 				c.bs2p, c.bs2pMajority = true, cmp.Or(spec.childMajority, 3)
@@ -318,7 +333,13 @@ func (n *neighborNet) open(s int, online bool) *neighbor.Sync {
 	}
 	if n.s56 {
 		for i := range cfg.Neighbors {
-			cfg.Neighbors[i].Majority = 3
+			cfg.Neighbors[i].Majority = cmp.Or(n.spec.neighborMajority, 3)
+			switch n.spec.descent {
+			case "majority":
+				cfg.Neighbors[i].Descent = true
+			case "final":
+				cfg.Neighbors[i].Majority, cfg.Neighbors[i].Descent = 0, true
+			}
 		}
 	}
 	sync, e := neighbor.New(n.ctx, cfg, n.vs[s], store, providers...)
@@ -331,6 +352,10 @@ func (n *neighborNet) open(s int, online bool) *neighbor.Sync {
 		}
 		if s == 0 {
 			if e := sync.SetAnchors(n.ctx, n.rootAnchors()); e != nil {
+				n.t.Fatal(e)
+			}
+		} else if n.spec.descent != "" {
+			if e := sync.SetAnchors(n.ctx, n.floorAnchors(s)); e != nil {
 				n.t.Fatal(e)
 			}
 		}
@@ -356,6 +381,38 @@ func (n *neighborNet) localChain(s int) neighbor.LocalChain {
 			return cand.IDs[0], true, nil
 		}
 		return "", false, nil
+	}
+}
+
+// floorAnchors (S5.10) gives a non-root shard's view of its children the
+// anchors of its persisted finality floor (SupportFinality): the child
+// blocks the floor block references. Parent references are not anchors.
+func (n *neighborNet) floorAnchors(s int) neighbor.LocalAnchors {
+	return func(ctx context.Context) (map[uint32]core.ID, error) {
+		c := n.shards[s]
+		for _, m := range c.nodes {
+			if !m.online {
+				continue
+			}
+			floor, e := m.store.FinalityFloor(ctx)
+			if e != nil || floor == "" {
+				return nil, e
+			}
+			b := c.block(m, floor)
+			slot, e := n.layouts[s].Slot(b.Header.Height)
+			if e != nil {
+				return nil, e
+			}
+			out := map[uint32]core.ID{}
+			for d, link := range b.Header.Links {
+				nb := n.layouts[s].Edge(slot, d).Neighbor
+				if link != nil && len(link.Ref) != 0 && nb > uint32(s) && (int(nb)-1)/2 == s {
+					out[nb] = core.ID(string(link.Ref))
+				}
+			}
+			return out, nil
+		}
+		return nil, nil
 	}
 }
 

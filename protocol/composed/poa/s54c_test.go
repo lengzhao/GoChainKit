@@ -42,8 +42,8 @@ type s54cNet struct {
 	locks map[uint64][]string
 }
 
-func newS54cNet(t *testing.T) *s54cNet {
-	n := newNeighborNetWith(t, neighborSpec{s5x: true, bs2p: true, placeholders: true, claims: true, s56: true, signGate: s54cNeed,
+func newS54cNet(t *testing.T, mods ...func(*neighborSpec)) *s54cNet {
+	spec := neighborSpec{s5x: true, bs2p: true, placeholders: true, claims: true, s56: true, signGate: s54cNeed,
 		k: 30, shards: 4, members: 7, childMajority: s54cNeed,
 		balances: []uint64{0, 7, 0, 100},
 		fees: []account.FeeTable{
@@ -51,7 +51,11 @@ func newS54cNet(t *testing.T) *s54cNet {
 			{{Transfer: 3, CrossTransfer: 3}, {From: 131, Transfer: 4, CrossTransfer: 4}},
 			{{Transfer: 1, CrossTransfer: 1}},
 			{{Transfer: 2, CrossTransfer: 2}},
-		}})
+		}}
+	for _, m := range mods {
+		m(&spec)
+	}
+	n := newNeighborNetWith(t, spec)
 	for _, c := range n.shards {
 		c.conflicts = map[int]error{}
 	}

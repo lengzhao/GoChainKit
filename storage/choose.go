@@ -61,6 +61,21 @@ func (s *KVStore) chooseHead(ctx context.Context, p chaincap.BranchProtocol, hc 
 	if e != nil {
 		return plan, change, e
 	}
+	// Only tips that keep the head's finality and the persisted floor are
+	// candidates (S5.10): a chooser never sees a branch it may not take.
+	kept := ids[:0:0]
+	for _, id := range ids {
+		if id == head || (b != nil && id == b.ID()) {
+			kept = append(kept, id)
+			continue
+		}
+		if ok, e := keepsFinality(v, head, id); e != nil {
+			return plan, change, e
+		} else if ok {
+			kept = append(kept, id)
+		}
+	}
+	ids = kept
 	tips := make([]core.Block, 0, len(ids))
 	for _, id := range ids {
 		if b != nil && id == b.ID() {

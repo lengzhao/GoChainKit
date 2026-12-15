@@ -37,6 +37,9 @@ type ServiceConfig struct {
 	// Majority (S5.6 experiment, empty by default) maps a neighbor shard
 	// (decimal ID) onto its signer majority for the neighbor choice.
 	Majority map[string]int `json:"majority,omitempty"`
+	// Descent (S5.10 experiment) turns on the candidate-set descent for
+	// every neighbor (Peer.Descent).
+	Descent bool `json:"descent,omitempty"`
 }
 
 // ServiceDeps: the protocol's neighbor verifier and the archive backend.
@@ -88,6 +91,7 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 	}
 	for i, p := range cfg.Neighbors {
 		cfg.Neighbors[i].Majority = c.Majority[strconv.FormatUint(uint64(p.Shard), 10)]
+		cfg.Neighbors[i].Descent = c.Descent
 	}
 	s := &Service{cfg: cfg, v: d.Verifier, backend: d.Backend, started: make(chan struct{}), evidence: c.EvidenceFile}
 	known := map[uint32]bool{}

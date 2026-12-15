@@ -61,6 +61,9 @@ type Peer struct {
 	// majority: a branch carrying it above a fork beats one that does not,
 	// the first to carry it beats a later one (chain.rechoose).
 	Majority int `json:"majority,omitempty"`
+	// Descent (S5.10 experiment) selects with shard.MajorityDescent over
+	// the whole candidate set, the rule the neighbor's own fork choice uses.
+	Descent bool `json:"descent,omitempty"`
 }
 
 // Config bounds what one Sync fetches and trusts.
@@ -361,7 +364,7 @@ func New(ctx context.Context, c Config, v Verifier, store *Store, providers ...P
 			return nil, fmt.Errorf("neighbor sync: invalid genesis of shard %d", p.Shard)
 		}
 		nc := newChain(g.Clone())
-		nc.majority = p.Majority
+		nc.majority, nc.descent = p.Majority, p.Descent
 		s.chains[p.Shard], s.peers[p.Shard] = nc, p
 		if e := s.replay(ctx, p.Shard); e != nil {
 			return nil, e
@@ -650,6 +653,18 @@ func (s *Sync) Head(shard uint32) (Header, error) {
 		return Header{}, e
 	}
 	return c.head(), c.halted
+}
+
+// Canonical returns the selected block of shard at a neighbor height, false
+// above the selected head (diagnostics).
+func (s *Sync) Canonical(shard uint32, height uint64) (core.ID, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, _, e := s.chain(shard)
+	if e != nil {
+		return "", false
+	}
+	return c.canonical(height)
 }
 
 // Reference returns the canonical block of shard at a global slot from the

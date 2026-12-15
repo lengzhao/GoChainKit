@@ -66,8 +66,12 @@ type chain struct {
 	// above the finality checkpoint uses only the neighbor's own signatures
 	// and the local chain, never a third shard. See rechoose.
 	majority int
-	leaves   map[core.ID]bool // known headers without known children
-	valid    map[core.ID]bool // memo of localValid, reset when local changes
+	// descent (S5.10) replaces the pairwise preference with the candidate
+	// set descent shared with the shard's own fork choice
+	// (shard.MajorityDescent); majority 0 then means score only.
+	descent bool
+	leaves  map[core.ID]bool // known headers without known children
+	valid   map[core.ID]bool // memo of localValid, reset when local changes
 	// self and local are the local shard and its canonical block IDs by
 	// local height (Sync.SetLocal); refHeight maps a header to the local
 	// height it references.
@@ -211,7 +215,9 @@ func (c *chain) choose(added Header) bool {
 }
 
 // evidenced reports whether the S5.6 choice is on.
-func (c *chain) evidenced() bool { return c.majority > 0 || c.local != nil || c.anchor != "" }
+func (c *chain) evidenced() bool {
+	return c.descent || c.majority > 0 || c.local != nil || c.anchor != ""
+}
 
 // rechoose is the S5.6 choice, from scratch over the header set (so arrival
 // order, duplicates and a replay give the same result):
@@ -263,9 +269,17 @@ func (c *chain) rechoose() bool {
 	}
 	slices.SortFunc(cands, func(a, b Header) int { return strings.Compare(string(a.ID), string(b.ID)) })
 	best := cands[0]
-	for _, h := range cands[1:] {
-		if c.prefer(h, best) {
-			best = h
+	if c.descent {
+		ids := make([]core.ID, len(cands))
+		for i, h := range cands {
+			ids[i] = h.ID
+		}
+		best = c.headers[shardcap.MajorityDescent(floor.ID, ids, c.descentNode, c.majority)]
+	} else {
+		for _, h := range cands[1:] {
+			if c.prefer(h, best) {
+				best = h
+			}
 		}
 	}
 	c.split = nil
@@ -284,6 +298,15 @@ func (c *chain) rechoose() bool {
 	}
 	c.best, c.canon = best.ID, nil
 	return true
+}
+
+// descentNode maps a known header onto the shared descent tree.
+func (c *chain) descentNode(id core.ID) (shardcap.DescentNode, bool) {
+	h, ok := c.headers[id]
+	if !ok {
+		return shardcap.DescentNode{}, false
+	}
+	return shardcap.DescentNode{ID: h.ID, Parent: h.Parent, Height: h.Height, Score: h.Score, Signer: h.Signer, Epoch: h.Epoch}, true
 }
 
 // prefer reports whether a beats b (rechoose).

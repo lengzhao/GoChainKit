@@ -187,6 +187,9 @@ func NewRollback(c RollbackConfig, d RollbackDeps) (*Rollback, error) {
 	return &Rollback{d: d, interval: interval}, nil
 }
 
+// HasLocks reports whether a lock source is wired (S5.10 graph check).
+func (r *Rollback) HasLocks() bool { return r.d.Locks != nil }
+
 // Check runs one rollback and re-admits the displaced transactions.
 func (r *Rollback) Check(ctx context.Context) (chaincap.BranchChange, error) {
 	var keep []core.ID

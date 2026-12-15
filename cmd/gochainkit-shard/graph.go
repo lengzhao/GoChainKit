@@ -218,6 +218,9 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) erro
 			p["protocol"].(map[string]any)["deps"].(map[string]string)["choice"] = "choice-bs2p"
 			p["block-voter"] = plugin("protocol/composed/poa/block-voter", map[string]any{"lockFile": filepath.Join(n.Directory, "block-lock.json"), "majority": majority}, m("choice", "choice-bs2p", "ledger", "ledger", "signer", "signer", "inputs", "protocol"))
 			node["workers"] = append(node["workers"].([]string), "block-voter")
+			// S5.6: a linked rollback never deletes the block a vote lock
+			// targets (ErrLockConflict); the voter names it.
+			p["rollback"].(map[string]any)["deps"].(map[string]string)["locks"] = "block-voter"
 		case id == 0:
 			voter["gating"], voter["majority"] = "support", majority
 		default:
