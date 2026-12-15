@@ -83,11 +83,12 @@ type Choice interface {
 // committed in Header.Finality, so that Score and Finalized stay pure functions
 // of headers. Certificate returns the bytes a proposer places in the next
 // header (local, may vary between proposers); ValidateFinality checks them
-// against the parent header only and must reject anything else.
+// against the parent header and, for checkpoints below the parent, the
+// chain history, and must reject anything else.
 type FinalityChoice interface {
 	Choice
 	Certificate(ctx context.Context, parent Envelope) ([]byte, error)
-	ValidateFinality(ctx context.Context, parent, b Envelope) error
+	ValidateFinality(ctx context.Context, history core.ChainStore, parent, b Envelope) error
 }
 
 // ViewRule is an optional Rule owning Header.Timestamp, Header.View and

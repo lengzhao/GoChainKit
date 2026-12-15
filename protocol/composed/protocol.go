@@ -404,7 +404,7 @@ func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, pa
 	if v.Header.Version != 1 || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) {
 		return fmt.Errorf("invalid composed header")
 	}
-	if e = p.validateFinality(ctx, old, v); e != nil {
+	if e = p.validateFinality(ctx, history, old, v); e != nil {
 		return e
 	}
 	if e = p.validateView(v.Header); e != nil {
@@ -433,7 +433,7 @@ func (p *Protocol) common(ctx context.Context, history core.ChainStore, parent, 
 	if v.Header.Version != 1 || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) || !bytes.Equal(p.bodyRoot(v), v.Header.TransactionsRoot) {
 		return fmt.Errorf("invalid composed header")
 	}
-	if e = p.validateFinality(ctx, old, v); e != nil {
+	if e = p.validateFinality(ctx, history, old, v); e != nil {
 		return e
 	}
 	if e = p.validateView(v.Header); e != nil {
@@ -456,9 +456,9 @@ func (p *Protocol) common(ctx context.Context, history core.ChainStore, parent, 
 
 // validateFinality delegates Header.Finality to a FinalityChoice; any other
 // choice requires it empty so the field can never carry unchecked bytes.
-func (p *Protocol) validateFinality(ctx context.Context, parent, b Envelope) error {
+func (p *Protocol) validateFinality(ctx context.Context, history core.ChainStore, parent, b Envelope) error {
 	if f, ok := p.choice.(FinalityChoice); ok {
-		return f.ValidateFinality(ctx, parent, b)
+		return f.ValidateFinality(ctx, history, parent, b)
 	}
 	if len(b.Header.Finality) != 0 {
 		return fmt.Errorf("unexpected finality field")

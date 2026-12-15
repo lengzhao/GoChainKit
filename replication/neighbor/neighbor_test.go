@@ -33,6 +33,7 @@ type fakeHeader struct {
 	FinID     []byte            `json:"finID"`
 	Cert      []byte            `json:"cert"`
 	Out       map[uint32][]byte `json:"out"`
+	Checks    map[uint64][]byte `json:"checks,omitempty"`
 	Salt      string            `json:"salt"`
 	Sig       []byte            `json:"sig"`
 }
@@ -64,6 +65,9 @@ func (v fakeVerifier) decode(shard uint32, raw []byte) (fakeHeader, error) {
 func (v fakeVerifier) header(f fakeHeader, raw []byte) Header {
 	h := Header{Shard: f.Shard, ID: id(raw), Parent: core.ID(f.Parent), Height: f.Height,
 		Score: Score{Justified: f.Justified, View: f.View, Height: f.Height}, Finalized: f.Fin, FinalizedID: core.ID(f.FinID), Out: f.Out, Raw: raw}
+	for height, cp := range f.Checks {
+		h.Checkpoints = append(h.Checkpoints, shardcap.NeighborCheckpoint{Height: height, ID: core.ID(cp)})
+	}
 	return h
 }
 
@@ -147,6 +151,7 @@ type blockOpt struct {
 	finHeight       uint64
 	badCert         bool
 	canonical       bool
+	checks          map[uint64]core.ID // justified checkpoints the header claims
 }
 
 // add appends a block on parent with lists toward each hop.
@@ -157,6 +162,12 @@ func (c *fakeChain) add(parent core.ID, lists map[uint32][][]byte, o blockOpt) c
 	f := fakeHeader{Shard: c.shard, Height: p.Height + 1, Parent: []byte(parent), View: o.view, Justified: o.justified, Salt: o.salt, Out: map[uint32][]byte{}}
 	for hop, items := range lists {
 		f.Out[hop] = outRoot(c.shard, f.Height, hop, items)
+	}
+	for height, cp := range o.checks {
+		if f.Checks == nil {
+			f.Checks = map[uint64][]byte{}
+		}
+		f.Checks[height] = []byte(cp)
 	}
 	if o.fin != "" {
 		f.Fin, f.FinID, f.Cert = o.finHeight, []byte(o.fin), certFor([]byte(o.fin))
@@ -608,7 +619,7 @@ func TestReorgInvalidatesCanonicalMapping(t *testing.T) {
 	if e != nil || in[0].Block != b2 || len(in[0].Items) != 1 || string(in[0].Items[0]) != "new" {
 		t.Fatalf("after reorg: %+v %v", in, e)
 	}
-	if e := s.VerifyReference(ctx, nbr, 2, old[0].Block, ""); !errors.Is(e, ErrNotCanonical) || !errors.Is(e, ErrUnavailable) {
+	if e := s.VerifyReference(ctx, nbr, 2, old[0].Block, ""); !errors.Is(e, ErrNotCanonical) || !errors.Is(e, ErrUnavailable) || !errors.Is(e, chaincap.ErrDependency) {
 		t.Fatalf("old reference still canonical, or judged before the view settles: %v", e)
 	}
 	// A chain whose previous reference was replaced waits for its own
@@ -786,6 +797,27 @@ func TestSafetyHaltEvidence(t *testing.T) {
 	defer db.Close()
 	if again := f.sync(t, db).Halts(); len(again) != 1 {
 		t.Fatalf("restart forgot the halt: %+v", again)
+	}
+}
+
+// finality-liveness.md V3: a header may justify ancestors of its parent
+// (certificate chains), and the header tree rejects one that names a block
+// outside its own chain, whatever the certificate signatures say.
+func TestCheckpointsMustBeAncestors(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(3)
+	side := f.a.add(f.a.canon[1], msgs(2), blockOpt{salt: "side"})
+	good := f.a.add(f.a.canon[3], msgs(4), blockOpt{justified: 2, checks: map[uint64]core.ID{1: f.a.canon[1], 2: f.a.canon[2]}, canonical: true})
+	bad := f.a.add(f.a.canon[3], msgs(4), blockOpt{justified: 2, salt: "bad", checks: map[uint64]core.ID{2: side}})
+	s := f.sync(t, nil, f.honest("a"))
+	if _, e := s.Header(ctx, nbr, good); e != nil {
+		t.Fatalf("ancestor checkpoints rejected: %v", e)
+	}
+	if _, e := s.Header(ctx, nbr, bad); e == nil || s.Stats().Faults == 0 {
+		t.Fatalf("off-chain checkpoint accepted or not blamed on the provider: %v", e)
+	}
+	if h, _ := s.Head(nbr); h.ID != good {
+		t.Fatal("head moved to the forged justification")
 	}
 }
 

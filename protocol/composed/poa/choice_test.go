@@ -195,9 +195,10 @@ func TestVoterRecordsEvidence(t *testing.T) {
 	}
 }
 
-// Header finality is validated against the parent header only: a certificate
-// must target the parent and use its justified checkpoint as source, and the
-// derived state fields cannot be altered.
+// Header finality is validated against the parent header and the chain: a
+// certificate chain must start at the parent's justified checkpoint, link
+// source to target, target blocks of this chain only, and the derived state
+// fields cannot be altered.
 func TestValidateFinalityRejectsTampering(t *testing.T) {
 	ctx := context.Background()
 	c := newCluster(t, 4)
@@ -207,36 +208,40 @@ func TestValidateFinalityRejectsTampering(t *testing.T) {
 	head := c.head(n)
 	parent := c.block(n, core.ID(string(head.Header.Parent)))
 	f, e := HeaderFinality(head)
-	if e != nil || f.Certificate == nil {
+	if e != nil || len(f.Certificates) == 0 {
 		t.Fatal("expected certificate in steady state", e)
 	}
-	if e = n.choice.ValidateFinality(ctx, parent, head); e != nil {
+	if e = n.choice.ValidateFinality(ctx, n.store, parent, head); e != nil {
 		t.Fatal(e)
 	}
 	mutate := func(name string, edit func(*Finality)) {
 		g := f
-		cert := *f.Certificate
-		g.Certificate = &cert
+		g.Certificates = append([]Certificate(nil), f.Certificates...)
 		edit(&g)
 		raw, _ := json.Marshal(g)
 		b := head
 		b.Header.Finality = raw
-		if e := n.choice.ValidateFinality(ctx, parent, b); e == nil {
+		if e := n.choice.ValidateFinality(ctx, n.store, parent, b); e == nil {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+	last := func(g *Finality) *Certificate { return &g.Certificates[len(g.Certificates)-1] }
 	mutate("finalized claim raised", func(g *Finality) { g.Finalized = g.Justified })
 	mutate("justified claim changed", func(g *Finality) { g.Justified.Height++ })
-	mutate("certificate for grandparent", func(g *Finality) { g.Certificate.Target = g.Certificate.Source })
+	mutate("certificate for its own source", func(g *Finality) { last(g).Target = last(g).Source })
 	mutate("source not parent's justified", func(g *Finality) {
-		g.Certificate.Source = Checkpoint{0, []byte(c.block(n, core.ID(string(parent.Header.Parent))).ID())}
+		g.Certificates[0].Source = Checkpoint{0, []byte(c.block(n, core.ID(string(parent.Header.Parent))).ID())}
 	})
 	mutate("signature dropped", func(g *Finality) {
-		g.Certificate.Signatures = g.Certificate.Signatures[1:]
+		last(g).Signatures = last(g).Signatures[1:]
+	})
+	mutate("target above the parent", func(g *Finality) { last(g).Target = checkpointOf(head) })
+	mutate("target off this chain", func(g *Finality) {
+		last(g).Target = Checkpoint{last(g).Target.Height, bytes.Repeat([]byte{7}, 32)}
 	})
 	b := head
 	b.Header.Finality = nil
-	if e = n.choice.ValidateFinality(ctx, parent, b); e == nil {
+	if e = n.choice.ValidateFinality(ctx, n.store, parent, b); e == nil {
 		t.Error("missing finality accepted")
 	}
 }
@@ -323,5 +328,43 @@ func TestSealerSlotRecordPersists(t *testing.T) {
 	}
 	if _, e = NewSealer(SealerConfig{SlotFile: path}, SealerDeps{Rule: rule, Signer: c.signers[0]}); e == nil {
 		t.Fatal("corrupt slot record must stop the sealer")
+	}
+}
+
+// finality-liveness.md V2: certificates apply in order from the parent's
+// justified checkpoint; each source must already be justified, targets
+// strictly increase, stay at or below the parent and on its chain; a
+// target that is its source's child finalizes the source.
+func TestCertificateChainStructure(t *testing.T) {
+	cp := func(h uint64, tag byte) Checkpoint { return Checkpoint{h, bytes.Repeat([]byte{tag}, 32)} }
+	j := cp(10, 1)
+	raw, _ := json.Marshal(Finality{Justified: j, Finalized: cp(9, 2)})
+	parent := composed.Envelope{Header: composed.Header{Version: 1, Height: 20, Finality: raw}}
+	self := checkpointOf(parent)
+	chain := map[uint64]Checkpoint{11: cp(11, 3), 15: cp(15, 4), 16: cp(16, 5)}
+	on := func(c Checkpoint) (bool, error) { want, ok := chain[c.Height]; return ok && want.equal(c), nil }
+	cert := func(s, t Checkpoint) Certificate { return Certificate{Vote: Vote{Source: s, Target: t}} }
+	f, e := next(parent, []Certificate{cert(j, chain[11]), cert(j, chain[15]), cert(chain[15], chain[16]), cert(chain[16], self)}, on)
+	if e != nil || !f.Justified.equal(self) || !f.Finalized.equal(chain[15]) {
+		t.Fatalf("valid chain: %+v %v", f, e)
+	}
+	long := make([]Certificate, MaxChain+1)
+	for name, c := range map[string][]Certificate{
+		"source not justified":         {cert(chain[11], chain[15])},
+		"targets decrease":             {cert(j, chain[15]), cert(j, chain[11])},
+		"off this chain":               {cert(j, cp(15, 9))},
+		"above the parent":             {cert(j, cp(21, 6))},
+		"other block at parent height": {cert(j, cp(20, 7))},
+		"too many":                     long,
+	} {
+		if _, e := next(parent, c, on); e == nil {
+			t.Errorf("%s accepted", name)
+		}
+	}
+	if _, e := next(parent, []Certificate{cert(j, chain[15])}, nil); e == nil {
+		t.Error("ancestor target accepted without chain history")
+	}
+	if f, e := next(parent, []Certificate{cert(j, self)}, nil); e != nil || !f.Justified.equal(self) {
+		t.Errorf("parent target without history: %v", e)
 	}
 }

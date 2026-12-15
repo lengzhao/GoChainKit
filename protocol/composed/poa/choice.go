@@ -122,10 +122,17 @@ func VerifyCertificate(ctx context.Context, verifier signer.Verifier, binding []
 	return nil
 }
 
-// Finality is the content of Header.Finality.
+// MaxChain bounds the certificates one header embeds
+// (finality-liveness.md V2).
+const MaxChain = 64
+
+// Finality is the content of Header.Finality. Certificates are applied in
+// order from the parent's justified checkpoint: each source is the parent's
+// Justified or an earlier target in the list, targets strictly increase and
+// lie on this chain at or below the parent (finality-liveness.md V2).
 type Finality struct {
 	Justified, Finalized Checkpoint
-	Certificate          *Certificate `json:",omitempty"`
+	Certificates         []Certificate `json:",omitempty"`
 }
 
 // HeaderFinality decodes the finality state committed by a header. Genesis
@@ -145,25 +152,56 @@ func HeaderFinality(e composed.Envelope) (Finality, error) {
 	return f, nil
 }
 
-// next derives a child's finality state from its parent and an optional
-// certificate; it checks only the structural link, not signatures.
-func next(parent composed.Envelope, c *Certificate) (Finality, error) {
+// Ancestry reports whether checkpoint c lies on the chain ending at the
+// parent of the block being checked (c may be the parent itself).
+type Ancestry func(c Checkpoint) (bool, error)
+
+// next derives a child's finality state from its parent and a certificate
+// chain; it checks the structural links and, with on set, that every target
+// lies on the parent's chain, but no signatures. A nil on accepts only
+// targets at the parent itself; callers with a header tree check the rest.
+func next(parent composed.Envelope, certs []Certificate, on Ancestry) (Finality, error) {
 	pf, e := HeaderFinality(parent)
 	if e != nil {
 		return Finality{}, e
 	}
 	out := Finality{Justified: pf.Justified, Finalized: pf.Finalized}
-	if c == nil {
-		return out, nil
+	if len(certs) > MaxChain {
+		return Finality{}, fmt.Errorf("%d certificates exceed %d", len(certs), MaxChain)
 	}
-	if !c.Target.equal(checkpointOf(parent)) || !c.Source.equal(pf.Justified) {
-		return Finality{}, fmt.Errorf("certificate does not link parent justification to parent")
+	self := checkpointOf(parent)
+	justified := []Checkpoint{pf.Justified}
+	for i, c := range certs {
+		known := false
+		for _, j := range justified {
+			known = known || c.Source.equal(j)
+		}
+		if !known || c.Target.Height <= out.Justified.Height || c.Target.Height > self.Height {
+			return Finality{}, fmt.Errorf("certificate %d does not extend a justified checkpoint", i)
+		}
+		switch {
+		case c.Target.Height == self.Height:
+			if !c.Target.equal(self) {
+				return Finality{}, fmt.Errorf("certificate %d targets another block at the parent's height", i)
+			}
+		case on == nil:
+			return Finality{}, fmt.Errorf("certificate %d targets an ancestor without chain history", i)
+		default:
+			ok, e := on(c.Target)
+			if e != nil {
+				return Finality{}, e
+			}
+			if !ok {
+				return Finality{}, fmt.Errorf("certificate %d targets a block outside this chain", i)
+			}
+		}
+		out.Justified = c.Target
+		justified = append(justified, c.Target)
+		if f, ok := c.Finalizes(); ok && f.Height > out.Finalized.Height {
+			out.Finalized = f
+		}
 	}
-	out.Justified = c.Target
-	if f, ok := c.Finalizes(); ok {
-		out.Finalized = f
-	}
-	out.Certificate = c
+	out.Certificates = certs
 	return out, nil
 }
 
@@ -181,6 +219,8 @@ type Choice struct {
 	// certs maps a target block ID to a certificate for it, keyed further by
 	// source so a proposer can pick the one matching the target's header.
 	certs map[string]map[string]Certificate
+	// ancestry maps a head to its ancestors confirmed by the local voter.
+	ancestry map[string]map[uint64]string
 }
 
 type ChoiceConfig struct{}
@@ -190,7 +230,7 @@ func NewChoice(_ ChoiceConfig, d ChoiceDeps) (*Choice, error) {
 		return nil, fmt.Errorf("PoA choice: members and verifier required")
 	}
 	h := sha256.Sum256(append([]byte("gochainkit/poa/finality-choice/v2\x00"), []byte(d.Members.Identity())...))
-	return &Choice{deps: d, id: "justified-view-height-id/authority-finality/v2/" + hex.EncodeToString(h[:]), certs: map[string]map[string]Certificate{}}, nil
+	return &Choice{deps: d, id: "justified-view-height-id/authority-finality/v2/" + hex.EncodeToString(h[:]), certs: map[string]map[string]Certificate{}, ancestry: map[string]map[uint64]string{}}, nil
 }
 
 func (c *Choice) ID() string { return c.id }
@@ -284,24 +324,27 @@ func (c *Choice) Finalized(ctx context.Context, _ core.ChainStore, b composed.En
 	return core.ID(string(f.Finalized.ID)), nil
 }
 
-// ValidateFinality recomputes b's finality state from its parent header and
-// the embedded certificate, and verifies the certificate signatures.
-func (c *Choice) ValidateFinality(ctx context.Context, parent, b composed.Envelope) error {
+// CheckFinality recomputes b's finality state from its parent header and
+// the embedded certificate chain, and verifies every certificate's
+// signatures. on checks ancestry (nil: only the parent may be a target).
+func (c *Choice) CheckFinality(ctx context.Context, parent, b composed.Envelope, on Ancestry) error {
 	f, e := HeaderFinality(b)
 	if e != nil {
 		return e
 	}
-	want, e := next(parent, f.Certificate)
+	want, e := next(parent, f.Certificates, on)
 	if e != nil {
 		return e
 	}
-	if f.Certificate != nil {
+	if len(f.Certificates) != 0 {
 		ms, e := c.members(ctx, parent.ID())
 		if e != nil {
 			return e
 		}
-		if e = VerifyCertificate(ctx, c.deps.Verifier, b.Header.Binding, ms, *f.Certificate); e != nil {
-			return e
+		for _, cert := range f.Certificates {
+			if e = VerifyCertificate(ctx, c.deps.Verifier, b.Header.Binding, ms, cert); e != nil {
+				return e
+			}
 		}
 	}
 	raw, e := json.Marshal(want)
@@ -314,8 +357,27 @@ func (c *Choice) ValidateFinality(ctx context.Context, parent, b composed.Envelo
 	return nil
 }
 
-// Certificate returns the next header's finality field, embedding a pooled
-// certificate for parent when one links the parent's justified checkpoint.
+// ValidateFinality implements composed.FinalityChoice: CheckFinality with
+// ancestry read from history (height index or parent links).
+func (c *Choice) ValidateFinality(ctx context.Context, history core.ChainStore, parent, b composed.Envelope) error {
+	var on Ancestry
+	if history != nil {
+		on = func(cp Checkpoint) (bool, error) {
+			id, e := composed.AncestorAt(ctx, history, parent.ID(), parent.Header.Height, cp.Height)
+			if e != nil {
+				return false, e
+			}
+			return id == core.ID(string(cp.ID)), nil
+		}
+	}
+	return c.CheckFinality(ctx, parent, b, on)
+}
+
+// Certificate returns the next header's finality field. From the parent's
+// justified checkpoint it repeatedly embeds a pooled certificate whose
+// source is already justified and whose target the local voter confirmed on
+// the parent's chain (Offer): a finalizing one (target = highest justified
+// + 1) when it exists, otherwise the one with the highest target.
 func (c *Choice) Certificate(ctx context.Context, parent composed.Envelope) ([]byte, error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
@@ -324,17 +386,59 @@ func (c *Choice) Certificate(ctx context.Context, parent composed.Envelope) ([]b
 	if e != nil {
 		return nil, e
 	}
-	var cert *Certificate
+	self := checkpointOf(parent)
 	c.mu.Lock()
-	if v, ok := c.certs[string(parent.ID())][string(pf.Justified.ID)]; ok && v.Source.equal(pf.Justified) {
-		cert = &v
+	known := c.ancestry[string(parent.ID())]
+	on := func(cp Checkpoint) bool {
+		if cp.equal(self) {
+			return true
+		}
+		id, ok := known[cp.Height]
+		return ok && id == string(cp.ID)
+	}
+	justified := []Checkpoint{pf.Justified}
+	var chain []Certificate
+	for len(chain) < MaxChain {
+		top := justified[len(justified)-1]
+		var best *Certificate
+		for _, bySource := range c.certs {
+			for _, j := range justified {
+				v, ok := bySource[string(j.ID)]
+				if !ok || !v.Source.equal(j) || v.Target.Height <= top.Height || v.Target.Height > self.Height || !on(v.Target) {
+					continue
+				}
+				finalizing := func(x *Certificate) bool { return x.Source.equal(top) && x.Target.Height == top.Height+1 }
+				if best == nil || !finalizing(best) && (finalizing(&v) || v.Target.Height > best.Target.Height) {
+					cp := v
+					best = &cp
+				}
+			}
+		}
+		if best == nil {
+			break
+		}
+		chain = append(chain, *best)
+		justified = append(justified, best.Target)
 	}
 	c.mu.Unlock()
-	f, e := next(parent, cert)
+	f, e := next(parent, chain, func(cp Checkpoint) (bool, error) { return on(cp), nil })
 	if e != nil {
 		return nil, e
 	}
 	return json.Marshal(f)
+}
+
+// Offer records the ancestors of head above its justified checkpoint
+// (height → ID) that the local voter read from the ledger, so a proposer
+// building on head may embed certificates targeting them. Only the latest
+// heads are kept.
+func (c *Choice) Offer(head core.ID, ancestors map[uint64]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.ancestry) >= 8 {
+		c.ancestry = map[string]map[uint64]string{}
+	}
+	c.ancestry[string(head)] = ancestors
 }
 
 // AddCertificate offers a verified certificate to future proposals. Entries

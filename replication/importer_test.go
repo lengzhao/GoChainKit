@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
@@ -62,6 +63,24 @@ func TestImporterMixedExecutionErrorRemainsLocal(t *testing.T) {
 		if !errors.As(err, &local) || !errors.Is(err, disk) {
 			t.Fatalf("mixed %v lost local failure: %v", signal, err)
 		}
+	}
+}
+
+// A sharded block whose neighbor list is unavailable during execution is
+// retried later; it is not a local service failure that stops the node
+// (S5 one-way outage drill: a member exited on it).
+func TestImporterMissingDependencyIsNotLocal(t *testing.T) {
+	missing := fmt.Errorf("shard 0 block 33 list: %w", fmt.Errorf("neighbor data unavailable: %w", chaincap.ErrDependency))
+	imp := &branchImporter{ImportDeps: ImportDeps{Rules: importRules{}, Ledger: snapshotLedger{reader: errorReader{}}, Executor: errorExecutor{failure: missing}}}
+	err := imp.Import(context.Background(), powTestBlock("candidate"), nil)
+	var local *replicationcap.LocalServiceError
+	if err == nil || errors.As(err, &local) || !errors.Is(err, chaincap.ErrDependency) {
+		t.Fatalf("missing dependency: %v", err)
+	}
+	disk := errors.New("execution database failure")
+	imp.Executor = errorExecutor{failure: errors.Join(missing, disk)}
+	if err := imp.Import(context.Background(), powTestBlock("candidate"), nil); !errors.As(err, &local) {
+		t.Fatalf("dependency mixed with a local failure not local: %v", err)
 	}
 }
 func TestImporterExecutionCancellationPreservesCloseFailure(t *testing.T) {

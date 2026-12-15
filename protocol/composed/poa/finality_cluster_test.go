@@ -288,7 +288,7 @@ func TestClusterRestartKeepsLocks(t *testing.T) {
 // hasCertificate reports whether h embeds a finality certificate.
 func (c *cluster) hasCertificate(h composed.Envelope) bool {
 	f, _ := HeaderFinality(h)
-	return f.Certificate != nil
+	return len(f.Certificates) != 0
 }
 
 // unsealed builds an execution-finalized, unsigned block on parent; bare

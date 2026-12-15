@@ -6,6 +6,7 @@ import (
 	"fmt"
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/core"
@@ -34,6 +35,21 @@ func TestPoWCommittedCancellationIsFatal(t *testing.T) {
 	}
 	if !transientProduction(fmt.Errorf("mining canceled: %w", context.Canceled)) {
 		t.Fatal("pure cancellation not retryable")
+	}
+	// A sharded block whose neighbor data vanished between drafting and
+	// execution waits for the next tick instead of stopping the node.
+	if !transientProduction(fmt.Errorf("execute: list: %w", fmt.Errorf("neighbor data unavailable: %w", chaincap.ErrDependency))) {
+		t.Fatal("missing dependency stops production")
+	}
+	// The import of an own block that raced a neighbor reorg fails with
+	// several dependency causes at once (diverged view, reference no
+	// longer canonical): still transient.
+	both := fmt.Errorf("shard 1@91: %w", fmt.Errorf("%w: %w: shard 1 slot 91", fmt.Errorf("unavailable: %w", chaincap.ErrDependency), fmt.Errorf("not canonical: %w", chaincap.ErrDependency)))
+	if !transientProduction(both) {
+		t.Fatal("dependency failure with several causes stops production")
+	}
+	if transientProduction(errors.Join(fmt.Errorf("%w", chaincap.ErrDependency), errors.New("disk failure"))) {
+		t.Fatal("dependency mixed with a local failure swallowed")
 	}
 }
 
