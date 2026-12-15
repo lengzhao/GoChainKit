@@ -108,6 +108,16 @@
 
 ## 可执行示例
 
+快速演示使用临时目录，启动两个分片，每片 7 个节点。用同一账户从分片 0 向分片 1 转账 50，源片扣除 53（含手续费 3），目标片增加 50。只有源片的 nonce 递增。
+
+```sh
+QUICK=1 VALIDATORS=7 bash scripts/shard-wallet-demo.sh
+```
+
+运行结束后脚本停止节点，打印最终余额文件 `reports/balances.json` 的路径。这里观察到的是余额变化，尚不能独立验证这笔交易在目标片的到账记录。
+
+完整演示还包括离线签名、反向转账和合约调用。
+
 ```sh
 scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_SECONDS=4
 ```

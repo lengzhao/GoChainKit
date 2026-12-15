@@ -31,10 +31,14 @@
 # Environment: DEMO_DIR (default data/wallet-demo), SHARDS (2), VALIDATORS (4),
 # GATEWAY_LISTEN (127.0.0.1:28999), P2P_PORT/API_PORT bases, KEEP=1 leaves
 # the network running.
+# QUICK=1 runs just the account and 0 -> 1 transfer demo in a fresh directory.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 DIR=${DEMO_DIR:-$ROOT/data/wallet-demo}
+if [ "${QUICK:-0}" = 1 ] && [ -z "${DEMO_DIR:-}" ]; then
+	DIR="$(mktemp -d)/demo"
+fi
 BIN="$DIR/bin"
 NETDIR="$DIR/net"
 SHARDS=2 # the fee and transfer checks below are written for two chains
@@ -135,6 +139,22 @@ A=$(account_of 0 key); AADDR=$(account_of 0 address)   # one key, funded on ever
 B=$(account_of 1 address)
 bal() { wallet balance --all --key "$A" >/dev/null; }   # sets $OUT to every chain's account
 
+cross_transfer() {
+	local src=$1 dst=$2 amount=$3 fee=$4
+	bal; sb=$(field "$OUT" $src.balance); sn=$(field "$OUT" $src.nonce); db=$(field "$OUT" $dst.balance); dn=$(field "$OUT" $dst.nonce)
+	wallet transfer --shard "$src" --dst-shard "$dst" --key "$A" --to "$AADDR" --amount "$amount" --wait \
+		--timeout "$WAIT_TIMEOUT" --observe-timeout "$OBSERVE_TIMEOUT"
+	[ "$(field "$OUT" submitted.kind)" = xtransfer ] && [ "$(field "$OUT" submitted.dstShard)" = "$dst" ] && [ "$(field "$OUT" submitted.fee)" = "$fee" ] || die "$src->$dst transaction"
+	# Until S6 the wallet only reports an unverified balance change.
+	[ "$(field "$OUT" destination.observation)" = balance_increase_observed ] && [ "$(field "$OUT" destination.verified)" = False ] && [ "$(field "$OUT" destination.amount)" = "$amount" ] || die "$src->$dst destination observation"
+	grep -q credited <<<"$OUT" && die "$src->$dst claims arrival before S6"
+	bal
+	echo "Shard $src: $sb -> $(field "$OUT" $src.balance) | Shard $dst: $db -> $(field "$OUT" $dst.balance)"
+	[ "$(field "$OUT" $src.balance)" = $((sb - amount - fee)) ] && [ "$(field "$OUT" $src.nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
+	[ "$(field "$OUT" $dst.balance)" = $((db + amount)) ] && [ "$(field "$OUT" $dst.nonce)" = "$dn" ] || die "$src->$dst destination credit/nonce"
+	pass "chain $src -> chain $dst: destination balance +$amount observed (unverified until S6), fee $fee only on chain $src, only chain $src's nonce advanced"
+}
+
 echo; echo "== 1. platform, per-chain fees, one address on every chain"
 for _ in $(seq 60); do "$BIN/gochainkit-wallet" account balance --all --api "$GATEWAY" --keystore "$KEYS" --key "$A" >/dev/null 2>&1 && break; sleep 1; done
 wallet platform --out "$DIR/platform.json"
@@ -144,6 +164,13 @@ wallet address --key "$A"
 wallet balance --all --key "$A"
 before0=$(field "$OUT" 0.balance); before1=$(field "$OUT" 1.balance)
 pass "platform, per-chain fees, balance and nonce per chain"
+
+if [ "${QUICK:-0}" = 1 ]; then
+	cross_transfer 0 1 50 3
+	echo "$OUT" >"$R/balances.json"
+	echo "Quick demo complete. Final balances: $R/balances.json"
+	exit 0
+fi
 
 echo; echo "== 2. transfer on chain 0, priced by chain 0 (no --fee)"
 wallet transfer --shard 0 --key "$A" --to "$B" --amount 100 --wait
@@ -200,20 +227,8 @@ wallet submit --file "$DIR/c0-n2.json" --wait
 pass "the genuine chain-0 nonce-2 transaction still confirms"
 
 echo; echo "== 5. cross-shard to oneself both ways (neighbor credit, explicit chain 0)"
-for leg in "0 1 50 3" "1 0 20 5"; do
-	set -- $leg; src=$1 dst=$2 amount=$3 fee=$4
-	bal; sb=$(field "$OUT" $src.balance); sn=$(field "$OUT" $src.nonce); db=$(field "$OUT" $dst.balance); dn=$(field "$OUT" $dst.nonce)
-	wallet transfer --shard "$src" --dst-shard "$dst" --key "$A" --to "$AADDR" --amount "$amount" --wait \
-		--timeout "$WAIT_TIMEOUT" --observe-timeout "$OBSERVE_TIMEOUT"
-	[ "$(field "$OUT" submitted.kind)" = xtransfer ] && [ "$(field "$OUT" submitted.dstShard)" = "$dst" ] && [ "$(field "$OUT" submitted.fee)" = "$fee" ] || die "$src->$dst transaction"
-	# Until S6 the wallet only reports an unverified balance change.
-	[ "$(field "$OUT" destination.observation)" = balance_increase_observed ] && [ "$(field "$OUT" destination.verified)" = False ] && [ "$(field "$OUT" destination.amount)" = "$amount" ] || die "$src->$dst destination observation"
-	grep -q credited <<<"$OUT" && die "$src->$dst claims arrival before S6"
-	bal
-	[ "$(field "$OUT" $src.balance)" = $((sb - amount - fee)) ] && [ "$(field "$OUT" $src.nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
-	[ "$(field "$OUT" $dst.balance)" = $((db + amount)) ] && [ "$(field "$OUT" $dst.nonce)" = "$dn" ] || die "$src->$dst destination credit/nonce"
-	pass "chain $src -> chain $dst: destination balance +$amount observed (unverified until S6), fee $fee only on chain $src, only chain $src's nonce advanced"
-done
+cross_transfer 0 1 50 3
+cross_transfer 1 0 20 5
 
 echo; echo "== 6. the same contract on two chains"
 wallet compile --source "$ROOT/examples/contracts/counter.contract" --out "$DIR/counter.pkg"
