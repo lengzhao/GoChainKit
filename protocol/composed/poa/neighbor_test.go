@@ -108,10 +108,13 @@ type neighborSpec struct {
 	// placeholders: every shard fills missed slots with S5x deterministic
 	// placeholders (no timeout certificates).
 	placeholders bool
-	k            uint64
-	shards       int
-	balances     []uint64
-	fees         []account.FeeTable
+	// rootCap bounds consecutive placeholders on the root (shard 0) when
+	// placeholders are on (0: no cap); it enters the root's rule identity.
+	rootCap  uint64
+	k        uint64
+	shards   int
+	balances []uint64
+	fees     []account.FeeTable
 }
 
 // treeNeighbors lists the neighbors of shard s in a tree of n shards.
@@ -160,6 +163,9 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 			}
 		}
 		c.placeholders = spec.placeholders
+		if s == 0 {
+			c.phCap = spec.rootCap
+		}
 		c.network = account.ShardNetwork(platform[:], s)
 		var alloc []assetcap.Allocation
 		if int(s) < len(spec.balances) && spec.balances[s] != 0 {
@@ -180,7 +186,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 			t.Fatal(e)
 		}
 		members, _ := NewMembers(MembersConfig{Members: c.members})
-		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Placeholders: spec.placeholders}, Deps{Members: members, Verifier: &suite.Verifier{}})
+		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Placeholders: spec.placeholders, PlaceholderCap: c.phCap}, Deps{Members: members, Verifier: &suite.Verifier{}})
 		var choice composed.Choice
 		choice, _ = NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
 		if spec.bs2p && s == 0 {

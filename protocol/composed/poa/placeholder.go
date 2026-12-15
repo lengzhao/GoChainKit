@@ -14,6 +14,7 @@ import (
 	"time"
 
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/pluginkit"
@@ -147,6 +148,12 @@ func (w *PlaceholderWorker) Step(ctx context.Context) (bool, error) {
 		var se *ScheduleError
 		if errors.As(e, &se) {
 			return false, nil // e.g. the consecutive cap: wait for a normal block
+		}
+		if errors.Is(e, shardcap.ErrUnavailable) {
+			// The neighbor view diverged from this chain since drafting
+			// (consensus.md WaitDeps, as ValidateProposal for normal
+			// blocks): wait for the linked rollback, not a fault.
+			return false, nil
 		}
 		return false, e
 	}
