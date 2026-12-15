@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -33,6 +34,14 @@ import (
 // SafetyHalt). The ledger is left untouched.
 var ErrFinalityConflict = errors.New("linked rollback would drop a finalized block")
 
+// ErrLockConflict reports that a linked rollback would delete a local block
+// a member's vote lock targets (S5.6). A lock is not finality: the neighbor
+// view still follows its choice and nothing is finalized by it, but the
+// ledger keeps the lock target and the head until a safe path exists (a
+// lock rule that releases or moves the lock, S5.9). The ledger is left
+// untouched and the check repeats.
+var ErrLockConflict = errors.New("linked rollback would delete a lock target")
+
 // RewindLedger is the ledger side of the rollback.
 type RewindLedger interface {
 	core.ChainStore
@@ -50,7 +59,9 @@ type RollbackProtocol interface {
 // neighbor branch, the head moves to the parent of the lowest stale block.
 // The returned change is empty (OldHead == NewHead) when nothing is stale.
 // Missing neighbor data wraps shardcap.ErrUnavailable: check again later.
-func Rewind(ctx context.Context, p RollbackProtocol, l RewindLedger) (chaincap.BranchChange, error) {
+// A rollback that would detach one of keep (lock targets) is refused with
+// ErrLockConflict.
+func Rewind(ctx context.Context, p RollbackProtocol, l RewindLedger, keep ...core.ID) (chaincap.BranchChange, error) {
 	head, e := l.Head(ctx)
 	if e != nil {
 		return chaincap.BranchChange{}, e
@@ -67,6 +78,38 @@ func Rewind(ctx context.Context, p RollbackProtocol, l RewindLedger) (chaincap.B
 	parent, e := p.Parent(b)
 	if e != nil {
 		return none, e
+	}
+	if len(keep) > 0 {
+		// Dropping a finalized block is the stronger refusal: ask the
+		// ledger first when it can tell without writing.
+		if c, ok := l.(interface {
+			CheckRewind(context.Context, core.ID) error
+		}); ok {
+			if e := c.CheckRewind(ctx, parent); errors.Is(e, chaincap.ErrBelowFinality) {
+				return none, fmt.Errorf("%w: block %x: %v", ErrFinalityConflict, []byte(stale), e)
+			} else if e != nil {
+				return none, e
+			}
+		}
+		var locked core.ID
+		for id := head; ; {
+			if locked == "" && slices.Contains(keep, id) {
+				locked = id
+			}
+			if id == stale {
+				break
+			}
+			blk, e := l.Block(ctx, id)
+			if e != nil {
+				return none, e
+			}
+			if id, e = p.Parent(blk); e != nil {
+				return none, e
+			}
+		}
+		if locked != "" {
+			return none, fmt.Errorf("%w: block %x (stale from %x)", ErrLockConflict, []byte(locked), []byte(stale))
+		}
 	}
 	change, e := l.Rewind(ctx, parent)
 	if errors.Is(e, chaincap.ErrBelowFinality) {
@@ -103,6 +146,14 @@ type RollbackDeps struct {
 	Ledger   RewindLedger          `json:"ledger"`
 	Pool     core.Mempool          `json:"pool"`
 	Observer observe.ChainObserver `json:"observer,omitempty"`
+	// Locks, optional (S5.6), names the local blocks vote locks target;
+	// a rollback never deletes them (ErrLockConflict).
+	Locks LockTargets `json:"locks,omitempty"`
+}
+
+// LockTargets returns the local blocks this node's vote locks target.
+type LockTargets interface {
+	LockTargets(ctx context.Context) ([]core.ID, error)
 }
 
 // RollbackStats counts rewinds.
@@ -112,6 +163,9 @@ type RollbackStats struct {
 	Deepest  int    // most blocks detached by one rewind
 	// Halted is set once a rewind would drop a finalized block.
 	Halted string
+	// LockHeld is the latest refusal to delete a lock target ("" once a
+	// rollback or a clean check succeeds).
+	LockHeld string
 }
 
 // Rollback is the node worker running Rewind periodically.
@@ -135,12 +189,24 @@ func NewRollback(c RollbackConfig, d RollbackDeps) (*Rollback, error) {
 
 // Check runs one rollback and re-admits the displaced transactions.
 func (r *Rollback) Check(ctx context.Context) (chaincap.BranchChange, error) {
-	change, e := Rewind(ctx, r.d.Protocol, r.d.Ledger)
-	if errors.Is(e, ErrFinalityConflict) {
-		r.mu.Lock()
-		r.stats.Halted = e.Error()
-		r.mu.Unlock()
+	var keep []core.ID
+	if r.d.Locks != nil {
+		var e error
+		if keep, e = r.d.Locks.LockTargets(ctx); e != nil {
+			return chaincap.BranchChange{}, e
+		}
 	}
+	change, e := Rewind(ctx, r.d.Protocol, r.d.Ledger, keep...)
+	r.mu.Lock()
+	switch {
+	case errors.Is(e, ErrFinalityConflict):
+		r.stats.Halted = e.Error()
+	case errors.Is(e, ErrLockConflict):
+		r.stats.LockHeld = e.Error()
+	case e == nil:
+		r.stats.LockHeld = ""
+	}
+	r.mu.Unlock()
 	if e != nil || len(change.Detached) == 0 {
 		return change, e
 	}
@@ -188,7 +254,7 @@ func (r *Rollback) Run(ctx context.Context) error {
 		}
 		_, e := r.Check(ctx)
 		switch {
-		case e == nil, errors.Is(e, shardcap.ErrUnavailable), errors.Is(e, core.ErrConflict), errors.Is(e, ErrSafetyHalt):
+		case e == nil, errors.Is(e, shardcap.ErrUnavailable), errors.Is(e, core.ErrConflict), errors.Is(e, ErrSafetyHalt), errors.Is(e, ErrLockConflict):
 		case errors.Is(e, ErrFinalityConflict):
 			<-ctx.Done()
 			return nil

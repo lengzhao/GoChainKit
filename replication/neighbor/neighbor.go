@@ -314,7 +314,9 @@ func (c *chain) forkHeight(a, b Header) uint64 {
 }
 
 // majorityAt is the height at which the blocks above fork up to h first
-// carry c.majority distinct signers, 0 if they never do.
+// carry c.majority distinct signers of one member-set epoch, 0 if they never
+// do. Signers of different epochs are never added up: three of the old set
+// and three of the new one are no majority of either.
 func (c *chain) majorityAt(h Header, fork uint64) uint64 {
 	if c.majority == 0 || h.Height <= fork {
 		return 0
@@ -323,13 +325,18 @@ func (c *chain) majorityAt(h Header, fork uint64) uint64 {
 	for x := h; x.Height > fork; x = c.headers[x.Parent] {
 		path = append(path, x)
 	}
-	seen := map[core.ID]bool{}
+	seen := map[uint32]map[core.ID]bool{}
 	for i := len(path) - 1; i >= 0; i-- {
-		if s := path[i].Signer; s != "" && !seen[s] {
-			seen[s] = true
-			if len(seen) >= c.majority {
-				return path[i].Height
-			}
+		x := path[i]
+		if x.Signer == "" {
+			continue
+		}
+		if seen[x.Epoch] == nil {
+			seen[x.Epoch] = map[core.ID]bool{}
+		}
+		seen[x.Epoch][x.Signer] = true
+		if len(seen[x.Epoch]) >= c.majority {
+			return x.Height
 		}
 	}
 	return 0

@@ -154,8 +154,14 @@ func TestRewindKeepsObservedFinality(t *testing.T) {
 	if _, e := s.Rewind(ctx, b128); e != nil {
 		t.Fatal(e)
 	}
+	if e := s.CheckRewind(ctx, b127); !errors.Is(e, chaincap.ErrBelowFinality) {
+		t.Fatalf("check below the observed final: %v", e)
+	}
 	if _, e := s.Rewind(ctx, b127); !errors.Is(e, chaincap.ErrBelowFinality) {
 		t.Fatalf("rewind below the observed final: %v", e)
+	}
+	if e := s.CheckRewind(ctx, b128); e != nil || head() != b128 {
+		t.Fatalf("check at the bound: %v", e)
 	}
 	s.Stop(ctx)
 	s = open()

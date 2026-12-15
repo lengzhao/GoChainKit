@@ -252,7 +252,7 @@ func TestS56C167CounterexampleKeepsLock(t *testing.T) {
 	}
 	// C kept the first-signed B history: no switch, no rollback, no lock
 	// target removed.
-	if r.switchedAt != 0 || r.rolledAt != 0 || len(C.conflicts) != 0 || n.atHeight(s4C, 160) != r.oldC160 {
+	if r.switchedAt != 0 || r.rolledAt != 0 || len(C.conflicts) != 0 || len(C.lockHeld) != 0 || n.atHeight(s4C, 160) != r.oldC160 {
 		t.Fatalf("C left the old B branch at %d / rolled at %d (conflicts %d)", r.switchedAt, r.rolledAt, len(C.conflicts))
 	}
 	if r.lockOffChainAt != 0 {
@@ -358,6 +358,9 @@ func TestS56MinorityBranchReplacedUnderS5x(t *testing.T) {
 	}
 	if r.finalAtSwitch >= 160 {
 		t.Fatalf("root finality %d covered the minority-dependent C160 before the switch", r.finalAtSwitch)
+	}
+	if len(C.lockHeld) != 0 {
+		t.Fatalf("a rollback hit a lock target: %v", C.lockHeld)
 	}
 	if r.rolledAt == 0 || len(C.conflicts) != 0 || n.atHeight(s4C, 159) != r.c159 || n.atHeight(s4C, 160) == r.oldC160 {
 		t.Fatalf("C did not return to 159 and rebuild (rolled %d, conflicts %d)", r.rolledAt, len(C.conflicts))

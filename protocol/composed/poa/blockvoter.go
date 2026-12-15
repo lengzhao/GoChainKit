@@ -78,6 +78,17 @@ func NewBlockVoter(c BlockVoterConfig, d BlockVoterDeps) (*BlockVoter, error) {
 	return v, nil
 }
 
+// LockTargets returns the commit lock's target (neighbor.LockTargets): a
+// linked rollback must not delete it (S5.6).
+func (v *BlockVoter) LockTargets(context.Context) ([]core.ID, error) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if len(v.state.Target.ID) == 0 {
+		return nil, nil
+	}
+	return []core.ID{core.ID(string(v.state.Target.ID))}, nil
+}
+
 // Lock returns the persisted commit lock and prepare record.
 func (v *BlockVoter) Lock() blockLock {
 	v.mu.Lock()
