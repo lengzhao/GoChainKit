@@ -50,6 +50,8 @@ type s510Case struct {
 	crashAt   uint64
 	restoreAt uint64
 	top       uint64
+	// keep: in YX the rejoiners keep their X data (no wipe).
+	keep bool
 }
 
 // s510Result extends the S5.4c record with what the parent saw when B's
@@ -77,6 +79,9 @@ func runS510(t *testing.T, cs s510Case) *s510Result {
 	n := x.n
 	alice := n.user.addr
 	A, B, C := n.shards[s4A], n.shards[s4B], n.shards[s4C]
+	for _, c := range n.shards {
+		c.depthRejects = map[string]int{}
+	}
 	p100 := Proposer(100, 0, len(A.nodes))
 	g1 := []int{p100, (p100 + 1) % 7, (p100 + 2) % 7, (p100 + 3) % 7}
 	if slices.Contains(g1, s510Y) {
@@ -152,7 +157,7 @@ func runS510(t *testing.T, cs s510Case) *s510Result {
 		case cs.crashAt + 3:
 			for _, i := range rejoin {
 				m := A.nodes[i]
-				if cs.order == "YX" {
+				if cs.order == "YX" && !cs.keep {
 					// X data lost: the slot file (double-sign guard) stays.
 					if e := os.Remove(filepath.Join(m.dir, "chain.db")); e != nil {
 						t.Fatal(e)
@@ -294,6 +299,11 @@ func s510Verdict(t *testing.T, cs s510Case, r *s510Result) (recovered bool) {
 	t.Logf("RESULT finals A %d B %d C %d | heads A %d B %d C %d | B alerts %v | C alerts %v | rollback conflicts B %d C %d | alarms %v",
 		x.low(s4A), x.low(s4B), x.low(s4C), x.head(s4A), x.head(s4B), x.head(s4C),
 		alertKinds(n.syncs[s4B].Conflicts()), alertKinds(n.syncs[s4C].Conflicts()), len(B.conflicts), len(C.conflicts), x.alarms)
+	for s, c := range n.shards {
+		if len(c.depthRejects) > 0 {
+			t.Logf("RESULT shard %d refused side branches for fork depth (>64): %v", s, c.depthRejects)
+		}
+	}
 	for i, e := range C.lockHeld {
 		t.Logf("RESULT C m%d lock held: %v", i, e)
 		break
@@ -351,8 +361,9 @@ func TestS510(t *testing.T) {
 			{"XY-unlocked", s510Case{order: "XY", crashAt: 121, restoreAt: 140, top: 260}},
 			{"XY-locked", s510Case{order: "XY", crashAt: 121, restoreAt: 195, top: 290}},
 			{"XY-final", s510Case{order: "XY", crashAt: 181, restoreAt: 240, top: 330}},
+			{"YX-keep", s510Case{order: "YX", crashAt: 121, restoreAt: 140, top: 260, keep: true}},
 			{"YX-unlocked", s510Case{order: "YX", crashAt: 121, restoreAt: 140, top: 260}},
-			{"YX-locked", s510Case{order: "YX", crashAt: 121, restoreAt: 165, top: 280}},
+			{"YX-locked", s510Case{order: "YX", crashAt: 121, restoreAt: 172, top: 290}},
 			{"YX-final", s510Case{order: "YX", crashAt: 121, restoreAt: 220, top: 320}},
 		} {
 			cs := c.cs

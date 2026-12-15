@@ -21,6 +21,7 @@ import (
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/storage"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -108,6 +109,9 @@ type cluster struct {
 	// descent (S5.10) wraps the ClaimChoice in a DescentChoice with this
 	// signer majority (0: score only); nil keeps the pairwise choice.
 	descent *int
+	// depthRejects, when set, counts side branches refused for fork depth
+	// during sync (by from→to) instead of failing.
+	depthRejects map[string]int
 	// voterConfig adjusts each member's voter configuration (S5x).
 	voterConfig func(*VoterConfig)
 	// placeholders runs the S5x placeholder mode: rules accept unsigned
@@ -490,6 +494,12 @@ func (c *cluster) sync(from, to *clusterNode) {
 	}
 	for i := len(missing) - 1; i >= 0; i-- {
 		if e := c.deliver(to, missing[i]); e != nil {
+			// S5.10 records branches a store refuses for depth (data
+			// availability) instead of failing the run.
+			if c.depthRejects != nil && strings.Contains(e.Error(), "fork_depth") {
+				c.depthRejects[fmt.Sprintf("m%02d→m%02d", from.index, to.index)]++
+				return
+			}
 			c.t.Fatalf("sync m%02d→m%02d: %v", from.index, to.index, e)
 		}
 	}
