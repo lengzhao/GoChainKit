@@ -208,3 +208,34 @@ func (s *KVStore) RaiseFloor(ctx context.Context, id core.ID) error {
 }
 
 var _ chaincap.Rewinder = (*KVStore)(nil)
+
+// CheckRewind reports, without writing, whether Rewind(to) would be refused
+// for dropping a finalized block (chain.ErrBelowFinality): the persisted
+// floor and the head's own finality must both stay ancestors of to.
+func (s *KVStore) CheckRewind(ctx context.Context, to core.ID) error {
+	s.pruneMu.RLock()
+	defer s.pruneMu.RUnlock()
+	s.sideMu.Lock()
+	defer s.sideMu.Unlock()
+	head, e := s.Head(ctx)
+	if e != nil || to == head {
+		return e
+	}
+	v := s.storedView(ctx)
+	hl, e := v.link(head)
+	if e != nil {
+		return e
+	}
+	if v.floorErr != nil {
+		return v.floorErr
+	}
+	for _, f := range []core.ID{v.floor, hl.Finalized} {
+		if f == "" {
+			continue
+		}
+		if ok, e := v.isAncestor(f, to); e != nil || !ok {
+			return errors.Join(chaincap.ErrBelowFinality, e)
+		}
+	}
+	return nil
+}

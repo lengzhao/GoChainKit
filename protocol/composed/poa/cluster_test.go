@@ -122,6 +122,9 @@ type cluster struct {
 	// exactly the finalized block, provided that block is still the head's
 	// ancestor at its height: the checkpoint itself never moves.
 	headLag bool
+	// lockHeld records a member's ErrLockConflict (S5.6: a rollback that
+	// would delete its lock target is refused); the ledger stays untouched.
+	lockHeld map[int]error
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -617,8 +620,19 @@ func (c *cluster) rollback() bool {
 		if !n.online {
 			continue
 		}
-		change, e := neighbor.Rewind(c.ctx, n.p, n.store)
+		var keep []core.ID
+		if n.bvoter != nil {
+			keep, _ = n.bvoter.LockTargets(c.ctx)
+		}
+		change, e := neighbor.Rewind(c.ctx, n.p, n.store, keep...)
 		if errors.Is(e, shardcap.ErrUnavailable) {
+			continue
+		}
+		if errors.Is(e, neighbor.ErrLockConflict) {
+			if c.lockHeld == nil {
+				c.lockHeld = map[int]error{}
+			}
+			c.lockHeld[n.index] = e
 			continue
 		}
 		if errors.Is(e, neighbor.ErrFinalityConflict) && c.conflicts != nil {
