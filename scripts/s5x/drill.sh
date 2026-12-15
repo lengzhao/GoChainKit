@@ -79,13 +79,16 @@ cat "$OUT/verdict.log"
 # Finality agreement: every member's finalized block at common heights.
 python3 "$TOOLS/agree.py" "$OUT/net/network.json" > "$OUT/agree.log" || true
 # State roots at common heights on every member (block by height).
-python3 - "$OUT/net/network.json" > "$OUT/roots.log" <<'PY'
+python3 - "$OUT/net/network.json" > "$OUT/roots.log" <<'PY' || echo "roots.log incomplete" >&2
 import json, sys, base64, urllib.request
 net = json.load(open(sys.argv[1]))
 for s, sh in enumerate(net["shards"]):
     heads = []
     for n in sh["nodes"]:
-        r = json.load(urllib.request.urlopen(n["api"] + "/v1/chain/head", timeout=2))
+        try:
+            r = json.load(urllib.request.urlopen(n["api"] + "/v1/chain/head", timeout=2))
+        except Exception:
+            continue  # offline member
         heads.append(json.loads(base64.b64decode(r["data"]))["Header"]["Height"])
     top = min(heads) - 2
     for h in sorted({60, 89, 100, 119, 130, 160, top}):
