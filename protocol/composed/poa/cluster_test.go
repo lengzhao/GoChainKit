@@ -117,6 +117,11 @@ type cluster struct {
 	// conflicts, when non-nil, records a member's ErrFinalityConflict
 	// instead of failing (gap reproductions); the ledger stays untouched.
 	conflicts map[int]error
+	// headLag (S5.6) accepts a head whose own header records an older
+	// checkpoint than the member already saw, as after a linked rollback to
+	// exactly the finalized block, provided that block is still the head's
+	// ancestor at its height: the checkpoint itself never moves.
+	headLag bool
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -714,7 +719,18 @@ func (c *cluster) check() {
 			c.t.Fatal(e)
 		}
 		if f.Finalized.Height < n.finalized.Height {
-			c.t.Fatalf("m%02d finality regressed %d→%d", n.index, n.finalized.Height, f.Finalized.Height)
+			if !c.headLag {
+				c.t.Fatalf("m%02d finality regressed %d→%d", n.index, n.finalized.Height, f.Finalized.Height)
+			}
+			h := c.head(n)
+			id := h.ID()
+			for v := h; v.Header.Height > n.finalized.Height; v = c.block(n, id) {
+				id = core.ID(string(v.Header.Parent))
+			}
+			if !bytes.Equal([]byte(id), n.finalized.ID) {
+				c.t.Fatalf("m%02d head %d left its finalized %d", n.index, h.Header.Height, n.finalized.Height)
+			}
+			continue
 		}
 		// Walk the finalized chain down to the previous finalized checkpoint,
 		// recording every height globally.
