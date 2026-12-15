@@ -3,7 +3,9 @@ package poa
 // S5x experiment (docs: s5-drill design notes; not part of the default
 // protocol): a non-root shard does not vote. Its block b is final when
 //  1. b and its canonical descendants carry at least Majority distinct
-//     signers (unsigned blocks do not count), and
+//     signers (unsigned blocks do not count) of one member-set epoch at or
+//     after b's own (a pre-authorized new set may cover the old set's tail;
+//     epochs are never pooled, shardcap.Support), and
 //  2. the parent shard's finalized chain, at the fixed offset slot(b)+K,
 //     references exactly b.
 // The tracker evaluates both on the local ledger and the parent view of the
@@ -57,6 +59,9 @@ type SupportFinalityDeps struct {
 	Protocol *composed.Protocol `json:"protocol"`
 	Ledger   FloorLedger        `json:"ledger"`
 	Parent   ParentView         `json:"parent"`
+	// Members gives the epoch of each height under a pre-authorized
+	// handover schedule; nil means a single epoch.
+	Members interface{ EpochAt(uint64) uint32 } `json:"members,omitempty"`
 }
 
 // SupportFinality is the tracker worker.
@@ -115,9 +120,11 @@ func (s *SupportFinality) Final() (uint64, core.ID) {
 // Check runs one evaluation and returns the new final height.
 //
 // Signer support is monotone in height: a lower block has every signer of
-// a higher one among its descendants. So the tracker walks down from the
-// head only until Majority distinct signers are seen (height top); every
-// block at or below top meets condition 1. Condition 2 (the parent's
+// a higher one among its descendants, and its epoch is not later, so every
+// epoch that may support the higher block may support it too. So the
+// tracker walks down from the head only until one eligible epoch holds
+// Majority distinct signers (height top); every block at or below top meets
+// condition 1. Condition 2 (the parent's
 // finalized anchor) is then checked height by height upward from the current
 // final block, reading block IDs through the ledger's height index, and the
 // walk stops at the first height without the exact anchor: no height is ever
@@ -188,7 +195,7 @@ func (s *SupportFinality) Check(ctx context.Context) (uint64, error) {
 }
 
 // scanSuffix returns the highest height above cur whose suffix up to head
-// has Majority distinct producers. It reuses the cached producers when head
+// has Majority distinct producers of one epoch at or after its own. It reuses the cached producers when head
 // extends the cached tip and drops them otherwise.
 func (s *SupportFinality) scanSuffix(ctx context.Context, index chaincap.AncestorIndex, head core.ID, cur uint64) (uint64, bool, error) {
 	c := &s.scan
@@ -236,16 +243,23 @@ func (s *SupportFinality) scanSuffix(ctx context.Context, index chaincap.Ancesto
 		c.prods = append(c.prods, fresh[i])
 	}
 	c.tip, c.tipH = head, headH
-	seen := map[string]bool{}
+	seen := shardcap.Support{}
 	for i := len(c.prods) - 1; i >= 0; i-- {
-		if p := c.prods[i]; p != "" {
-			seen[p] = true
-		}
-		if len(seen) >= s.c.Majority {
-			return c.base + 1 + uint64(i), true, nil
+		h := c.base + 1 + uint64(i)
+		ep := s.epoch(h)
+		seen.Add(ep, core.ID(c.prods[i]))
+		if seen.Met(ep, s.c.Majority) {
+			return h, true, nil
 		}
 	}
 	return 0, false, nil
+}
+
+func (s *SupportFinality) epoch(h uint64) uint32 {
+	if s.d.Members == nil {
+		return 0
+	}
+	return s.d.Members.EpochAt(h)
 }
 
 func (s *SupportFinality) Run(ctx context.Context) error {

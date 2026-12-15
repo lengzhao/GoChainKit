@@ -2,6 +2,7 @@ package poa
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -45,7 +46,7 @@ func (s clusterServing) local() (*neighbor.Local, error) {
 	if s.down != nil && s.down.Load() {
 		return nil, fmt.Errorf("%w: shard offline", shardcap.ErrUnavailable)
 	}
-	n := s.c.nodes[0]
+	n := s.c.nodes[s.c.serve]
 	if s.from != nil {
 		n = s.c.nodes[s.from.Load()]
 	}
@@ -117,11 +118,17 @@ type neighborSpec struct {
 	placeholders bool
 	// rootCap bounds consecutive placeholders on the root (shard 0) when
 	// placeholders are on (0: no cap); it enters the root's rule identity.
-	rootCap  uint64
-	k        uint64
-	shards   int
-	balances []uint64
-	fees     []account.FeeTable
+	rootCap uint64
+	k       uint64
+	shards  int
+	// handover reshapes shard 1's cluster before genesis (S5x
+	// pre-authorized member-set epochs).
+	handover func(*cluster)
+	// childMajority is the child signer support the root's votes need
+	// (default 3, a majority of 4).
+	childMajority int
+	balances      []uint64
+	fees          []account.FeeTable
 }
 
 // treeNeighbors lists the neighbors of shard s in a tree of n shards.
@@ -162,10 +169,10 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		c := newClusterSpec(t, 4, byte(s+1))
 		if spec.s5x {
 			if s == 0 && spec.bs2p {
-				c.bs2p, c.bs2pMajority = true, 3
+				c.bs2p, c.bs2pMajority = true, cmp.Or(spec.childMajority, 3)
 				c.voterConfig = func(v *VoterConfig) { v.NoVotes = true }
 			} else if s == 0 {
-				c.voterConfig = func(v *VoterConfig) { v.Gating, v.Majority = "support", 3 }
+				c.voterConfig = func(v *VoterConfig) { v.Gating, v.Majority = "support", cmp.Or(spec.childMajority, 3) }
 			} else {
 				c.voterConfig = func(v *VoterConfig) { v.NoVotes = true }
 			}
@@ -193,7 +200,10 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		if e != nil {
 			t.Fatal(e)
 		}
-		members, _ := NewMembers(MembersConfig{Members: c.members})
+		if s == 1 && spec.handover != nil {
+			spec.handover(c)
+		}
+		members, _ := NewMembers(c.memberConfig())
 		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Placeholders: spec.placeholders, PlaceholderCap: c.phCap}, Deps{Members: members, Verifier: &suite.Verifier{}})
 		var choice composed.Choice
 		choice, _ = NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
@@ -221,7 +231,8 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		var shards []NeighborShard
 		serving := map[uint32]neighbor.Serving{}
 		for _, o := range treeNeighbors(s, count) {
-			ns := NeighborShard{Layout: net.layouts[o], Members: net.shards[o].members, Genesis: raws[o]}
+			mc := net.shards[o].memberConfig()
+			ns := NeighborShard{Layout: net.layouts[o], Members: mc.Members, Epochs: mc.Epochs, Genesis: raws[o]}
 			if spec.bs2p && o == 0 {
 				ns.Rule = "bs2p"
 			}
