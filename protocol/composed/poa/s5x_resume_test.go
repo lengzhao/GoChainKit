@@ -1,9 +1,12 @@
 package poa
 
 import (
+	"context"
 	"sync"
 	"testing"
+	"time"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -178,4 +181,112 @@ func TestS5xTrackerResumesInBatchesWithoutSkipping(t *testing.T) {
 		t.Fatalf("persisted floor %x, tracker %x (%v)", floor, id, e)
 	}
 	t.Logf("before outage %d, gap at %d, fork at %d, final %d", h0, gap, gap+6, hf)
+}
+
+// rewoundLedger reports an older head until released: the shape of a rewind
+// (the new head is not an extension of the scanned tip).
+type rewoundLedger struct {
+	FloorLedger
+	head core.ID
+}
+
+func (r *rewoundLedger) Head(ctx context.Context) (core.ID, error) {
+	if r.head != "" {
+		return r.head, nil
+	}
+	return r.FloorLedger.Head(ctx)
+}
+
+func (r *rewoundLedger) LedgerHeight(ctx context.Context, id core.ID) (uint64, error) {
+	return r.FloorLedger.(chaincap.AncestorIndex).LedgerHeight(ctx, id)
+}
+
+func (r *rewoundLedger) AncestorAt(ctx context.Context, anchor core.ID, h uint64) (core.ID, error) {
+	return r.FloorLedger.(chaincap.AncestorIndex).AncestorAt(ctx, anchor, h)
+}
+
+// S5x tracker scan cost: while fewer than Majority distinct members sign the
+// unfinalized suffix (a long run of unsigned placeholders, or members
+// offline), every Check would walk the whole suffix again. With the cache a
+// Check reads only the blocks added since the previous one; a rewind drops
+// the cache, and results always equal a fresh full scan.
+func TestS5xTrackerScanIsIncremental(t *testing.T) {
+	n := newNeighborNetWith(t, neighborSpec{s5x: true, k: nbrK, balances: []uint64{1_000_000, 0}})
+	child := n.shards[1]
+	m := child.nodes[0]
+	led := &rewoundLedger{FloorLedger: m.store}
+	// Majority 5 of 4 members: the suffix is never supported.
+	tr, e := NewSupportFinality(SupportFinalityConfig{Majority: 5, Parent: 0}, SupportFinalityDeps{Protocol: m.p, Ledger: led, Parent: n.syncs[1]})
+	if e != nil {
+		t.Fatal(e)
+	}
+	full := 0
+	for slot := 1; slot <= 120; slot++ {
+		n.step()
+		before := tr.scan.Reads
+		if _, e := tr.Check(n.ctx); e != nil {
+			t.Fatal(e)
+		}
+		reads := tr.scan.Reads - before
+		full += int(child.head(m).Header.Height) // what a full rescan reads
+		// One step adds one block (or a few after a catch-up): the head read
+		// plus the new blocks.
+		if reads > 4 {
+			t.Fatalf("slot %d: Check read %d blocks for a %d-block suffix", slot, reads, child.head(m).Header.Height)
+		}
+		if slot%40 == 0 {
+			start := time.Now()
+			for range 100 {
+				if _, e := tr.Check(n.ctx); e != nil {
+					t.Fatal(e)
+				}
+			}
+			idle := time.Since(start) / 100
+			head, _ := led.Head(n.ctx)
+			fresh := &SupportFinality{c: tr.c, d: tr.d}
+			start = time.Now()
+			for range 10 {
+				fresh.scan = suffixScan{}
+				if _, _, e := fresh.scanSuffix(n.ctx, m.store, head, 0); e != nil {
+					t.Fatal(e)
+				}
+			}
+			t.Logf("slot %3d: suffix %3d blocks; cached Check %d reads, idle %v; full rescan %d reads, %v; total reads %d (full rescans each Check: %d)",
+				slot, len(tr.scan.prods), reads, idle, fresh.scan.Reads, time.Since(start)/10, tr.scan.Reads, full)
+		}
+	}
+	// Rewind shape: the head moves back 10 blocks, then forward again.
+	tip := child.head(m)
+	back, e := m.store.AncestorAt(n.ctx, tip.ID(), tip.Header.Height-10)
+	if e != nil {
+		t.Fatal(e)
+	}
+	led.head = back
+	if _, e := tr.Check(n.ctx); e != nil {
+		t.Fatal(e)
+	}
+	if tr.scan.tip != back || uint64(len(tr.scan.prods)) != tip.Header.Height-10 {
+		t.Fatalf("cache not rebuilt on rewind: tip %x, %d heights", tr.scan.tip, len(tr.scan.prods))
+	}
+	led.head = ""
+	if _, e := tr.Check(n.ctx); e != nil {
+		t.Fatal(e)
+	}
+	// Equivalence with a fresh tracker at a reachable majority.
+	for _, maj := range []int{2, 3, 4} {
+		a, _ := NewSupportFinality(SupportFinalityConfig{Majority: maj, Parent: 0}, SupportFinalityDeps{Protocol: m.p, Ledger: led, Parent: n.syncs[1]})
+		for range 25 {
+			n.step()
+			if _, e := a.Check(n.ctx); e != nil {
+				t.Fatal(e)
+			}
+		}
+		head, _ := led.Head(n.ctx)
+		fresh := &SupportFinality{c: a.c, d: a.d}
+		got, gotOK, _ := a.scanSuffix(n.ctx, m.store, head, a.height)
+		want, wantOK, _ := fresh.scanSuffix(n.ctx, m.store, head, a.height)
+		if got != want || gotOK != wantOK {
+			t.Fatalf("majority %d: cached top %d/%v, full scan %d/%v", maj, got, gotOK, want, wantOK)
+		}
+	}
 }

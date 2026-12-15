@@ -67,6 +67,21 @@ type SupportFinality struct {
 	mu       sync.Mutex
 	height   uint64
 	id       core.ID
+	// scan caches the producers of the unfinalized suffix (Check is
+	// single-threaded: Run is its only caller besides tests).
+	scan suffixScan
+}
+
+// suffixScan holds the producers of heights (base, tip] on the chain ending
+// at tip, so a Check reads only blocks added since the last one. It is
+// dropped when the head no longer extends tip (a reorg or rewind).
+type suffixScan struct {
+	base  uint64
+	tip   core.ID
+	tipH  uint64
+	prods []string // prods[i] is the producer at height base+1+i ("" unsigned)
+	// Reads counts ledger block reads by the scan (tests and metrics).
+	Reads int
 }
 
 func NewSupportFinality(c SupportFinalityConfig, d SupportFinalityDeps) (*SupportFinality, error) {
@@ -131,37 +146,14 @@ func (s *SupportFinality) Check(ctx context.Context) (uint64, error) {
 			}
 		}
 	}
-	// Condition 1: highest height whose suffix holds a signer majority.
-	seen := map[string]bool{}
-	var top uint64
-	found := false
-	for id := head; ; {
-		b, e := s.d.Ledger.Block(ctx, id)
-		if e != nil {
-			return cur, e
-		}
-		v, e := composed.Unwrap(b)
-		if e != nil {
-			return cur, e
-		}
-		if v.Header.Height <= cur {
-			break
-		}
-		if len(v.Header.Producer) != 0 {
-			seen[string(v.Header.Producer)] = true
-		}
-		if len(seen) >= s.c.Majority {
-			top, found = v.Header.Height, true
-			break
-		}
-		id = core.ID(string(v.Header.Parent))
-	}
-	if !found {
-		return cur, nil
-	}
 	index, ok := s.d.Ledger.(chaincap.AncestorIndex)
 	if !ok {
 		return cur, fmt.Errorf("support finality: ledger has no height index")
+	}
+	// Condition 1: highest height whose suffix holds a signer majority.
+	top, found, e := s.scanSuffix(ctx, index, head, cur)
+	if e != nil || !found {
+		return cur, e
 	}
 	final, finalID := cur, core.ID("")
 	for h := cur + 1; h <= top && h <= cur+uint64(s.c.Depth); h++ {
@@ -193,6 +185,67 @@ func (s *SupportFinality) Check(ctx context.Context) (uint64, error) {
 	s.height, s.id = final, finalID
 	s.mu.Unlock()
 	return final, nil
+}
+
+// scanSuffix returns the highest height above cur whose suffix up to head
+// has Majority distinct producers. It reuses the cached producers when head
+// extends the cached tip and drops them otherwise.
+func (s *SupportFinality) scanSuffix(ctx context.Context, index chaincap.AncestorIndex, head core.ID, cur uint64) (uint64, bool, error) {
+	c := &s.scan
+	hb, e := s.d.Ledger.Block(ctx, head)
+	c.Reads++
+	if e != nil {
+		return 0, false, e
+	}
+	hv, e := composed.Unwrap(hb)
+	if e != nil {
+		return 0, false, e
+	}
+	headH := hv.Header.Height
+	valid := c.tip != "" && c.base <= cur && cur <= c.tipH && c.tipH <= headH
+	if valid {
+		id, e := index.AncestorAt(ctx, head, c.tipH)
+		valid = e == nil && id == c.tip
+	}
+	if !valid {
+		*c = suffixScan{base: cur, tipH: cur, Reads: c.Reads}
+	}
+	// Drop heights that became final.
+	if cur > c.base {
+		c.prods = c.prods[cur-c.base:]
+		c.base = cur
+	}
+	// Read the blocks above the cached tip, newest first.
+	var fresh []string
+	for id, v := head, hv; v.Header.Height > c.tipH; {
+		fresh = append(fresh, string(v.Header.Producer))
+		if v.Header.Height == c.tipH+1 {
+			break
+		}
+		id = core.ID(string(v.Header.Parent))
+		b, e := s.d.Ledger.Block(ctx, id)
+		c.Reads++
+		if e != nil {
+			return 0, false, e
+		}
+		if v, e = composed.Unwrap(b); e != nil {
+			return 0, false, e
+		}
+	}
+	for i := len(fresh) - 1; i >= 0; i-- {
+		c.prods = append(c.prods, fresh[i])
+	}
+	c.tip, c.tipH = head, headH
+	seen := map[string]bool{}
+	for i := len(c.prods) - 1; i >= 0; i-- {
+		if p := c.prods[i]; p != "" {
+			seen[p] = true
+		}
+		if len(seen) >= s.c.Majority {
+			return c.base + 1 + uint64(i), true, nil
+		}
+	}
+	return 0, false, nil
 }
 
 func (s *SupportFinality) Run(ctx context.Context) error {
