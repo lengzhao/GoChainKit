@@ -2,11 +2,15 @@ package poa
 
 import (
 	"errors"
+	"net/http/httptest"
+	"path/filepath"
 	"testing"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/testbackend"
+	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 )
@@ -338,5 +342,129 @@ func (n *neighborNet) checkS54Finality(top uint64, rebuilt map[int]core.ID) {
 				t.Fatalf("shard %d rewind below persisted finality: %v", s, e)
 			}
 		}
+	}
+}
+
+// syncAt opens a fresh neighbor Sync for shard s on its own archive at path,
+// fetching from the given provider URLs.
+func (n *neighborNet) syncAt(s int, path string, urls ...string) (*neighbor.Sync, func()) {
+	n.t.Helper()
+	db, e := testbackend.Bolt(n.t, path).Open(n.ctx)
+	if e != nil {
+		n.t.Fatal(e)
+	}
+	store, e := neighbor.NewStore(n.ctx, db)
+	if e != nil {
+		n.t.Fatal(e)
+	}
+	cfg, e := neighbor.ConfigFor(n.layouts[s])
+	if e != nil {
+		n.t.Fatal(e)
+	}
+	var providers []neighbor.Provider
+	for _, u := range urls {
+		c, e := neighbor.NewClient(u, nil)
+		if e != nil {
+			n.t.Fatal(e)
+		}
+		providers = append(providers, c)
+	}
+	sync, e := neighbor.New(n.ctx, cfg, n.vs[s], store, providers...)
+	if e != nil {
+		n.t.Fatal(e)
+	}
+	return sync, func() { db.Close() }
+}
+
+// CV-20 on three real PoA shards: A's whole member set equivocates — a
+// twin of A with the same keys and genesis finalizes a different chain. B,
+// fetching A from an honest and from the twin's server, holds two validly
+// finalized conflicting headers: it raises the isolation alert (SafetyHalt)
+// naming both, stops voting on and rebuilding over A, keeps serving C, and
+// the alert survives a restart. (Forged finality is rejected outright:
+// TestNeighborVerifierRejectsForgery.)
+func TestS54ConflictingFinalityIsolatesThreeShards(t *testing.T) {
+	const k = 30
+	n := newNeighborNetWith(t, neighborSpec{k: k, shards: 3, balances: []uint64{0, 100, 0}})
+	A := n.shards[shardA]
+	twin := newClusterSpec(t, len(A.members), byte(shardA+1))
+	twin.network, twin.model, twin.layout = A.network, A.model, A.layout
+	refs, closeRefs := n.syncAt(shardA, filepath.Join(t.TempDir(), "twin-neighbor.db"), n.urls[shardA])
+	defer closeRefs()
+	twin.refs = refs
+	twin.boot()
+	defer twin.close()
+	if twin.genesis != A.genesis {
+		t.Fatal("twin does not share A's genesis")
+	}
+	// The twin diverges at height 2 with a transaction the real A never saw.
+	chain := twin.nodes[0].p.ExecutionModel().(*account.Engine).Chain()
+	raw := local(shardA, 1, 1, 0, xsUser(1, 't').addr)
+	if e := raw.Sign(n.ctx, suite.Key(n.user.key), chain); e != nil {
+		t.Fatal(e)
+	}
+	tx, e := account.Wrap(raw, chain)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for slot := 1; slot <= 12; slot++ {
+		if slot == 2 {
+			twin.pool = append(twin.pool, tx)
+		}
+		n.step()
+		twin.step()
+	}
+	honest, forked := A.head(A.nodes[0]), twin.head(twin.nodes[0])
+	hf, _ := HeaderFinality(honest)
+	tf, _ := HeaderFinality(forked)
+	if hf.Finalized.Height < 3 || tf.Finalized.Height < 3 {
+		t.Fatalf("both sides must finalize past the fork: %d / %d", hf.Finalized.Height, tf.Finalized.Height)
+	}
+	if A.block(A.nodes[0], n.atHeight(shardA, 2)).ID() == twin.block(twin.nodes[0], twin.ancestorAt(twin.nodes[0], 2)).ID() {
+		t.Fatal("twin did not diverge at 2")
+	}
+	srv := httptest.NewServer(neighbor.Handler(neighbor.Static(map[uint32]neighbor.Serving{shardA: clusterServing{c: twin}}), 2))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "observer.db")
+	obs, closeObs := n.syncAt(shardB, path, n.urls[shardB], srv.URL)
+	if e := obs.Prefetch(n.ctx); e != nil && !errors.Is(e, shardcap.ErrUnavailable) && !errors.Is(e, neighbor.ErrSafetyHalt) {
+		t.Fatal(e)
+	}
+	if _, e := obs.Header(n.ctx, shardA, forked.ID()); !errors.Is(e, neighbor.ErrSafetyHalt) {
+		if _, e2 := obs.Header(n.ctx, shardA, honest.ID()); !errors.Is(e2, neighbor.ErrSafetyHalt) {
+			t.Fatalf("conflicting finality not detected: %v / %v", e, e2)
+		}
+	}
+	halts := obs.Halts()
+	if len(halts) != 1 || halts[0].Shard != shardA {
+		t.Fatalf("halts %+v", halts)
+	}
+	named := map[core.ID]bool{}
+	for _, raw := range [][]byte{halts[0].A, halts[0].B} {
+		id, _, e := n.vs[shardB].Link(shardA, raw)
+		if e != nil {
+			t.Fatal(e)
+		}
+		named[id] = true
+	}
+	t.Logf("isolation alert on A: %s (evidence names %d headers)", halts[0].Err, len(named))
+	if len(named) != 2 {
+		t.Fatal("evidence does not name two conflicting headers")
+	}
+	if ok, e := obs.Finalized(n.ctx, shardA, n.atHeight(shardA, 1)); ok || !errors.Is(e, neighbor.ErrSafetyHalt) {
+		t.Fatalf("votes over A not stopped: %v %v", ok, e)
+	}
+	if _, _, e := obs.Fork(n.ctx, shardA, n.atHeight(shardA, 1)); !errors.Is(e, neighbor.ErrSafetyHalt) {
+		t.Fatalf("rollback over A not stopped: %v", e)
+	}
+	cf, _ := HeaderFinality(n.shards[shardC].head(n.shards[shardC].nodes[0]))
+	if ok, e := obs.Finalized(n.ctx, shardC, core.ID(string(cf.Finalized.ID))); e != nil || !ok {
+		t.Fatalf("C isolated too: %v %v", ok, e)
+	}
+	closeObs()
+	again, closeAgain := n.syncAt(shardB, path)
+	defer closeAgain()
+	if h := again.Halts(); len(h) != 1 || h[0].Shard != shardA {
+		t.Fatalf("restart forgot the alert: %+v", h)
 	}
 }
