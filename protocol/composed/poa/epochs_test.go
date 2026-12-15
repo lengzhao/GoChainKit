@@ -41,7 +41,9 @@ func TestPreAuthorizedEpochSchedule(t *testing.T) {
 	if again.Identity() != plain.Identity() || again.EpochAt(1<<40) != 0 {
 		t.Fatal("a provider without a schedule changed")
 	}
-	for _, bad := range [][]MemberEpoch{{{From: 0, Members: next}}, {{From: 5, Members: next}, {From: 5, Members: old}}, {{From: 5}}} {
+	bigger, smaller := epochMembers("c", "d", "e"), epochMembers("c")
+	for _, bad := range [][]MemberEpoch{{{From: 0, Members: next}}, {{From: 5, Members: next}, {From: 5, Members: old}}, {{From: 5}},
+		{{From: 5, Members: bigger}}, {{From: 5, Members: smaller}}, {{From: 5, Members: next}, {From: 9, Members: bigger}}} {
 		if _, e := NewMembers(MembersConfig{Members: old, Epochs: bad}); e == nil {
 			t.Fatalf("schedule %+v accepted", bad)
 		}

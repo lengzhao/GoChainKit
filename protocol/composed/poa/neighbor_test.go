@@ -2,6 +2,7 @@ package poa
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -113,8 +114,11 @@ type neighborSpec struct {
 	// handover reshapes shard 1's cluster before genesis (S5x
 	// pre-authorized member-set epochs).
 	handover func(*cluster)
-	balances []uint64
-	fees     []account.FeeTable
+	// childMajority is the child signer support the root's votes need
+	// (default 3, a majority of 4).
+	childMajority int
+	balances      []uint64
+	fees          []account.FeeTable
 }
 
 // treeNeighbors lists the neighbors of shard s in a tree of n shards.
@@ -154,10 +158,10 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		c := newClusterSpec(t, 4, byte(s+1))
 		if spec.s5x {
 			if s == 0 && spec.bs2p {
-				c.bs2p, c.bs2pMajority = true, 3
+				c.bs2p, c.bs2pMajority = true, cmp.Or(spec.childMajority, 3)
 				c.voterConfig = func(v *VoterConfig) { v.NoVotes = true }
 			} else if s == 0 {
-				c.voterConfig = func(v *VoterConfig) { v.Gating, v.Majority = "support", 3 }
+				c.voterConfig = func(v *VoterConfig) { v.Gating, v.Majority = "support", cmp.Or(spec.childMajority, 3) }
 			} else {
 				c.voterConfig = func(v *VoterConfig) { v.NoVotes = true }
 			}

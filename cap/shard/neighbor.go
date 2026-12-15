@@ -166,7 +166,8 @@ func (s Support) Add(epoch uint32, signer core.ID) {
 }
 
 // Met reports whether a block produced in epoch is supported: a single epoch
-// at or after it holds need distinct signers. Epochs are never summed, so an
+// at or after it holds need distinct signers. need is one majority for all
+// epochs, so the member-set schedule must keep every set the same size. Epochs are never summed, so an
 // old and a new member set cannot pool signatures, and a later
 // pre-authorized set may cover the old set's tail.
 func (s Support) Met(epoch uint32, need int) bool {

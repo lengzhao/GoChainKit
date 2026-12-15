@@ -15,7 +15,8 @@ import (
 type MembersConfig struct {
 	Members []cap.Member `json:"members"`
 	// Epochs is the S5x pre-authorized handover schedule (experiment only):
-	// member sets fixed at genesis, epoch i+1 producing heights >= Epochs[i].From.
+	// member sets fixed at genesis, epoch i+1 producing heights >= Epochs[i].From,
+	// each the same size as Members.
 	// It is part of the identity, so no running node can add or move one.
 	Epochs []MemberEpoch `json:"epochs,omitempty"`
 }
@@ -63,6 +64,12 @@ func NewMembers(c MembersConfig) (*Provider, error) {
 		q, e := newStatic(ep.Members)
 		if e != nil {
 			return nil, e
+		}
+		// Support counts one fixed majority for every epoch
+		// (shardcap.Support.Met): a larger later set would let a minority
+		// of it pass, so every set has the genesis set's size.
+		if len(q.members) != len(p.members) {
+			return nil, fmt.Errorf("epoch validators: epoch at %d has %d members, genesis set %d", ep.From, len(q.members), len(p.members))
 		}
 		last = ep.From
 		p.sets, p.ids, p.from = append(p.sets, q.members), append(p.ids, q.id), append(p.from, ep.From)

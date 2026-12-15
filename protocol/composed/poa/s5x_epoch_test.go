@@ -52,6 +52,7 @@ func handover(nodes int, old, next []int, from uint64, serve int) func(*cluster)
 // SupportFinality tracker per online child member (rebuilt after restarts).
 type epochNet struct {
 	t     *testing.T
+	maj   int // child signer majority (tracker and root gating)
 	n     *neighborNet
 	child *cluster
 	prov  *Provider
@@ -61,13 +62,17 @@ type epochNet struct {
 func newEpochNet(t *testing.T, h func(*cluster)) *epochNet { return newEpochNetK(t, nbrK, h) }
 
 func newEpochNetK(t *testing.T, k uint64, h func(*cluster)) *epochNet {
-	n := newNeighborNetWith(t, neighborSpec{s5x: true, bs2p: true, placeholders: true, k: k, balances: []uint64{1_000_000, 0}, handover: h})
+	return newEpochNetSpec(t, k, epochMajority, h)
+}
+
+func newEpochNetSpec(t *testing.T, k uint64, maj int, h func(*cluster)) *epochNet {
+	n := newNeighborNetWith(t, neighborSpec{s5x: true, bs2p: true, placeholders: true, k: k, balances: []uint64{1_000_000, 0}, handover: h, childMajority: maj})
 	child := n.shards[1]
 	prov, e := NewMembers(child.memberConfig())
 	if e != nil {
 		t.Fatal(e)
 	}
-	return &epochNet{t: t, n: n, child: child, prov: prov, tr: map[int]*SupportFinality{}}
+	return &epochNet{t: t, maj: maj, n: n, child: child, prov: prov, tr: map[int]*SupportFinality{}}
 }
 
 func (x *epochNet) crash(i int)   { x.child.crash(x.child.nodes[i]); delete(x.tr, i) }
@@ -82,7 +87,7 @@ func (x *epochNet) step() {
 		tr := x.tr[m.index]
 		if tr == nil {
 			var e error
-			tr, e = NewSupportFinality(SupportFinalityConfig{Majority: epochMajority, Parent: 0}, SupportFinalityDeps{Protocol: m.p, Ledger: m.store, Parent: x.n.syncs[1], Members: x.prov})
+			tr, e = NewSupportFinality(SupportFinalityConfig{Majority: x.maj, Parent: 0}, SupportFinalityDeps{Protocol: m.p, Ledger: m.store, Parent: x.n.syncs[1], Members: x.prov})
 			if e != nil {
 				x.t.Fatal(e)
 			}
@@ -430,4 +435,87 @@ func TestS5xEmergencyHandoverCycle(t *testing.T) {
 		t.Fatal("decision block became final")
 	}
 	t.Logf("cycle: root final %d < decision block %d; child cannot regain a majority without the decision", f, gov)
+}
+
+// Seven members per epoch, majority 4 (S5.3 review): E=20 and the old set
+// goes offline at 15, so its tail 12..19 has at most 3 old signers. Only 3
+// of the new set are online at first: 3 distinct new signers on the branch
+// are not enough, for the child tracker and for the root's gating alike.
+// The 4th new member returns at 34 and signs height 39 on the same branch;
+// from then on the tail is supported and finality passes it. At every slot
+// the root's Supported and the tracker's condition-1 boundary agree height by
+// height whenever both see the same child head.
+func TestS5xHandoverSevenMembersNeedFour(t *testing.T) {
+	const E, maj, serve = 20, 4, 7
+	old, next := []int{0, 1, 2, 3, 4, 5, 6}, []int{7, 8, 9, 10, 11, 12, 13}
+	x := newEpochNetSpec(t, nbrK, maj, handover(14, old, next, E, serve))
+	for _, i := range []int{10, 11, 12, 13} {
+		x.crash(i)
+	}
+	fourth := uint64(0)
+	compared := 0
+	for slot := 1; slot <= 60; slot++ {
+		switch slot {
+		case 15:
+			for _, i := range old {
+				x.crash(i)
+			}
+		case 34:
+			x.restart(10)
+		}
+		x.step()
+		m := x.child.nodes[serve]
+		if fourth == 0 {
+			chain := chainOf(t, x.child, m)
+			for h := uint64(E); h <= x.child.head(m).Header.Height; h++ {
+				if string(chain[h].Header.Producer) == string(x.child.members[10].ID) {
+					fourth = h
+				}
+			}
+		}
+		top := x.supportTop(serve)
+		if slot >= E+5 && fourth == 0 { // new signers 7, 8, 9 at heights 22..24
+			s := x.signersFrom(m, 12)
+			if len(s[0]) >= maj || len(s[1]) != 3 {
+				t.Fatalf("slot %d: tail has old %d / new %d signers, want <4 / 3", slot, len(s[0]), len(s[1]))
+			}
+			if top > 11 {
+				t.Fatalf("slot %d: 3 new signers supported up to %d", slot, top)
+			}
+		}
+		// Root gating vs child tracker, height by height on the same head.
+		if e := x.n.syncs[0].Prefetch(x.n.ctx); e != nil {
+			t.Fatal(e)
+		}
+		rh, e := x.n.syncs[0].Head(1)
+		if e == nil && rh.ID == x.child.head(m).ID() {
+			chain := chainOf(t, x.child, m)
+			cur, _ := x.tr[serve].Final()
+			for h := cur + 1; h <= rh.Height; h++ {
+				ok, e := x.n.syncs[0].Supported(x.n.ctx, 1, chain[h].ID(), maj)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if ok != (h <= top) {
+					t.Fatalf("slot %d height %d: root gating %v, tracker boundary %d", slot, h, ok, top)
+				}
+			}
+			compared++
+		}
+		if slot%5 == 0 {
+			x.log(slot)
+			t.Logf("         tracker boundary %d, 4th new signer at %d", top, fourth)
+		}
+	}
+	t.Logf("root gating and tracker agreed height by height on %d slots", compared)
+	if fourth == 0 || compared < 40 {
+		t.Fatalf("4th new signer at %d, root/tracker compared on %d slots", fourth, compared)
+	}
+	if top := x.supportTop(serve); top < fourth {
+		t.Fatalf("4th signer at %d did not extend support (boundary %d)", fourth, top)
+	}
+	if lo, _ := x.finals(); lo < E+5 {
+		t.Fatalf("child finality %d did not pass the handover", lo)
+	}
+	x.verifyFinal()
 }
