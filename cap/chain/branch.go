@@ -28,6 +28,20 @@ type BranchPolicy interface {
 	Finalized(context.Context, core.ChainStore, core.Block) (core.ID, error)
 }
 
+// HeadChooser is an optional BranchPolicy that picks the canonical head from
+// the whole candidate set (every stored leaf plus the block being imported)
+// instead of comparing the head with the new block only. The choice must be a
+// deterministic function of the set, so that stores holding the same blocks
+// select the same head whatever the import order. ok=false leaves the
+// pairwise Prefer decision in place. Callbacks get read-only history in
+// which the imported block is already visible.
+type HeadChooser interface {
+	// ChoosesHead reports whether ChooseHead is in effect; when false the
+	// store keeps the pairwise path and never lists candidates.
+	ChoosesHead() bool
+	ChooseHead(ctx context.Context, h core.ChainStore, tips []core.Block) (id core.ID, ok bool, e error)
+}
+
 // BranchChange describes a canonical switch. Detached is old tip first; Attached
 // is ancestor first. Neither includes the common ancestor. Selection and tie behavior belong to BranchPolicy.
 type BranchChange struct {
