@@ -121,6 +121,9 @@ type cluster struct {
 	// of failing, counting them in rejected.
 	skipRejected bool
 	rejected     int
+	rejectedBy   map[string]int
+	// side bounds each member's stored side branches (S5.7).
+	side storage.SideBranchConfig
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -200,7 +203,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.store, e = storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(n.dir, "chain.db")), Protocol: n.p})
+	n.store, e = storage.NewKV(storage.KVConfig{SideBranches: c.side}, storage.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(n.dir, "chain.db")), Protocol: n.p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -453,6 +456,10 @@ func (c *cluster) sync(from, to *clusterNode) {
 		if e := c.deliver(to, missing[i]); e != nil {
 			if c.skipRejected && strings.Contains(e.Error(), "side branch rejected") {
 				c.rejected++
+				if c.rejectedBy == nil {
+					c.rejectedBy = map[string]int{}
+				}
+				c.rejectedBy[e.Error()]++
 				return // the node drops the branch, as the replication importer does
 			}
 			c.t.Fatalf("sync m%02d→m%02d: %v", from.index, to.index, e)

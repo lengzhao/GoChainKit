@@ -289,7 +289,7 @@ func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtoco
 	// The window is the admission reorg depth: no import can detach more
 	// canonical blocks than that, so older canonical records are never read
 	// again by fork choice.
-	window := s.side.depth
+	window := s.side.span()
 	if window < 0 {
 		window = DefaultMaxForkDepth
 	}

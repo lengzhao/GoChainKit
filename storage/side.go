@@ -43,9 +43,21 @@ type SideBranchConfig struct {
 	// branch work since the fork point is below this percentage of the canonical
 	// work over the same heights. Blocks the policy would switch to are exempt.
 	MinWorkPercent int `json:"minWorkPercent,omitempty"`
+	// FinalForkDepth extends the MaxForkDepth window for fork points that are
+	// not below the head's finalized block or the persisted rewind floor: such
+	// a block is admitted when its fork point lies at most this many blocks
+	// below the head. Every switch still keeps finality, so this only lets a
+	// node adopt a longer unfinalized segment (a partition that outlived the
+	// window while no side could finalize). Zero or negative disables it (the
+	// default); it is ignored when MaxForkDepth is disabled. MaxBlocks and the
+	// work check still apply.
+	FinalForkDepth int `json:"finalForkDepth,omitempty"`
 }
 
-type sideLimits struct{ depth, blocks, workPercent int }
+type sideLimits struct{ depth, blocks, workPercent, final int }
+
+// span is the number of canonical ancestors admission may look at.
+func (l sideLimits) span() int { return max(l.depth, l.final) }
 
 func (c SideBranchConfig) limits() (sideLimits, error) {
 	pick := func(v, d int) int {
@@ -57,7 +69,10 @@ func (c SideBranchConfig) limits() (sideLimits, error) {
 		}
 		return v
 	}
-	l := sideLimits{pick(c.MaxForkDepth, DefaultMaxForkDepth), pick(c.MaxBlocks, DefaultMaxSideBlocks), pick(c.MinWorkPercent, DefaultMinSideWorkPercent)}
+	l := sideLimits{pick(c.MaxForkDepth, DefaultMaxForkDepth), pick(c.MaxBlocks, DefaultMaxSideBlocks), pick(c.MinWorkPercent, DefaultMinSideWorkPercent), max(c.FinalForkDepth, 0)}
+	if l.depth < 0 {
+		l.final = 0
+	}
 	if l.workPercent > 100 {
 		return l, fmt.Errorf("side branch minWorkPercent must not exceed 100")
 	}
@@ -75,7 +90,7 @@ type sideIndex struct {
 	parents map[core.ID]core.ID
 	stale   bool
 	// window caches the canonical head and its ancestors, head first, up to
-	// depth+1 entries.
+	// span+1 entries.
 	windowHead core.ID
 	window     []core.ID
 }
@@ -142,7 +157,7 @@ func (s *KVStore) canonicalWindow(ctx context.Context, idx *sideIndex, head core
 		// The head's ancestors are canonical: read them by height.
 		window = []core.ID{head}
 		e = s.view(ctx, func(tx capstorage.Reader) error {
-			for h := n.Height; h > 0 && len(window) <= s.side.depth; {
+			for h := n.Height; h > 0 && len(window) <= s.side.span(); {
 				h--
 				id, e := getCanonical(tx, h)
 				if e != nil {
@@ -156,10 +171,40 @@ func (s *KVStore) canonicalWindow(ctx context.Context, idx *sideIndex, head core
 			return nil, e
 		}
 	}
-	if len(window) > s.side.depth+1 {
-		window = window[:s.side.depth+1]
+	if len(window) > s.side.span()+1 {
+		window = window[:s.side.span()+1]
 	}
 	idx.windowHead, idx.window = head, window
+	return window, nil
+}
+
+// admissible truncates the canonical window to the fork points admission
+// accepts: MaxForkDepth blocks, or up to FinalForkDepth blocks as long as the
+// fork point is not below the head's finalized block or the rewind floor.
+func (s *KVStore) admissible(ctx context.Context, head core.ID, window []core.ID) ([]core.ID, error) {
+	limit := s.side.depth
+	if s.side.final > limit {
+		hl, e := s.loadLink(ctx, head)
+		if e != nil {
+			return nil, e
+		}
+		floor, e := s.finalityFloor(ctx)
+		if e != nil {
+			return nil, e
+		}
+		// A finalized block outside the window lies below every fork point in it.
+		ext := s.side.final
+		for i, id := range window {
+			if id != "" && (id == hl.Finalized || id == floor) {
+				ext = min(ext, i)
+				break
+			}
+		}
+		limit = max(limit, ext)
+	}
+	if len(window) > limit+1 {
+		window = window[:limit+1]
+	}
 	return window, nil
 }
 
@@ -171,6 +216,9 @@ func (s *KVStore) canonicalWindow(ctx context.Context, idx *sideIndex, head core
 func (s *KVStore) sideFork(ctx context.Context, idx *sideIndex, head, parent core.ID) ([]core.ID, int, []core.ID, error) {
 	window, e := s.canonicalWindow(ctx, idx, head)
 	if e != nil {
+		return nil, 0, nil, e
+	}
+	if window, e = s.admissible(ctx, head, window); e != nil {
 		return nil, 0, nil, e
 	}
 	pos := make(map[core.ID]int, len(window))
