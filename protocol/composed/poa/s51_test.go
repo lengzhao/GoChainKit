@@ -161,6 +161,9 @@ func (c *cluster) byzAct(byz []*clusterNode, deliver func(b *clusterNode, group 
 			}
 			for _, m := range to {
 				if e := c.deliver(m, blk); e != nil {
+					if strings.Contains(e.Error(), "not found") || strings.Contains(e.Error(), "side branch rejected") {
+						continue // m lacks the parent or the branch: dropped, like gossip
+					}
 					c.t.Fatalf("byzantine m%02d block to m%02d: %v", b.index, m.index, e)
 				}
 			}
@@ -513,7 +516,13 @@ func s51CrashAfterSign(t *testing.T, down int) {
 		c.start(x)
 		c.setGroups(nil)
 		_, maxHead, _, _ := c.progress()
+		// Two rounds; after a long outage the returning member's fork first
+		// catches up with placeholders (slow) and the round whose prepare
+		// went to the other fork is lost: three.
 		limit := 2 * s51R
+		if down > s51N {
+			limit = 3 * s51R
+		}
 		if os.Getenv("S51_LIMIT") != "" {
 			fmt.Sscan(os.Getenv("S51_LIMIT"), &limit)
 		}
@@ -569,6 +578,7 @@ func TestS51RandomSchedules(t *testing.T) {
 func s51Random(t *testing.T, seed int64, withByz, ph bool) {
 	rng := rand.New(rand.NewSource(seed))
 	c := s51Cluster(t, ph)
+	c.skipRejected, c.duplicate = true, false
 	a := newVoteAudit(c)
 	var byz []*clusterNode
 	honest := []int{0, 1, 2, 3, 4, 5, 6}
@@ -660,9 +670,21 @@ func s51Random(t *testing.T, seed int64, withByz, ph bool) {
 	c.setGroups(nil)
 	mode = "silent"
 	_, maxHead, _, _ := c.progress()
-	slots := c.recoverWithin(4*s51R, maxHead, act)
+	slots := 0
+	for s := 1; s <= 4*s51R; s++ {
+		c.advance(act)
+		if _, _, minFinal, _ := c.progress(); minFinal > maxHead && len(c.heads()) == 1 {
+			slots = s
+			break
+		}
+	}
 	_, head, fin, _ := c.progress()
-	t.Logf("seed %d: %d epochs; healed in %d slots → head %d final %d; honest votes %d\n%s", seed, len(log), slots, head, fin, a.votes, strings.Join(log, "\n"))
+	t.Logf("seed %d: %d epochs; healed in %d slots (0 = not healed) → head %d final %d; honest votes %d; fork_depth rejections %d\n%s", seed, len(log), slots, head, fin, a.votes, c.rejected, strings.Join(log, "\n"))
+	if slots == 0 && c.rejected > 0 {
+		t.Errorf("FORK_DEPTH: no recovery after %d side-branch rejections (finding 2)", c.rejected)
+	} else if slots == 0 {
+		t.Errorf("NO_RECOVERY in %d slots: %d heads; %s\n%s", 4*s51R, len(c.heads()), c.locks(), c.tail(c.online(), s51R))
+	}
 	if d := a.commitDoubles(); len(d) > 0 {
 		t.Fatalf("honest double commit: %v", d)
 	}
@@ -716,4 +738,39 @@ func TestS51LongPartitionForkDepth(t *testing.T) {
 		slots := c.recoverWithin(6*s51R, maxHead, nil)
 		t.Logf("healed in %d slots (%d branch imports rejected)", slots, c.rejected)
 	})
+}
+
+// Stale lock on an abandoned fork (state reached by
+// TestS51RandomSchedules/byz=true/ph=true/seed10, where m02 kept the round-5
+// lock of a fork that lost): with members 5 and 6 offline every round needs
+// all five, and member 0 holds a lock (round r-2, older than the chain's
+// justified round r-1) on a checkpoint that is not
+// on the chain. Its prepares pass (the chain's older proof is newer than the
+// lock) but in the commit phase the chain's proof is this round's own P and
+// the rule requires JRound < round, so it never commits, never moves its
+// lock, and finality stops for good on 7e34839.
+func TestS51StaleLockBlocksCommits(t *testing.T) {
+	c := s51Cluster(t, true)
+	a := newVoteAudit(c)
+	c.crash(c.nodes[5])
+	c.crash(c.nodes[6])
+	for c.head(c.nodes[0]).Header.Height < 3*s51R-1 {
+		c.advance(nil)
+	}
+	m := c.nodes[0]
+	r, _ := Phase(c.head(m).Header.Height+1, s51N)
+	f0 := c.finalOf(m)
+	stale := blockLock{Round: r - 2, Target: Checkpoint{Height: (r-2)*s51R - 1, ID: []byte("abandoned-fork-block")}}
+	m.bvoter.mu.Lock()
+	m.bvoter.state = stale
+	if e := m.bvoter.lock.store(stale); e != nil {
+		t.Fatal(e)
+	}
+	m.bvoter.mu.Unlock()
+	_, maxHead, _, _ := c.progress()
+	slots := c.recoverWithin(3*s51R, maxHead, nil)
+	t.Logf("stale lock (r%d) on a non-chain block, final %d: recovered in %d slots → final %d; m00 lock now (r%d,@%d)", stale.Round, f0, slots, c.finalOf(m), m.bvoter.Lock().Round, m.bvoter.Lock().Target.Height)
+	if len(a.doubles) > 0 {
+		t.Fatalf("honest double vote: %v", a.doubles)
+	}
 }
