@@ -16,6 +16,8 @@ package neighbor
 import (
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -59,32 +61,42 @@ type chain struct {
 	// conflict holds the two headers whose finality records contradict each
 	// other once halted (consensus.md §6.2 SafetyHalt evidence).
 	conflict [2]Header
-	// leaves are the known headers without known children.
-	leaves map[core.ID]bool
-	// deps are the dependency-evidence chains (S5.6): verified headers of
-	// shards this neighbor references, learned through this neighbor. Above
-	// the finality checkpoint, a header whose reference into a dependency
-	// chain is not canonical there, and every descendant, is dependency
-	// invalid and never selected. Without such evidence the choice is the
-	// plain score (no unproven switch to a lower head). valid memoizes it
-	// until a dependency chain changes its canonical chain.
-	deps  map[uint32]*chain
-	valid map[core.ID]bool
-	// via is the neighbor whose choice this dependency chain feeds; it is
-	// set only on dependency chains.
-	via *chain
+
+	// S5.6 experiment (off unless majority > 0 or local is set): the choice
+	// above the finality checkpoint uses only the neighbor's own signatures
+	// and the local chain, never a third shard. See rechoose.
+	majority int
+	leaves   map[core.ID]bool // known headers without known children
+	valid    map[core.ID]bool // memo of localValid, reset when local changes
 	// self and local are the local shard and its canonical block IDs by
-	// local height, refreshed each prefetch round (Sync.SetLocal): a header
-	// whose reference to self differs from the local canonical block at the
-	// referenced height is dependency invalid too (the local chain is the
-	// strongest evidence about itself). refHeight maps a header to the
-	// local height it references.
+	// local height (Sync.SetLocal); refHeight maps a header to the local
+	// height it references.
 	self      uint32
 	local     map[uint64]core.ID
 	refHeight func(Header) (uint64, bool)
-	// clash is the lowest finalized header found referencing a local block
-	// other than the local canonical one (Sync.Conflicts).
-	clash *DependencyConflict
+	// clash and split are the current alerts (Sync.Conflicts).
+	clash, split *DependencyConflict
+}
+
+// Conflict kinds (Sync.Conflicts).
+const (
+	// FinalizedDroppedRef: a header at or below the neighbor's checkpoint
+	// references a local block the local chain no longer has.
+	FinalizedDroppedRef = "finalized-dropped-ref"
+	// DoubleMajority: two branches of the neighbor above its checkpoint each
+	// carry a signer majority; the one that reached it first is kept.
+	DoubleMajority = "double-majority"
+)
+
+// DependencyConflict is an S5.6 alert about one neighbor. Header is the
+// selected (or finalized) side, Other the competing branch head, Local the
+// local canonical block a finalized reference contradicts.
+type DependencyConflict struct {
+	Shard  uint32
+	Kind   string
+	Header Header
+	Other  Header
+	Local  core.ID
 }
 
 func newChain(g Header) *chain {
@@ -135,7 +147,6 @@ func (c *chain) add(h Header) (bool, error) {
 			if !c.descends(f.ID, c.final) {
 				return false, c.halt(h, f)
 			}
-			// Validity is judged above the checkpoint only.
 			c.final, c.finalBy, c.valid = f, h, nil
 		case !c.descends(c.final.ID, f):
 			return false, c.halt(h, f)
@@ -183,20 +194,56 @@ func (c *chain) choose(added Header) bool {
 	return true
 }
 
-// rechoose selects the best dependency-valid head descending from the
-// finality checkpoint, from scratch: on every leaf, the highest valid
-// ancestor (invalidity is inherited, so it is the first valid one going
-// down). It is a function of the header sets only, so arrival order,
-// duplicates and a replay give the same choice.
+// evidenced reports whether the S5.6 choice is on.
+func (c *chain) evidenced() bool { return c.majority > 0 || c.local != nil }
+
+// rechoose is the S5.6 choice, from scratch over the header set (so arrival
+// order, duplicates and a replay give the same result):
+//   - local evidence: above the checkpoint, a header referencing a local
+//     block other than the local canonical one at that height is invalid
+//     with its descendants; each leaf contributes its highest valid
+//     ancestor;
+//   - signer majority: between two candidates, the branch whose part above
+//     their fork point reaches a majority of distinct signers wins, and if
+//     both do, the one that reached it at the lower height. So a shorter
+//     branch replaces a longer one only on a direct signer majority the
+//     longer lacks (no lower head without evidence), and a temporary
+//     reselection never displaces history the neighbor's majority signed
+//     first (the dependent's lock targets and anchors stay; DoubleMajority
+//     alerts);
+//   - otherwise the score, as without S5.6.
 func (c *chain) rechoose() bool {
-	best := c.final
+	var cands []Header
+	seen := map[core.ID]bool{}
 	for id := range c.leaves {
 		h := c.headers[id]
-		for h.Height > c.final.Height && !c.depValid(h) {
+		for h.Height > c.final.Height && !c.localValid(h) {
 			h = c.headers[h.Parent]
 		}
-		if c.descends(h.ID, c.final) && better(h, best) {
+		if !seen[h.ID] && c.descends(h.ID, c.final) {
+			seen[h.ID] = true
+			cands = append(cands, h)
+		}
+	}
+	if len(cands) == 0 {
+		cands = []Header{c.final}
+	}
+	slices.SortFunc(cands, func(a, b Header) int { return strings.Compare(string(a.ID), string(b.ID)) })
+	best := cands[0]
+	for _, h := range cands[1:] {
+		if c.prefer(h, best) {
 			best = h
+		}
+	}
+	c.split = nil
+	for _, h := range cands {
+		if c.majority == 0 || c.descends(best.ID, h) {
+			continue
+		}
+		f := c.forkHeight(h, best)
+		if c.majorityAt(h, f) > 0 && c.majorityAt(best, f) > 0 {
+			c.split = &DependencyConflict{Shard: c.shard, Kind: DoubleMajority, Header: best.Clone(), Other: h.Clone()}
+			break
 		}
 	}
 	if best.ID == c.best {
@@ -206,12 +253,60 @@ func (c *chain) rechoose() bool {
 	return true
 }
 
-// depValid reports whether no header from the finality checkpoint up to h
-// references a block its dependency chain has verified as non-canonical.
-// The checkpoint and everything below it are never judged: evidence does
-// not lower finality.
-func (c *chain) depValid(h Header) bool {
-	if !c.evidenced() || h.Height <= c.final.Height {
+// prefer reports whether a beats b (rechoose).
+func (c *chain) prefer(a, b Header) bool {
+	if c.majority > 0 {
+		f := c.forkHeight(a, b)
+		ma, mb := c.majorityAt(a, f), c.majorityAt(b, f)
+		switch {
+		case ma > 0 && (mb == 0 || ma < mb):
+			return true
+		case mb > 0 && (ma == 0 || mb < ma):
+			return false
+		}
+	}
+	return better(a, b)
+}
+
+// forkHeight is the height of the common ancestor of two known headers.
+func (c *chain) forkHeight(a, b Header) uint64 {
+	for a.ID != b.ID {
+		if a.Height >= b.Height {
+			a = c.headers[a.Parent]
+		} else {
+			b = c.headers[b.Parent]
+		}
+	}
+	return a.Height
+}
+
+// majorityAt is the height at which the blocks above fork up to h first
+// carry c.majority distinct signers, 0 if they never do.
+func (c *chain) majorityAt(h Header, fork uint64) uint64 {
+	if c.majority == 0 || h.Height <= fork {
+		return 0
+	}
+	path := make([]Header, 0, h.Height-fork)
+	for x := h; x.Height > fork; x = c.headers[x.Parent] {
+		path = append(path, x)
+	}
+	seen := map[core.ID]bool{}
+	for i := len(path) - 1; i >= 0; i-- {
+		if s := path[i].Signer; s != "" && !seen[s] {
+			seen[s] = true
+			if len(seen) >= c.majority {
+				return path[i].Height
+			}
+		}
+	}
+	return 0
+}
+
+// localValid reports whether no header from the checkpoint up to h
+// references a local block other than the local canonical one. The
+// checkpoint and below are never judged: evidence does not lower finality.
+func (c *chain) localValid(h Header) bool {
+	if c.local == nil || h.Height <= c.final.Height {
 		return true
 	}
 	if c.valid == nil {
@@ -219,10 +314,7 @@ func (c *chain) depValid(h Header) bool {
 	}
 	var path []Header
 	ok := true
-	for x := h; ; {
-		if x.Height <= c.final.Height {
-			break
-		}
+	for x := h; x.Height > c.final.Height; {
 		if v, known := c.valid[x.ID]; known {
 			ok = v
 			break
@@ -235,39 +327,25 @@ func (c *chain) depValid(h Header) bool {
 		x = p
 	}
 	for i := len(path) - 1; i >= 0; i-- {
-		ok = ok && c.refsCanonical(path[i])
+		ok = ok && c.refLocal(path[i])
 		c.valid[path[i].ID] = ok
 	}
 	return ok
 }
 
-// evidenced reports whether the choice uses dependency evidence (S5.6).
-func (c *chain) evidenced() bool { return len(c.deps) > 0 || c.local != nil }
-
-// refsCanonical reports whether every reference of h into a dependency
-// chain or the local chain is canonical there or unknown (no evidence).
-func (c *chain) refsCanonical(h Header) bool {
-	if r, ok := h.Refs[c.self]; ok && c.local != nil {
-		if lh, ok := c.refHeight(h); ok {
-			if id, has := c.local[lh]; has && id != r {
-				return false
-			}
-		}
+// refLocal reports whether h's reference to self, if any, is the local
+// canonical block at that height or beyond the local head (no evidence).
+func (c *chain) refLocal(h Header) bool {
+	r, ok := h.Refs[c.self]
+	if !ok || c.refHeight == nil {
+		return true
 	}
-	for shard, d := range c.deps {
-		r, ok := h.Refs[shard]
-		if !ok {
-			continue
-		}
-		rh, known := d.headers[r]
-		if !known {
-			continue
-		}
-		if got, ok := d.canonical(rh.Height); !ok || got != r {
-			return false
-		}
+	lh, ok := c.refHeight(h)
+	if !ok {
+		return true
 	}
-	return true
+	id, has := c.local[lh]
+	return !has || id == r
 }
 
 func (c *chain) head() Header { return c.headers[c.best] }

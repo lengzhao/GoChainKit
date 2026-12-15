@@ -57,14 +57,10 @@ type Provider interface {
 type Peer struct {
 	Shard      uint32 `json:"shard"`
 	Activation uint64 `json:"activation"`
-}
-
-// Dependency names a shard two hops away whose verified headers are kept as
-// dependency evidence for the choice of neighbor Via (S5.6 experiment): Via
-// serves them from its own neighbor archive. The verifier must know Shard.
-type Dependency struct {
-	Shard uint32 `json:"shard"`
-	Via   uint32 `json:"via"`
+	// Majority (S5.6 experiment, 0 = off) is the neighbor's signer
+	// majority: a branch carrying it above a fork beats one that does not,
+	// the first to carry it beats a later one (chain.rechoose).
+	Majority int `json:"majority,omitempty"`
 }
 
 // Config bounds what one Sync fetches and trusts.
@@ -73,19 +69,13 @@ type Config struct {
 	SelfActivation uint64
 	Delay          uint64 // K, in global slots
 	Neighbors      []Peer
-	// Dependencies is empty by default: the neighbor choice is the plain
-	// score. With an entry, a branch of Via that references a block of
-	// Shard which Shard's verified chain does not select is excluded above
-	// Via's finality checkpoint, so Via's shorter rebuilt branch is
-	// followed once, and only once, that evidence is verified.
-	Dependencies  []Dependency
-	Timeout       time.Duration // per request; default 3s
-	Interval      time.Duration // prefetch period and first retry delay; default 500ms
-	MaxPages      uint32        // per list; default 64
-	MaxItems      uint32        // per list; default 65536
-	MaxAncestry   int           // headers fetched backwards per discovery; default 512
-	Batch         int           // heights per prefetch round and peer; default 64
-	MaxCandidates int           // IDs tried per height answer; default 4
+	Timeout        time.Duration // per request; default 3s
+	Interval       time.Duration // prefetch period and first retry delay; default 500ms
+	MaxPages       uint32        // per list; default 64
+	MaxItems       uint32        // per list; default 65536
+	MaxAncestry    int           // headers fetched backwards per discovery; default 512
+	Batch          int           // heights per prefetch round and peer; default 64
+	MaxCandidates  int           // IDs tried per height answer; default 4
 }
 
 func (c *Config) defaults() error {
@@ -100,18 +90,6 @@ func (c *Config) defaults() error {
 		seen[p.Shard] = true
 	}
 	slices.SortFunc(c.Neighbors, func(a, b Peer) int { return int(int64(a.Shard) - int64(b.Shard)) })
-	for _, d := range c.Dependencies {
-		if d.Shard == c.Self || seen[d.Shard] || !seen[d.Via] {
-			return fmt.Errorf("neighbor sync: invalid dependency %d via %d", d.Shard, d.Via)
-		}
-	}
-	deps := map[uint32]bool{}
-	for _, d := range c.Dependencies {
-		if deps[d.Shard] {
-			return fmt.Errorf("neighbor sync: dependency %d listed twice", d.Shard)
-		}
-		deps[d.Shard] = true
-	}
 	if c.Timeout <= 0 {
 		c.Timeout = 3 * time.Second
 	}
@@ -142,9 +120,9 @@ type Stats struct {
 	Faults       uint64 // responses dropped as provider errors
 	Unavailable  uint64 // reads that found no usable provider
 	Reorgs       uint64 // canonical head changes that dropped the old head
-	// Invalidations counts neighbor head changes forced by dependency
-	// evidence (a dependency chain moved and the neighbor's choice with it).
-	Invalidations  uint64
+	// Lower counts reorgs to a lower head (S5.6: a shorter branch with a
+	// signer majority, or local evidence).
+	Lower          uint64
 	Waits          uint64 // Wait calls that had to retry
 	WaitTime       time.Duration
 	ProviderFaults map[string]uint64
@@ -179,11 +157,10 @@ type Sync struct {
 type LocalChain func(ctx context.Context, height uint64) (core.ID, bool, error)
 
 // SetLocal makes the local chain evidence for every neighbor's choice (S5.6
-// experiment; unset by default): above a neighbor's finality checkpoint, a
-// header referencing a local block other than the local canonical one at
-// that height is dependency invalid, with its descendants. It applies at
-// once (a restart re-chooses before the first query) and every prefetch
-// round.
+// experiment; unset by default): above a neighbor's checkpoint, a header
+// referencing a local block other than the local canonical one at that
+// height is invalid with its descendants. It applies at once (a restart
+// re-chooses before the first query) and on every prefetch round.
 func (s *Sync) SetLocal(ctx context.Context, fn LocalChain) error {
 	s.mu.Lock()
 	s.local = fn
@@ -191,39 +168,31 @@ func (s *Sync) SetLocal(ctx context.Context, fn LocalChain) error {
 	return s.refreshLocal(ctx)
 }
 
-// DependencyConflict is the S5.6 alert that a neighbor's finality
-// contradicts the local chain: Header is finalized in the neighbor's
-// verified view and references Local's height, where the local canonical
-// block is Local, not the reference. Evidence never lowers the neighbor's
-// checkpoint, so nothing consistent can be referenced above it: the
-// dependent side stops (isolation) and this reports why.
-type DependencyConflict struct {
-	Shard  uint32
-	Header Header
-	Local  core.ID
-}
-
-// Conflicts returns the current dependency conflicts by neighbor ID.
+// Conflicts returns the current S5.6 alerts by neighbor ID: finalized
+// headers referencing a dropped local block, and double signer majorities.
 func (s *Sync) Conflicts() []DependencyConflict {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var out []DependencyConflict
 	for _, p := range s.c.Neighbors {
-		if x := s.chains[p.Shard].clash; x != nil {
-			out = append(out, *x)
+		c := s.chains[p.Shard]
+		for _, x := range []*DependencyConflict{c.clash, c.split} {
+			if x != nil {
+				out = append(out, *x)
+			}
 		}
 	}
 	return out
 }
 
-// refreshLocal reads the local canonical blocks every neighbor header above
-// its finality checkpoint references and re-chooses with them.
+// refreshLocal reads the local canonical blocks the neighbors' headers
+// reference and re-chooses with them.
 func (s *Sync) refreshLocal(ctx context.Context) error {
 	s.mu.Lock()
 	fn := s.local
 	want := map[uint64]bool{}
-	// finals are, per neighbor, its finalized canonical headers referencing
-	// self, newest first, down to a bounded depth.
+	// finals: per neighbor, finalized canonical headers referencing self,
+	// newest first, bounded.
 	finals := map[uint32][]Header{}
 	if fn != nil {
 		for _, p := range s.c.Neighbors {
@@ -263,14 +232,15 @@ func (s *Sync) refreshLocal(ctx context.Context) error {
 			return e
 		}
 	}
-	// A finalized header referencing a local block the local chain does
-	// not have is a conflict. Mismatches sit at the top of the finalized
-	// chain (it was finalized on a branch the local chain left), so the
-	// scan stops at the first match.
+	// Mismatches sit at the top of the finalized chain (it was finalized
+	// on a branch the local chain left): the scan stops at the first match.
 	clash := map[uint32]*DependencyConflict{}
 	for shard, hs := range finals {
 		for _, h := range hs {
-			lh, _ := s.refHeight(s.peers[shard])(h)
+			lh, ok := s.refHeight(s.peers[shard])(h)
+			if !ok {
+				continue
+			}
 			id, ok, e := read(lh)
 			if e != nil {
 				return e
@@ -281,7 +251,7 @@ func (s *Sync) refreshLocal(ctx context.Context) error {
 			if id == h.Refs[s.c.Self] {
 				break
 			}
-			clash[shard] = &DependencyConflict{Shard: shard, Header: h.Clone(), Local: id}
+			clash[shard] = &DependencyConflict{Shard: shard, Kind: FinalizedDroppedRef, Header: h.Clone(), Local: id}
 		}
 	}
 	s.mu.Lock()
@@ -292,37 +262,16 @@ func (s *Sync) refreshLocal(ctx context.Context) error {
 		if c.halted != nil {
 			continue
 		}
-		c.local = local
-		s.settle(c)
-	}
-	return nil
-}
-
-// settle re-chooses neighbor c and its dependency chains against each other
-// until neither moves (bounded): each judges the other's references by its
-// current choice. Caller holds s.mu.
-func (s *Sync) settle(c *chain) {
-	if c.halted != nil || !c.evidenced() {
-		return
-	}
-	old := c.head()
-	for range 8 {
-		moved := false
-		for _, d := range c.deps {
-			if d.halted == nil {
-				d.valid = nil
-				moved = d.rechoose() || moved
+		old := c.head()
+		c.local, c.valid = local, nil
+		if c.rechoose() && !c.descends(c.best, old) {
+			s.stats.Reorgs++
+			if c.head().Height < old.Height {
+				s.stats.Lower++
 			}
 		}
-		c.valid = nil
-		if !c.rechoose() && !moved {
-			break
-		}
 	}
-	if !c.descends(c.best, old) {
-		s.stats.Reorgs++
-		s.stats.Invalidations++
-	}
+	return nil
 }
 
 // refHeight maps a header of neighbor p to the local height it references:
@@ -365,36 +314,12 @@ func New(ctx context.Context, c Config, v Verifier, store *Store, providers ...P
 		if g.Shard != p.Shard || g.Height != 0 || g.ID == "" {
 			return nil, fmt.Errorf("neighbor sync: invalid genesis of shard %d", p.Shard)
 		}
-		s.chains[p.Shard], s.peers[p.Shard] = newChain(g.Clone()), p
+		nc := newChain(g.Clone())
+		nc.majority = p.Majority
+		s.chains[p.Shard], s.peers[p.Shard] = nc, p
 		if e := s.replay(ctx, p.Shard); e != nil {
 			return nil, e
 		}
-	}
-	for _, d := range c.Dependencies {
-		g, e := v.Genesis(d.Shard)
-		if e != nil {
-			return nil, e
-		}
-		if g.Shard != d.Shard || g.Height != 0 || g.ID == "" {
-			return nil, fmt.Errorf("neighbor sync: invalid genesis of shard %d", d.Shard)
-		}
-		dc, via := newChain(g.Clone()), s.chains[d.Via]
-		// The dependency chain is judged by the neighbor it is served
-		// through, as the neighbor is by it: its blocks referencing a
-		// block the neighbor's view dropped are invalid too.
-		dc.via, dc.deps = via, map[uint32]*chain{d.Via: via}
-		if via.deps == nil {
-			via.deps = map[uint32]*chain{}
-		}
-		via.deps[d.Shard] = dc
-		s.chains[d.Shard] = dc
-		if e := s.replay(ctx, d.Shard); e != nil {
-			return nil, e
-		}
-	}
-	// Neighbors replayed before their dependency chains choose again.
-	for _, p := range c.Neighbors {
-		s.settle(s.chains[p.Shard])
 	}
 	return s, nil
 }
@@ -458,14 +383,9 @@ func (s *Sync) verify(ctx context.Context, shard uint32, raw []byte, archive boo
 	moved, e := c.add(h)
 	if moved && !c.descends(c.best, old) {
 		s.stats.Reorgs++
-	}
-	if e == nil && c.via != nil {
-		// A new dependency header is new evidence (a referenced block now
-		// known, or the dependency's canonical chain changed): the
-		// neighbor's choice may follow.
-		s.settle(c.via)
-	} else if e == nil && len(c.deps) > 0 {
-		s.settle(c)
+		if c.head().Height < old.Height {
+			s.stats.Lower++
+		}
 	}
 	evidence := c.conflict[1].ID == h.ID
 	s.mu.Unlock()
@@ -489,7 +409,7 @@ func (s *Sync) verify(ctx context.Context, shard uint32, raw []byte, archive boo
 
 func (s *Sync) chain(shard uint32) (*chain, Peer, error) {
 	c, ok := s.chains[shard]
-	if _, nb := s.peers[shard]; !ok || !nb {
+	if !ok {
 		return nil, Peer{}, fmt.Errorf("shard %d is not a neighbor of %d", shard, s.c.Self)
 	}
 	return c, s.peers[shard], nil
@@ -661,87 +581,11 @@ func (s *Sync) Discover(ctx context.Context, shard uint32, height uint64) error 
 				return e
 			}
 		}
-		if e := s.corroborate(ctx, p, shard); errors.Is(e, ErrProvider) {
-			return e
-		}
 		if !ok {
 			return first
 		}
 		return nil
 	})
-}
-
-// corroborate fetches dependency evidence from p for the branches of shard
-// that fork above its finality checkpoint (S5.6): the blocks the first
-// header on each side references in a dependency shard, the dependency's
-// candidates at that height and p's head of it. Evidence only adds verified
-// headers; the choice follows from them. Unavailable evidence is no
-// evidence: the current choice stays.
-func (s *Sync) corroborate(ctx context.Context, p Provider, shard uint32) error {
-	s.mu.Lock()
-	c := s.chains[shard]
-	if len(c.deps) == 0 || c.halted != nil {
-		s.mu.Unlock()
-		return nil
-	}
-	type want struct {
-		shard  uint32
-		id     core.ID
-		height uint64
-	}
-	var wants []want
-	seen := map[core.ID]bool{}
-	for id := range c.leaves {
-		if len(wants) >= 4*s.c.MaxCandidates {
-			break
-		}
-		if _, ok := c.headers[id]; !ok || !c.descends(id, c.final) {
-			continue
-		}
-		at, forked := c.fork(id)
-		if !forked || at <= c.final.Height {
-			continue
-		}
-		side, _ := c.ancestor(id, at)
-		firsts := []Header{side}
-		if cid, ok := c.canonical(at); ok {
-			firsts = append(firsts, c.headers[cid])
-		}
-		for _, f := range firsts {
-			for ds := range c.deps {
-				if r, ok := f.Refs[ds]; ok && !seen[r] {
-					seen[r] = true
-					wants = append(wants, want{shard: ds, id: r})
-				}
-			}
-		}
-	}
-	s.mu.Unlock()
-	for _, w := range wants {
-		h, e := s.fetchHeader(ctx, p, w.shard, w.id)
-		if errors.Is(e, ErrProvider) {
-			return e
-		}
-		if e != nil {
-			continue
-		}
-		cand, e := p.Height(ctx, w.shard, h.Height)
-		if e != nil || cand.Height != h.Height {
-			continue
-		}
-		for _, id := range append(cand.IDs[:min(len(cand.IDs), s.c.MaxCandidates)], cand.Head) {
-			if id == "" {
-				continue
-			}
-			if _, known := s.header(w.shard, id); known {
-				continue
-			}
-			if _, e := s.fetchHeader(ctx, p, w.shard, id); errors.Is(e, ErrProvider) {
-				return e
-			}
-		}
-	}
-	return nil
 }
 
 func cmp(a, b error) error {

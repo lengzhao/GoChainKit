@@ -80,46 +80,6 @@ func (s clusterServing) Outbox(ctx context.Context, id core.ID, hop uint32) ([][
 	return l.Outbox(ctx, id, hop)
 }
 
-// archiveServing is shard of's neighbor archive of shard, as of's members
-// serve it at /v1/shards/{shard} (resolved at call time: syncs reopen).
-type archiveServing struct {
-	n     *neighborNet
-	of    int
-	shard uint32
-	down  *atomic.Bool
-}
-
-func (a archiveServing) src() (neighbor.Serving, error) {
-	if a.down.Load() {
-		return nil, fmt.Errorf("%w: shard %d down", shardcap.ErrUnavailable, a.of)
-	}
-	return a.n.syncs[a.of].Serving(a.shard)
-}
-
-func (a archiveServing) Height(ctx context.Context, h uint64) (neighbor.Candidate, error) {
-	s, e := a.src()
-	if e != nil {
-		return neighbor.Candidate{}, e
-	}
-	return s.Height(ctx, h)
-}
-
-func (a archiveServing) Block(ctx context.Context, id core.ID) ([]byte, error) {
-	s, e := a.src()
-	if e != nil {
-		return nil, e
-	}
-	return s.Block(ctx, id)
-}
-
-func (a archiveServing) Outbox(ctx context.Context, id core.ID, hop uint32) ([][]byte, error) {
-	s, e := a.src()
-	if e != nil {
-		return nil, e
-	}
-	return s.Outbox(ctx, id, hop)
-}
-
 type neighborNet struct {
 	t       *testing.T
 	ctx     context.Context
@@ -136,11 +96,9 @@ type neighborNet struct {
 	down []*atomic.Bool
 	// from picks the member of shard s whose ledger its neighbors read.
 	from []*atomic.Int32
-	// deps[s] are shard s's two-hop dependency chains (spec.deps, S5.6).
-	deps [][]neighbor.Dependency
-	// archDown[o] withholds shard o's neighbor archive (the two-hop
-	// evidence its members serve) without touching o's own chain.
-	archDown []*atomic.Bool
+	// s56: every Sync uses the S5.6 choice (neighbor signer majority 3,
+	// the local chain as evidence).
+	s56 bool
 }
 
 func newNeighborNet(t *testing.T) *neighborNet {
@@ -163,9 +121,9 @@ type neighborSpec struct {
 	// rootCap bounds consecutive placeholders on the root (shard 0) when
 	// placeholders are on (0: no cap); it enters the root's rule identity.
 	rootCap uint64
-	// deps keeps every shard's two-hop shards as dependency evidence for
-	// its neighbor choice (S5.6), served from the middle shard's archive.
-	deps     bool
+	// s56 turns on the S5.6 neighbor choice: direct signer majority and
+	// local references only.
+	s56      bool
 	k        uint64
 	shards   int
 	balances []uint64
@@ -193,13 +151,12 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 	ctx := context.Background()
 	platform := sha256.Sum256([]byte("neighbor test platform"))
 	count := max(spec.shards, 2)
-	net := &neighborNet{t: t, ctx: ctx, k: spec.k, user: xsUser(0, 'n'),
+	net := &neighborNet{t: t, ctx: ctx, k: spec.k, user: xsUser(0, 'n'), s56: spec.s56,
 		layouts: make([]*shardcap.Layout, count), shards: make([]*cluster, count), syncs: make([]*neighbor.Sync, count), vs: make([]*NeighborVerifier, count),
-		dbs: make([]string, count), open_: make([]storagecap.Database, count), urls: make([]string, count), deps: make([][]neighbor.Dependency, count)}
+		dbs: make([]string, count), open_: make([]storagecap.Database, count), urls: make([]string, count)}
 	for range count {
 		net.down = append(net.down, new(atomic.Bool))
 		net.from = append(net.from, new(atomic.Int32))
-		net.archDown = append(net.archDown, new(atomic.Bool))
 	}
 	raws := make([][]byte, count)
 	ids := make([]core.ID, count)
@@ -269,33 +226,14 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 	for s := range count {
 		var shards []NeighborShard
 		serving := map[uint32]neighbor.Serving{}
-		identity := func(o int) NeighborShard {
+		for _, o := range treeNeighbors(s, count) {
 			ns := NeighborShard{Layout: net.layouts[o], Members: net.shards[o].members, Genesis: raws[o]}
 			if spec.bs2p && o == 0 {
 				ns.Rule = "bs2p"
 			}
 			ns.Placeholders = spec.placeholders
-			return ns
-		}
-		near := map[int]bool{s: true}
-		for _, o := range treeNeighbors(s, count) {
-			near[o] = true
-		}
-		for _, o := range treeNeighbors(s, count) {
-			shards = append(shards, identity(o))
+			shards = append(shards, ns)
 			serving[uint32(o)] = clusterServing{c: net.shards[o], down: net.down[o], from: net.from[o]}
-		}
-		for _, o := range treeNeighbors(s, count) {
-			for _, x := range treeNeighbors(o, count) {
-				if !spec.deps || near[x] {
-					continue
-				}
-				near[x] = true
-				net.deps[s] = append(net.deps[s], neighbor.Dependency{Shard: uint32(x), Via: uint32(o)})
-				shards = append(shards, identity(x))
-				// o's members serve their neighbor archive of x.
-				serving[uint32(x)] = archiveServing{n: net, of: o, shard: uint32(x), down: net.archDown[o]}
-			}
 		}
 		v, e := NewNeighborVerifier(NeighborVerifierConfig{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Shards: shards}, NeighborVerifierDeps{Verifier: &suite.Verifier{}})
 		if e != nil {
@@ -336,7 +274,6 @@ func (n *neighborNet) open(s int, online bool) *neighbor.Sync {
 	if e != nil {
 		n.t.Fatal(e)
 	}
-	cfg.Dependencies = n.deps[s]
 	var providers []neighbor.Provider
 	if online {
 		c, e := neighbor.NewClient(n.urls[s], nil)
@@ -345,11 +282,16 @@ func (n *neighborNet) open(s int, online bool) *neighbor.Sync {
 		}
 		providers = append(providers, c)
 	}
+	if n.s56 {
+		for i := range cfg.Neighbors {
+			cfg.Neighbors[i].Majority = 3
+		}
+	}
 	sync, e := neighbor.New(n.ctx, cfg, n.vs[s], store, providers...)
 	if e != nil {
 		n.t.Fatal(e)
 	}
-	if len(n.deps[s]) > 0 {
+	if n.s56 {
 		if e := sync.SetLocal(n.ctx, n.localChain(s)); e != nil {
 			n.t.Fatal(e)
 		}

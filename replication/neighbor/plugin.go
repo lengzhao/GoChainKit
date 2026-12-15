@@ -34,11 +34,9 @@ type ServiceConfig struct {
 	// EvidenceFile, if set, receives one JSON Halt per line when a neighbor
 	// shows conflicting finality (consensus.md §6.2 SafetyHalt alert).
 	EvidenceFile string `json:"evidenceFile,omitempty"`
-	// Dependencies (S5.6 experiment, empty by default) keeps the verified
-	// headers of these two-hop shards, fetched from the Via neighbor's
-	// endpoints, as dependency evidence for that neighbor's choice. The
-	// verifier must list them.
-	Dependencies []Dependency `json:"dependencies,omitempty"`
+	// Majority (S5.6 experiment, empty by default) maps a neighbor shard
+	// (decimal ID) onto its signer majority for the neighbor choice.
+	Majority map[string]int `json:"majority,omitempty"`
 }
 
 // ServiceDeps: the protocol's neighbor verifier and the archive backend.
@@ -88,7 +86,9 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 	if cfg.Timeout, e = duration(c.Timeout, 3*time.Second); e != nil {
 		return nil, e
 	}
-	cfg.Dependencies = c.Dependencies
+	for i, p := range cfg.Neighbors {
+		cfg.Neighbors[i].Majority = c.Majority[strconv.FormatUint(uint64(p.Shard), 10)]
+	}
 	s := &Service{cfg: cfg, v: d.Verifier, backend: d.Backend, started: make(chan struct{}), evidence: c.EvidenceFile}
 	known := map[uint32]bool{}
 	for _, p := range cfg.Neighbors {
@@ -104,13 +104,7 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 			if e != nil {
 				return nil, e
 			}
-			allow := map[uint32]bool{uint32(id): true}
-			for _, dep := range c.Dependencies {
-				if dep.Via == uint32(id) {
-					allow[dep.Shard] = true
-				}
-			}
-			s.providers = append(s.providers, scoped{cl, uint32(id), allow})
+			s.providers = append(s.providers, scoped{cl, uint32(id)})
 		}
 	}
 	for id := range known {
@@ -121,16 +115,14 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 	return s, nil
 }
 
-// scoped restricts a provider to the shard it serves and the dependency
-// shards served from that shard's neighbor archive.
+// scoped restricts a provider to the shard it serves.
 type scoped struct {
 	Provider
 	shard uint32
-	allow map[uint32]bool
 }
 
 func (p scoped) check(shard uint32) error {
-	if !p.allow[shard] {
+	if shard != p.shard {
 		return fmt.Errorf("%w: %s serves shard %d", ErrUnavailable, p.Name(), p.shard)
 	}
 	return nil
