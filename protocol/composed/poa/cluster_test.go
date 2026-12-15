@@ -121,6 +121,10 @@ type cluster struct {
 	// of failing, counting them in rejected.
 	skipRejected bool
 	rejected     int
+	// noLMD turns BlockVotes' S5.8 majority step off on every member.
+	noLMD bool
+	// onDeliver observes every block a member imports (S5.8 common view).
+	onDeliver func(*clusterNode, core.Block)
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -194,6 +198,7 @@ func (c *cluster) start(n *clusterNode) {
 		if n.bvotes, e = NewBlockVotes(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}}); e != nil {
 			t.Fatal(e)
 		}
+		n.bvotes.noLMD = c.noLMD
 		fc = n.bvotes
 	}
 	n.p, e = composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, Producer: []byte(c.members[n.index].ID), StateCommitment: "state-tree/v1", Clock: c.clock, Shard: c.layout, References: c.refs}, model, n.rule, fc)
@@ -429,6 +434,9 @@ func (c *cluster) deliver(n *clusterNode, b core.Block) error {
 	}
 	if _, e = n.store.Import(ctx, parent, b, r); e != nil && !errors.Is(e, core.ErrAlreadyCommitted) {
 		return e
+	}
+	if c.onDeliver != nil {
+		c.onDeliver(n, b)
 	}
 	return nil
 }

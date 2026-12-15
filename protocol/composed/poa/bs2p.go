@@ -31,6 +31,7 @@ import (
 	"fmt"
 	"math/bits"
 	"sync"
+	"sync/atomic"
 
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
@@ -65,6 +66,11 @@ type BlockVotes struct {
 	// (a block that just arrived, such as a late fill, and is built on at
 	// once); it persists the voter's lock before the block is signed.
 	decide func(context.Context, core.ID) (bool, error)
+	// noLMD turns the S5.8 majority step off (comparison runs only).
+	noLMD bool
+	// lmdCalls and lmdBlocks count majority comparisons and the blocks
+	// they read (S5.8 cost evidence).
+	lmdCalls, lmdBlocks atomic.Int64
 }
 
 func NewBlockVotes(_ ChoiceConfig, d ChoiceDeps) (*BlockVotes, error) {
@@ -72,7 +78,7 @@ func NewBlockVotes(_ ChoiceConfig, d ChoiceDeps) (*BlockVotes, error) {
 		return nil, fmt.Errorf("block votes: members and verifier required")
 	}
 	h := sha256.Sum256(append([]byte("gochainkit/poa/block-votes/s5x/v1\x00"), []byte(d.Members.Identity())...))
-	return &BlockVotes{deps: d, id: "justified-view-height-id/block-votes/s5x/v1/" + hex.EncodeToString(h[:]), intent: map[string]bool{}}, nil
+	return &BlockVotes{deps: d, id: "finalized-justified-lmd-view-height-id/block-votes/s5x/v2/" + hex.EncodeToString(h[:]), intent: map[string]bool{}}, nil
 }
 
 func (c *BlockVotes) ID() string { return c.id }
@@ -204,7 +210,97 @@ func (c *BlockVotes) Prefer(ctx context.Context, h core.ChainStore, a, b compose
 	if fx, fy := binary.BigEndian.Uint64(x), binary.BigEndian.Uint64(y); fx != fy {
 		return fy > fx, nil
 	}
+	// S5.8: between candidates at one safety level (same finalized and
+	// justified heights), a strict member majority of latest signatures on
+	// the fork suffixes decides. It only orders heads: votes stay under the
+	// lock rules (BlockVoter) and finality still needs Quorum (5/7).
+	if aj, _, _, e := decodeScore(x[8:]); e == nil && !c.noLMD && h != nil {
+		if bj, _, _, e := decodeScore(y[8:]); e == nil && aj == bj {
+			ma, mb, e := c.lmdMajority(ctx, h, a, b)
+			if e != nil {
+				return false, e
+			}
+			if ma != mb {
+				return mb, nil
+			}
+		}
+	}
 	return (&Choice{}).Prefer(ctx, h, a, b, x[8:], y[8:])
+}
+
+// lmdMajority walks a and b back to their fork point and reports, for each
+// side, whether a strict majority of the members has its latest normal
+// block on that side's suffix. Latest is by (slot timestamp, height); a
+// member with equally late blocks on both sides (an equivocation) counts on
+// both. Placeholders carry no signature and no weight. The walk reads only
+// the blocks above the fork point (bounded by the store's fork depth); b
+// itself may not be stored yet.
+func (c *BlockVotes) lmdMajority(ctx context.Context, h core.ChainStore, a, b composed.Envelope) (bool, bool, error) {
+	type mark struct {
+		ts     int64
+		height uint64
+		side   int // 1 = a, 2 = b, 3 = both
+	}
+	latest := map[string]mark{}
+	c.lmdCalls.Add(1)
+	note := func(e composed.Envelope, side int) {
+		c.lmdBlocks.Add(1)
+		if composed.IsPlaceholder(e) || len(e.Header.Producer) == 0 {
+			return
+		}
+		k := string(e.Header.Producer)
+		m, ok := latest[k]
+		switch {
+		case !ok || e.Header.Timestamp > m.ts || (e.Header.Timestamp == m.ts && e.Header.Height > m.height):
+			latest[k] = mark{e.Header.Timestamp, e.Header.Height, side}
+		case e.Header.Timestamp == m.ts && e.Header.Height == m.height:
+			latest[k] = mark{m.ts, m.height, m.side | side}
+		}
+	}
+	parent := func(e composed.Envelope) (composed.Envelope, error) {
+		blk, err := h.Block(ctx, core.ID(string(e.Header.Parent)))
+		if err != nil {
+			return composed.Envelope{}, err
+		}
+		return composed.Unwrap(blk)
+	}
+	xa, xb := a, b
+	var e error
+	for xa.ID() != xb.ID() {
+		if e = ctx.Err(); e != nil {
+			return false, false, e
+		}
+		if xa.Header.Height == 0 && xb.Header.Height == 0 {
+			return false, false, fmt.Errorf("block votes: no common ancestor")
+		}
+		if xa.Header.Height >= xb.Header.Height {
+			note(xa, 1)
+			if xa, e = parent(xa); e != nil {
+				return false, false, e
+			}
+		} else {
+			note(xb, 2)
+			if xb, e = parent(xb); e != nil {
+				return false, false, e
+			}
+		}
+	}
+	ms, e := c.members(ctx, xa.ID())
+	if e != nil {
+		return false, false, e
+	}
+	var na, nb int
+	for _, m := range ms {
+		s := latest[string(m.ID)].side
+		if s&1 != 0 {
+			na++
+		}
+		if s&2 != 0 {
+			nb++
+		}
+	}
+	need := len(ms)/2 + 1
+	return na >= need, nb >= need, nil
 }
 
 func (c *BlockVotes) Finalized(ctx context.Context, _ core.ChainStore, b composed.Envelope) (core.ID, error) {
