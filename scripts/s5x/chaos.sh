@@ -28,3 +28,6 @@ echo "$(date +%T) crash $CRASH_MEMBERS" >> "$OUT/events.log"
 at "$RESTART_AT"
 echo "$(date +%T) restart $CRASH_MEMBERS" >> "$OUT/events.log"
 (cd "$REPO" && scripts/shardnet.sh start $CRASH_MEMBERS) >> "$OUT/chaos.log" 2>&1
+# The restarted members' mode, as loaded after the restart.
+sleep 10
+python3 "$(cd "$(dirname "$0")" && pwd)/mode.py" "$OUT/net/network.json" restart $CRASH_MEMBERS >> "$OUT/mode.log"

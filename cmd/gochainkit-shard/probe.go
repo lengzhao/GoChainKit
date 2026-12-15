@@ -650,11 +650,17 @@ func (p *probe) load(ctx context.Context, f Faucet, rate float64, st *TxStats) [
 				errs[i] = e
 				return
 			}
-			var acct struct {
-				Nonce uint64 `json:"nonce,string"`
-			}
-			if errs[i] = p.c.get(ctx, p.nodes[i%len(p.nodes)].API+"/v1/accounts/"+a.Address, &acct); errs[i] == nil {
-				senders[i] = &sender{key: ed25519.PrivateKey(raw), address: a.Address, nonce: acct.Nonce, node: i % len(p.nodes), unconfirmed: map[uint64][]byte{}}
+			// Read the nonce from the first node that answers, starting at
+			// the sender's own: offline members are skipped, not fatal.
+			for k := range p.nodes {
+				node := (i + k) % len(p.nodes)
+				var acct struct {
+					Nonce uint64 `json:"nonce,string"`
+				}
+				if errs[i] = p.c.get(ctx, p.nodes[node].API+"/v1/accounts/"+a.Address, &acct); errs[i] == nil {
+					senders[i] = &sender{key: ed25519.PrivateKey(raw), address: a.Address, nonce: acct.Nonce, node: node, unconfirmed: map[uint64][]byte{}}
+					break
+				}
 			}
 		}()
 	}
@@ -672,7 +678,12 @@ func (p *probe) load(ctx context.Context, f Faucet, rate float64, st *TxStats) [
 			return nil
 		}
 	}
-	chain, e := p.c.chain(ctx, p.nodes[0].API, p.mf.Network(p.sh.ID))
+	var chain core.ID
+	for _, n := range p.nodes {
+		if chain, e = p.c.chain(ctx, n.API, p.mf.Network(p.sh.ID)); e == nil {
+			break
+		}
+	}
 	if e != nil {
 		note(e)
 		return nil
@@ -775,13 +786,18 @@ func (p *probe) resubmit(ctx context.Context, s *sender) bool {
 }
 
 func (p *probe) included(ctx context.Context, ids []string) int {
-	var api string
+	var apis []string
+	p.mu.Lock()
 	for _, n := range p.nodes {
 		if n.up {
-			api = n.API
-			break
+			apis = append(apis, n.API)
 		}
 	}
+	p.mu.Unlock()
+	if len(apis) == 0 {
+		return 0
+	}
+	api := apis[0]
 	found := make([]bool, len(ids))
 	count := 0
 	deadline := time.Now().Add(20 * time.Second)

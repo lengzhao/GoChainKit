@@ -33,21 +33,7 @@ genesis=$(grep -m1 genesisTime "$OUT/net/platform.yaml" | awk '{print $2}')
 python3 "$TOOLS/watch.py" "$OUT/net/network.json" "$OUT/heads.log" & W=$!
 # Record the mode every node actually loaded: voter options from its graph
 # and whether its support-finality tracker answers.
-( sleep $(( genesis + 10 - $(date +%s) ))
-  python3 - "$OUT/net/network.json" > "$OUT/mode.log" <<'PY'
-import json, sys, re, urllib.request
-net = json.load(open(sys.argv[1]))
-for sh in net["shards"]:
-    for n in sh["nodes"]:
-        y = open(n["config"]).read()
-        gating = re.search(r"gating: (\w+)", y); novotes = "noVotes: true" in y
-        try:
-            urllib.request.urlopen(n["api"] + "/v1/finality/support", timeout=2); tracker = "loaded"
-        except Exception as e:
-            tracker = "absent" if "404" in str(e) else f"unreachable ({e})"
-        print(f"{n['member']}: voter gating={gating.group(1) if gating else 'finality'} noVotes={novotes} support-finality={tracker}")
-PY
-) &
+( sleep $(( genesis + 10 - $(date +%s) )); python3 "$TOOLS/mode.py" "$OUT/net/network.json" start > "$OUT/mode.log" ) &
 # Transfers on both shards so state roots move (probe from the funded
 # accounts), started once the APIs serve the chain after genesis.
 ( sleep $(( genesis + 20 - $(date +%s) ))
@@ -71,6 +57,25 @@ rm -f "$OUT"/down-*
 echo "$(date +%T) cut end (slot $(slot))" | tee -a "$OUT/events.log"
 sleep "$AFTER"
 echo "$(date +%T) done (slot $(slot))" | tee -a "$OUT/events.log"
+python3 "$TOOLS/mode.py" "$OUT/net/network.json" end >> "$OUT/mode.log" || true
+# Load verdict: a run whose probes submitted or included no transfer is a
+# failed run, not a zero-load result.
+python3 - "$OUT" > "$OUT/verdict.log" <<'PY' || true
+import json, sys, os
+bad = []
+for s in (0, 1):
+    p = os.path.join(sys.argv[1], f"probe-s{s}.json")
+    try:
+        t = json.load(open(p)).get("transfers") or {}
+    except Exception as e:
+        bad.append(f"shard {s}: no probe report ({e})"); continue
+    sub, inc = t.get("submitted", 0), t.get("included", 0)
+    print(f"shard {s}: transfers submitted {sub}, rejected {t.get('rejected', 0)}, included {inc}, errors {t.get('errors', [])[:3]}")
+    if sub == 0 or inc == 0:
+        bad.append(f"shard {s}: zero transfers (submitted {sub}, included {inc})")
+print("FAILED: " + "; ".join(bad) if bad else "LOAD OK")
+PY
+cat "$OUT/verdict.log"
 # Finality agreement: every member's finalized block at common heights.
 python3 "$TOOLS/agree.py" "$OUT/net/network.json" > "$OUT/agree.log" || true
 # State roots at common heights on every member (block by height).
@@ -97,3 +102,4 @@ for s, sh in enumerate(net["shards"]):
                 roots.add(f"err:{e}")
         print(f"shard {s} height {h}: {len(sh['nodes'])} members -> {len(roots)} distinct (root/id) {sorted(roots)}")
 PY
+grep -q "^LOAD OK" "$OUT/verdict.log"
