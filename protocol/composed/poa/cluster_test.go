@@ -124,6 +124,18 @@ type cluster struct {
 	// regressions, when non-nil, records a member whose head's finality
 	// fell below its recorded checkpoint instead of failing (S5.5 gaps).
 	regressions map[int]string
+	// sets overrides the member configuration (S5x pre-authorized handover:
+	// nodes are all of members, the schedule picks who produces); serve is
+	// the node whose ledger the shard's neighbor API serves.
+	sets  *MembersConfig
+	serve int
+}
+
+func (c *cluster) memberConfig() MembersConfig {
+	if c.sets != nil {
+		return *c.sets
+	}
+	return MembersConfig{Members: c.members}
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -176,7 +188,7 @@ func (c *cluster) clock() time.Time { return time.Unix(c.now, 0) }
 // voting lock all persist across restarts.
 func (c *cluster) start(n *clusterNode) {
 	t := c.t
-	members, e := NewMembers(MembersConfig{Members: c.members})
+	members, e := NewMembers(c.memberConfig())
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -221,7 +233,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.sealer, e = NewSealer(SealerConfig{SlotFile: filepath.Join(n.dir, "slot.json"), Clock: c.clock, SupportMajority: c.signGate, SupportParent: c.signParent}, SealerDeps{Rule: n.rule, Signer: n.signer, Support: n.p, Ledger: n.store})
+	n.sealer, e = NewSealer(SealerConfig{SlotFile: filepath.Join(n.dir, "slot.json"), Clock: c.clock, SupportMajority: c.signGate, SupportParent: c.signParent}, SealerDeps{Rule: n.rule, Signer: n.signer, Support: n.p})
 	if e != nil {
 		t.Fatal(e)
 	}

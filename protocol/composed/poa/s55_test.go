@@ -805,81 +805,197 @@ func TestS55DelayedRevealSupportedThenReplaced(t *testing.T) {
 	}
 }
 
-// denySupport wraps a member's support source: it records every block whose
-// child references the sealer checks and denies one.
-type denySupport struct {
-	real ChildSupport
-	deny core.ID
-	seen map[core.ID]bool
+// s55Spec7: seven members per shard, child support 4 (a majority of 7) for
+// the non-root sealers and the root's gate, root finality 5 of 7 (BS2P
+// quorum of 7).
+func s55Spec7() neighborSpec {
+	sp := s55Spec()
+	sp.members, sp.signGate, sp.childMajority = 7, 4, 4
+	return sp
 }
 
-func (d *denySupport) SupportedExcept(ctx context.Context, b core.Block, need int, skip ...uint32) error {
-	d.seen[b.ID()] = true
-	if b.ID() == d.deny {
-		return fmt.Errorf("denied %x", []byte(b.ID())[:4])
-	}
-	return d.real.SupportedExcept(ctx, b, need, skip...)
+// signedBy is the producer of a signed block ("" for a placeholder).
+func signedBy(c *cluster, m *clusterNode, id core.ID) string {
+	return string(c.block(m, id).Header.Producer)
 }
 
-// TestS55SignedBlockCoversPrecedingPlaceholders: the first signed block
-// after a run of unsigned placeholders attests the child references of the
-// whole run. B's producers of heights 41 and 42 are down, so B41 and B42 are
-// placeholders; the producer of B43 sees its own reference supported but
-// the oldest placeholder's (B41) denied, and must not sign. With the real
-// source it signs again, and the parent's gate never waits for the child's
-// finality (the leaf A has none here: no proofs are fetched).
-func TestS55SignedBlockCoversPrecedingPlaceholders(t *testing.T) {
+// TestS55FaultySignedBlockCannotHidePlaceholders (7 members, support 4,
+// root 5): from slot 11 only 3 of A's 7 members are up, so A11… have 3
+// signers: not enough. B41 is a placeholder (its honest producer refuses),
+// B42 is signed by a faulty B member that skips the check, and the honest
+// producer of B43 must still refuse: its own reference A13 descends from
+// A11 (reference continuity, checked on import of B41 and B42), so A13's
+// support (3) bounds A11's. The root never finalizes a target referencing
+// B41…, a restart of B43's producer before its turn changes nothing (no
+// state), and once a
+// fourth A member returns (4 signers) B signs again and the root finalizes
+// past it. Nothing ever reads A's finality.
+func TestS55FaultySignedBlockCannotHidePlaceholders(t *testing.T) {
 	if testing.Short() {
-		t.Skip("four PoA shards")
+		t.Skip("four PoA shards of seven")
 	}
-	n := newNeighborNetWith(t, s55Spec())
-	B := n.shards[s4B]
-	for slot := uint64(1); slot <= 40; slot++ {
+	n := newNeighborNetWith(t, s55Spec7())
+	ctx := n.ctx
+	A, B, C := n.shards[s4A], n.shards[s4B], n.shards[s4C]
+	p41, pf, p43 := B.nodes[Proposer(41, 0, 7)], B.nodes[Proposer(42, 0, 7)], B.nodes[Proposer(43, 0, 7)]
+	pf.sealer.need = 0 // faulty: signs without checking child support
+	var refused43 int
+	var rootBefore uint64
+	for slot := uint64(1); slot <= 130; slot++ {
+		switch slot {
+		case 11:
+			for _, i := range []int{3, 4, 5, 6} {
+				A.crash(A.nodes[i])
+			}
+		case 40:
+			B.crash(p43) // restart before its turn: the check keeps no state
+			B.start(p43)
+		case 50:
+			A.start(A.nodes[3]) // a fourth signer: support 4
+		}
 		n.step()
-	}
-	p41, p42, p43 := B.nodes[Proposer(41, 0, 4)], B.nodes[Proposer(42, 0, 4)], B.nodes[Proposer(43, 0, 4)]
-	B.crash(p41)
-	B.crash(p42)
-	deny := &denySupport{real: p43.sealer.deps.Support, seen: map[core.ID]bool{}}
-	p43.sealer.deps.Support = deny
-	before := p43.sealer.Refused
-	for slot := uint64(41); slot <= 46; slot++ {
-		n.step()
-		if deny.deny == "" && B.head(p43).Header.Height >= 41 {
-			deny.deny = s55At(t, B, p43, 41)
+		if slot < 50 {
+			rootBefore = max(rootBefore, n.finalized(s4C))
+		}
+		if slot == 49 {
+			b41, b42, b43 := s55At(t, B, p43, 41), s55At(t, B, p43, 42), s55At(t, B, p43, 43)
+			if signedBy(B, p43, b41) != "" || signedBy(B, p43, b43) != "" {
+				t.Fatalf("B41 signed by %q, B43 by %q", signedBy(B, p43, b41), signedBy(B, p43, b43))
+			}
+			if signedBy(B, p43, b42) != string(B.members[pf.index].ID) {
+				t.Fatalf("B42 not signed by the faulty member: %q", signedBy(B, p43, b42))
+			}
+			if refused43 = p43.sealer.Refused; refused43 == 0 {
+				t.Fatal("B43's honest (restarted) producer signed")
+			}
+			// Continuity on A: B43's reference descends from B42's and B41's.
+			r41, r42, r43 := refOf(B.block(p43, b41), shardcap.Left), refOf(B.block(p43, b42), shardcap.Left), refOf(B.block(p43, b43), shardcap.Left)
+			if core.ID(string(A.block(A.nodes[0], r43).Header.Parent)) != r42 || core.ID(string(A.block(A.nodes[0], r42).Header.Parent)) != r41 {
+				t.Fatal("B41..B43 references are not one A chain")
+			}
+			for _, r := range []core.ID{r41, r42, r43} {
+				if ok, _ := n.syncs[s4B].Supported(ctx, s4A, r, 4); ok {
+					t.Fatalf("A ref %x has 4 signers with 3 A members up", []byte(r)[:4])
+				}
+				if ok, _ := n.syncs[s4B].Supported(ctx, s4A, r, 3); !ok {
+					t.Fatalf("A ref %x lacks the 3 signers of the members up", []byte(r)[:4])
+				}
+			}
+			signed := 0 // by honest members
+			for h := uint64(41); h <= B.head(p43).Header.Height; h++ {
+				if p := signedBy(B, p43, s55At(t, B, p43, h)); p != "" && p != string(B.members[pf.index].ID) {
+					signed++
+				}
+			}
+			t.Logf("slot 49: B41 placeholder, B42 signed by faulty m%d, B43 placeholder (its producer, restarted at 40, refused %d); honest signed B blocks 41..%d: %d; A refs supported by 3 not 4",
+				pf.index, refused43, B.head(p43).Header.Height, signed)
+			if signed != 0 {
+				t.Fatalf("%d honest signed B blocks from 41 with 3 A signers", signed)
+			}
+		}
+		if slot%10 == 0 {
+			t.Logf("slot %3d heads A %3d B %3d C %3d | root final %3d | refused B %d", slot,
+				A.head(A.nodes[0]).Header.Height, B.head(B.nodes[0]).Header.Height, C.head(C.nodes[0]).Header.Height, n.finalized(s4C), refused(B))
 		}
 	}
-	b41, b42, b43 := s55At(t, B, p43, 41), s55At(t, B, p43, 42), s55At(t, B, p43, 43)
-	for h, id := range map[uint64]core.ID{41: b41, 42: b42, 43: b43} {
-		if !composed.IsPlaceholder(B.block(p43, id)) {
-			t.Fatalf("B%d is signed", h)
-		}
+	// The root (5 of 7) never finalized C71 (references B41) while A had
+	// 3 signers; it does once 4 do.
+	if rootBefore >= 71 {
+		t.Fatalf("root finalized %d before A had 4 signers", rootBefore)
 	}
-	if p43.sealer.Refused == before {
-		t.Fatal("B43's producer signed over a denied preceding placeholder")
-	}
-	if !deny.seen[b41] || !deny.seen[b42] {
-		t.Fatalf("sealer did not check every preceding placeholder (B41 %v, B42 %v)", deny.seen[b41], deny.seen[b42])
-	}
-	t.Logf("B43 producer m%d refused %d times; checked B41 and B42 placeholders", p43.index, p43.sealer.Refused-before)
-	// Real source again, members back: signed blocks resume.
-	p43.sealer.deps.Support = deny.real
-	B.start(p41)
-	B.start(p42)
-	for slot := uint64(47); slot <= 60; slot++ {
-		n.step()
+	if f := n.finalized(s4C); f < 80 {
+		t.Fatalf("root finality %d did not pass C71 with 4 A signers", f)
 	}
 	signed := 0
-	for h := uint64(47); h <= B.head(p43).Header.Height; h++ {
-		if !composed.IsPlaceholder(B.block(p43, s55At(t, B, p43, h))) {
+	for h := uint64(60); h <= B.head(p43).Header.Height; h++ {
+		if signedBy(B, p43, s55At(t, B, p43, h)) != "" {
 			signed++
 		}
 	}
-	if signed < 8 {
-		t.Fatalf("only %d signed B blocks after recovery", signed)
+	if signed < 30 {
+		t.Fatalf("only %d signed B blocks after the fourth A signer", signed)
 	}
-	if fc := n.finalized(s4C); fc < 40 {
-		t.Fatalf("root finality %d: the parent waited", fc)
+	_ = p41
+}
+
+// TestS55SupportNeverPoolsEpochs (7 members per set, support 4): A hands
+// over from set {0..6} to set {7..13} at height 20. Only 3 old members sign
+// from A12 and only 3 new ones after the handover: 6 distinct signers, but
+// no epoch holds 4, so B refuses to sign references into that span. When a
+// fourth new member starts, the new epoch covers the old tail and B signs.
+func TestS55SupportNeverPoolsEpochs(t *testing.T) {
+	if testing.Short() {
+		t.Skip("four PoA shards of seven")
+	}
+	const E = 20
+	sp := s55Spec7()
+	sp.handoverShard = s4A
+	sp.handover = handoverAt(s4A, 14, []int{0, 1, 2, 3, 4, 5, 6}, []int{7, 8, 9, 10, 11, 12, 13}, E, 0)
+	n := newNeighborNetWith(t, sp)
+	ctx := n.ctx
+	A, B := n.shards[s4A], n.shards[s4B]
+	for _, i := range []int{10, 11, 12, 13} {
+		A.crash(A.nodes[i])
+	}
+	var a15 core.ID
+	for slot := uint64(1); slot <= 110; slot++ {
+		switch slot {
+		case 12:
+			for _, i := range []int{3, 4, 5, 6} {
+				A.crash(A.nodes[i])
+			}
+		case 60:
+			A.start(A.nodes[10])
+		}
+		n.step()
+		if slot == 55 {
+			a15 = s55At(t, A, A.nodes[0], 15)
+			// Distinct signers from A15 on: 3 old + 3 new.
+			sup := shardcap.Support{}
+			old, nw := map[string]bool{}, map[string]bool{}
+			for h := uint64(15); h <= A.head(A.nodes[0]).Header.Height; h++ {
+				p := signedBy(A, A.nodes[0], s55At(t, A, A.nodes[0], h))
+				if p == "" {
+					continue
+				}
+				ep := uint32(0)
+				if h >= E {
+					ep = 1
+					nw[p] = true
+				} else {
+					old[p] = true
+				}
+				sup.Add(ep, core.ID(p))
+			}
+			if len(old) != 3 || len(nw) != 3 || sup.Met(0, 4) {
+				t.Fatalf("setup: old %d new %d signers, met %v", len(old), len(nw), sup.Met(0, 4))
+			}
+			if ok, _ := n.syncs[s4B].Supported(ctx, s4A, a15, 4); ok {
+				t.Fatal("B's view pooled the epochs: A15 supported by 4")
+			}
+			for h := uint64(42); h <= B.head(B.nodes[0]).Header.Height; h++ {
+				if p := signedBy(B, B.nodes[0], s55At(t, B, B.nodes[0], h)); p != "" {
+					t.Fatalf("B%d signed by %s over a pooled-only reference", h, p)
+				}
+			}
+			t.Logf("slot 55: A15.. signers old %d + new %d = 6 distinct, no epoch with 4; B refused %d, B42..%d all placeholders", len(old), len(nw), refused(B), B.head(B.nodes[0]).Header.Height)
+		}
+		if slot%10 == 0 {
+			t.Logf("slot %3d heads A %3d B %3d | root final %3d | refused B %d", slot,
+				A.head(A.nodes[0]).Header.Height, B.head(B.nodes[0]).Header.Height, n.finalized(s4C), refused(B))
+		}
+	}
+	if ok, _ := n.syncs[s4B].Supported(ctx, s4A, a15, 4); !ok {
+		t.Fatal("A15 not supported once the new epoch has 4 signers")
+	}
+	signed := 0
+	for h := uint64(70); h <= B.head(B.nodes[0]).Header.Height; h++ {
+		if signedBy(B, B.nodes[0], s55At(t, B, B.nodes[0], h)) != "" {
+			signed++
+		}
+	}
+	if signed < 20 {
+		t.Fatalf("only %d signed B blocks after the fourth new signer", signed)
 	}
 }
 

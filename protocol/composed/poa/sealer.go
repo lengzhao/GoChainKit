@@ -28,9 +28,6 @@ type SealerDeps struct {
 	// Support, with SupportMajority, gates signing on child signer support
 	// (S5.5 experiment, see SealerConfig.SupportMajority).
 	Support ChildSupport `json:"support,omitempty"`
-	// Ledger reads the placeholders preceding a gated block (required with
-	// SupportMajority).
-	Ledger core.ChainStore `json:"ledger,omitempty"`
 }
 
 // ChildSupport reports whether a block's references, except to the skipped
@@ -90,8 +87,8 @@ func NewSealer(c SealerConfig, d SealerDeps) (*Sealer, error) {
 	if c.Clock == nil {
 		c.Clock = time.Now
 	}
-	if c.SupportMajority > 0 && (d.Support == nil || d.Ledger == nil) {
-		return nil, fmt.Errorf("authority sealer: support gating needs a support source and ledger")
+	if c.SupportMajority > 0 && d.Support == nil {
+		return nil, fmt.Errorf("authority sealer: support gating needs a support source")
 	}
 	s := &Sealer{deps: d, clock: c.Clock, record: durable{c.SlotFile}, need: c.SupportMajority}
 	if c.SupportParent != nil {
@@ -230,27 +227,29 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 	return composed.Wrap(v)
 }
 
-// childSupport checks b's child references and those of every unsigned
-// placeholder directly preceding it: the signature of b is the first one
-// after them, so it attests their child references too (S5.5). The walk
-// stops at the first signed block (its own signature attested its run).
-func (s *Sealer) childSupport(ctx context.Context, parent, b core.Block) error {
-	if e := s.deps.Support.SupportedExcept(ctx, b, s.need, s.skip...); e != nil {
-		return e
-	}
-	for p := parent; ; {
-		v, e := composed.Unwrap(p)
-		if e != nil {
-			return e
-		}
-		if v.Header.Height == 0 || !composed.IsPlaceholder(v) {
-			return nil
-		}
-		if e := s.deps.Support.SupportedExcept(ctx, p, s.need, s.skip...); e != nil {
-			return fmt.Errorf("placeholder %d: %w", v.Header.Height, e)
-		}
-		if p, e = s.deps.Ledger.Block(ctx, core.ID(string(v.Header.Parent))); e != nil {
-			return e
-		}
-	}
+// childSupport checks b's child references. It also covers every earlier
+// reference of b's chain on those edges — the unsigned placeholders right
+// before b and any block signed without checking (a faulty member) — by
+// reference continuity, without walking back or keeping state:
+//
+//   - every block in the local ledger passed validateLinks, so on each
+//     Referencing edge its reference's parent is its parent block's
+//     reference (VerifyReference with prev, CV-18); an edge never leaves
+//     the Referencing state and a direction always names the same
+//     neighbor; Draft builds b's references the same way. So on the local
+//     chain the references of one edge form one child chain: each earlier
+//     reference is an ancestor of b's;
+//   - support is monotone along a child chain: an ancestor of a canonical
+//     block is canonical, and its signers (per epoch, shardcap.Support)
+//     include those of the descendant; an earlier epoch is covered by any
+//     later one (Met), never pooled.
+//
+// Hence b's references supported in the current view imply every earlier
+// reference supported in the same view, whatever signed the blocks between.
+// Nothing is cached, so restarts and child reorgs need no extra handling:
+// after a child reorg the old references are no longer canonical, b's
+// draft cannot continue them (VerifyReference fails) and the chain rolls
+// back first.
+func (s *Sealer) childSupport(ctx context.Context, _, b core.Block) error {
+	return s.deps.Support.SupportedExcept(ctx, b, s.need, s.skip...)
 }

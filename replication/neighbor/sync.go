@@ -580,7 +580,7 @@ func (s *Sync) Supported(_ context.Context, shard uint32, id core.ID, need int) 
 	if c.halted != nil {
 		return false, c.halted
 	}
-	return c.support(id) >= need, nil
+	return c.supported(id, need), nil
 }
 
 // Anchor returns the block of shard at its local height on the chain of

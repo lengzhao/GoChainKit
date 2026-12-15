@@ -185,27 +185,26 @@ func (c *chain) fork(id core.ID) (uint64, bool) {
 	}
 }
 
-// support counts the distinct signers of the canonical blocks from id up to
-// the canonical head (S5x non-root finality: id and its same-branch
-// descendants). A block off the canonical chain has no support.
-func (c *chain) support(id core.ID) int {
+// supported reports whether the canonical block id has need distinct
+// signers of one epoch at or after its own among the canonical blocks from
+// id up to the canonical head (S5x non-root finality: id and its same-branch
+// descendants; shardcap.Support). A block off the canonical chain has none.
+func (c *chain) supported(id core.ID, need int) bool {
 	h, ok := c.headers[id]
 	if !ok {
-		return 0
+		return false
 	}
 	if got, ok := c.canonical(h.Height); !ok || got != id {
-		return 0
+		return false
 	}
-	seen := map[core.ID]bool{}
+	s := shardcap.Support{}
 	for x := c.headers[c.best]; ; x = c.headers[x.Parent] {
-		if x.Signer != "" {
-			seen[x.Signer] = true
-		}
+		s.Add(x.Epoch, x.Signer)
 		if x.ID == id || x.Height == 0 {
 			break
 		}
 	}
-	return len(seen)
+	return s.Met(h.Epoch, need)
 }
 
 // replaceable reports whether a known header that is not canonical may still

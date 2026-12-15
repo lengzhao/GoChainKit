@@ -197,7 +197,14 @@ func (c *Choice) ID() string { return c.id }
 
 // members resolves the ordered set anchored at the given block.
 func (c *Choice) members(ctx context.Context, anchor core.ID) ([]valcap.Member, error) {
-	s, e := c.deps.Members.Members(ctx, anchorBlock(anchor))
+	return c.membersOf(ctx, anchorBlock(anchor))
+}
+
+// membersOf resolves the set anchored at a block; a pre-authorized handover
+// schedule needs the block itself (its height), not only its ID.
+func (c *Choice) membersOf(ctx context.Context, b core.Block) ([]valcap.Member, error) {
+	anchor := b.ID()
+	s, e := c.deps.Members.Members(ctx, b)
 	if e != nil {
 		return nil, e
 	}
