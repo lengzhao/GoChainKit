@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -47,7 +48,8 @@ type SupportFinalityConfig struct {
 	Majority int    `json:"majority"`
 	Parent   uint32 `json:"parent"`
 	Interval string `json:"interval,omitempty"`
-	// Depth bounds the blocks below the head examined per round.
+	// Depth bounds the heights whose anchors one Check verifies (a batch);
+	// the next Check continues from there, so no height is skipped.
 	Depth int `json:"depth,omitempty"`
 }
 
@@ -96,24 +98,44 @@ func (s *SupportFinality) Final() (uint64, core.ID) {
 }
 
 // Check runs one evaluation and returns the new final height.
+//
+// Signer support is monotone in height: a lower block has every signer of
+// a higher one among its descendants. So the tracker walks down from the
+// head only until Majority distinct signers are seen (height top); every
+// block at or below top meets condition 1. Condition 2 (the parent's
+// finalized anchor) is then checked height by height upward from the current
+// final block, reading block IDs through the ledger's height index, and the
+// walk stops at the first height without the exact anchor: no height is ever
+// skipped. Each call checks at most Depth heights and resumes on the next.
 func (s *SupportFinality) Check(ctx context.Context) (uint64, error) {
 	l := s.d.Protocol.Layout()
 	head, e := s.d.Ledger.Head(ctx)
 	if e != nil {
 		return 0, e
 	}
-	cur, _ := s.Final()
-	// Walk down from the head collecting producers: support[h] = distinct
-	// signers of blocks h..head on the canonical chain.
-	type entry struct {
-		id      core.ID
-		height  uint64
-		support int
+	cur, curID := s.Final()
+	if cur == 0 && curID == "" {
+		// Resume from the persisted floor: it was proven before.
+		if fl, ok := s.d.Ledger.(interface {
+			FinalityFloor(context.Context) (core.ID, error)
+		}); ok {
+			if id, e := fl.FinalityFloor(ctx); e == nil && id != "" {
+				if b, e := s.d.Ledger.Block(ctx, id); e == nil {
+					if v, e := composed.Unwrap(b); e == nil {
+						cur, curID = v.Header.Height, id
+						s.mu.Lock()
+						s.height, s.id = cur, curID
+						s.mu.Unlock()
+					}
+				}
+			}
+		}
 	}
-	var chain []entry
+	// Condition 1: highest height whose suffix holds a signer majority.
 	seen := map[string]bool{}
-	id := head
-	for i := 0; i < s.c.Depth; i++ {
+	var top uint64
+	found := false
+	for id := head; ; {
 		b, e := s.d.Ledger.Block(ctx, id)
 		if e != nil {
 			return cur, e
@@ -122,22 +144,32 @@ func (s *SupportFinality) Check(ctx context.Context) (uint64, error) {
 		if e != nil {
 			return cur, e
 		}
-		if v.Header.Height <= cur || v.Header.Height == 0 {
+		if v.Header.Height <= cur {
 			break
 		}
 		if len(v.Header.Producer) != 0 {
 			seen[string(v.Header.Producer)] = true
 		}
-		chain = append(chain, entry{id, v.Header.Height, len(seen)})
-		id = core.ID(string(v.Header.Parent))
-	}
-	final, finalID := cur, core.ID("")
-	for i := len(chain) - 1; i >= 0; i-- {
-		b := chain[i]
-		if b.support < s.c.Majority {
+		if len(seen) >= s.c.Majority {
+			top, found = v.Header.Height, true
 			break
 		}
-		slot, e := l.Slot(b.height)
+		id = core.ID(string(v.Header.Parent))
+	}
+	if !found {
+		return cur, nil
+	}
+	index, ok := s.d.Ledger.(chaincap.AncestorIndex)
+	if !ok {
+		return cur, fmt.Errorf("support finality: ledger has no height index")
+	}
+	final, finalID := cur, core.ID("")
+	for h := cur + 1; h <= top && h <= cur+uint64(s.c.Depth); h++ {
+		id, e := index.AncestorAt(ctx, head, h)
+		if e != nil {
+			return final, e
+		}
+		slot, e := l.Slot(h)
 		if e != nil {
 			return final, e
 		}
@@ -146,10 +178,10 @@ func (s *SupportFinality) Check(ctx context.Context) (uint64, error) {
 			break
 		}
 		a, ok, e := s.d.Parent.Anchor(s.c.Parent, at-l.Activation[s.c.Parent])
-		if e != nil || !ok || a.Refs[l.Shard] != b.id {
+		if e != nil || !ok || a.Refs[l.Shard] != id {
 			break
 		}
-		final, finalID = b.height, b.id
+		final, finalID = h, id
 	}
 	if finalID == "" {
 		return cur, nil
