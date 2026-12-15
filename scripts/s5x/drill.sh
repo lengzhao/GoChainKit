@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# Real multi-process neighbor outage drill (S5): 2 shards x VALIDATORS members,
+# default K=30 (D=60 s, S=2 s). Each node reads its neighbor's API through a
+# local proxy on port+10000; one proxy per direction:
+#   CUT=both  cut both directions; CUT=0  shard 1 cannot read shard 0 (B reads A);
+#   CUT=1     shard 0 cannot read shard 1.
+# The cut starts WARM s after genesis and lasts OUTAGE s; AFTER s are observed.
+# TX_RATE transfers/s per shard keep state roots moving.
+# Output in OUT: heads.log (member:height:finalized:stateRoot every 2 s),
+# events.log, roots.log (state roots of every member at common heights).
+# Usage: drill.sh <repo> <out>
+set -euo pipefail
+REPO=$1; OUT=$2
+WARM=${WARM:-120}; OUTAGE=${OUTAGE:-160}; AFTER=${AFTER:-240}; CUT=${CUT:-0}; VALIDATORS=${VALIDATORS:-7}; TX_RATE=${TX_RATE:-2}
+EXPERIMENT=${EXPERIMENT:-}   # "" = rules of the checked-out code; s5x = signer finality experiment
+OFFLINE=${OFFLINE:-}         # members stopped for the whole run, e.g. "s1-v01 s1-v03"
+TOOLS=$(cd "$(dirname "$0")" && pwd)
+export SHARDNET_DIR=$OUT/net SHARDNET_BIN=$OUT/bin GOCHAINKIT_KEYSTORE_PASSWORD=development-only-change-me
+rm -rf "$OUT/net" "$OUT"/*.log; mkdir -p "$OUT"
+[ -x "$OUT/bin/gochainkit" ] || (cd "$REPO" && scripts/shardnet.sh build)
+(cd "$REPO" && scripts/shardnet.sh init --shards 2 --validators "$VALIDATORS" --genesis-delay 60s --p2p-port 29600 --api-port 28600 --accounts 4 ${EXPERIMENT:+--experiment "$EXPERIMENT"}) >"$OUT/init.log"
+for f in "$OUT"/net/nodes/*/node.yaml; do sed -i '' 's#http://127.0.0.1:28\([67]\)#http://127.0.0.1:38\1#' "$f"; done
+ports() { for i in $(seq 0 $((VALIDATORS - 1))); do printf '%d ' $((28600 + 100 * $1 + i)); done; }
+rm -f "$OUT"/down-*
+python3 "$TOOLS/proxy.py" "$OUT/down-0" $(ports 0) >"$OUT/proxy0.log" 2>&1 & P0=$!
+python3 "$TOOLS/proxy.py" "$OUT/down-1" $(ports 1) >"$OUT/proxy1.log" 2>&1 & P1=$!
+(cd "$REPO" && scripts/shardnet.sh start) >"$OUT/start.log"
+if [ -n "$OFFLINE" ]; then (cd "$REPO" && scripts/shardnet.sh stop $OFFLINE) >>"$OUT/start.log"; fi
+genesis=$(grep -m1 genesisTime "$OUT/net/platform.yaml" | awk '{print $2}')
+python3 "$TOOLS/watch.py" "$OUT/net/network.json" "$OUT/heads.log" & W=$!
+# Transfers on both shards so state roots move (probe from the funded
+# accounts), started once the APIs serve the chain after genesis.
+( sleep $(( genesis + 20 - $(date +%s) ))
+  for s in 0 1; do "$OUT/bin/gochainkit-shard" probe --network "$OUT/net/network.json" --shard $s --duration $(( WARM + OUTAGE + AFTER - 60 ))s --tx-rate "$TX_RATE" --max-miss-rate 1 --report "$OUT/probe-s$s.json" >"$OUT/probe-s$s.log" 2>&1 & done; wait ) &
+cleanup() {
+	set +e
+	kill $P0 $P1 $W 2>/dev/null
+	pkill -f "gochainkit-shard probe --network $OUT" 2>/dev/null
+	(cd "$REPO" && scripts/shardnet.sh stop) >/dev/null 2>&1
+	pkill -f "$OUT/bin/gochainkit --config" 2>/dev/null
+	return 0
+}
+trap cleanup EXIT
+slot() { echo $(( ( $(date +%s) - genesis ) / 2 )); }
+sleep $(( genesis + WARM - $(date +%s) ))
+case $CUT in both) cut="0 1" ;; *) cut=$CUT ;; esac
+echo "$(date +%T) cut reads of shard(s) $cut start (slot $(slot))" | tee -a "$OUT/events.log"
+for s in $cut; do touch "$OUT/down-$s"; done
+sleep "$OUTAGE"
+rm -f "$OUT"/down-*
+echo "$(date +%T) cut end (slot $(slot))" | tee -a "$OUT/events.log"
+sleep "$AFTER"
+echo "$(date +%T) done (slot $(slot))" | tee -a "$OUT/events.log"
+# Finality agreement: every member's finalized block at common heights.
+python3 "$TOOLS/agree.py" "$OUT/net/network.json" > "$OUT/agree.log" || true
+# State roots at common heights on every member (block by height).
+python3 - "$OUT/net/network.json" > "$OUT/roots.log" <<'PY'
+import json, sys, base64, urllib.request
+net = json.load(open(sys.argv[1]))
+for s, sh in enumerate(net["shards"]):
+    heads = []
+    for n in sh["nodes"]:
+        r = json.load(urllib.request.urlopen(n["api"] + "/v1/chain/head", timeout=2))
+        heads.append(json.loads(base64.b64decode(r["data"]))["Header"]["Height"])
+    top = min(heads) - 2
+    for h in sorted({60, 89, 100, 119, 130, 160, top}):
+        if h > top: continue
+        roots = set()
+        for n in sh["nodes"]:
+            try:
+                c = json.load(urllib.request.urlopen(f"{n['api']}/v1/shards/{s}/heights/{h}", timeout=2))
+                bid = c["ids"][0]
+                r = json.load(urllib.request.urlopen(f"{n['api']}/v1/blocks/{bid}", timeout=2))
+                hdr = json.loads(base64.b64decode(r["data"]))["Header"]
+                roots.add(base64.b64decode(hdr["StateRoot"]).hex()[:16] + "/" + bid[:12])
+            except Exception as e:
+                roots.add(f"err:{e}")
+        print(f"shard {s} height {h}: {len(sh['nodes'])} members -> {len(roots)} distinct (root/id) {sorted(roots)}")
+PY
