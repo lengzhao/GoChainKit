@@ -44,7 +44,12 @@ func shardConfig(mf *shard.Manifest, id uint32) *account.ShardConfig {
 // manifest by composing the same model, rule and choice a node assembles.
 // Claim verifiers need all of them; nodes cannot learn them from peers of
 // other shards without trusting those peers.
-func Bindings(mf *shard.Manifest) ([]poa.SourceShard, error) {
+func Bindings(mf *shard.Manifest) ([]poa.SourceShard, error) { return bindings(mf, "") }
+
+// bindings derives the bindings under a node-local experiment: "s5x-bs2p"
+// composes the root shard with the BlockVotes choice, whose ID enters the
+// root's binding (an experiment network has its own root genesis).
+func bindings(mf *shard.Manifest, experiment string) ([]poa.SourceShard, error) {
 	contracts, done, e := contractConfig(mf)
 	if e != nil {
 		return nil, e
@@ -54,13 +59,13 @@ func Bindings(mf *shard.Manifest) ([]poa.SourceShard, error) {
 	// Multi-shard nodes bind their neighbor layout into genesis (graph.go).
 	layouts := make([]*shardcap.Layout, mf.ShardCount)
 	if mf.ShardCount > 1 {
-		if layouts, e = Layouts(mf); e != nil {
+		if layouts, e = layoutsFor(mf, experiment); e != nil {
 			return nil, e
 		}
 	}
 	for i := range mf.Shards {
 		s := &mf.Shards[i]
-		g, e := genesis(mf, s, layouts[i], contracts)
+		g, e := genesis(mf, s, layouts[i], contracts, experiment)
 		if e != nil {
 			return nil, e
 		}
@@ -72,7 +77,9 @@ func Bindings(mf *shard.Manifest) ([]poa.SourceShard, error) {
 // Layouts derives every shard's neighbor layout (protocol.md D3) with the
 // genesis IDs of all shards. Genesis IDs never depend on that table, so one
 // pass with placeholders suffices.
-func Layouts(mf *shard.Manifest) ([]*shardcap.Layout, error) {
+func Layouts(mf *shard.Manifest) ([]*shardcap.Layout, error) { return layoutsFor(mf, "") }
+
+func layoutsFor(mf *shard.Manifest, experiment string) ([]*shardcap.Layout, error) {
 	contracts, done, e := contractConfig(mf)
 	if e != nil {
 		return nil, e
@@ -88,7 +95,7 @@ func Layouts(mf *shard.Manifest) ([]*shardcap.Layout, error) {
 		for j := range l.Genesis {
 			l.Genesis[j] = core.ID(make([]byte, shardcap.HashSize))
 		}
-		g, e := genesis(mf, &mf.Shards[i], l, contracts)
+		g, e := genesis(mf, &mf.Shards[i], l, contracts, experiment)
 		if e != nil {
 			return nil, e
 		}
@@ -132,7 +139,7 @@ func contractConfig(mf *shard.Manifest) (*account.ContractConfig, func(), error)
 }
 
 // genesis composes shard s as a node does and returns its genesis envelope.
-func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contracts *account.ContractConfig) (composed.Envelope, error) {
+func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contracts *account.ContractConfig, experiment string) (composed.Envelope, error) {
 	verifier := &gcked.Verifier{}
 	c := account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Signatures: verifier, Shard: shardConfig(mf, s.ID), Contracts: contracts, Fees: feeTable(s)}
 	engine, e := account.New(c)
@@ -147,7 +154,12 @@ func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contra
 	if e != nil {
 		return composed.Envelope{}, e
 	}
-	choice, e := poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: members, Verifier: verifier})
+	var choice composed.FinalityChoice
+	if rootBS2P(experiment, s.ID) {
+		choice, e = poa.NewBlockVotes(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: members, Verifier: verifier})
+	} else {
+		choice, e = poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: members, Verifier: verifier})
+	}
 	if e != nil {
 		return composed.Envelope{}, e
 	}
@@ -161,3 +173,6 @@ func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contra
 	}
 	return composed.Unwrap(g)
 }
+
+// rootBS2P reports whether shard id runs the S5x phase 2 root rule.
+func rootBS2P(experiment string, id uint32) bool { return experiment == "s5x-bs2p" && id == 0 }

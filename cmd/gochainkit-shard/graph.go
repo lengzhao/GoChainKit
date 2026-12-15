@@ -28,6 +28,9 @@ type Node struct {
 	// shards stop voting and track finality from signer majority plus the
 	// root's finalized anchor (protocol/composed/poa SupportFinality). It
 	// changes no manifest field and no chain identity.
+	// "s5x-bs2p": as s5x, and the root finalizes with two-phase block
+	// signatures (choice-bs2p + block-voter) instead of vote messages; its
+	// choice ID gives the root an experiment-only genesis binding.
 	Experiment string
 }
 
@@ -159,7 +162,7 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 // prefetches from the neighbors' members. The node serves its own chain and
 // that archive on the read-only /v1/shards/{id}/... routes.
 func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) error {
-	layouts, raws, e := neighborIdentities(mf)
+	layouts, raws, e := neighborIdentities(mf, n.Experiment)
 	if e != nil {
 		return e
 	}
@@ -172,7 +175,11 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) erro
 			return fmt.Errorf("shard %d: no API endpoints for neighbor shard %d", id, nb)
 		}
 		endpoints[fmt.Sprint(nb)] = urls
-		shards = append(shards, map[string]any{"layout": layouts[nb], "members": mf.Shards[nb].Validators(), "genesis": raws[nb]})
+		entry := map[string]any{"layout": layouts[nb], "members": mf.Shards[nb].Validators(), "genesis": raws[nb]}
+		if rootBS2P(n.Experiment, nb) {
+			entry["rule"] = "bs2p"
+		}
+		shards = append(shards, entry)
 	}
 	proto := p["protocol"].(map[string]any)
 	proto["config"].(map[string]any)["shard"] = self
@@ -191,12 +198,22 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) erro
 	node := p["node"].(map[string]any)["deps"].(map[string]any)
 	node["resources"] = append([]string{"neighbors"}, node["resources"].([]string)...)
 	node["workers"] = append(node["workers"].([]string), "neighbors", "rollback")
-	if n.Experiment == "s5x" {
+	if n.Experiment == "s5x" || n.Experiment == "s5x-bs2p" {
 		voter := p["voter"].(map[string]any)["config"].(map[string]any)
 		majority := len(mf.Shards[id].Validators())/2 + 1
-		if id == 0 {
+		switch {
+		case rootBS2P(n.Experiment, id):
+			// Votes ride in block signatures; the vote-message voter only
+			// keeps timeouts. The protocol uses BlockVotes, the voter keeps
+			// its standard choice for timeout certificates.
+			voter["noVotes"] = true
+			p["choice-bs2p"] = plugin("protocol/composed/poa/choice-bs2p", nil, m("members", "members", "verifier", "verifier"))
+			p["protocol"].(map[string]any)["deps"].(map[string]string)["choice"] = "choice-bs2p"
+			p["block-voter"] = plugin("protocol/composed/poa/block-voter", map[string]any{"lockFile": filepath.Join(n.Directory, "block-lock.json"), "majority": majority}, m("choice", "choice-bs2p", "ledger", "ledger", "signer", "signer", "inputs", "protocol"))
+			node["workers"] = append(node["workers"].([]string), "block-voter")
+		case id == 0:
 			voter["gating"], voter["majority"] = "support", majority
-		} else {
+		default:
 			voter["noVotes"] = true
 			p["support-finality"] = plugin("protocol/composed/poa/support-finality", map[string]any{"majority": majority, "parent": mf.Neighbors(id)[0]}, m("protocol", "protocol", "ledger", "ledger", "parent", "neighbors"))
 			node["workers"] = append(node["workers"].([]string), "support-finality")
@@ -208,8 +225,8 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) erro
 
 // neighborIdentities returns every shard's layout and the neighbor encoding
 // of its genesis block.
-func neighborIdentities(mf *shard.Manifest) ([]*shardcap.Layout, [][]byte, error) {
-	layouts, e := Layouts(mf)
+func neighborIdentities(mf *shard.Manifest, experiment string) ([]*shardcap.Layout, [][]byte, error) {
+	layouts, e := layoutsFor(mf, experiment)
 	if e != nil {
 		return nil, nil, e
 	}
@@ -220,7 +237,7 @@ func neighborIdentities(mf *shard.Manifest) ([]*shardcap.Layout, [][]byte, error
 	defer done()
 	raws := make([][]byte, len(layouts))
 	for i, l := range layouts {
-		g, e := genesis(mf, &mf.Shards[i], l, contracts)
+		g, e := genesis(mf, &mf.Shards[i], l, contracts, experiment)
 		if e != nil {
 			return nil, nil, e
 		}

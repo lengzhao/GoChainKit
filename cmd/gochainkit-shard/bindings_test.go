@@ -42,7 +42,7 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 			if e = l.Validate(); e != nil || l.Delay != 30 || len(l.Activation) != int(n) {
 				t.Fatalf("N=%d shard %d layout %+v: %v", n, i, l, e)
 			}
-			own, e := genesis(mf, &mf.Shards[i], l, nil)
+			own, e := genesis(mf, &mf.Shards[i], l, nil, "")
 			if e != nil {
 				t.Fatal(e)
 			}
