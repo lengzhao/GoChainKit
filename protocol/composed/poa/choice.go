@@ -126,6 +126,9 @@ func VerifyCertificate(ctx context.Context, verifier signer.Verifier, binding []
 type Finality struct {
 	Justified, Finalized Checkpoint
 	Certificate          *Certificate `json:",omitempty"`
+	// Claim is a non-root producer's signed declaration of its shard's
+	// persisted final prefix (S5.9, ClaimChoice only; nil elsewhere).
+	Claim *Checkpoint `json:",omitempty"`
 }
 
 // HeaderFinality decodes the finality state committed by a header. Genesis

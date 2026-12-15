@@ -31,6 +31,9 @@ type NeighborShard struct {
 	// Placeholders accepts the neighbor's S5x deterministic placeholders
 	// (unsigned; the consecutive cap is enforced by that shard's own nodes).
 	Placeholders bool `json:"placeholders,omitempty"`
+	// Claims accepts the neighbor's S5.9 signed finality declarations
+	// (ClaimChoice); their ancestry is checked on the neighbor's header chain.
+	Claims bool `json:"claims,omitempty"`
 }
 
 // NeighborVerifierConfig carries the platform-wide PoA rule parameters.
@@ -97,6 +100,10 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 			if n.choice, e = NewBlockVotes(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: v}); e != nil {
 				return nil, e
 			}
+		} else if s.Claims {
+			if n.choice, e = NewClaimChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: v}); e != nil {
+				return nil, e
+			}
 		} else if n.choice, e = NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: v}); e != nil {
 			return nil, e
 		}
@@ -124,7 +131,9 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte) (shardcap.Neig
 		if e != nil {
 			return shardcap.NeighborHeader{}, e
 		}
-		f = Finality{Justified: b.Justified, Finalized: b.Finalized}
+		// The root's signed header reports its existing finality; that
+		// field is its declaration (S5.9).
+		f = Finality{Justified: b.Justified, Finalized: b.Finalized, Claim: &b.Finalized}
 	} else {
 		var e error
 		if f, e = HeaderFinality(env); e != nil {
@@ -137,6 +146,9 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte) (shardcap.Neig
 		Finalized: f.Finalized.Height, FinalizedID: core.ID(string(f.Finalized.ID)),
 		Out: map[uint32][]byte{}, Refs: map[uint32]core.ID{}, Raw: bytes.Clone(raw),
 		Signer: core.ID(string(env.Header.Producer)), Epoch: n.members.EpochAt(env.Header.Height),
+	}
+	if f.Claim != nil && f.Claim.Height > 0 && len(env.Header.Producer) != 0 {
+		h.Claim, h.ClaimID = f.Claim.Height, core.ID(string(f.Claim.ID))
 	}
 	slot, e := n.layout.Slot(env.Header.Height)
 	if e != nil {

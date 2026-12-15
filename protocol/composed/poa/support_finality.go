@@ -53,6 +53,18 @@ type SupportFinalityConfig struct {
 	// Depth bounds the heights whose anchors one Check verifies (a batch);
 	// the next Check continues from there, so no height is skipped.
 	Depth int `json:"depth,omitempty"`
+	// Declarations > 0 (S5.9) confirms the parent anchor from the parent's
+	// own signed declarations: that many distinct same-epoch signers on the
+	// parent's canonical branch whose claims reach the anchor height. The
+	// parent view must then be a DeclaredView. 0 keeps the S5x rule (the
+	// parent's verified finality checkpoint).
+	Declarations int `json:"declarations,omitempty"`
+}
+
+// DeclaredView is the S5.9 parent view: the parent's canonical block at a
+// height when its signers declared it final, and the highest such block.
+type DeclaredView interface {
+	Declared(shard uint32, height uint64, need int) (shardcap.NeighborHeader, shardcap.NeighborHeader, bool, error)
 }
 
 type SupportFinalityDeps struct {
@@ -75,6 +87,10 @@ type SupportFinality struct {
 	// scan caches the producers of the unfinalized suffix (Check is
 	// single-threaded: Run is its only caller besides tests).
 	scan suffixScan
+	// Conflict is set when the parent's declared anchor for the current
+	// final height references another block of this shard (isolation alarm:
+	// two valid, mutually exclusive finality claims). Never cleared here.
+	Conflict error
 }
 
 // suffixScan holds the producers of heights (base, tip] on the chain ending
@@ -157,6 +173,7 @@ func (s *SupportFinality) Check(ctx context.Context) (uint64, error) {
 	if !ok {
 		return cur, fmt.Errorf("support finality: ledger has no height index")
 	}
+	s.checkConflict(cur, curID)
 	// Condition 1: highest height whose suffix holds a signer majority.
 	top, found, e := s.scanSuffix(ctx, index, head, cur)
 	if e != nil || !found {
@@ -176,7 +193,7 @@ func (s *SupportFinality) Check(ctx context.Context) (uint64, error) {
 		if at < l.Activation[s.c.Parent] {
 			break
 		}
-		a, ok, e := s.d.Parent.Anchor(s.c.Parent, at-l.Activation[s.c.Parent])
+		a, ok, e := s.anchor(at - l.Activation[s.c.Parent])
 		if e != nil || !ok || a.Refs[l.Shard] != id {
 			break
 		}
@@ -192,6 +209,42 @@ func (s *SupportFinality) Check(ctx context.Context) (uint64, error) {
 	s.height, s.id = final, finalID
 	s.mu.Unlock()
 	return final, nil
+}
+
+// anchor returns the parent's block at its local height when it counts as
+// final for this shard: declared (S5.9) or on the parent's verified
+// finality checkpoint chain (S5x).
+func (s *SupportFinality) anchor(height uint64) (shardcap.NeighborHeader, bool, error) {
+	if s.c.Declarations > 0 {
+		dv, ok := s.d.Parent.(DeclaredView)
+		if !ok {
+			return shardcap.NeighborHeader{}, false, fmt.Errorf("support finality: parent view has no declarations")
+		}
+		a, _, ok, e := dv.Declared(s.c.Parent, height, s.c.Declarations)
+		return a, ok, e
+	}
+	return s.d.Parent.Anchor(s.c.Parent, height)
+}
+
+// checkConflict raises the isolation alarm when the parent's confirmed
+// anchor for the current final height names a different block of this
+// shard. The local floor is never moved back.
+func (s *SupportFinality) checkConflict(cur uint64, curID core.ID) {
+	if cur == 0 || s.Conflict != nil {
+		return
+	}
+	l := s.d.Protocol.Layout()
+	slot, e := l.Slot(cur)
+	if e != nil || slot+l.Delay < l.Activation[s.c.Parent] {
+		return
+	}
+	a, ok, e := s.anchor(slot + l.Delay - l.Activation[s.c.Parent])
+	if e != nil || !ok {
+		return
+	}
+	if got := a.Refs[l.Shard]; got != "" && got != curID {
+		s.Conflict = fmt.Errorf("parent %d final anchor %x references %x, local final %x at %d", s.c.Parent, []byte(a.ID), []byte(got), []byte(curID), cur)
+	}
 }
 
 // scanSuffix returns the highest height above cur whose suffix up to head

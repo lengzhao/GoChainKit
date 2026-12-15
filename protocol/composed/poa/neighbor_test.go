@@ -46,8 +46,9 @@ func (s clusterServing) local() (*neighbor.Local, error) {
 	if s.down != nil && s.down.Load() {
 		return nil, fmt.Errorf("%w: shard offline", shardcap.ErrUnavailable)
 	}
+	// from (S5.4 partition drills) overrides serve (S5.3 handover) once set
 	n := s.c.nodes[s.c.serve]
-	if s.from != nil {
+	if s.from != nil && s.from.Load() != 0 {
 		n = s.c.nodes[s.from.Load()]
 	}
 	idx, e := heightapi.New(heightapi.Config{}, heightapi.Deps{Protocol: n.p, Ledger: n.store})
@@ -97,6 +98,9 @@ type neighborNet struct {
 	down []*atomic.Bool
 	// from picks the member of shard s whose ledger its neighbors read.
 	from []*atomic.Int32
+	// served[s] logs the requests shard s's Sync made (its server serves
+	// only s's direct neighbors).
+	served []*requestLog
 }
 
 func newNeighborNet(t *testing.T) *neighborNet {
@@ -127,8 +131,12 @@ type neighborSpec struct {
 	// childMajority is the child signer support the root's votes need
 	// (default 3, a majority of 4).
 	childMajority int
-	balances      []uint64
-	fees          []account.FeeTable
+	// members per shard (default 4); claims turns on S5.9 signed finality
+	// declarations on every non-root shard.
+	members  int
+	claims   bool
+	balances []uint64
+	fees     []account.FeeTable
 }
 
 // treeNeighbors lists the neighbors of shard s in a tree of n shards.
@@ -166,7 +174,8 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		for range count {
 			l.Genesis = append(l.Genesis, core.ID(make([]byte, 32)))
 		}
-		c := newClusterSpec(t, 4, byte(s+1))
+		c := newClusterSpec(t, cmp.Or(spec.members, 4), byte(s+1))
+		c.claims = spec.claims && s != 0
 		if spec.s5x {
 			if s == 0 && spec.bs2p {
 				c.bs2p, c.bs2pMajority = true, cmp.Or(spec.childMajority, 3)
@@ -207,6 +216,9 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Placeholders: spec.placeholders, PlaceholderCap: c.phCap}, Deps{Members: members, Verifier: &suite.Verifier{}})
 		var choice composed.Choice
 		choice, _ = NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
+		if c.claims {
+			choice, _ = NewClaimChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
+		}
 		if spec.bs2p && s == 0 {
 			choice, _ = NewBlockVotes(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
 		}
@@ -237,6 +249,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 				ns.Rule = "bs2p"
 			}
 			ns.Placeholders = spec.placeholders
+			ns.Claims = net.shards[o].claims
 			shards = append(shards, ns)
 			serving[uint32(o)] = clusterServing{c: net.shards[o], down: net.down[o], from: net.from[o]}
 		}
@@ -245,7 +258,8 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 			t.Fatal(e)
 		}
 		net.vs[s] = v
-		srv := httptest.NewServer(neighbor.Handler(neighbor.Static(serving), 2))
+		net.served = append(net.served, &requestLog{})
+		srv := httptest.NewServer(net.served[s].wrap(neighbor.Handler(neighbor.Static(serving), 2)))
 		t.Cleanup(srv.Close)
 		net.urls[s] = srv.URL
 		net.dbs[s] = filepath.Join(t.TempDir(), "neighbor.db")
