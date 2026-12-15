@@ -154,8 +154,11 @@ type neighborSpec struct {
 	descent string
 	// neighborMajority overrides the S5.6 neighbor signer majority (3).
 	neighborMajority int
-	balances         []uint64
-	fees             []account.FeeTable
+	// finalForkDepth sets S5.7 SideBranchConfig.FinalForkDepth on every
+	// member (0: the default 64 window only).
+	finalForkDepth int
+	balances       []uint64
+	fees           []account.FeeTable
 }
 
 // treeNeighbors lists the neighbors of shard s in a tree of n shards.
@@ -195,6 +198,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		}
 		c := newClusterSpec(t, cmp.Or(spec.members, 4), byte(s+1))
 		c.claims = spec.claims && s != 0
+		c.side.FinalForkDepth = spec.finalForkDepth
 		if c.claims && spec.descent != "" {
 			m := 0
 			if spec.descent == "majority" {

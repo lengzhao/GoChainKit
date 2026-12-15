@@ -112,6 +112,8 @@ type cluster struct {
 	// depthRejects, when set, counts side branches refused for fork depth
 	// during sync (by from→to) instead of failing.
 	depthRejects map[string]int
+	// side bounds each member's stored side branches (S5.7 FinalForkDepth).
+	side storage.SideBranchConfig
 	// voterConfig adjusts each member's voter configuration (S5x).
 	voterConfig func(*VoterConfig)
 	// placeholders runs the S5x placeholder mode: rules accept unsigned
@@ -243,7 +245,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.store, e = storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(n.dir, "chain.db")), Protocol: n.p})
+	n.store, e = storage.NewKV(storage.KVConfig{SideBranches: c.side}, storage.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(n.dir, "chain.db")), Protocol: n.p})
 	if e != nil {
 		t.Fatal(e)
 	}

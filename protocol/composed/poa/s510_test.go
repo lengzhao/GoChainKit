@@ -10,6 +10,7 @@ import (
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
 
 // S5.10 (isolated control, not a protocol decision): does a shard's own fork
@@ -52,6 +53,8 @@ type s510Case struct {
 	top       uint64
 	// keep: in YX the rejoiners keep their X data (no wipe).
 	keep bool
+	// depth sets S5.7 FinalForkDepth (0: only the default 64 window).
+	depth int
 }
 
 // s510Result extends the S5.4c record with what the parent saw when B's
@@ -68,13 +71,19 @@ type s510Result struct {
 	// lockHeld counts root members whose rollback was refused (lock target).
 	lockHeld   int
 	firstStall uint64
+	// yMax is the most distinct signers above the fork any member's Y
+	// branch carried while it was Y (< 4: no double majority).
+	yMax int
+	// staleB records, when C's view of B leaves B's canonical chain, the
+	// view's block, its direct references and where their data is.
+	staleB []string
 }
 
 const s510Y = 5 // a Y-side member of A (g1 = 1..4 for A100's proposer 1)
 
 func runS510(t *testing.T, cs s510Case) *s510Result {
 	x := newS54cNet(t, func(sp *neighborSpec) {
-		sp.descent, sp.neighborMajority = cs.descent, s54cNeed
+		sp.descent, sp.neighborMajority, sp.finalForkDepth = cs.descent, s54cNeed, cs.depth
 	})
 	n := x.n
 	alice := n.user.addr
@@ -221,6 +230,19 @@ func runS510(t *testing.T, cs s510Case) *s510Result {
 			}
 			r.views = append(r.views, v)
 		}
+		for _, m := range A.nodes {
+			if m.online && r.oldA100 != "" && A.head(m).Header.Height >= 100 {
+				if id := s55At(t, A, m, 100); id != r.oldA100 {
+					r.yMax = max(r.yMax, count(m, mustHead(t, A, m)))
+				}
+			}
+		}
+		if len(r.staleB) < 4 && (slot%10 == 0 || slot == cs.top) {
+			if d := s510StaleB(x, r); d != "" && (len(r.staleB) == 0 || !strings.HasSuffix(r.staleB[len(r.staleB)-1], d)) {
+				r.staleB = append(r.staleB, fmt.Sprintf("slot %d: %s", slot, d))
+				t.Log("STALE-B ", r.staleB[len(r.staleB)-1])
+			}
+		}
 		if slot == cs.crashAt-1 {
 			r.xSigners = count(A.nodes[p100], mustHead(t, A, A.nodes[p100]))
 		}
@@ -265,6 +287,53 @@ func runS510(t *testing.T, cs s510Case) *s510Result {
 	return r
 }
 
+// s510StaleB: "" while C's view of B is on B's canonical chain; otherwise
+// the view head, its references to A and C, and which members still store
+// the view block and the A block it references.
+func s510StaleB(x *s54cNet, r *s510Result) string {
+	n := x.n
+	A, B := n.shards[s4A], n.shards[s4B]
+	v, e := n.syncs[s4C].Head(s4B)
+	if e != nil || v.Height == 0 || v.Height > x.head(s4B) || x.at(s4B, v.Height) == v.ID {
+		return ""
+	}
+	holders := func(c *cluster, id core.ID) (out []int) {
+		for _, m := range c.nodes {
+			if !m.online {
+				continue
+			}
+			if _, e := m.store.Block(n.ctx, id); e == nil {
+				out = append(out, m.index)
+			}
+		}
+		return out
+	}
+	hb := holders(B, v.ID)
+	out := fmt.Sprintf("C sees B%d %x (B canonical %x), stored on B members %v", v.Height, []byte(v.ID)[:4], []byte(x.at(s4B, v.Height))[:4], hb)
+	if len(hb) == 0 {
+		return out + "; no B member stores it (rebuilt away)"
+	}
+	b := B.block(B.nodes[hb[0]], v.ID)
+	short := func(id core.ID) []byte { return []byte(id)[:min(4, len(id))] }
+	ra := refOf(b, shardcap.Left)
+	side := "?"
+	if ra != "" {
+		for _, m := range A.nodes {
+			if !m.online {
+				continue
+			}
+			if ab, e := m.store.Block(n.ctx, ra); e == nil {
+				av, _ := composed.Unwrap(ab)
+				on := x.head(s4A) >= av.Header.Height && x.at(s4A, av.Header.Height) == ra
+				side = fmt.Sprintf("A%d on A's canonical %v", av.Header.Height, on)
+				break
+			}
+		}
+	}
+	_ = r
+	return out + fmt.Sprintf("; refs A %x (%s, stored on A members %v), C %x", short(ra), side, holders(A, ra), short(refOf(b, shardcap.Parent)))
+}
+
 func name2(v string) string { return cmpOr(v, "-") }
 
 func cmpOr(a, b string) string {
@@ -296,6 +365,7 @@ func s510Verdict(t *testing.T, cs s510Case, r *s510Result) (recovered bool) {
 	t.Logf("RESULT descent=%q order=%s: recovered %v | A and B's view agree on A100 %v (A %s, B sees %s) | X signers %d, Y signers %d | old C167 locked %v final %v | root lockHeld %d | first stall slot %d",
 		cs.descent, cs.order, recovered, agree, name3(r, x.at(s4A, 100)), name3(r, bv), r.xSigners, r.ySigners, r.lockedOld167, r.finalOld167, r.lockHeld, r.firstStall)
 	t.Logf("RESULT B view switches %v | A switches %v", r.switches, r.aSwitches)
+	t.Logf("RESULT FinalForkDepth %d | Y max signers while Y %d (double majority formed: %v) | C's view of B off B's canonical: %v", cs.depth, r.yMax, r.yMax >= s54cNeed, r.staleB)
 	t.Logf("RESULT finals A %d B %d C %d | heads A %d B %d C %d | B alerts %v | C alerts %v | rollback conflicts B %d C %d | alarms %v",
 		x.low(s4A), x.low(s4B), x.low(s4C), x.head(s4A), x.head(s4B), x.head(s4C),
 		alertKinds(n.syncs[s4B].Conflicts()), alertKinds(n.syncs[s4C].Conflicts()), len(B.conflicts), len(C.conflicts), x.alarms)
@@ -352,6 +422,28 @@ func s510Run(t *testing.T, cs s510Case) {
 // switch before C160 exists (unlocked), while the root holds a lock on its
 // dependent blocks (locked, not final), or after the root finalized them.
 // Each test records; only safety is asserted (see the report).
+// TestS510Depth: the YX group with S5.7 FinalForkDepth 256 against the
+// default 64 window (finality and floor protection kept; capacity limits
+// unchanged), separating storage refusal from a choice stall.
+func TestS510Depth(t *testing.T) {
+	for _, d := range []string{"majority", "final", ""} {
+		for _, depth := range []int{0, 256} {
+			for _, c := range []struct {
+				name string
+				cs   s510Case
+			}{
+				{"YX-unlocked", s510Case{order: "YX", crashAt: 121, restoreAt: 140, top: 260}},
+				{"YX-locked", s510Case{order: "YX", crashAt: 121, restoreAt: 172, top: 290}},
+				{"YX-final", s510Case{order: "YX", crashAt: 121, restoreAt: 220, top: 320}},
+			} {
+				cs := c.cs
+				cs.descent, cs.depth = d, depth
+				t.Run(fmt.Sprintf("%s/d%d/%s", cmpOr(d, "s56"), depth, c.name), func(t *testing.T) { s510Run(t, cs) })
+			}
+		}
+	}
+}
+
 func TestS510(t *testing.T) {
 	for _, d := range []string{"", "majority", "final"} {
 		for _, c := range []struct {
