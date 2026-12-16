@@ -219,6 +219,10 @@ type Block struct {
 	Layout  *Layout
 	Slot    uint64
 	Credits []Envelope
+	// Faults maps each referenced neighbor onto the fault streak of the
+	// referenced block (NeighborHeader.Faults). Neighbors missing here are
+	// not referenced or their headers are not available to the builder.
+	Faults map[uint64]uint64
 }
 
 // BlockContext is implemented by execution contexts of sharded blocks. Models
@@ -301,6 +305,13 @@ func (m Envelope) Validate() error {
 		return e
 	case KindCall:
 		_, e := DecodeCall(m.Payload)
+		return e
+	case KindMembers:
+		// Governance travels one parent→child edge only.
+		if m.Dst>>1 != m.Origin {
+			return fmt.Errorf("member change must go from a parent to its child")
+		}
+		_, e := DecodeMemberChange(m.Payload)
 		return e
 	default:
 		return fmt.Errorf("envelope kind %d unknown", m.Kind)

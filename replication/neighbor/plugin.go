@@ -347,7 +347,17 @@ func (s *Service) List(ctx context.Context, shard uint64, id core.ID) ([][]byte,
 	return y.List(ctx, shard, id)
 }
 
+// Header returns the verified header of shard's block id.
+func (s *Service) Header(ctx context.Context, shard uint64, id core.ID) (Header, error) {
+	y, e := s.open(ctx)
+	if e != nil {
+		return Header{}, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+	}
+	return y.Header(ctx, shard, id)
+}
+
 var _ shardcap.ReferenceSource = (*Service)(nil)
+var _ shardcap.HeaderSource = (*Service)(nil)
 
 // ServerConfig names the shard the node serves.
 type ServerConfig struct {

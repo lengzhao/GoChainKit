@@ -29,6 +29,9 @@ type ShardConfig struct {
 	Platform []byte
 	ID       uint64
 	Count    uint64
+	// Governance enables stake voting over this shard's children and the
+	// execution of member changes from its parent (governance.go).
+	Governance *GovernanceConfig `json:",omitempty"`
 }
 
 // ShardNetwork is the composed network name of shard id (protocol.md D2).
@@ -52,6 +55,9 @@ func checkShardConfig(c Config) error {
 	if c.Network != ShardNetwork(s.Platform, s.ID) {
 		return fmt.Errorf("shard network must be %s", ShardNetwork(s.Platform, s.ID))
 	}
+	if s.Governance != nil {
+		return s.Governance.validate()
+	}
 	return nil
 }
 
@@ -64,6 +70,9 @@ func (e *Engine) neighbor() bool { return e.shard != nil && e.verifier == nil }
 // The signed Shard selects the executing chain; no address implies a shard.
 // A transaction another shard would accept fails with WrongShardError.
 func (e *Engine) checkKind(t Transaction) error {
+	if t.isGovernance() && (e.shard == nil || e.shard.Governance == nil) {
+		return fmt.Errorf("governance transactions are not enabled on this chain")
+	}
 	if e.shard == nil {
 		if t.Kind != KindTransfer && !t.isContract() {
 			return fmt.Errorf("cross-shard transaction on an unsharded chain")
@@ -275,7 +284,8 @@ func (e *Engine) admitClaim(ctx context.Context, s core.StateReader, tx core.Tra
 }
 
 // Supply is a shard's cumulative cross-shard and fee flow since genesis.
-// Platform-wide: Σ balances + Σ Burned + Σ Out − Σ In = Σ genesis allocations.
+// Platform-wide: Σ balances + Σ stake + Σ Burned + Σ Out − Σ In = Σ genesis
+// allocations, where Σ stake is each shard's total stake (ReadStake).
 type Supply struct {
 	Out, In, Burned uint64
 }

@@ -158,6 +158,8 @@ func (t Transaction) isContract() bool { return t.Kind == KindDeploy || t.Kind =
 // checkShape enforces the engine-independent layout of signed kinds.
 func (t Transaction) checkShape() error {
 	switch {
+	case t.isGovernance():
+		return t.checkGovernanceShape()
 	case !t.isContract():
 		if t.Amount == 0 || len(t.Code) != 0 || len(t.Input) != 0 || t.GasLimit != 0 {
 			return fmt.Errorf("invalid account transfer")
@@ -175,7 +177,13 @@ func (t Transaction) checkShape() error {
 
 // cost is the balance a transaction needs: Amount+Fee (a contract
 // transaction's whole Fee is reserved).
-func (t Transaction) cost() (uint64, error) { return asset.Add(t.Amount, t.Fee) }
+// Unstaking pays its fee from the balance and moves no balance out.
+func (t Transaction) cost() (uint64, error) {
+	if t.Kind == KindUnstake {
+		return t.Fee, nil
+	}
+	return asset.Add(t.Amount, t.Fee)
+}
 
 // validate applies the stateless contract rules; price is the gas price when
 // it does not depend on the height, else 0 and execution checks the fee.

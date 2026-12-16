@@ -233,6 +233,10 @@ func (e *Engine) consume(ctx context.Context, st store, j capstate.Journal, env 
 			if total, err = addAmount(total, amount); err != nil {
 				return 0, fmt.Errorf("inbound credits overflow")
 			}
+		case shardcap.KindMembers:
+			if err := e.applyMembers(ctx, st, b, m); err != nil {
+				return 0, err
+			}
 		case shardcap.KindCall:
 			c, err := shardcap.DecodeCall(m.Payload)
 			if err != nil {
