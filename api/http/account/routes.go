@@ -40,7 +40,44 @@ func New(_ Config, d Deps) (*Routes, error) {
 func (r *Routes) Protocol() core.ProtocolDescriptor { return r.query.Protocol() }
 func (r *Routes) LedgerID() *core.LedgerIdentity    { return r.query.LedgerID() }
 func (r *Routes) Routes() []httpcap.Route {
-	return []httpcap.Route{{Pattern: "GET /v1/accounts/{address}", Handler: http.HandlerFunc(r.read)}}
+	routes := []httpcap.Route{{Pattern: "GET /v1/accounts/{address}", Handler: http.HandlerFunc(r.read)}}
+	if _, ok := r.engine.(query.CallReader); ok {
+		routes = append(routes, httpcap.Route{Pattern: "GET /v1/messages/{id}", Handler: http.HandlerFunc(r.message)})
+	}
+	return routes
+}
+
+// message reads the result of a consumed cross-chain call by message ID at
+// the head or ?at. found false means this branch has not consumed it (yet).
+func (r *Routes) message(w http.ResponseWriter, req *http.Request) {
+	id, err := wire.ParseID(req.PathValue("id"), 32)
+	if err != nil || len(id) != 32 {
+		wire.WriteError(w, api.ErrInvalidInput)
+		return
+	}
+	at, err := wire.At(req, 4096)
+	if err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	if err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	var key [32]byte
+	copy(key[:], []byte(id))
+	result, found, readErr := r.engine.(query.CallReader).ReadCallResult(req.Context(), s, key)
+	if err = errors.Join(readErr, s.Close()); err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	wire.WriteJSON(w, 200, struct {
+		At    string `json:"at"`
+		ID    string `json:"id"`
+		Found bool   `json:"found"`
+		query.CallResult
+	}{wire.Hex(anchor), wire.Hex(id), found, result})
 }
 func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 	id, err := wire.ParseID(req.PathValue("address"), 32)

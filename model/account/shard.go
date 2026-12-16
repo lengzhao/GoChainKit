@@ -445,40 +445,25 @@ func (e *Engine) block(env model.ExecutionContext) (*shardcap.Block, error) {
 	return b, nil
 }
 
-// credit applies the inbound transfers of b before any transaction (D11):
-// each adds its amount to the recipient on this chain, never touching a
-// nonce or charging a fee. It returns the total credited.
-func (e *Engine) credit(ctx context.Context, st store, b *shardcap.Block) (uint64, error) {
-	if b == nil {
-		return 0, nil
+// creditTransfer adds an inbound transfer to its recipient.
+func (e *Engine) creditTransfer(ctx context.Context, st store, m shardcap.Envelope) (uint64, error) {
+	t, err := shardcap.DecodeTransfer(m.Payload)
+	if err != nil {
+		return 0, err
 	}
-	var total uint64
-	for _, m := range b.Credits {
-		if m.Dst != e.shard.ID || m.Kind != shardcap.KindTransfer {
-			return 0, fmt.Errorf("inbound message %d/%x is not a transfer to shard %d", m.Origin, m.OriginTx[:4], e.shard.ID)
-		}
-		t, err := shardcap.DecodeTransfer(m.Payload)
-		if err != nil {
-			return 0, err
-		}
-		balance, nonce, err := read(ctx, st, t.To)
-		if err != nil {
-			return 0, err
-		}
-		// Platform supply is below 2^63, so neither sum can wrap on a valid
-		// history; an overflow means corrupt input.
-		if balance, err = asset.Add(balance, t.Amount); err != nil {
-			return 0, fmt.Errorf("inbound credit overflows the recipient balance")
-		}
-		if total, err = asset.Add(total, t.Amount); err != nil {
-			return 0, fmt.Errorf("inbound credits overflow")
-		}
-		if err := st.Set(ctx, key(t.To), encodeAccount(balance, nonce)); err != nil {
-			return 0, err
-		}
+	balance, nonce, err := read(ctx, st, t.To)
+	if err != nil {
+		return 0, err
 	}
-	return total, nil
+	// Platform supply is below 2^63, so the sum cannot wrap on a valid
+	// history; an overflow means corrupt input.
+	if balance, err = asset.Add(balance, t.Amount); err != nil {
+		return 0, fmt.Errorf("inbound credit overflows the recipient balance")
+	}
+	return t.Amount, st.Set(ctx, key(t.To), encodeAccount(balance, nonce))
 }
+
+func addAmount(a, b uint64) (uint64, error) { return asset.Add(a, b) }
 
 // route builds the first-hop envelope of cross-shard transfer t. Until
 // multi-hop forwarding is executed (S6) the destination must be a live
@@ -539,14 +524,11 @@ func ReceiptEnvelope(data []byte) (shardcap.Envelope, bool, error) {
 func (e *Engine) OutboundEnvelopes(receipts []core.Receipt) ([]shardcap.Envelope, error) {
 	var out []shardcap.Envelope
 	for _, r := range receipts {
-		m, ok, err := ReceiptEnvelope(r.Data)
-		if !ok {
-			continue
-		}
+		ms, err := ReceiptMessages(r.Data)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, m)
+		out = append(out, ms...)
 	}
 	return out, nil
 }

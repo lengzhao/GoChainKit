@@ -42,7 +42,11 @@ func Compile(ctx context.Context, source, workDir string) ([]byte, error) {
 		return nil, fmt.Errorf("contract: assemble compiler: %w", err)
 	}
 	defer rt.Stop(context.Background())
-	a, err := compiler.Compile(ctx, source)
+	linked, err := link(source)
+	if err != nil {
+		return nil, err
+	}
+	a, err := compiler.Compile(ctx, linked)
 	if err != nil {
 		return nil, err
 	}

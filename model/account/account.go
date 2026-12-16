@@ -79,10 +79,9 @@ type Transaction struct {
 	Nonce       uint64
 	To          assetcap.Address
 	Amount, Fee uint64
-	// Code is a deploy package compressed with CompressCode; Salt (empty or
-	// 32 bytes) enters the deployment address.
+	// Code is a deploy package compressed with CompressCode. The package
+	// alone determines the contract address.
 	Code []byte `json:",omitempty"`
-	Salt []byte `json:",omitempty"`
 	// Input is the EncodeCall input of a call to contract To.
 	Input                []byte `json:",omitempty"`
 	GasLimit             uint64 `json:",omitempty"`
@@ -148,7 +147,6 @@ func (t Transaction) clone() Transaction {
 	t.Signature = bytes.Clone(t.Signature)
 	t.Claim = cloneClaim(t.Claim)
 	t.Code = bytes.Clone(t.Code)
-	t.Salt = bytes.Clone(t.Salt)
 	t.Input = bytes.Clone(t.Input)
 	return t
 }
@@ -452,8 +450,11 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		journal capstate.Journal
 		v       *view.View
 	)
-	if e.contracts != nil && hasContract(txs) {
-		var err error
+	b, err := e.block(env)
+	if err != nil {
+		return model.Transition{}, err
+	}
+	if e.contracts != nil && (hasContract(txs) || hasCall(b)) {
 		if journal, err = e.contracts.journals.New(ctx, stateReader{parent}); err != nil {
 			return model.Transition{}, err
 		}
@@ -465,11 +466,11 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 	out := model.Transition{}
 	var fees, gas uint64
 	var flow supplyFlow
-	b, err := e.block(env)
-	if err != nil {
-		return model.Transition{}, err
+	var bc *blockCross
+	if b != nil {
+		bc = &blockCross{e: e, b: b, quota: b.Layout.Quota(), gas: map[uint64]uint64{}, limit: e.crossGas()}
 	}
-	if flow.in, err = e.credit(ctx, st, b); err != nil {
+	if flow.in, err = e.consume(ctx, st, journal, env, bc); err != nil {
 		return model.Transition{}, err
 	}
 	rule, err := e.feesAt(env)
@@ -477,8 +478,8 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		return model.Transition{}, err
 	}
 	var quota *shardcap.Quota
-	if b != nil {
-		quota = b.Layout.Quota()
+	if bc != nil {
+		quota = bc.quota
 	}
 	for _, tx := range txs {
 		if err := e.ValidateTransaction(ctx, tx); err != nil {
@@ -504,7 +505,7 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 				receipt = []byte{KindClaim}
 			}
 		case t.isContract():
-			receipt, fee, err = e.contracts.execute(ctx, e, journal, env, tx, t, &gas, rule)
+			receipt, fee, err = e.contracts.execute(ctx, e, journal, env, tx, t, &gas, rule, bc)
 		default:
 			var moved uint64
 			receipt, fee, moved, err = e.transfer(ctx, st, tx, t, rule, b, quota)

@@ -136,7 +136,7 @@ func TestContractNodeDeployCallAndRestart(t *testing.T) {
 		return in
 	}
 
-	address, err := contract.Address(pkg, account.Deployment(network, sender, 1, [32]byte{}))
+	address, err := contract.Address(pkg)
 	if err != nil {
 		t.Fatal(err)
 	}
