@@ -10,6 +10,7 @@ import (
 	"github.com/lengzhao/GoChainKit/node/assembly"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	"github.com/lengzhao/GoChainKit/storage/admin"
+	"github.com/lengzhao/pluginkit"
 	"github.com/lengzhao/pluginkit/build"
 	"os"
 	"path/filepath"
@@ -222,5 +223,15 @@ func TestLiveBackupImportRoundTrip(t *testing.T) {
 	original, err := os.ReadFile(snap)
 	if err != nil || !bytes.Equal(original, again.Bytes()) {
 		t.Fatal("snapshot round trip changed ledger", err)
+	}
+}
+
+// Shard members with contracts (shard 12/16 wallet demo) build their ledger
+// over contract/vm and the neighbor service; verify could not open them.
+func TestVerifyBuildsContractShardLedgers(t *testing.T) {
+	for _, kind := range []string{"contract/vm", "replication/neighbor"} {
+		if _, ok := pluginkit.Describe(kind); !ok {
+			t.Errorf("plugin %q not linked into gochainkit-storage", kind)
+		}
 	}
 }
