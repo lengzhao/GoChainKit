@@ -3,6 +3,7 @@ package consensus
 import (
 	"context"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -23,7 +24,10 @@ func transientProduction(e error) bool {
 	case interface{ Unwrap() error }:
 		return transientProduction(v.Unwrap())
 	}
-	return e == context.Canceled || e == core.ErrConflict || e == core.ErrNoProposal || e == core.ErrAlreadyCommitted
+	// Neighbor data a sharded block depends on that is missing or no longer
+	// canonical between drafting and commit only delays production: the
+	// next tick drafts again.
+	return e == context.Canceled || e == core.ErrConflict || e == core.ErrNoProposal || e == core.ErrAlreadyCommitted || e == shardcap.ErrUnavailable
 }
 
 func pureCancellation(e error) bool {

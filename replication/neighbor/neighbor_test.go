@@ -602,7 +602,7 @@ func TestReorgInvalidatesCanonicalMapping(t *testing.T) {
 	if e != nil || in[0].Block != b2 || len(in[0].Items) != 1 || string(in[0].Items[0]) != "new" {
 		t.Fatalf("after reorg: %+v %v", in, e)
 	}
-	if e := s.VerifyReference(ctx, nbr, 2, old[0].Block, ""); !errors.Is(e, ErrNotCanonical) {
+	if e := s.VerifyReference(ctx, nbr, 2, old[0].Block, ""); !errors.Is(e, ErrNotCanonical) || !errors.Is(e, ErrUnavailable) {
 		t.Fatalf("old reference still canonical: %v", e)
 	}
 	if s.Stats().Reorgs != 1 {

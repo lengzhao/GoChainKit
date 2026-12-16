@@ -8,4 +8,5 @@ func newCoordinatorPlugin(_ struct{}, d CoordinatorDeps) (BoundHost, error) { re
 func init() {
 	pluginkit.Register("node/coordinator", newCoordinatorPlugin)
 	pluginkit.Register("node/default", NewRunner)
+	pluginkit.Register("node/group", NewGroup)
 }

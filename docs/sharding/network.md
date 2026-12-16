@@ -14,7 +14,8 @@
 | --- | --- |
 | `gochainkit-shard init` | 一台机器上生成 N 个分片 × n 个成员：每个成员一个独立的加密 keystore（`consensus` 出块密钥 + `p2p` 身份），平台清单 `platform.yaml`，每个成员的 `node.yaml`，以及记录端口和 PeerID 的 `network.json` |
 | `gochainkit-shard keygen` | 多机部署时由各运营方自己生成成员密钥，只输出公钥和 PeerID |
-| `gochainkit-shard config` | 按清单为一个成员生成 `node.yaml`，并校验本地 keystore 的出块公钥与清单一致；多片平台须用 `--neighbor <片号>=<API URL>` 给出每个邻片的成员接口 |
+| `gochainkit-shard config` | 按清单为一个成员生成 `node.yaml`，并校验本地 keystore 的出块公钥与清单一致；多片平台默认全验证（`--follow` 给出其他各片的监听地址），局部验证用 `--verify local --neighbor ... --trusted ...`，见 [验证模式](verification-modes.md) |
+| `gochainkit-shard modes`、`scripts/shardnet-modes.sh` | 全验证/局部验证检查：跨模式状态根、签名人、可信核对、全节点追块 |
 | `gochainkit-shard probe` | 观测运行中的分片，输出 JSON 报告；可选按速率发送转账 |
 | `scripts/shardnet.sh` | 本机网络的 `build/init/start/stop/kill/restart/status/probe` |
 | `scripts/shardnet-verify.sh` | 验收：稳态观测，然后在观测中 kill -9 一个成员、正常停止另一个，再分别重启 |

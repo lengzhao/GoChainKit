@@ -8,6 +8,7 @@ import (
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/routertest"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
@@ -34,6 +35,17 @@ func TestPoWCommittedCancellationIsFatal(t *testing.T) {
 	}
 	if !transientProduction(fmt.Errorf("mining canceled: %w", context.Canceled)) {
 		t.Fatal("pure cancellation not retryable")
+	}
+	// A sharded block whose neighbor data vanished or stopped being
+	// canonical between drafting and commit waits for the next tick instead
+	// of stopping the node (full-verification drill: two members exited).
+	unavailable := fmt.Errorf("execute: list: %w", shardcap.ErrUnavailable)
+	notCanonical := fmt.Errorf("shard 1@147: %w", fmt.Errorf("neighbor block is not canonical: %w", shardcap.ErrUnavailable))
+	if !transientProduction(unavailable) || !transientProduction(errors.Join(unavailable, notCanonical)) {
+		t.Fatal("missing neighbor data stops production")
+	}
+	if transientProduction(errors.Join(unavailable, errors.New("disk failure"))) {
+		t.Fatal("neighbor wait mixed with a local failure swallowed")
 	}
 }
 

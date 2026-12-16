@@ -4,6 +4,7 @@ import (
 	"context"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -69,7 +70,10 @@ func expectedExecutionError(e error) bool {
 		if tx, ok := e.(*core.TransactionError); ok {
 			return tx.Disposition == core.TransactionRejected || tx.Disposition == core.TransactionDeferred
 		}
-		return e == core.ErrInvalidTransaction || e == core.ErrDeferredTransaction || e == context.Canceled || e == context.DeadlineExceeded
+		// A sharded block whose neighbor data is not available now is
+		// retried later; it says nothing about local storage, so the node
+		// must not stop on it.
+		return e == core.ErrInvalidTransaction || e == core.ErrDeferredTransaction || e == shardcap.ErrUnavailable || e == context.Canceled || e == context.DeadlineExceeded
 	})
 }
 func expectedCommitError(e error) bool {

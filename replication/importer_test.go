@@ -4,12 +4,14 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"fmt"
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
@@ -64,6 +66,24 @@ func TestImporterMixedExecutionErrorRemainsLocal(t *testing.T) {
 		}
 	}
 }
+
+// A sharded block whose neighbor list is unavailable during execution is
+// retried later; it is not a local service failure that stops the node.
+func TestImporterMissingNeighborDataIsNotLocal(t *testing.T) {
+	missing := fmt.Errorf("shard 1 block 33 list: %w", shardcap.ErrUnavailable)
+	imp := &branchImporter{ImportDeps: ImportDeps{Rules: importRules{}, Ledger: snapshotLedger{reader: errorReader{}}, Executor: errorExecutor{failure: missing}}}
+	err := imp.Import(context.Background(), powTestBlock("candidate"), nil)
+	var local *replicationcap.LocalServiceError
+	if err == nil || errors.As(err, &local) || !errors.Is(err, shardcap.ErrUnavailable) {
+		t.Fatalf("missing neighbor data: %v", err)
+	}
+	disk := errors.New("execution database failure")
+	imp.Executor = errorExecutor{failure: errors.Join(missing, disk)}
+	if err := imp.Import(context.Background(), powTestBlock("candidate"), nil); !errors.As(err, &local) {
+		t.Fatalf("neighbor wait mixed with a local failure not local: %v", err)
+	}
+}
+
 func TestImporterExecutionCancellationPreservesCloseFailure(t *testing.T) {
 	disk := errors.New("snapshot close failed")
 	imp := &branchImporter{ImportDeps: ImportDeps{Rules: importRules{}, Ledger: snapshotLedger{reader: errorReader{failure: disk}}, Executor: errorExecutor{failure: context.Canceled}}}
