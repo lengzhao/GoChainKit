@@ -1,5 +1,7 @@
 # 区块确认与故障恢复（分片 03）
 
+> 2026-12-15 · [S5 直接邻片设计](s5-direct-neighbors.md)是新开发与验收依据。下文涉及递归证明、相互等待邻片终局、独立投票和 TC 补块的旧规则仅供历史版本或实验对照。新设计尚未切换至 main。
+
 > 本文记录已有实现和测试，未覆盖新协议的连续槽位和邻片依赖。目标行为见[分片协议](protocol.md)。
 
 日期：2026-12-13。依据 [protocol.md](protocol-v1.md) 的 D13/D14 与 §11 故障假设。实现位于 `protocol/composed/poa`（`choice.go`、`voter.go`、`sealer.go`、`durable.go`）。
