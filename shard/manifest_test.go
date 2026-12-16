@@ -15,7 +15,7 @@ import (
 
 // sample builds a valid platform of shards × n members.
 func sample(shards uint64, n int) *Manifest {
-	m := &Manifest{Version: Version, Name: "test", ShardCount: shards, GenesisTime: 1700000000}
+	m := &Manifest{Version: Version, Name: "test", GenesisTime: 1700000000}
 	for s := range shards {
 		sh := Shard{ID: s + 1}
 		for i := range n {
@@ -84,13 +84,12 @@ func TestPlatformIdentity(t *testing.T) {
 		"name":     func(m *Manifest) { m.Name = "other" },
 		"genesis":  func(m *Manifest) { m.GenesisTime++ },
 		"slot":     func(m *Manifest) { m.SlotSeconds = 3 },
-		"member":   func(m *Manifest) { m.Shards[1].Members[3].Key.Bytes = bytes.Repeat([]byte{99}, 32) },
-		"order":    func(m *Manifest) { s := m.Shards[0].Members; s[0], s[1] = s[1], s[0] },
-		"balance":  func(m *Manifest) { m.Shards[0].Allocations[0].Amount++ },
 		"limits":   func(m *Manifest) { m.Limits.MaxBlockTransactions = 1 },
 		"contract": func(m *Manifest) { m.Contracts.Runtime = "wasi" },
 		"delay":    func(m *Manifest) { m.DelaySeconds = 30 },
-		"fees":     func(m *Manifest) { m.Shards[1].Fees.CrossTransfer = 1 },
+		"mgmt fee": func(m *Manifest) { m.Management.CreateFee++ },
+		"notice":   func(m *Manifest) { m.Management.PublicitySlots++ },
+		"new fees": func(m *Manifest) { m.Management.Fees.Transfer = 1 },
 		"pairs":    func(m *Manifest) { m.Limits.PairMessages = 1 },
 		"inbound":  func(m *Manifest) { m.Limits.MaxInboundMessages = 100 },
 		"topology": func(m *Manifest) { m.Topology = "" },
@@ -100,6 +99,21 @@ func TestPlatformIdentity(t *testing.T) {
 		change(m)
 		if m.PlatformID() == id {
 			t.Errorf("%s did not change the platform ID", name)
+		}
+	}
+	// The shard list is dynamic topology: each shard's genesis binds its own
+	// members, allocations and fees, the platform ID does not.
+	for name, change := range map[string]func(*Manifest){
+		"member":  func(m *Manifest) { m.Shards[1].Members[3].Key.Bytes = bytes.Repeat([]byte{99}, 32) },
+		"order":   func(m *Manifest) { s := m.Shards[0].Members; s[0], s[1] = s[1], s[0] },
+		"balance": func(m *Manifest) { m.Shards[0].Allocations[0].Amount++ },
+		"fees":    func(m *Manifest) { m.Shards[1].Fees.CrossTransfer = 1 },
+		"grown":   func(m *Manifest) { *m = *sample(3, 4) },
+	} {
+		m := sample(2, 4)
+		change(m)
+		if m.PlatformID() != id {
+			t.Errorf("%s changed the platform ID", name)
 		}
 	}
 	net0, net1 := base.Network(0), base.Network(1)
@@ -113,22 +127,33 @@ func TestValidateRejects(t *testing.T) {
 		change func(*Manifest)
 		want   string
 	}{
-		"version 1":    {func(m *Manifest) { m.Version = 1 }, "version 1 unsupported"},
-		"version 2":    {func(m *Manifest) { m.Version = 2 }, "version 2 unsupported"},
-		"delay":        {func(m *Manifest) { m.DelaySeconds = 61 }, "delaySeconds"},
-		"neg delay":    {func(m *Manifest) { m.DelaySeconds = -2 }, "delaySeconds"},
-		"long delay":   {func(m *Manifest) { m.DelaySeconds = 86402 }, "delaySeconds"},
-		"topology":     {func(m *Manifest) { m.Topology = "ring/v1" }, "topology"},
-		"pair quota":   {func(m *Manifest) { m.Limits.PairMessages = -1 }, "limits"},
-		"inbound":      {func(m *Manifest) { m.Limits.MaxInboundMessages = 15 }, "worst-case inbound 16"},
-		"shard count":  {func(m *Manifest) { m.ShardCount = 3 }, "shardCount"},
-		"shard order":  {func(m *Manifest) { m.Shards[0].ID, m.Shards[1].ID = 1, 0 }, "ordered"},
-		"member count": {func(m *Manifest) { m.Shards[1].Members = m.Shards[1].Members[:3] }, "members"},
-		"duplicate id": {func(m *Manifest) { m.Shards[1].Members[0].ID = "s0-v00" }, "duplicated"},
-		"shared key":   {func(m *Manifest) { m.Shards[1].Members[0].Key = m.Shards[0].Members[0].Key }, "unique"},
-		"key size":     {func(m *Manifest) { m.Shards[0].Members[0].Key.Bytes = []byte{1} }, "32-byte"},
-		"algorithm":    {func(m *Manifest) { m.Shards[0].Members[0].Key.Algorithm = "rsa" }, "32-byte"},
-		"quorum":       {func(m *Manifest) { m.Quorum = 2 }, "quorum"},
+		"version 1":   {func(m *Manifest) { m.Version = 1 }, "version 1 unsupported"},
+		"version 2":   {func(m *Manifest) { m.Version = 2 }, "version 2 unsupported"},
+		"delay":       {func(m *Manifest) { m.DelaySeconds = 61 }, "delaySeconds"},
+		"neg delay":   {func(m *Manifest) { m.DelaySeconds = -2 }, "delaySeconds"},
+		"long delay":  {func(m *Manifest) { m.DelaySeconds = 86402 }, "delaySeconds"},
+		"topology":    {func(m *Manifest) { m.Topology = "ring/v1" }, "topology"},
+		"pair quota":  {func(m *Manifest) { m.Limits.PairMessages = -1 }, "limits"},
+		"inbound":     {func(m *Manifest) { m.Limits.MaxInboundMessages = 15 }, "worst-case inbound 16"},
+		"no shards":   {func(m *Manifest) { m.Shards = nil }, "need 1.."},
+		"shard order": {func(m *Manifest) { m.Shards[0], m.Shards[1] = m.Shards[1], m.Shards[0] }, "ascending"},
+		"shard zero":  {func(m *Manifest) { m.Shards[0].ID = 0 }, "root shard 1"},
+		"no root":     {func(m *Manifest) { m.Shards = m.Shards[1:] }, "root shard 1"},
+		"orphan":      {func(m *Manifest) { m.Shards[1].ID = 4 }, "before its parent"},
+		"late root":   {func(m *Manifest) { m.Shards[0].Activation = 5 }, "root shard 1"},
+		"early child": {func(m *Manifest) {
+			m.Shards[1].Activation = 5
+			m.Shards[1].Allocations = nil
+			m.Shards = append(m.Shards, Shard{ID: 4, Members: m.Shards[1].Members})
+		}, "before its parent"},
+		"created alloc": {func(m *Manifest) { m.Shards[1].Activation = 5 }, "without allocations"},
+		"no fee":        {func(m *Manifest) { m.Management.CreateFee = 0; m.Management.PublicitySlots = 0 }, "createFee"},
+		"member count":  {func(m *Manifest) { m.Shards[1].Members = m.Shards[1].Members[:3] }, "members"},
+		"duplicate id":  {func(m *Manifest) { m.Shards[1].Members[0].ID = "s0-v00" }, "duplicated"},
+		"shared key":    {func(m *Manifest) { m.Shards[1].Members[0].Key = m.Shards[0].Members[0].Key }, "unique"},
+		"key size":      {func(m *Manifest) { m.Shards[0].Members[0].Key.Bytes = []byte{1} }, "32-byte"},
+		"algorithm":     {func(m *Manifest) { m.Shards[0].Members[0].Key.Algorithm = "rsa" }, "32-byte"},
+		"quorum":        {func(m *Manifest) { m.Quorum = 2 }, "quorum"},
 		"double alloc": {func(m *Manifest) {
 			m.Shards[0].Allocations = append(m.Shards[0].Allocations, m.Shards[0].Allocations[0])
 		}, "allocated twice"},
@@ -208,9 +233,9 @@ func TestDelayAndSlotClock(t *testing.T) {
 				t.Fatalf("K=%d h=%d: ref=%d ok=%v", k, h, ref, ok)
 			}
 			l, _ := m.Layout(1)
-			l.Genesis = make([]core.ID, len(l.Genesis))
-			for i := range l.Genesis {
-				l.Genesis[i] = core.ID(string(bytes.Repeat([]byte{1}, 32)))
+			for i, c := range l.Chains {
+				c.Genesis = core.ID(string(bytes.Repeat([]byte{1}, 32)))
+				l.Chains[i] = c
 			}
 			if edge := l.Edge(h, shardcap.Left); (edge.State == shardcap.Referencing) != ok || ok && edge.Target != ref {
 				t.Fatalf("layout disagrees with manifest at h=%d: %+v", h, edge)
@@ -313,11 +338,12 @@ func TestCapacityRejectsOverloadedPlatforms(t *testing.T) {
 		t.Fatal(e)
 	}
 	l, e := m.Layout(1)
-	if e != nil || l.Delay != 30 || l.PairMessages != 1 || len(l.Activation) != 64 || l.Platform != m.PlatformID() {
+	if e != nil || l.Delay != 30 || l.PairMessages != 1 || len(l.Chains) != 64 || l.Platform != m.PlatformID() {
 		t.Fatalf("layout %+v %v", l, e)
 	}
-	for i := range l.Genesis {
-		l.Genesis[i] = core.ID(string(bytes.Repeat([]byte{1}, 32)))
+	for i, c := range l.Chains {
+		c.Genesis = core.ID(string(bytes.Repeat([]byte{1}, 32)))
+		l.Chains[i] = c
 	}
 	// The layout's per-slot limits agree with the manifest's edge loads.
 	if l.Edge(0, shardcap.Left).Limit != m.EdgeLimit(1, 2) || m.EdgeLimit(1, 2) != 32*32 {
@@ -330,10 +356,10 @@ func TestCapacityRejectsOverloadedPlatforms(t *testing.T) {
 	if m.EdgeLimit(1, 2) != ^uint64(0) || m.inbound(1) != ^uint64(0) {
 		t.Fatal("edge load did not saturate")
 	}
-	big := &Manifest{Version: Version, Name: "big", ShardCount: MaxShards + 1, GenesisTime: 1}
+	big := &Manifest{Version: Version, Name: "big", GenesisTime: 1, Shards: make([]Shard, MaxShards+1)}
 	big.Normalize()
-	if e := big.Validate(); e == nil || !strings.Contains(e.Error(), "shardCount") {
-		t.Fatalf("accepted %d shards: %v", big.ShardCount, e)
+	if e := big.Validate(); e == nil || !strings.Contains(e.Error(), "1..65536 shards") {
+		t.Fatalf("accepted %d shards: %v", len(big.Shards), e)
 	}
 }
 
@@ -359,7 +385,7 @@ func treeDistance(a, b uint64) int {
 	return d
 }
 
-const platformVector = "7c25c891f6f4abe16da1288475cc79e2d293a5ee1adcf60496ddf2a818ebe5dd"
+const platformVector = "400688ce186070f2742d380dc796f5d43cbe38d07c1b9a1c4d3a574d5b65ed70"
 
 // TestPerChainAllocationsAndFees: one address funded on every chain, each
 // allocation counted toward the supply; fees per chain and height.

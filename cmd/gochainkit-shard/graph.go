@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/shard"
@@ -97,7 +96,8 @@ func m(kv ...string) map[string]string {
 }
 
 // Graph builds the plugin graph for member of shard id. A plain chain or a
-// one-shard platform runs that shard only and assembles no neighbor module.
+// one-shard platform (root-only included) runs that shard only; it binds its
+// layout but assembles no neighbor module until a child is registered.
 // With several shards the default is full verification: every shard runs in
 // this process with its own ledger, pool, executor, sync and API, neighbors
 // are read from the local ledgers, and only shards whose manifest lists
@@ -117,15 +117,13 @@ func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any
 	if n.Verify != VerifyFull && n.Verify != VerifyLocal {
 		return nil, fmt.Errorf("verify mode %q: want %s or %s", n.Verify, VerifyFull, VerifyLocal)
 	}
-	if mf.ShardCount == 1 || n.Verify == VerifyLocal {
+	if len(mf.Shards) == 1 || n.Verify == VerifyLocal {
 		p, e := shardGraph(mf, id, member, n.Directory, Endpoint{n.P2P, n.API, n.Seeds})
 		if e != nil {
 			return nil, e
 		}
-		if mf.ShardCount > 1 {
-			if e := neighborGraph(p, mf, id, n.Directory, n.Neighbors, n.Trusted, false); e != nil {
-				return nil, e
-			}
+		if e := neighborGraph(p, mf, id, n.Directory, n.Neighbors, n.Trusted, false); e != nil {
+			return nil, e
 		}
 		application(p, "", []string{""})
 		return p, nil
@@ -135,7 +133,7 @@ func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any
 	}
 	p := map[string]any{}
 	var prefixes []string
-	for j := uint64(1); j <= mf.ShardCount; j++ {
+	for _, j := range mf.IDs() {
 		ep, dir, signer := Endpoint{n.P2P, n.API, n.Seeds}, n.Directory, ""
 		if j != id {
 			f, ok := n.Follow[j]
@@ -171,8 +169,8 @@ func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any
 			delete(p, pre+"api-ops") // the process reports its own shard
 		}
 	}
-	if len(n.Follow) != int(mf.ShardCount)-1 {
-		return nil, fmt.Errorf("full verification: follow endpoints for %d shards, platform has %d others", len(n.Follow), mf.ShardCount-1)
+	if len(n.Follow) != len(mf.Shards)-1 {
+		return nil, fmt.Errorf("full verification: follow endpoints for %d shards, platform has %d others", len(n.Follow), len(mf.Shards)-1)
 	}
 	application(p, shardPrefix(id), prefixes)
 	return p, nil
@@ -276,13 +274,17 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 		ep.Seeds = []string{}
 	}
 	pol := defaultPolicy(mf)
+	gt, e := mf.ChainGenesisTime(s)
+	if e != nil {
+		return nil, e
+	}
 	network := mf.Network(id)
 	p := map[string]any{
 		"members":     plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil),
 		"verifier":    plugin("keystore/ed25519/verifier", nil, nil),
-		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "emptyBlocks": true, "evidenceFile": filepath.Join(dir, "block-evidence.jsonl")}, m("members", "members", "verifier", "verifier")),
+		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": gt, "slotSeconds": mf.SlotSeconds, "emptyBlocks": true, "evidenceFile": filepath.Join(dir, "block-evidence.jsonl")}, m("members", "members", "verifier", "verifier")),
 		"choice":      plugin("protocol/composed/poa/choice", nil, m("members", "members", "verifier", "verifier")),
-		"protocol":    plugin("protocol/composed", map[string]any{"network": network, "genesisTime": mf.GenesisTime, "producer": hex.EncodeToString([]byte(member)), "stateCommitment": mf.StateCommitment}, m("model", "model", "rule", "rule", "choice", "choice")),
+		"protocol":    plugin("protocol/composed", map[string]any{"network": network, "genesisTime": gt, "producer": hex.EncodeToString([]byte(member)), "stateCommitment": mf.StateCommitment}, m("model", "model", "rule", "rule", "choice", "choice")),
 		"backend":     plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(dir, "chain.db")}, nil),
 		"metrics":     plugin("api/metrics", nil, nil),
 		"ledger":      plugin("storage/kv", nil, m("protocol", "protocol", "backend", "backend", "observer", "metrics")),
@@ -326,7 +328,7 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 	// neighbors and credits theirs from each block's neighbor input. There
 	// is no claim verifier: claims are invalid under the neighbor protocol.
 	cfg := shardConfig(mf, id)
-	p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "fees": feeTable(s), "shard": map[string]any{"platform": cfg.Platform, "id": cfg.ID, "count": cfg.Count}}, m("signatures", "verifier"))
+	p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "fees": feeTable(s), "shard": cfg}, m("signatures", "verifier"))
 	// Contracts (contract-vm.md): deploy and call transactions run in
 	// contract/vm against the block journal. Requests and pool entries must
 	// fit a compressed deploy package.
@@ -354,13 +356,20 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 // the process hub, full verification) or from the neighbors'
 // members (endpoints), cross-checked with trusted full nodes (local
 // verification). The node serves its own chain and that archive on the
-// read-only /v1/shards/{id}/... routes.
+// read-only /v1/shards/{id}/... routes. Every shard binds its layout; a shard
+// without registered neighbors (a root-only platform) needs no neighbor
+// service until a child is registered.
 func neighborGraph(p map[string]any, mf *shard.Manifest, id uint64, dir string, endpoints, trusted map[uint64][]string, local bool) error {
-	layouts, raws, e := neighborIdentities(mf)
+	layouts, envs, e := identities(mf)
 	if e != nil {
 		return e
 	}
-	self := layouts[id-1]
+	self := layouts[id]
+	proto := p["protocol"].(map[string]any)
+	proto["config"].(map[string]any)["shard"] = self
+	if len(mf.Neighbors(id)) == 0 {
+		return nil
+	}
 	var shards []map[string]any
 	urls, trust := map[string][]string{}, map[string][]string{}
 	for _, nb := range mf.Neighbors(id) {
@@ -373,10 +382,13 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint64, dir string, 
 		default:
 			urls[fmt.Sprint(nb)], trust[fmt.Sprint(nb)] = endpoints[nb], trusted[nb]
 		}
-		shards = append(shards, map[string]any{"layout": layouts[nb-1], "members": mf.Shards[nb-1].Validators(), "genesis": raws[nb-1], "emptyBlocks": true})
+		raw, e := composed.EncodeNeighbor(envs[nb])
+		if e != nil {
+			return e
+		}
+		ns, _ := mf.Shard(nb)
+		shards = append(shards, map[string]any{"layout": layouts[nb], "members": ns.Validators(), "genesis": raw, "emptyBlocks": true})
 	}
-	proto := p["protocol"].(map[string]any)
-	proto["config"].(map[string]any)["shard"] = self
 	proto["deps"].(map[string]string)["references"] = "neighbors"
 	p["neighbor-verifier"] = plugin("protocol/composed/poa/neighbor-verifier", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "shards": shards}, m("verifier", "verifier"))
 	p["neighbor-backend"] = plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(dir, "neighbor.db")}, nil)
@@ -400,31 +412,6 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint64, dir string, 
 	node["resources"] = append([]string{"neighbors"}, node["resources"].([]string)...)
 	node["workers"] = append(node["workers"].([]string), "neighbors")
 	return nil
-}
-
-// neighborIdentities returns every shard's layout and the neighbor encoding
-// of its genesis block.
-func neighborIdentities(mf *shard.Manifest) ([]*shardcap.Layout, [][]byte, error) {
-	layouts, e := Layouts(mf)
-	if e != nil {
-		return nil, nil, e
-	}
-	contracts, done, e := contractConfig(mf)
-	if e != nil {
-		return nil, nil, e
-	}
-	defer done()
-	raws := make([][]byte, len(layouts))
-	for i, l := range layouts {
-		g, e := genesis(mf, &mf.Shards[i], l, contracts)
-		if e != nil {
-			return nil, nil, e
-		}
-		if raws[i], e = composed.EncodeNeighbor(g); e != nil {
-			return nil, nil, e
-		}
-	}
-	return layouts, raws, nil
 }
 
 // GraphYAML renders a graph through JSON first, so byte slices and fixed

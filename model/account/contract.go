@@ -157,7 +157,17 @@ func (t Transaction) isContract() bool { return t.Kind == KindDeploy || t.Kind =
 
 // checkShape enforces the engine-independent layout of signed kinds.
 func (t Transaction) checkShape() error {
+	if (t.Kind == KindCreateShard) != (t.Create != nil) {
+		return fmt.Errorf("creation payload only on shard creation requests")
+	}
 	switch {
+	case t.Kind == KindCreateShard:
+		if t.Amount == 0 || t.To != (assetcap.Address{}) || len(t.Code) != 0 || len(t.Input) != 0 || t.GasLimit != 0 {
+			return fmt.Errorf("invalid shard creation request")
+		}
+		if err := t.Create.checkShape(); err != nil {
+			return err
+		}
 	case !t.isContract():
 		if t.Amount == 0 || len(t.Code) != 0 || len(t.Input) != 0 || t.GasLimit != 0 {
 			return fmt.Errorf("invalid account transfer")

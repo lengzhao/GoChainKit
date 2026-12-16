@@ -51,7 +51,7 @@ func TestShardIsolationAndRouting(t *testing.T) {
 	now.Store(authorityGenesis)
 	clock := func() time.Time { return time.Unix(now.Load(), 0) }
 	memberKeys := [2][]ed25519.PrivateKey{}
-	mf := &shard.Manifest{Version: shard.Version, Name: "isolation", ShardCount: 2, GenesisTime: authorityGenesis, SlotSeconds: 1}
+	mf := &shard.Manifest{Version: shard.Version, Name: "isolation", GenesisTime: authorityGenesis, SlotSeconds: 1}
 	for s := range uint64(2) {
 		k := make([]byte, 32)
 		k[0], k[1] = 0x5a, byte(s+1)
@@ -69,7 +69,7 @@ func TestShardIsolationAndRouting(t *testing.T) {
 	}
 	engine := func(s uint64) *account.Engine {
 		pid := mf.PlatformID()
-		m, e := account.New(account.Config{Network: mf.Network(s + 1), Signatures: suite.Verifier{}, Shard: &account.ShardConfig{Platform: pid[:], ID: s + 1, Count: mf.ShardCount}, Verifier: noSources{}, Allocations: mf.Shards[s].AssetAllocations()})
+		m, e := account.New(account.Config{Network: mf.Network(s + 1), Signatures: suite.Verifier{}, Shard: &account.ShardConfig{Platform: pid[:], ID: s + 1}, Verifier: noSources{}, Allocations: mf.Shards[s].AssetAllocations()})
 		if e != nil {
 			t.Fatal(e)
 		}

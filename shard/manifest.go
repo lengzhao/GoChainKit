@@ -5,6 +5,7 @@ package shard
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"fmt"
 	"math/bits"
 	"os"
+	"slices"
 	"strconv"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -26,14 +28,16 @@ import (
 // KeyAlgorithm is the only member key algorithm (keystore/ed25519).
 const KeyAlgorithm = "ed25519/gck-domain-v1"
 
-// Version is the only accepted manifest version. Older manifests used zero-based IDs.
-const Version = 3
+// Version is the only accepted manifest version. Version 3 used a dense
+// shardCount and bound every shard into the platform ID.
+const Version = 4
 
 // TopologyBinaryTree: parent floor(i/2), children 2i and 2i+1.
 const TopologyBinaryTree = shardcap.TopologyBinaryTree
 
-// MaxShards bounds ShardCount so that topology and capacity checks stay
-// linear and every product fits in 64 bits.
+// MaxShards bounds the number of registered shards so that topology and
+// capacity checks stay linear and every product fits in 64 bits. IDs
+// themselves are sparse uint64 values.
 const MaxShards = 1 << 16
 
 // Defaults applied by Normalize before identity derivation.
@@ -47,12 +51,15 @@ const (
 	DefaultMaxBlockBytes   = 3 << 20
 	DefaultMaxClaimMsgs    = 256
 	maxTotalSupply         = uint64(1) << 63
+	// DefaultPublicitySeconds is the shard-creation notice period (24 h).
+	DefaultPublicitySeconds = 24 * 3600
+	// DefaultCreateFee is the amount burned by a shard-creation request.
+	DefaultCreateFee = 1_000_000
 )
 
 type Manifest struct {
 	Version     int    `yaml:"version" json:"version"`
 	Name        string `yaml:"name" json:"name"`
-	ShardCount  uint64 `yaml:"shardCount" json:"shardCount"`
 	GenesisTime int64  `yaml:"genesisTime" json:"genesisTime"`
 	SlotSeconds int64  `yaml:"slotSeconds" json:"slotSeconds"`
 	// DelaySeconds (D) is the neighbor reference delay; K = D / SlotSeconds.
@@ -62,7 +69,25 @@ type Manifest struct {
 	StateCommitment string    `yaml:"stateCommitment" json:"stateCommitment"`
 	Limits          Limits    `yaml:"limits" json:"limits"`
 	Contracts       Contracts `yaml:"contracts,omitempty" json:"contracts"`
-	Shards          []Shard   `yaml:"shards" json:"shards"`
+	// Management holds the root management contract's rules (分片管理).
+	Management Management `yaml:"management,omitempty" json:"management"`
+	// Shards is the dynamic topology, ascending by ID: the initial shards
+	// plus registrations adopted from the root chain (Register). It is not
+	// part of PlatformID, so adding a shard leaves every existing chain's
+	// genesis, signing domain and transaction IDs unchanged.
+	Shards []Shard `yaml:"shards" json:"shards"`
+}
+
+// Management are the creation rules the root management contract enforces.
+// They are platform constants, part of PlatformID.
+type Management struct {
+	// CreateFee is the minimum amount a creation request burns.
+	CreateFee uint64 `yaml:"createFee,omitempty" json:"createFee"`
+	// PublicitySlots is the minimum notice between the root block that
+	// registers a shard and its activation slot.
+	PublicitySlots uint64 `yaml:"publicitySlots,omitempty" json:"publicitySlots"`
+	// Fees is the initial fee table entry of every created shard.
+	Fees Fees `yaml:"fees,omitempty" json:"fees"`
 }
 type Limits struct {
 	MaxBlockTransactions int `yaml:"maxBlockTransactions" json:"maxBlockTransactions"`
@@ -89,7 +114,10 @@ type Contracts struct {
 	MaxArtifactBytes  int    `yaml:"maxArtifactBytes,omitempty" json:"maxArtifactBytes,omitempty"`
 }
 type Shard struct {
-	ID          uint64       `yaml:"id" json:"id"`
+	ID uint64 `yaml:"id" json:"id"`
+	// Activation is the global slot of the shard's genesis (local height
+	// 0); initial shards use 0. It is bound into the shard's own genesis.
+	Activation  uint64       `yaml:"activation,omitempty" json:"activation"`
 	Members     []Member     `yaml:"members" json:"members"`
 	Allocations []Allocation `yaml:"allocations,omitempty" json:"allocations"`
 	// Fees is the chain's initial fee table entry, effective from height 0.
@@ -227,6 +255,12 @@ func (m *Manifest) Normalize() {
 	if m.Limits.MaxInboundMessages == 0 {
 		m.Limits.MaxInboundMessages = DefaultMaxInbound
 	}
+	if m.Management.CreateFee == 0 {
+		m.Management.CreateFee = DefaultCreateFee
+	}
+	if m.Management.PublicitySlots == 0 && m.SlotSeconds > 0 {
+		m.Management.PublicitySlots = uint64(DefaultPublicitySeconds / m.SlotSeconds)
+	}
 	if m.Quorum == 0 && len(m.Shards) > 0 {
 		m.Quorum = 2*len(m.Shards[0].Members)/3 + 1
 	}
@@ -249,8 +283,8 @@ func (m *Manifest) Validate() error {
 	if m.Name == "" || len(m.Name) > 64 {
 		return fail("name must be 1..64 bytes")
 	}
-	if m.ShardCount == 0 || m.ShardCount > MaxShards || int(m.ShardCount) != len(m.Shards) {
-		return fail("shardCount must equal the number of shards (1..%d)", MaxShards)
+	if len(m.Shards) == 0 || len(m.Shards) > MaxShards {
+		return fail("need 1..%d shards", MaxShards)
 	}
 	if m.GenesisTime <= 0 || m.SlotSeconds <= 0 || m.SlotSeconds > 3600 {
 		return fail("genesisTime and slotSeconds (1..3600) must be positive")
@@ -264,10 +298,19 @@ func (m *Manifest) Validate() error {
 	if m.Limits.MaxBlockTransactions <= 0 || m.Limits.MaxBlockBytes <= 0 || m.Limits.MaxClaimMessages <= 0 || m.Limits.PairMessages <= 0 || m.Limits.MaxInboundMessages <= 0 {
 		return fail("limits must be positive")
 	}
-	for id := uint64(1); id <= m.ShardCount; id++ {
-		if load := m.inbound(id); load > uint64(m.Limits.MaxInboundMessages) {
-			return fail("shard %d worst-case inbound %d transfers per block exceeds maxInboundMessages %d", id, load, m.Limits.MaxInboundMessages)
+	if m.Management.CreateFee == 0 || m.Management.PublicitySlots == 0 {
+		return fail("management createFee and publicitySlots must be positive")
+	}
+	for i, s := range m.Shards {
+		if i > 0 && s.ID <= m.Shards[i-1].ID {
+			return fail("shards must be listed by ascending, unique ID")
 		}
+	}
+	if e := shardcap.ValidateTable(m.table()); e != nil {
+		return fail("%v", e)
+	}
+	if e := m.checkCapacity(); e != nil {
+		return e
 	}
 	if r := m.Contracts.Runtime; r != "" && r != ContractRuntime {
 		return fail("contracts.runtime must be empty or %q", ContractRuntime)
@@ -281,9 +324,11 @@ func (m *Manifest) Validate() error {
 	}
 	ids, keys := map[string]bool{}, map[string]bool{}
 	var total uint64
-	for i, s := range m.Shards {
-		if s.ID != uint64(i+1) {
-			return fail("shard %d listed at position %d; shards must be ordered 1..N", s.ID, i)
+	for _, s := range m.Shards {
+		// Shards activating after slot 0 come from the root management
+		// contract: they start empty with the platform's creation fees.
+		if s.Activation != 0 && (len(s.Allocations) != 0 || s.Fees != m.Management.Fees) {
+			return fail("created shard %d must start without allocations and with the management fees", s.ID)
 		}
 		if len(s.Members) != n {
 			return fail("shard %d has %d members, every shard needs %d", s.ID, len(s.Members), n)
@@ -320,15 +365,19 @@ func (m *Manifest) Validate() error {
 	return nil
 }
 
-// PlatformID = sha256("gochainkit/shard/platform/v3\0" ‖ canonical JSON).
-// Every consensus parameter, including delay, topology and capacity, is a
-// manifest field and so changes the platform and every shard binding.
+// PlatformID = sha256("gochainkit/shard/platform/v4\0" ‖ canonical JSON of
+// the stable parameters). Every consensus constant (clock, delay, topology,
+// capacity, contracts, management) is included; the shard list is not: each
+// shard's genesis binds its own members, allocations, fees and activation
+// slot, so registering a shard never changes another chain's identity.
 func (m *Manifest) PlatformID() [32]byte {
-	data, e := json.Marshal(m)
+	stable := *m
+	stable.Shards = nil
+	data, e := json.Marshal(stable)
 	if e != nil {
 		panic(e) // only plain fields
 	}
-	return sha256.Sum256(append([]byte("gochainkit/shard/platform/v3\x00"), data...))
+	return sha256.Sum256(append([]byte("gochainkit/shard/platform/v4\x00"), data...))
 }
 
 // Network is the shard's composed network name (D2), also the VM ChainID.
@@ -337,19 +386,44 @@ func (m *Manifest) Network(shard uint64) string {
 	return "gck-shard/" + hex.EncodeToString(id[:]) + "/" + strconv.FormatUint(shard, 10)
 }
 
-// Home is the legacy address-to-shard mapping of protocol v1. Accounts are
-// per chain now; only tooling still being migrated (gateway account queries,
-// probe, isolation; S3/S7) calls it, never consensus or validation.
+// Home is the legacy address-to-shard mapping of protocol v1 over a dense
+// 1..N platform. Accounts are per chain now; only test tooling (probe,
+// isolation) calls it, never consensus or validation.
 func (m *Manifest) Home(a assetcap.Address) uint64 {
-	return asset.Home(a, m.ShardCount)
+	return asset.Home(a, uint64(len(m.Shards)))
 }
 
-// Shard returns shard id, or an error when it does not exist.
+// Shard returns shard id, or an error when it is not registered.
 func (m *Manifest) Shard(id uint64) (*Shard, error) {
-	if id == 0 || id > m.ShardCount {
-		return nil, fmt.Errorf("shard %d not in platform (%d shards)", id, m.ShardCount)
+	i, ok := slices.BinarySearchFunc(m.Shards, id, func(s Shard, id uint64) int { return cmp.Compare(s.ID, id) })
+	if id == 0 || !ok {
+		return nil, fmt.Errorf("shard %d not in platform", id)
 	}
-	return &m.Shards[id-1], nil
+	return &m.Shards[i], nil
+}
+
+// Has reports whether shard id is registered (active or scheduled).
+func (m *Manifest) Has(id uint64) bool {
+	_, e := m.Shard(id)
+	return e == nil
+}
+
+// IDs lists the registered shard IDs in ascending order.
+func (m *Manifest) IDs() []uint64 {
+	out := make([]uint64, len(m.Shards))
+	for i, s := range m.Shards {
+		out[i] = s.ID
+	}
+	return out
+}
+
+// table is the activation table without genesis IDs.
+func (m *Manifest) table() map[uint64]shardcap.Chain {
+	t := make(map[uint64]shardcap.Chain, len(m.Shards))
+	for _, s := range m.Shards {
+		t[s.ID] = shardcap.Chain{Activation: s.Activation}
+	}
+	return t
 }
 
 // Validators converts members to the PoA roster, preserving order: the
@@ -395,6 +469,12 @@ func (m *Manifest) Slot(ts int64) (uint64, int64) {
 	return uint64(slot), m.GenesisTime + slot*m.SlotSeconds
 }
 
+// ChainGenesisTime is the genesis timestamp of shard s: the start of its
+// activation slot, so local height h is global slot Activation+h.
+func (m *Manifest) ChainGenesisTime(s *Shard) (int64, error) {
+	return m.SlotTime(s.Activation)
+}
+
 // Delay is K, the height distance of neighbor references.
 func (m *Manifest) Delay() uint64 { return uint64(m.DelaySeconds / m.SlotSeconds) }
 
@@ -417,68 +497,89 @@ func (m *Manifest) ReferenceHeight(h uint64) (uint64, bool) {
 }
 
 // Neighbors returns the ascending neighbor IDs of shard id in the binary
-// tree. Only active shards in this manifest are returned.
+// tree: every registered shard, active or scheduled.
 func (m *Manifest) Neighbors(id uint64) []uint64 {
-	if id == 0 || id > m.ShardCount {
+	if !m.Has(id) {
 		return nil
 	}
 	var out []uint64
 	for d := range shardcap.Directions {
-		if n, ok := shardcap.Neighbor(id, d); ok && n <= m.ShardCount {
+		if n, ok := shardcap.Neighbor(id, d); ok && m.Has(n) {
 			out = append(out, n)
 		}
 	}
 	return out
 }
 
-// subtree is the number of shards in the binary subtree rooted at id.
-func (m *Manifest) subtree(id uint64) uint64 {
-	n, size := m.ShardCount, uint64(0)
-	for lo, hi := id, id; lo != 0 && lo <= n; lo, hi = 2*lo, 2*hi+1 {
-		size += min(hi, n) - lo + 1
-	}
-	return size
-}
-
 // EdgeLimit is the worst-case transfers per block on the edge from to to
-// (neighbors): PairMessages for every (origin, destination) pair routed over
-// it. Saturates at MaxUint64.
+// (neighbors) once every registered shard is active: PairMessages for every
+// (origin, destination) pair routed over it. Saturates at MaxUint64.
 func (m *Manifest) EdgeLimit(from, to uint64) uint64 {
-	n := m.ShardCount
-	var pairs uint64
-	if to > from { // down the tree: origins outside to's subtree
-		s := m.subtree(to)
-		pairs = (n - s) * s
-	} else {
-		s := m.subtree(from)
-		pairs = s * (n - s)
+	t := m.table()
+	for k := range t {
+		t[k] = shardcap.Chain{}
 	}
-	hi, lo := bits.Mul64(pairs, uint64(m.Limits.PairMessages))
-	if hi != 0 {
-		return ^uint64(0)
+	l := &shardcap.Layout{Shard: from, Delay: 1, PairMessages: uint64(m.Limits.PairMessages), Chains: t}
+	for d := range shardcap.Directions {
+		if e := l.Edge(0, d); e.State != shardcap.Absent && e.Neighbor == to {
+			return e.Limit
+		}
 	}
-	return lo
+	return 0
 }
 
 func (m *Manifest) inbound(id uint64) uint64 {
-	var total uint64
-	for _, n := range m.Neighbors(id) {
-		l := m.EdgeLimit(n, id)
-		if total+l < total {
-			return ^uint64(0)
-		}
-		total += l
-	}
-	return total
+	return shardcap.WorstInbound(m.table(), uint64(m.Limits.PairMessages), id)
 }
 
-// Layout is the neighbor layout of shard id for protocol/composed: every
-// manifest shard activates at slot 0. The caller fills Genesis with the
-// shards' genesis block IDs.
+// checkCapacity rejects topologies whose worst-case inbound load exceeds
+// maxInboundMessages on any shard.
+func (m *Manifest) checkCapacity() error {
+	t := m.table()
+	for _, s := range m.Shards {
+		if load := shardcap.WorstInbound(t, uint64(m.Limits.PairMessages), s.ID); load > uint64(m.Limits.MaxInboundMessages) {
+			return fmt.Errorf("platform manifest: shard %d worst-case inbound %d transfers per block exceeds maxInboundMessages %d", s.ID, load, m.Limits.MaxInboundMessages)
+		}
+	}
+	return nil
+}
+
+// Layout is the neighbor layout of shard id for protocol/composed: the full
+// activation table. The caller fills the genesis IDs of the shards.
 func (m *Manifest) Layout(id uint64) (*shardcap.Layout, error) {
 	if _, e := m.Shard(id); e != nil {
 		return nil, e
 	}
-	return &shardcap.Layout{Platform: m.PlatformID(), Shard: id, Delay: m.Delay(), PairMessages: uint64(m.Limits.PairMessages),
-		Activation: make([]uint64, m.ShardCount), Genesis: make([]core.ID, m.ShardCount)}, nil
+	return &shardcap.Layout{Platform: m.PlatformID(), Shard: id, Delay: m.Delay(), PairMessages: uint64(m.Limits.PairMessages), Chains: m.table()}, nil
+}
+
+// Initial reports whether s is part of the platform genesis (slot 0) rather
+// than created later by the root management contract.
+func (s *Shard) Initial() bool { return s.Activation == 0 }
+
+// Register returns a copy of m with shard s, created by the root management
+// contract, adopted into the topology. Adopting the same registration again
+// is a no-op; a conflicting one is an error. Existing shards, and so their
+// genesis, signing domains and transaction IDs, are untouched.
+func (m *Manifest) Register(s Shard) (*Manifest, error) {
+	if old, e := m.Shard(s.ID); e == nil {
+		if old.Activation != s.Activation || !slices.EqualFunc(old.Members, s.Members, func(a, b Member) bool {
+			return a.ID == b.ID && a.Key.Algorithm == b.Key.Algorithm && bytes.Equal(a.Key.Bytes, b.Key.Bytes)
+		}) {
+			return nil, fmt.Errorf("platform manifest: shard %d already registered differently", s.ID)
+		}
+		return m, nil
+	}
+	if s.Activation == 0 {
+		return nil, fmt.Errorf("platform manifest: created shard %d must activate after slot 0", s.ID)
+	}
+	out := *m
+	s.Allocations, s.Fees = []Allocation{}, m.Management.Fees
+	out.Shards = slices.Clone(m.Shards)
+	i, _ := slices.BinarySearchFunc(out.Shards, s.ID, func(x Shard, id uint64) int { return cmp.Compare(x.ID, id) })
+	out.Shards = slices.Insert(out.Shards, i, s)
+	if e := out.Validate(); e != nil {
+		return nil, e
+	}
+	return &out, nil
 }

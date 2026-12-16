@@ -48,7 +48,7 @@ func (f *fakeShard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func gatewayFixture(t *testing.T) (*shard.Manifest, []*fakeShard, *httptest.Server, *httptest.Server) {
 	t.Helper()
-	mf := &shard.Manifest{Version: shard.Version, Name: "gw", ShardCount: 2, GenesisTime: 1700000000}
+	mf := &shard.Manifest{Version: shard.Version, Name: "gw", GenesisTime: 1700000000}
 	for s := range uint64(2) {
 		mf.Shards = append(mf.Shards, shard.Shard{ID: s + 1, Members: []shard.Member{{ID: "s" + itoa(int(s+1)), Key: shard.Key{Algorithm: shard.KeyAlgorithm, Bytes: bytes.Repeat([]byte{byte(s + 1)}, 32)}}},
 			Fees: shard.Fees{Transfer: 2 + 3*uint64(s), CrossTransfer: 4 + uint64(s), GasPrice: 1 + uint64(s)}})
@@ -174,7 +174,7 @@ func TestGatewayRoutesByShard(t *testing.T) {
 // TestGatewayNeverReroutes: the signed Shard is final (protocol.md D4–D8);
 // a 421 from the node is passed on, never followed to another shard.
 func TestGatewayNeverReroutes(t *testing.T) {
-	mf := &shard.Manifest{Version: shard.Version, Name: "gw", ShardCount: 2, GenesisTime: 1700000000}
+	mf := &shard.Manifest{Version: shard.Version, Name: "gw", GenesisTime: 1700000000, Shards: []shard.Shard{{ID: 1}, {ID: 2}}}
 	var hits [2]atomic.Int64
 	srv := func(s int) *httptest.Server {
 		return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -191,7 +191,10 @@ func TestGatewayNeverReroutes(t *testing.T) {
 	a, b := srv(0), srv(1)
 	defer a.Close()
 	defer b.Close()
-	g, _ := NewGateway(mf, [][]string{{a.URL}, {b.URL}}, http.DefaultClient)
+	g, e := NewGateway(mf, [][]string{{a.URL}, {b.URL}}, http.DefaultClient)
+	if e != nil {
+		t.Fatal(e)
+	}
 	gw := httptest.NewServer(g.Handler())
 	defer gw.Close()
 	raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(1), Nonce: 1, Amount: 1})

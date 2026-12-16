@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -27,8 +28,19 @@ func TestAdjacentMessageQuery(t *testing.T) {
 	}{
 		{"unknown", "unknown", false, "1"}, {"noseq", "unknown", false, "2"}, {"pending", "pending", false, "1"}, {"fork", "incomplete", false, "1"},
 		{"offline", "incomplete", false, "1"}, {"success", "success", false, "1"}, {"failed", "failed", false, "1"}, {"final", "success", true, "1"}, {"first", "success", false, "0"},
+		{"created", "success", false, "1"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			// created: the destination was created by the root and activates
+			// at slot 2, so its local height is the slot minus 2.
+			mf := mf
+			var act uint64
+			if tc.mode == "created" {
+				grown := *mf
+				grown.Shards = slices.Clone(mf.Shards)
+				grown.Shards[1].Activation, act = 2, 2
+				mf = &grown
+			}
 			var msgs [][]byte
 			for seq := range uint32(2) {
 				m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindCall, Origin: 1, NextHop: 2, Dst: 2, Seq: seq, Platform: mf.PlatformID(), Payload: sc.Call{Contract: [32]byte{5}, Gas: 9, Input: []byte("{}")}.Encode()}
@@ -42,7 +54,7 @@ func TestAdjacentMessageQuery(t *testing.T) {
 				return composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Height: height, Links: make([]*composed.Link, sc.Directions)}}
 			}
 			src := block(3)
-			dst := block(3 + mf.Delay())
+			dst := block(3 + mf.Delay() - act)
 			dst.Header.Links[sc.Parent] = &composed.Link{Ref: []byte(src.ID())}
 			if tc.mode == "fork" {
 				dst.Header.Links[sc.Parent].Ref[0] ^= 1
@@ -113,6 +125,10 @@ func TestAdjacentMessageQuery(t *testing.T) {
 			if tc.status == "success" || tc.status == "failed" {
 				if out["id"] != hex.EncodeToString(wantID[:]) || out["contract"] != string(account.ContractID([32]byte{5})) || out["dst"] != float64(2) {
 					t.Fatalf("identity %#v", out)
+				}
+				hop := out["hops"].([]any)[1].(map[string]any)
+				if hop["slot"] != fmt.Sprint(3+mf.Delay()) || hop["height"] != fmt.Sprint(3+mf.Delay()-act) {
+					t.Fatalf("destination hop %#v", hop)
 				}
 			}
 		})

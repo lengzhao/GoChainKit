@@ -40,12 +40,12 @@ var neighborPlatform = [32]byte{7}
 func neighborEngine(t *testing.T, id uint64, slot uint64, fees FeeTable, allocations ...assetcap.Allocation) (*Engine, blockEnv) {
 	t.Helper()
 	e := bound(t, Config{Network: ShardNetwork(neighborPlatform[:], id), Allocations: allocations, Signatures: gcked.Verifier{}, Fees: fees,
-		Shard: &ShardConfig{Platform: neighborPlatform[:], ID: id, Count: 7}})
+		Shard: &ShardConfig{Platform: neighborPlatform[:], ID: id}})
 	genesis := make([]core.ID, 7)
 	for i := range genesis {
 		genesis[i] = core.ID(string(make([]byte, 32)))
 	}
-	l := &shardcap.Layout{Platform: neighborPlatform, Shard: id, Delay: 3, PairMessages: 2, Activation: make([]uint64, 7), Genesis: genesis}
+	l := &shardcap.Layout{Platform: neighborPlatform, Shard: id, Delay: 3, PairMessages: 2, Chains: shardcap.Table(make([]uint64, 7), genesis)}
 	return e, blockEnv{height: slot, block: &shardcap.Block{Layout: l, Slot: slot}}
 }
 

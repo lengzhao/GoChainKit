@@ -103,7 +103,7 @@ func (e *Engine) checkFee(t Transaction, rule FeeRule) error {
 		least = lo
 	case t.Kind == KindXTransfer:
 		least = rule.CrossTransfer
-	case t.Kind == KindTransfer:
+	case t.Kind == KindTransfer, t.Kind == KindCreateShard:
 		least = rule.Transfer
 	}
 	if t.Fee < least {

@@ -18,7 +18,7 @@ import (
 	"syscall"
 )
 
-const usage = "usage: gochainkit-shard init|keygen|config|probe|bench|gateway|isolation|modes [flags]"
+const usage = "usage: gochainkit-shard init|keygen|config|probe|bench|gateway|isolation|modes|registry|create|expand [flags]"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -45,6 +45,12 @@ func main() {
 		e = runIsolation(ctx, os.Args[2:])
 	case "modes":
 		e = runModes(ctx, os.Args[2:])
+	case "create":
+		e = runCreate(ctx, os.Args[2:])
+	case "expand":
+		e = runExpand(ctx, os.Args[2:])
+	case "registry":
+		e = runRegistry(ctx, os.Args[2:])
 	default:
 		e = fmt.Errorf(usage)
 	}

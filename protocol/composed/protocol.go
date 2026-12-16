@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -18,7 +19,6 @@ import (
 
 	"math"
 	"math/big"
-	"slices"
 	"sort"
 	"time"
 )
@@ -153,13 +153,11 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 		c.Clock = time.Now
 	}
 	if c.Shard != nil {
-		layout := *c.Shard
-		layout.Activation = slices.Clone(layout.Activation)
-		layout.Genesis = slices.Clone(layout.Genesis)
+		layout := c.Shard.Clone()
 		if e = layout.Validate(); e != nil {
 			return nil, e
 		}
-		c.Shard = &layout
+		c.Shard = layout
 	}
 	c.Producer = bytes.Clone(c.Producer)
 	sc, e := scheme.Parse(c.StateCommitment)

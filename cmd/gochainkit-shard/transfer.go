@@ -76,7 +76,7 @@ func canonical(ctx context.Context, c *neighbor.Client, h *api.TransferHop, heig
 func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 	s.Hops = []api.TransferHop{{Shard: s.Origin, Error: "source unavailable"}}
 	src := &s.Hops[0]
-	r, e := g.do(ctx, g.shards[s.Origin-1], "GET", "/v1/receipts/"+s.Tx, nil)
+	r, e := g.do(ctx, g.by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
 	if e != nil {
 		return
 	}
@@ -143,21 +143,29 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 	src.Verified = true
 	src.Found = true
 	src.Block = rec.BlockID
-	src.Slot, src.ActualSlot, src.Height = height, height, height
-	// All manifest shards currently activate at slot zero.
-	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: height + g.mf.Delay(), Error: "destination unavailable"})
-	dst := &s.Hops[1]
-	if dst.Slot < height {
+	// Local height h of a shard is global slot Activation+h; shards
+	// created by the root activate after slot zero.
+	srcShard, e1 := g.mf.Shard(s.Origin)
+	dstShard, e2 := g.mf.Shard(m.Dst)
+	if e1 != nil || e2 != nil {
 		return
 	}
-	u := g.shards[m.Dst-1]
+	slot := height + srcShard.Activation
+	src.Slot, src.ActualSlot, src.Height = slot, slot, height
+	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: slot + g.mf.Delay(), Error: "destination unavailable"})
+	dst := &s.Hops[1]
+	if dst.Slot < slot || dst.Slot < dstShard.Activation {
+		return
+	}
+	dstHeight := dst.Slot - dstShard.Activation
+	u := g.by[m.Dst]
 	start := int(u.next.Load())
 	for i := range u.nodes {
 		d, e := neighbor.NewClient(u.nodes[(start+i)%len(u.nodes)], g.http)
 		if e != nil {
 			continue
 		}
-		target, ok := canonical(ctx, d, dst, dst.Slot)
+		target, ok := canonical(ctx, d, dst, dstHeight)
 		if !ok {
 			continue
 		}
@@ -168,7 +176,7 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 			return
 		}
 		block, e := readHeader(ctx, d, m.Dst, target)
-		if e != nil || block.Header.Height != dst.Slot || len(block.Header.Links) != sc.Directions {
+		if e != nil || block.Header.Height != dstHeight || len(block.Header.Links) != sc.Directions {
 			dst.Final = false
 			continue
 		}
@@ -202,7 +210,7 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 		}
 		dst.Role = "credited"
 		dst.Block = hex.EncodeToString([]byte(target))
-		dst.Height, dst.ActualSlot = dst.Slot, dst.Slot
+		dst.Height, dst.ActualSlot = dstHeight, dst.Slot
 		dst.Verified, dst.Found = true, true
 		s.Status, s.Final = api.TransferCredited, s.Hops[0].Final && dst.Final
 		return

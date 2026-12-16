@@ -100,7 +100,7 @@ func newShard(t *testing.T, id uint64, gas account.GasSchedule) *shardChain {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	e, err := newBoundEngine(account.Config{Network: account.ShardNetwork(xPlatform[:], id),
 		Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key.Public().(ed25519.PublicKey)), Amount: funds}},
-		Shard:       &account.ShardConfig{Platform: xPlatform[:], ID: id, Count: 7},
+		Shard:       &account.ShardConfig{Platform: xPlatform[:], ID: id},
 		Contracts:   &account.ContractConfig{Runtime: rt, Journals: journals, Gas: gas}})
 	if err != nil {
 		t.Fatal(err)
@@ -117,7 +117,7 @@ func (c *shardChain) env(credits ...shardcap.Envelope) shardEnv {
 	for i := range genesis {
 		genesis[i] = core.ID(string(make([]byte, 32)))
 	}
-	l := &shardcap.Layout{Platform: xPlatform, Shard: c.id, Delay: 3, PairMessages: 4, Activation: make([]uint64, 7), Genesis: genesis}
+	l := &shardcap.Layout{Platform: xPlatform, Shard: c.id, Delay: 3, PairMessages: 4, Chains: shardcap.Table(make([]uint64, 7), genesis)}
 	return shardEnv{height: c.slot, block: &shardcap.Block{Layout: l, Slot: c.slot, Credits: credits}}
 }
 

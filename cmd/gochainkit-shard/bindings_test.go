@@ -13,7 +13,7 @@ import (
 )
 
 func layoutManifest(n uint64) *shard.Manifest {
-	mf := &shard.Manifest{Version: shard.Version, Name: "layouts", ShardCount: n, GenesisTime: 1700000000}
+	mf := &shard.Manifest{Version: shard.Version, Name: "layouts", GenesisTime: 1700000000}
 	for s := range n {
 		mf.Shards = append(mf.Shards, shard.Shard{ID: s + 1, Members: []shard.Member{{ID: fmt.Sprint("s", s), Key: shard.Key{Algorithm: shard.KeyAlgorithm, Bytes: bytes.Repeat([]byte{byte(s + 1)}, 32)}}}})
 	}
@@ -38,29 +38,31 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		for i, l := range layouts {
-			if e = l.Validate(); e != nil || l.Delay != 30 || len(l.Activation) != int(n) {
-				t.Fatalf("N=%d shard %d layout %+v: %v", n, i, l, e)
+		for i := range mf.Shards {
+			id := mf.Shards[i].ID
+			l := layouts[id]
+			if e = l.Validate(); e != nil || l.Delay != 30 || len(l.Chains) != int(n) {
+				t.Fatalf("N=%d shard %d layout %+v: %v", n, id, l, e)
 			}
 			own, e := genesis(mf, &mf.Shards[i], l, nil)
 			if e != nil {
 				t.Fatal(e)
 			}
-			// Multi-shard bindings are those of the layout nodes run with; a
-			// one-shard platform runs as a plain chain without a layout.
-			if bytes.Equal(own.Header.Binding, plain[i].Binding) != (n > 1) {
-				t.Fatalf("N=%d shard %d: layout and derived binding disagree", n, i)
+			// Every shard, a root-only platform's included, runs with its
+			// layout: the derived binding is the one nodes sign under.
+			if !bytes.Equal(own.Header.Binding, plain[i].Binding) {
+				t.Fatalf("N=%d shard %d: layout and derived binding disagree", n, id)
 			}
 			b, _ := composed.Wrap(own)
 			for _, other := range layouts {
-				if other.Genesis[i] != b.ID() {
-					t.Fatalf("N=%d shard %d expects another genesis of %d", n, other.Shard, i)
+				if other.Genesis(id) != b.ID() {
+					t.Fatalf("N=%d shard %d expects another genesis of %d", n, other.Shard, id)
 				}
 			}
 			// Every live direction is a manifest neighbor.
 			for d := range shardcap.Directions {
-				if edge := l.Edge(0, d); edge.State != shardcap.Absent && !slices.Contains(mf.Neighbors(uint64(i+1)), edge.Neighbor) {
-					t.Fatalf("N=%d shard %d direction %d: %d is no manifest neighbor", n, i, d, edge.Neighbor)
+				if edge := l.Edge(0, d); edge.State != shardcap.Absent && !slices.Contains(mf.Neighbors(id), edge.Neighbor) {
+					t.Fatalf("N=%d shard %d direction %d: %d is no manifest neighbor", n, id, d, edge.Neighbor)
 				}
 			}
 		}
@@ -69,7 +71,7 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 	a, _ := Layouts(layoutManifest(7))
 	b, _ := Layouts(layoutManifest(7))
 	for i := range a {
-		if fmt.Sprint(a[i]) != fmt.Sprint(b[i]) {
+		if fmt.Sprint(*a[i]) != fmt.Sprint(*b[i]) {
 			t.Fatal("layout derivation not deterministic")
 		}
 	}

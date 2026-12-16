@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -30,74 +31,94 @@ func feeTable(s *shard.Shard) account.FeeTable {
 	return out
 }
 
-// shardConfig is the model/account shard setting, including root-only networks.
+// shardConfig is the model/account shard setting, including root-only
+// networks. The root also hosts the management contract, configured from the
+// platform constants and the initial (slot 0) shards only, so registering a
+// shard never changes the root's own genesis.
 func shardConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
 	pid := mf.PlatformID()
-	return &account.ShardConfig{Platform: pid[:], ID: id, Count: mf.ShardCount}
+	c := &account.ShardConfig{Platform: pid[:], ID: id}
+	if id == account.RootShard {
+		mg := &account.Management{CreateFee: mf.Management.CreateFee, PublicitySlots: mf.Management.PublicitySlots, Members: len(mf.Shards[0].Members),
+			PairMessages: uint64(mf.Limits.PairMessages), MaxInbound: uint64(mf.Limits.MaxInboundMessages), MaxShards: shard.MaxShards, Initial: map[uint64]uint64{}}
+		for _, s := range mf.Shards {
+			if !s.Initial() {
+				continue
+			}
+			mg.Initial[s.ID] = 0
+			for _, v := range s.Members {
+				mg.Keys = append(mg.Keys, bytes.Clone(v.Key.Bytes))
+			}
+		}
+		c.Management = mg
+	}
+	return c
 }
 
 // Bindings derives every shard's genesis binding (ShardChainID) from the
-// manifest by composing the same model, rule and choice a node assembles.
-// Claim verifiers need all of them; nodes cannot learn them from peers of
-// other shards without trusting those peers.
+// manifest by composing the same model, rule and choice a node assembles, in
+// manifest order. Claim verifiers need all of them; nodes cannot learn them
+// from peers of other shards without trusting those peers.
 func Bindings(mf *shard.Manifest) ([]poa.SourceShard, error) {
-	contracts, done, e := contractConfig(mf)
+	_, envs, e := identities(mf)
 	if e != nil {
 		return nil, e
 	}
-	defer done()
-	out := make([]poa.SourceShard, mf.ShardCount)
-	// Multi-shard nodes bind their neighbor layout into genesis (graph.go).
-	layouts := make([]*shardcap.Layout, mf.ShardCount)
-	if mf.ShardCount > 1 {
-		if layouts, e = Layouts(mf); e != nil {
-			return nil, e
-		}
-	}
+	out := make([]poa.SourceShard, len(mf.Shards))
 	for i := range mf.Shards {
 		s := &mf.Shards[i]
-		g, e := genesis(mf, s, layouts[i], contracts)
-		if e != nil {
-			return nil, e
-		}
-		out[i] = poa.SourceShard{Shard: s.ID, Binding: g.Header.Binding, Members: s.Validators()}
+		out[i] = poa.SourceShard{Shard: s.ID, Binding: envs[s.ID].Header.Binding, Members: s.Validators()}
 	}
 	return out, nil
 }
 
 // Layouts derives every shard's neighbor layout (protocol.md D3) with the
-// genesis IDs of all shards. Genesis IDs never depend on that table, so one
-// pass with placeholders suffices.
-func Layouts(mf *shard.Manifest) ([]*shardcap.Layout, error) {
+// genesis IDs of all shards, keyed by shard ID. Every shard of a sharded
+// platform, a root-only one included, binds its layout. Genesis IDs never
+// depend on the other shards' table entries, so one pass with placeholders
+// suffices.
+func Layouts(mf *shard.Manifest) (map[uint64]*shardcap.Layout, error) {
+	l, _, e := identities(mf)
+	return l, e
+}
+
+// identities returns every shard's layout and genesis envelope.
+func identities(mf *shard.Manifest) (map[uint64]*shardcap.Layout, map[uint64]composed.Envelope, error) {
 	contracts, done, e := contractConfig(mf)
 	if e != nil {
-		return nil, e
+		return nil, nil, e
 	}
 	defer done()
-	out := make([]*shardcap.Layout, mf.ShardCount)
-	ids := make([]core.ID, mf.ShardCount)
+	out := make(map[uint64]*shardcap.Layout, len(mf.Shards))
+	envs := make(map[uint64]composed.Envelope, len(mf.Shards))
+	ids := make(map[uint64]core.ID, len(mf.Shards))
 	for i := range mf.Shards {
-		l, e := mf.Layout(uint64(i + 1))
+		id := mf.Shards[i].ID
+		l, e := mf.Layout(id)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
-		for j := range l.Genesis {
-			l.Genesis[j] = core.ID(make([]byte, shardcap.HashSize))
+		for k, c := range l.Chains {
+			c.Genesis = core.ID(make([]byte, shardcap.HashSize))
+			l.Chains[k] = c
 		}
 		g, e := genesis(mf, &mf.Shards[i], l, contracts)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
 		b, e := composed.Wrap(g)
 		if e != nil {
-			return nil, e
+			return nil, nil, e
 		}
-		out[i], ids[i] = l, b.ID()
+		out[id], envs[id], ids[id] = l, g, b.ID()
 	}
 	for _, l := range out {
-		copy(l.Genesis, ids)
+		for k, c := range l.Chains {
+			c.Genesis = ids[k]
+			l.Chains[k] = c
+		}
 	}
-	return out, nil
+	return out, envs, nil
 }
 
 // contractConfig opens the contract runtime a node assembles when the
@@ -139,7 +160,11 @@ func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contra
 	if e != nil {
 		return composed.Envelope{}, e
 	}
-	rule, e := poa.New(poa.Config{GenesisTime: mf.GenesisTime, SlotSeconds: mf.SlotSeconds, EmptyBlocks: true}, poa.Deps{Members: members, Verifier: verifier})
+	gt, e := mf.ChainGenesisTime(s)
+	if e != nil {
+		return composed.Envelope{}, e
+	}
+	rule, e := poa.New(poa.Config{GenesisTime: gt, SlotSeconds: mf.SlotSeconds, EmptyBlocks: true}, poa.Deps{Members: members, Verifier: verifier})
 	if e != nil {
 		return composed.Envelope{}, e
 	}
@@ -147,7 +172,7 @@ func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contra
 	if e != nil {
 		return composed.Envelope{}, e
 	}
-	p, e := composed.New(composed.Config{Network: mf.Network(s.ID), GenesisTime: mf.GenesisTime, StateCommitment: mf.StateCommitment, Shard: layout}, engine, rule, choice)
+	p, e := composed.New(composed.Config{Network: mf.Network(s.ID), GenesisTime: gt, StateCommitment: mf.StateCommitment, Shard: layout}, engine, rule, choice)
 	if e != nil {
 		return composed.Envelope{}, fmt.Errorf("shard %d: %w", s.ID, e)
 	}

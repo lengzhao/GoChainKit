@@ -167,7 +167,7 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint64) {
 	shards := map[uint64]string{id: "protocol"}
 	if _, e := build.RequireByID[*composed.Protocol](result, "protocol", "protocol"); e != nil {
 		shards = map[uint64]string{}
-		for j := uint64(1); j <= mf.ShardCount; j++ {
+		for _, j := range mf.IDs() {
 			shards[j] = shardPrefix(j) + "protocol"
 		}
 	}
@@ -315,7 +315,7 @@ func TestRootOnlyNetworkUsesShardOne(t *testing.T) {
 	if _, err = mf.Shard(0); err == nil {
 		t.Fatal("shard zero accepted in root-only network")
 	}
-	if mf.ShardCount != 1 || mf.Shards[0].ID != 1 || len(mf.Neighbors(1)) != 0 {
+	if len(mf.Shards) != 1 || mf.Shards[0].ID != 1 || len(mf.Neighbors(1)) != 0 {
 		t.Fatal("invalid root layout")
 	}
 	assemble(t, filepath.Join(out, "nodes", "s1-v00", "node.yaml"), mf, 1)

@@ -124,7 +124,7 @@ func treeLayout(t *testing.T, platform byte, self uint64, k uint64, act []uint64
 	if act == nil {
 		act = make([]uint64, 7)
 	}
-	base := shardcap.Layout{Delay: k, PairMessages: 4, Activation: act}
+	base := shardcap.Layout{Delay: k, PairMessages: 4}
 	base.Platform[0] = platform
 	placeholder := make([]core.ID, len(act))
 	for i := range placeholder {
@@ -133,7 +133,7 @@ func treeLayout(t *testing.T, platform byte, self uint64, k uint64, act []uint64
 	ids := make([]core.ID, len(act))
 	for i := range act {
 		l := base
-		l.Shard, l.Genesis = uint64(i+1), placeholder
+		l.Shard, l.Chains = uint64(i+1), shardcap.Table(act, placeholder)
 		g, _, e := neighborProtocol(t, &l, nil).Genesis(context.Background())
 		if e != nil {
 			t.Fatal(e)
@@ -141,7 +141,7 @@ func treeLayout(t *testing.T, platform byte, self uint64, k uint64, act []uint64
 		ids[i] = g.ID()
 	}
 	l := base
-	l.Shard, l.Genesis = self, ids
+	l.Shard, l.Chains = self, shardcap.Table(act, ids)
 	return &l
 }
 
@@ -277,13 +277,13 @@ func TestLinksAcrossWindow(t *testing.T) {
 				if ref(c.blocks[k-1], shardcap.Left) != nil {
 					t.Fatal("reference below K")
 				}
-				if e := c.candidate(k-1, func(h *composed.Header) { h.Links[1].Ref = []byte(layout.Genesis[3]) }); e == nil {
+				if e := c.candidate(k-1, func(h *composed.Header) { h.Links[1].Ref = []byte(layout.Genesis(4)) }); e == nil {
 					t.Fatal("accepted a reference below K")
 				}
 			}
 			// h = K: exactly the neighbor genesis blocks, parent/left/right.
 			for d, n := range []uint64{1, 4, 5} {
-				if string(ref(c.blocks[k], d)) != string(layout.Genesis[n-1]) {
+				if string(ref(c.blocks[k], d)) != string(layout.Genesis(n)) {
 					t.Fatalf("h=K direction %d does not reference genesis of %d", d, n)
 				}
 			}
@@ -297,7 +297,7 @@ func TestLinksAcrossWindow(t *testing.T) {
 				"short":        func(h *composed.Header) { h.Links[1].Ref = h.Links[1].Ref[:31] },
 				"no ref":       func(h *composed.Header) { h.Links[1].Ref = nil },
 				"no out":       func(h *composed.Header) { h.Links[1].Out = nil },
-				"foreign":      func(h *composed.Header) { h.Links[0].Ref = []byte(foreign.Genesis[0]) },
+				"foreign":      func(h *composed.Header) { h.Links[0].Ref = []byte(foreign.Genesis(1)) },
 				"later":        func(h *composed.Header) { h.Links[2].Ref = []byte(fakeRef(5, 1)) },
 				"view":         func(h *composed.Header) { h.View = 1 },
 				"timeout":      func(h *composed.Header) { h.Timeout = []byte{1} },
@@ -316,7 +316,7 @@ func TestLinksAcrossWindow(t *testing.T) {
 			if e := c.candidate(k+1, func(*composed.Header) {}); e != nil {
 				t.Fatal(e)
 			}
-			if src.prevs["4@1"] != layout.Genesis[3] {
+			if src.prevs["4@1"] != layout.Genesis(4) {
 				t.Fatal("continuity: slot 1 must continue the genesis reference")
 			}
 			if e := c.candidate(k+1, func(h *composed.Header) { h.Links[1].Ref = []byte(fakeRef(4, 0)) }); e == nil || errors.Is(e, shardcap.ErrUnavailable) {
@@ -418,7 +418,7 @@ func TestActivationLinks(t *testing.T) {
 	act := append(make([]uint64, 7), e)
 	before := treeLayout(t, 0xaa, 4, k, nil)
 	grown := treeLayout(t, 0xaa, 4, k, act)
-	if before.Genesis[3] != grown.Genesis[3] {
+	if before.Genesis(4) != grown.Genesis(4) {
 		t.Fatal("appending shard 7 changed shard 3's genesis")
 	}
 	src := &refSource{upTo: 100, prevs: map[string]core.ID{}, k: k, act: map[uint64]uint64{8: e}}
@@ -436,16 +436,16 @@ func TestActivationLinks(t *testing.T) {
 	if ref(old.blocks[e+k-1], shardcap.Left) != nil {
 		t.Fatal("reference before E+K")
 	}
-	if string(ref(old.blocks[e+k], shardcap.Left)) != string(grown.Genesis[7]) {
+	if string(ref(old.blocks[e+k], shardcap.Left)) != string(grown.Genesis(8)) {
 		t.Fatal("slot E+K must reference shard 7's genesis")
 	}
-	if string(ref(old.blocks[e+k+1], shardcap.Left)) != string(fakeRef(8, e+1)) || src.prevs[fmt.Sprint(8, "@", e+1)] != grown.Genesis[7] {
+	if string(ref(old.blocks[e+k+1], shardcap.Left)) != string(fakeRef(8, e+1)) || src.prevs[fmt.Sprint(8, "@", e+1)] != grown.Genesis(8) {
 		t.Fatal("slot E+K+1 must continue from the genesis reference")
 	}
 	if string(ref(old.blocks[e+2*k], shardcap.Left)) != string(fakeRef(8, e+k)) {
 		t.Fatal("slot E+2K reference")
 	}
-	if e := old.candidate(e+k-1, func(h *composed.Header) { h.Links[1].Ref = []byte(grown.Genesis[7]) }); e == nil {
+	if e := old.candidate(e+k-1, func(h *composed.Header) { h.Links[1].Ref = []byte(grown.Genesis(8)) }); e == nil {
 		t.Fatal("early reference to the new shard accepted")
 	}
 	if e := old.candidate(e-1, func(h *composed.Header) { h.Links[1] = &composed.Link{Out: h.Links[0].Out} }); e == nil {
@@ -531,7 +531,7 @@ func TestLayoutBindsGenesisAndCodec(t *testing.T) {
 		t.Fatalf("solo links %+v", l)
 	}
 	bad := treeLayout(t, 0xaa, 2, 30, nil)
-	bad.Genesis = bad.Genesis[:2]
+	bad.Chains[4] = shardcap.Chain{}
 	r, _ := pow.New(pow.Config{})
 	if _, e := composed.NewPoW(composed.Config{Network: "x", GenesisTime: neighborGenesis, Shard: bad}, outboundCounter{counterModel: counterModel{testprotocol.New("x")}}, r, r); e == nil {
 		t.Fatal("accepted an incomplete layout")

@@ -21,7 +21,7 @@ func (rejectAll) VerifySource(context.Context, uint64, []byte) (shardcap.Source,
 
 func TestShardConfigBinding(t *testing.T) {
 	platform := make([]byte, 32)
-	ok := Config{Network: ShardNetwork(platform, 1), Signatures: gcked.Verifier{}, Shard: &ShardConfig{Platform: platform, ID: 1, Count: 2}, Verifier: rejectAll{}}
+	ok := Config{Network: ShardNetwork(platform, 1), Signatures: gcked.Verifier{}, Shard: &ShardConfig{Platform: platform, ID: 1}, Verifier: rejectAll{}}
 	if _, err := New(ok); err != nil {
 		t.Fatal(err)
 	}
@@ -35,7 +35,7 @@ func TestShardConfigBinding(t *testing.T) {
 		{Network: "x", Verifier: rejectAll{}},
 		{Network: "x", Shard: ok.Shard, Verifier: rejectAll{}},
 		{Network: ok.Network, Shard: ok.Shard, Fees: FeeTable{{From: 1}}},
-		{Network: ShardNetwork(platform, 0), Shard: &ShardConfig{Platform: platform, ID: 0, Count: 2}, Verifier: rejectAll{}},
+		{Network: ShardNetwork(platform, 0), Shard: &ShardConfig{Platform: platform, ID: 0}, Verifier: rejectAll{}},
 		{Network: ok.Network, Shard: ok.Shard, Verifier: rejectAll{}, Allocations: []assetcap.Allocation{{Address: assetcap.Address{}, Amount: 0}}},
 		{Network: ok.Network, Shard: ok.Shard, Verifier: rejectAll{}, Signatures: nil},
 	}

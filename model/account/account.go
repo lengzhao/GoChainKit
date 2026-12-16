@@ -88,6 +88,8 @@ type Transaction struct {
 	PublicKey, Signature []byte
 	// Claim is the payload of KindClaim; claims are unsigned.
 	Claim *shardcap.Claim `json:",omitempty"`
+	// Create is the payload of KindCreateShard (management.go).
+	Create *CreateShard `json:",omitempty"`
 }
 type transaction struct {
 	value Transaction
@@ -146,6 +148,7 @@ func (t Transaction) clone() Transaction {
 	t.PublicKey = bytes.Clone(t.PublicKey)
 	t.Signature = bytes.Clone(t.Signature)
 	t.Claim = cloneClaim(t.Claim)
+	t.Create = t.Create.clone()
 	t.Code = bytes.Clone(t.Code)
 	t.Input = bytes.Clone(t.Input)
 	return t
@@ -163,7 +166,7 @@ func (t Transaction) SigningPayload() ([]byte, error) {
 		}
 		return nil, checkClaimShape(t)
 	}
-	if t.Kind != KindTransfer && t.Kind != KindXTransfer && !t.isContract() || t.Claim != nil {
+	if t.Kind != KindTransfer && t.Kind != KindXTransfer && t.Kind != KindCreateShard && !t.isContract() || t.Claim != nil {
 		return nil, fmt.Errorf("invalid account transaction kind")
 	}
 	if t.Nonce == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
@@ -334,6 +337,9 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 	if len(e.fees) != 0 {
 		version += "+fees/" + e.fees.binding()
 	}
+	if e.shard != nil && e.shard.Management != nil {
+		version += "+management/" + e.shard.Management.binding()
+	}
 	return core.ProtocolDescriptor{Name: "account", Version: version, Network: e.network}
 }
 func key(address assetcap.Address) string { return "model/account/address/" + string(address[:]) }
@@ -464,7 +470,7 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		st = viewStore{v}
 	}
 	out := model.Transition{}
-	var fees, gas uint64
+	var fees, gas, created uint64
 	var flow supplyFlow
 	var bc *blockCross
 	if b != nil {
@@ -506,6 +512,11 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 			}
 		case t.isContract():
 			receipt, fee, err = e.contracts.execute(ctx, e, journal, env, tx, t, &gas, rule, bc)
+		case t.Kind == KindCreateShard:
+			var burned uint64
+			if receipt, fee, burned, err = e.createShard(ctx, st, tx, t, rule, b); err == nil {
+				created, _ = asset.Add(created, burned)
+			}
 		default:
 			var moved uint64
 			receipt, fee, moved, err = e.transfer(ctx, st, tx, t, rule, b, quota)
@@ -521,7 +532,7 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: receipt})
 	}
 	if e.shard != nil {
-		flow.burned = fees
+		flow.burned, _ = asset.Add(fees, created) // both below the 2^63 supply
 		if err := addSupply(ctx, st, flow); err != nil {
 			return model.Transition{}, err
 		}
@@ -662,6 +673,14 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 	}
 	if err := e.admitRules(t, execution); err != nil {
 		return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
+	}
+	if t.Kind == KindCreateShard {
+		// Reject impossible creations at the pool against the next block.
+		if b, err := e.block(execution); err == nil && b != nil {
+			if err = e.checkCreate(ctx, viewStore{view.New(s)}, t.Amount, t.Create, b.Slot); err != nil {
+				return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
+			}
+		}
 	}
 	out := core.Admission{Sender: string(sender[:]), Gap: t.Nonce - a.Nonce - 1}
 	cost, _ := t.cost()

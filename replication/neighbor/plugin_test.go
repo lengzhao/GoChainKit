@@ -13,8 +13,7 @@ import (
 )
 
 func pluginLayout() *shardcap.Layout {
-	return &shardcap.Layout{Shard: self, Delay: 3, PairMessages: 1, Activation: []uint64{0, 0},
-		Genesis: []core.ID{core.ID(make([]byte, 32)), core.ID(make([]byte, 32))}}
+	return &shardcap.Layout{Shard: self, Delay: 3, PairMessages: 1, Chains: shardcap.Table([]uint64{0, 0}, []core.ID{core.ID(make([]byte, 32)), core.ID(make([]byte, 32))})}
 }
 
 func TestServiceConfig(t *testing.T) {
