@@ -44,7 +44,7 @@ func (r *Runtime) Execute(ctx context.Context, req capcontract.Request, host cap
 	if err != nil {
 		return capcontract.Result{}, err
 	}
-	result, err := r.run(withState(ctx, j), req, in, host)
+	result, err := r.run(withCrossChain(withState(ctx, j), host), req, in, host)
 	if err != nil || result.Status != capcontract.Success {
 		if rerr := j.Revert(ctx, cp); rerr != nil {
 			return capcontract.Result{}, errors.Join(err, rerr)

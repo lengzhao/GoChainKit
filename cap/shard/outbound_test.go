@@ -36,9 +36,9 @@ func envelope(origin, dst, next uint64, amount uint64) Envelope {
 }
 
 func TestEnvelopeEncodingVector(t *testing.T) {
-	m := Envelope{Version: 2, Kind: KindTransfer, Platform: fill(0xaa), Origin: 4, OriginTx: fill(7), Dst: 7, NextHop: 2, Payload: Transfer{From: fill(1), To: fill(2), Amount: 100}.Encode()}
+	m := Envelope{Version: 3, Kind: KindTransfer, Platform: fill(0xaa), Origin: 4, OriginTx: fill(7), Dst: 7, NextHop: 2, Payload: Transfer{From: fill(1), To: fill(2), Amount: 100}.Encode()}
 	enc := m.Encode()
-	if len(enc) != envelopeHeader+TransferSize || hex.EncodeToString(enc[:3]) != "020001" || hex.EncodeToString(enc[75:95]) != "0000000000000007000000000000000200000048" {
+	if len(enc) != envelopeHeader+TransferSize || hex.EncodeToString(enc[:3]) != "030001" || hex.EncodeToString(enc[75:99]) != "000000000000000000000007000000000000000200000048" {
 		t.Fatalf("encoding %x", enc)
 	}
 	back, e := DecodeEnvelope(enc)
@@ -52,8 +52,8 @@ func TestEnvelopeEncodingVector(t *testing.T) {
 		t.Fatalf("empty out root %s, want %s", got, emptyListVector)
 	}
 	for name, bad := range map[string]func(*Envelope){
-		"version":      func(m *Envelope) { m.Version = 1 },
-		"unknown kind": func(m *Envelope) { m.Kind = 2 },
+		"version":      func(m *Envelope) { m.Version = 2 },
+		"unknown kind": func(m *Envelope) { m.Kind = 9 },
 		"zero amount":  func(m *Envelope) { m.Payload = Transfer{From: fill(1)}.Encode() },
 		"short":        func(m *Envelope) { m.Payload = m.Payload[:71] },
 		"huge":         func(m *Envelope) { m.Payload = make([]byte, MaxPayload+1) },
@@ -268,7 +268,7 @@ func TestLayoutValidate(t *testing.T) {
 }
 
 const (
-	oneMessageVector = "52b65f45258a0dd5c46dfd302dfffefc6202c503d3a3a0dc2165c6615fee06bd"
+	oneMessageVector = "e8bd6cdde827323326fe603826059bab71a524e1d0f8633cf36615562bfd7937"
 	emptyListVector  = "77783c9a91d75d033badcfd578f076dfd47390185c16c43f0f08457add4787cc"
 )
 
@@ -302,5 +302,35 @@ func TestOneBasedShardIDBoundaries(t *testing.T) {
 	}
 	if bytes.Equal(OutRoot(m.Platform, last, 1, m.NextHop, nil), OutRoot(m.Platform, last>>32, 1, m.NextHop, nil)) {
 		t.Fatal("high source bits lost")
+	}
+}
+
+func TestCallEnvelope(t *testing.T) {
+	c := Call{Contract: [32]byte{7}, Gas: 50_000, Input: []byte(`{"function":"Pong","args":[]}`)}
+	m := Envelope{Version: EnvelopeVersion, Kind: KindCall, Origin: 2, OriginTx: [HashSize]byte{1}, Seq: 3, Dst: 4, NextHop: 4, Payload: c.Encode()}
+	got, err := DecodeEnvelope(m.Encode())
+	if err != nil || got.Seq != 3 || got.ID() != m.ID() {
+		t.Fatalf("round trip: %+v %v", got, err)
+	}
+	back, err := DecodeCall(got.Payload)
+	if err != nil || back.Contract != c.Contract || back.Gas != c.Gas || string(back.Input) != string(c.Input) {
+		t.Fatalf("call: %+v %v", back, err)
+	}
+	// The sequence number is part of the identity; transfers have only 0.
+	other := m
+	other.Seq = 4
+	if other.ID() == m.ID() {
+		t.Fatal("seq must enter the message ID")
+	}
+	tr := Envelope{Version: EnvelopeVersion, Kind: KindTransfer, Origin: 2, Dst: 4, NextHop: 4, Seq: 1, Payload: Transfer{Amount: 1}.Encode()}
+	if tr.Validate() == nil {
+		t.Fatal("transfer with seq accepted")
+	}
+	for name, p := range map[string][]byte{"empty input": Call{Gas: 1}.Encode(), "zero gas": Call{Input: []byte{1}}.Encode(), "short": {1}} {
+		bad := m
+		bad.Payload = p
+		if bad.Validate() == nil {
+			t.Fatalf("%s accepted", name)
+		}
 	}
 }

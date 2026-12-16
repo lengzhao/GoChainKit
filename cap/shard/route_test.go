@@ -124,12 +124,12 @@ func TestInboundRejects(t *testing.T) {
 		"detour":       {slot, list(Left, envelope(5, 1, 2, 1)), nil, "off its route"},
 		"send back":    {slot, list(Parent, envelope(4, 7, 2, 1)), nil, "off its route"},
 		"wrong field":  {slot, list(Left, envelope(4, 7, 5, 1)), nil, "off its route"},
-		"unknown kind": {slot, list(Left, func() Envelope { m := envelope(4, 7, 2, 1); m.Kind = 2; return m }()), nil, "kind 2 unknown"},
+		"unknown kind": {slot, list(Left, func() Envelope { m := envelope(4, 7, 2, 1); m.Kind = 9; return m }()), nil, "kind 9 unknown"},
 		"platform":     {slot, list(Left, func() Envelope { m := envelope(4, 7, 2, 1); m.Platform[0] = 1; return m }()), nil, "platform"},
 		"duplicate":    {slot, list(Left, envelope(4, 7, 2, 1), envelope(4, 1, 2, 1)), nil, "duplicate"},
 		"over quota":   {slot, list(Left, over...), nil, "exceeds 16"},
 		"early edge":   {10, list(Left, envelope(4, 7, 2, 1)), nil, "without a reference"},
-		"seen": {slot, list(Left, envelope(4, 7, 2, 1)), func(uint64, [HashSize]byte) (bool, error) { return true, nil },
+		"seen": {slot, list(Left, envelope(4, 7, 2, 1)), func([HashSize]byte) (bool, error) { return true, nil },
 			"already processed"},
 	}
 	for name, c := range cases {
@@ -138,7 +138,7 @@ func TestInboundRejects(t *testing.T) {
 		}
 	}
 	// Missing history is a wait, never a rejection.
-	_, e = l.Inbound(slot, fromLeft, func(uint64, [HashSize]byte) (bool, error) { return false, ErrUnavailable })
+	_, e = l.Inbound(slot, fromLeft, func([HashSize]byte) (bool, error) { return false, ErrUnavailable })
 	if !errors.Is(e, ErrUnavailable) {
 		t.Fatalf("unavailable history: %v", e)
 	}
@@ -218,7 +218,7 @@ func (w *net) step(slot uint64) {
 			}
 		}
 		w.inbound[s] = max(w.inbound[s], total)
-		seen := func(_ uint64, tx [HashSize]byte) (bool, error) { return w.seen[s][tx], nil }
+		seen := func(id [HashSize]byte) (bool, error) { return w.seen[s][id], nil }
 		in, err := l.Inbound(slot, lists, seen)
 		if err != nil {
 			w.t.Fatalf("shard %d slot %d: %v", s, slot, err)
@@ -270,7 +270,7 @@ func (w *net) step(slot uint64) {
 }
 
 func (w *net) mark(s int, slot uint64, m Envelope) {
-	w.seen[s][m.OriginTx] = true
+	w.seen[s][m.ID()] = true
 	w.hops[m.OriginTx] = append(w.hops[m.OriginTx], Hop{uint64(s + 1), slot})
 }
 

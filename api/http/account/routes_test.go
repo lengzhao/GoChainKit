@@ -104,6 +104,8 @@ func TestModelRouteConstructionAndValidation(t *testing.T) {
 		{accountRoutes, "/v1/accounts/00", 400},
 		{accountRoutes, "/v1/accounts/" + strings.Repeat("00", 32) + "?at=zz", 400},
 		{accountRoutes, "/v1/accounts/" + strings.Repeat("00", 32) + "?at=00&at=01", 400},
+		{accountRoutes, "/v1/messages/" + strings.Repeat("ab", 32), 200},
+		{accountRoutes, "/v1/messages/ab", 400},
 		{utxoRoutes, "/v1/utxos/00/0", 400},
 		{utxoRoutes, "/v1/utxos/" + strings.Repeat("00", 32) + "/-1", 400},
 		{utxoRoutes, "/v1/utxos/" + strings.Repeat("00", 32) + "/4294967296", 400},
@@ -117,6 +119,9 @@ func TestModelRouteConstructionAndValidation(t *testing.T) {
 		mux.ServeHTTP(w, httptest.NewRequest("GET", tt.path, nil))
 		if w.Code != tt.status {
 			t.Fatal(tt.path, w.Code, w.Body)
+		}
+		if strings.HasPrefix(tt.path, "/v1/messages/") && w.Code == 200 && !strings.Contains(w.Body.String(), `"found":false`) {
+			t.Fatal("unconsumed message reported", w.Body)
 		}
 	}
 }

@@ -230,15 +230,21 @@ type PackageInfo struct {
 	Artifact *capartifact.Artifact
 }
 
-// Deploy binds a package to the address derived from d and the package
-// manifest (vm deployment v1: network, sender, nonce, salt, artifact digest) inside j. It is atomic on j: on any error j is unchanged. Errors
+// codeDomain is the fixed vm deployment input of every contract: with it
+// deployment v1 hashes nothing but the package manifest digest, which commits
+// to the Wasm module, ABI and gas profile. Chain, shard, deployer, nonce and
+// initial state never enter an address.
+var codeDomain = capdeployment.DeploymentInput{ChainID: "gochainkit/contract-code/v1", Sender: caphost.Address("code")}
+
+// Deploy binds a package to its code address inside j. It is atomic on j: on
+// any error j is unchanged. A second deployment of the same package on the
+// same chain is rejected; there is no upgrade or code replacement. Errors
 // wrapping ErrRejected are deterministic; others are local faults that must
 // abort the enclosing block execution.
-func (r *Runtime) Deploy(ctx context.Context, j capstate.Journal, pkg []byte, d capcontract.Deployment) (core.ID, error) {
+func (r *Runtime) Deploy(ctx context.Context, j capstate.Journal, pkg []byte) (core.ID, error) {
 	if j == nil {
 		return "", errors.New("contract: journal required")
 	}
-	input := deploymentInput(d)
 	a, err := r.code.materialize(ctx, pkg)
 	if err != nil {
 		return "", err
@@ -249,18 +255,18 @@ func (r *Runtime) Deploy(ctx context.Context, j capstate.Journal, pkg []byte, d 
 		}
 		return "", fmt.Errorf("%w: %v", ErrRejected, err)
 	}
-	address, err := deployment.DeriveAddress(input, a.ManifestSHA256)
+	address, err := deployment.DeriveAddress(codeDomain, a.ManifestSHA256)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrRejected, err)
 	}
-	record := capdeployment.DeploymentRecord{Version: capdeployment.DeploymentVersion, Input: input, ArtifactSHA256: a.ManifestSHA256}
+	record := capdeployment.DeploymentRecord{Version: capdeployment.DeploymentVersion, Input: codeDomain, ArtifactSHA256: a.ManifestSHA256}
 	if err := deployment.ValidateRecord(&vmcontract.Contract{Address: address, Deployment: &record, Artifact: a}); err != nil {
 		return "", fmt.Errorf("%w: %v", ErrRejected, err)
 	}
 	if _, found, err := j.Get(ctx, contractPrefix+address); err != nil {
 		return "", err
 	} else if found {
-		return "", fmt.Errorf("%w: address %s already deployed", ErrRejected, address)
+		return "", fmt.Errorf("%w: code address %s already deployed", ErrRejected, address)
 	}
 	encoded, err := json.Marshal(record)
 	if err != nil {
@@ -291,13 +297,9 @@ func (r *Runtime) Deploy(ctx context.Context, j capstate.Journal, pkg []byte, d 
 	return core.ID(address), j.Release(ctx, cp)
 }
 
-func deploymentInput(d capcontract.Deployment) capdeployment.DeploymentInput {
-	return capdeployment.DeploymentInput{ChainID: d.Network, Sender: caphost.Address(d.Sender), Nonce: d.Nonce, Salt: d.Salt}
-}
-
-// Address returns the address Deploy assigns to pkg under d without touching
-// chain state, so wallets can name a contract before its deployment executes.
-func Address(pkg []byte, d capcontract.Deployment) (core.ID, error) {
+// Address returns the code address of pkg without touching chain state. It
+// is the same on every chain, so wallets name a contract before deploying it.
+func Address(pkg []byte) (core.ID, error) {
 	meta, _, err := splitPackage(pkg)
 	if err != nil {
 		return "", err
@@ -306,7 +308,7 @@ func Address(pkg []byte, d capcontract.Deployment) (core.ID, error) {
 	if err := json.Unmarshal(meta, &a); err != nil || !validDigest(a.ManifestSHA256) {
 		return "", fmt.Errorf("%w: artifact metadata", ErrRejected)
 	}
-	address, err := deployment.DeriveAddress(deploymentInput(d), a.ManifestSHA256)
+	address, err := deployment.DeriveAddress(codeDomain, a.ManifestSHA256)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrRejected, err)
 	}

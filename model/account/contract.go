@@ -28,11 +28,12 @@ import (
 // the next nonce. KindDeploy carries Code; KindCall carries Input for the
 // contract at To, whose vm address is ContractID(To).
 //
-//   - Address: vm deployment v1 over (engine network, sender, nonce, salt,
-//     package manifest digest). The network carries the chain and shard
-//     identity, so the same package and nonce differ across shards. No
-//     address belongs to a shard: the signed Shard alone selects the chain
-//     (protocol.md D4–D8).
+//   - Address: the code address of the package (contract.Address), the same
+//     on every chain and shard; chain, shard, deployer, nonce and initial state
+//     never enter it. A package deploys once per chain, without upgrade or
+//     replacement; a second deployment reverts. The signed Shard alone
+//     selects the chain (protocol.md D4–D8), and each chain keeps its own
+//     state for the address.
 //   - Reservation: Fee, which must cover GasLimit*GasPrice, is debited and
 //     the nonce advanced before execution. Too little balance, a nonce gap or
 //     a full block gas budget defers the transaction; nothing is charged.
@@ -98,15 +99,18 @@ type GasSchedule struct {
 	DeployGas    uint64 `json:"deployGas"`
 	ByteGas      uint64 `json:"byteGas"`
 	StoreByteGas uint64 `json:"storeByteGas"`
+	// CrossGas bounds the total gas of the calls one block sends to one
+	// neighbor, and that a block accepts from one neighbor (crosschain.go).
+	CrossGas uint64 `json:"crossGas"`
 }
 
 // DefaultGasSchedule fits the reference 4.8 MB Go contract (about 10.2M gas to
 // deploy) and three such deployments per block within default journal limits.
-var DefaultGasSchedule = GasSchedule{MaxGas: 20_000_000, BlockGas: 30_000_000, GasPrice: 1, CallGas: 21_000, DeployGas: 100_000, ByteGas: 4, StoreByteGas: 1}
+var DefaultGasSchedule = GasSchedule{MaxGas: 20_000_000, BlockGas: 30_000_000, GasPrice: 1, CallGas: 21_000, DeployGas: 100_000, ByteGas: 4, StoreByteGas: 1, CrossGas: 10_000_000}
 
 func (g GasSchedule) withDefaults() GasSchedule {
 	d := DefaultGasSchedule
-	for _, f := range []struct{ v, d *uint64 }{{&g.MaxGas, &d.MaxGas}, {&g.BlockGas, &d.BlockGas}, {&g.GasPrice, &d.GasPrice}, {&g.CallGas, &d.CallGas}, {&g.DeployGas, &d.DeployGas}, {&g.ByteGas, &d.ByteGas}, {&g.StoreByteGas, &d.StoreByteGas}} {
+	for _, f := range []struct{ v, d *uint64 }{{&g.MaxGas, &d.MaxGas}, {&g.BlockGas, &d.BlockGas}, {&g.GasPrice, &d.GasPrice}, {&g.CallGas, &d.CallGas}, {&g.DeployGas, &d.DeployGas}, {&g.ByteGas, &d.ByteGas}, {&g.StoreByteGas, &d.StoreByteGas}, {&g.CrossGas, &d.CrossGas}} {
 		if *f.v == 0 {
 			*f.v = *f.d
 		}
@@ -155,12 +159,12 @@ func (t Transaction) isContract() bool { return t.Kind == KindDeploy || t.Kind =
 func (t Transaction) checkShape() error {
 	switch {
 	case !t.isContract():
-		if t.Amount == 0 || len(t.Code) != 0 || len(t.Salt) != 0 || len(t.Input) != 0 || t.GasLimit != 0 {
+		if t.Amount == 0 || len(t.Code) != 0 || len(t.Input) != 0 || t.GasLimit != 0 {
 			return fmt.Errorf("invalid account transfer")
 		}
-	case t.Kind == KindDeploy && (len(t.Code) == 0 || len(t.Input) != 0 || t.To != (assetcap.Address{}) || (len(t.Salt) != 0 && len(t.Salt) != 32)):
+	case t.Kind == KindDeploy && (len(t.Code) == 0 || len(t.Input) != 0 || t.To != (assetcap.Address{})):
 		return fmt.Errorf("invalid deploy transaction")
-	case t.Kind == KindCall && (len(t.Input) == 0 || len(t.Code) != 0 || t.To == (assetcap.Address{}) || len(t.Salt) != 0):
+	case t.Kind == KindCall && (len(t.Input) == 0 || len(t.Code) != 0 || t.To == (assetcap.Address{})):
 		return fmt.Errorf("invalid call transaction")
 	case t.Amount != 0 || t.GasLimit == 0 || t.Fee == 0:
 		return fmt.Errorf("contract transactions need gas and fee and move no amount")
@@ -264,6 +268,9 @@ type Receipt struct {
 	Contract string         `json:"contract,omitempty"`
 	Output   []byte         `json:"output,omitempty"`
 	Events   []ReceiptEvent `json:"events,omitempty"`
+	// Messages are the encoded envelopes a successful call sends, in Seq
+	// order (crosschain.go).
+	Messages [][]byte `json:"messages,omitempty"`
 }
 
 // ReceiptEvent is one event of a successful contract transaction.
@@ -290,29 +297,9 @@ func DecodeReceipt(data []byte) (Receipt, error) {
 // hex, also the Sender of its deployments.
 func SenderID(address assetcap.Address) core.ID { return core.ID(hex.EncodeToString(address[:])) }
 
-// Deployment is the address domain of a deploy transaction with nonce sent by
-// sender on network; with contract.Address it names a contract before its
-// deploy transaction executes.
-func Deployment(network string, sender assetcap.Address, nonce uint64, salt [32]byte) capcontract.Deployment {
-	return capcontract.Deployment{Network: network, Sender: SenderID(sender), Nonce: nonce, Salt: salt}
-}
-
-type host struct {
-	state  capstate.Journal
-	env    model.ExecutionContext
-	events []ReceiptEvent
-}
-
-func (h *host) State() capstate.Journal         { return h.state }
-func (h *host) Context() model.ExecutionContext { return h.env }
-func (h *host) Emit(ctx context.Context, e capcontract.Event) error {
-	h.events = append(h.events, ReceiptEvent{Kind: e.Kind, Data: bytes.Clone(e.Data)})
-	return ctx.Err()
-}
-
 // execute applies one contract transaction on j. blockGas accumulates the
 // GasLimit of the block's contract transactions.
-func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, env model.ExecutionContext, tx core.Transaction, t Transaction, blockGas *uint64, rule FeeRule) ([]byte, uint64, error) {
+func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, env model.ExecutionContext, tx core.Transaction, t Transaction, blockGas *uint64, rule FeeRule, bc *blockCross) ([]byte, uint64, error) {
 	if err := e.checkFee(t, rule); err != nil {
 		return nil, 0, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 	}
@@ -348,6 +335,9 @@ func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, 
 		return nil, 0, err
 	}
 	h := &host{state: j, env: env}
+	if bc != nil {
+		h.x = &xchain{bc: bc}
+	}
 	r := Receipt{Status: StatusSuccess}
 	if t.Kind == KindDeploy {
 		err = c.deploy(ctx, e, j, tx, sender, t, &r)
@@ -367,6 +357,11 @@ func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, 
 			return nil, 0, err
 		}
 		r.Events = h.events
+		if h.x != nil {
+			if r.Messages, err = h.x.commit(tx); err != nil {
+				return nil, 0, err
+			}
+		}
 	}
 
 	// Settle after execution: contracts cannot move native balances, but the
@@ -421,9 +416,7 @@ func (c *contracts) deploy(ctx context.Context, e *Engine, j capstate.Journal, t
 	if !intrinsic(t.GasLimit, r, [2]uint64{1, g.DeployGas}, [2]uint64{g.ByteGas, uint64(len(t.Code))}, [2]uint64{g.StoreByteGas, uint64(len(pkg))}) {
 		return nil
 	}
-	var salt [32]byte
-	copy(salt[:], t.Salt)
-	address, err := c.runtime.Deploy(ctx, j, pkg, Deployment(e.network, sender, t.Nonce, salt))
+	address, err := c.runtime.Deploy(ctx, j, pkg)
 	if errors.Is(err, capcontract.ErrRejected) {
 		r.Status = StatusRevert
 		return nil
@@ -441,7 +434,7 @@ func (c *contracts) call(ctx context.Context, h *host, sender assetcap.Address, 
 		return nil
 	}
 	base := r.GasUsed
-	res, err := c.runtime.Execute(ctx, capcontract.Request{Caller: SenderID(sender), Contract: ContractID(t.To), Input: t.Input, Budget: t.GasLimit - base}, h)
+	res, err := c.runtime.Execute(ctx, capcontract.Request{Caller: SenderID(sender), Contract: ContractID(t.To), Input: t.Input, Budget: t.GasLimit - base}, h.contract())
 	if err != nil {
 		return err
 	}

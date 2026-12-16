@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 
 	binary "github.com/lengzhao/binary"
 	capprotocol "github.com/lengzhao/vm/cap/protocol"
@@ -71,4 +72,18 @@ func decodeCall(input []byte) (call, error) {
 // DecodeOutput strictly decodes Result.Output into a fixed-width Go value.
 func DecodeOutput(output []byte, out any) error {
 	return binary.NewCodec(nil).Unmarshal(output, out)
+}
+
+// decodeValue strictly decodes v into out, which must point to a value of
+// exactly v's type.
+func decodeValue(v capprotocol.Value, out any) error {
+	c := binary.NewCodec(nil)
+	want, err := c.Schema(reflect.TypeOf(out).Elem())
+	if err != nil {
+		return err
+	}
+	if err := capprotocol.CheckType(v.Type, want); err != nil {
+		return err
+	}
+	return c.Unmarshal(v.Data, out)
 }

@@ -5,7 +5,7 @@
 - 每笔交易都由用户显式指定执行链（`--shard`），跨片转账另外指定目的链（`--dst-shard`）。
 - 费用按执行链的费表报价。
 - 跨片转账由目的链按块自动入账（S4），不需要 Relay、Claim，也不需要收款方签名。
-- 钱包不从地址推导分片，也不为合约地址搜索 Salt。
+- 钱包不从地址推导分片。合约地址只由代码决定，各链相同（[contracts.md](contracts.md)）。
 
 原有的 `gochainkit-wallet create|send|...` 命令仍服务 UTXO 节点，保持不变。
 
@@ -41,7 +41,7 @@
 | `balance --shard k` / `balance --all` | 查询一条链或所有链上的余额和 nonce |
 | `transfer --shard k --to a --amount n [--fee f] [--dst-shard d]` | 不带 `--dst-shard` 时是链内转账；带上则是跨片转账，在 k 扣款，在 d 全额入账 |
 | `compile --source f --out pkg` | 把 Go 合约源码编译成合约包（链下工具，节点不编译） |
-| `deploy --shard k --package pkg --gas g [--fee f] [--salt hex32]` | 在链 k 部署，提交前即输出该链派生的合约地址。同一包在不同链部署得到不同地址 |
+| `deploy --shard k --package pkg --gas g [--fee f]` | 在链 k 部署，提交前即输出代码地址。同一包在每条链上地址相同、状态各自独立；同链重复部署同一代码会回滚 |
 | `call --shard k --contract a --function f [--arg type:value]... --gas g [--fee f] [--result type]` | 在链 k 调用合约；`--result` 按类型解码返回值 |
 | `submit --file f` | 提交离线签好的交易（按签名数据中的 `Shard` 路由；跨片时从签名数据中读取目的链、收款方和金额） |
 | `tx --id [--shard k]` / `receipt --id --shard k [--wait]` | 查询交易状态和回执（转账回执，或合约的 status、gasUsed、fee、refund、events、output） |
