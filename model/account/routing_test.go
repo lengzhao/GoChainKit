@@ -77,8 +77,8 @@ func TestWrongShardRejected(t *testing.T) {
 		"transfer dst":     {Shard: ShardID(2), DstShard: ShardID(3), Nonce: 1, To: sender, Amount: 5},
 		"xtransfer no dst": {Kind: KindXTransfer, Shard: ShardID(2), Nonce: 1, To: sender, Amount: 5},
 		"xtransfer self":   {Kind: KindXTransfer, Shard: ShardID(2), DstShard: ShardID(2), Nonce: 1, To: sender, Amount: 5},
-		"unknown dst":      {Kind: KindXTransfer, Shard: ShardID(2), DstShard: ShardID(n + 1), Nonce: 1, To: sender, Amount: 5},
-		"unknown shard":    {Shard: ShardID(n + 1), Nonce: 1, To: sender, Amount: 5},
+		"zero dst":         {Kind: KindXTransfer, Shard: ShardID(2), DstShard: ShardID(0), Nonce: 1, To: sender, Amount: 5},
+		"zero shard":       {Shard: ShardID(0), Nonce: 1, To: sender, Amount: 5},
 		"call dst":         {Kind: KindCall, Shard: ShardID(2), DstShard: ShardID(1), Nonce: 1, To: sender, GasLimit: 1},
 	} {
 		raw.PublicKey = k.Public().(ed25519.PublicKey)

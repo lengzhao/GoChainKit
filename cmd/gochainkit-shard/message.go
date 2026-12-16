@@ -46,7 +46,7 @@ func (g *Gateway) message(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 	s.Hops = []api.TransferHop{{Shard: s.Origin, Error: "source unavailable"}}
 	src := &s.Hops[0]
-	r, e := g.do(ctx, g.shards[s.Origin-1], "GET", "/v1/receipts/"+s.Tx, nil)
+	r, e := g.do(ctx, g.by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
 	if e != nil {
 		return
 	}
@@ -104,11 +104,22 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 		return
 	}
 	src.Error, src.Role, src.Verified, src.Found, src.Block = "", "sent", true, true, rec.BlockID
-	src.Slot, src.ActualSlot, src.Height = height, height, height
-	// All manifest shards currently activate at slot zero.
-	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: height + g.mf.Delay(), Error: "destination unavailable"})
+	// Local height h of a shard is global slot Activation+h; shards
+	// created by the root activate after slot zero.
+	srcShard, e1 := g.mf.Shard(s.Origin)
+	dstShard, e2 := g.mf.Shard(m.Dst)
+	u := g.by[m.Dst]
+	if e1 != nil || e2 != nil || u == nil {
+		return
+	}
+	slot := height + srcShard.Activation
+	src.Slot, src.ActualSlot, src.Height = slot, slot, height
+	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: slot + g.mf.Delay(), Error: "destination unavailable"})
 	dst := &s.Hops[1]
-	u := g.shards[m.Dst-1]
+	if dst.Slot < dstShard.Activation {
+		return
+	}
+	dstHeight := dst.Slot - dstShard.Activation
 	start := int(u.next.Load())
 	for i := range u.nodes {
 		node := u.nodes[(start+i)%len(u.nodes)]
@@ -116,7 +127,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 		if e != nil {
 			continue
 		}
-		target, ok := canonical(ctx, d, dst, dst.Slot)
+		target, ok := canonical(ctx, d, dst, dstHeight)
 		if !ok {
 			continue
 		}
@@ -126,7 +137,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 			return
 		}
 		block, e := readHeader(ctx, d, m.Dst, target)
-		if e != nil || block.Header.Height != dst.Slot || len(block.Header.Links) != sc.Directions {
+		if e != nil || block.Header.Height != dstHeight || len(block.Header.Links) != sc.Directions {
 			dst.Final = false
 			continue
 		}
@@ -141,7 +152,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 			dst.Final, dst.Conflict = false, "destination references another source block"
 			return
 		}
-		if err := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, m, g.mf.EdgeLimit(s.Origin, m.Dst)); err != nil {
+		if err := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, slot, m, g.mf.EdgeLimit(s.Origin, m.Dst)); err != nil {
 			dst.Error, dst.Final = "source outbox not verified", false
 			continue
 		}
@@ -161,7 +172,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 			continue
 		}
 		dst.Role, dst.Block = "executed", at
-		dst.Height, dst.ActualSlot = dst.Slot, dst.Slot
+		dst.Height, dst.ActualSlot = dstHeight, dst.Slot
 		dst.Verified, dst.Found = true, true
 		s.Result = &res.CallResult
 		s.Status = api.MessageFailed

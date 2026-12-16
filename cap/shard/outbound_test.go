@@ -25,9 +25,16 @@ func genesisIDs(n int) []core.ID {
 	return out
 }
 
+// activate sets shard id's activation slot in l.
+func activate(l *Layout, id, slot uint64) {
+	c := l.Chains[id]
+	c.Activation = slot
+	l.Chains[id] = c
+}
+
 // tree7 is shard self of a seven-shard tree, every shard active from slot 0.
 func tree7(self uint64, k uint64) *Layout {
-	return &Layout{Platform: fill(0xaa), Shard: self, Delay: k, PairMessages: 16, Activation: make([]uint64, 7), Genesis: genesisIDs(7)}
+	return &Layout{Platform: fill(0xaa), Shard: self, Delay: k, PairMessages: 16, Chains: Table(make([]uint64, 7), genesisIDs(7))}
 }
 
 func envelope(origin, dst, next uint64, amount uint64) Envelope {
@@ -95,13 +102,13 @@ func TestNeighborsAndEdgesWithoutActivation(t *testing.T) {
 		}
 	}
 	// N=1: no edges at all; N=2: one edge each way.
-	solo := &Layout{Shard: 1, Platform: fill(1), Delay: 1, PairMessages: 1, Activation: []uint64{0}, Genesis: genesisIDs(1)}
+	solo := &Layout{Shard: 1, Platform: fill(1), Delay: 1, PairMessages: 1, Chains: Table([]uint64{0}, genesisIDs(1))}
 	for d := range Directions {
 		if solo.Edge(5, d).State != Absent {
 			t.Fatal("solo shard has an edge")
 		}
 	}
-	two := &Layout{Platform: fill(1), Shard: 2, Delay: 1, PairMessages: 3, Activation: []uint64{0, 0}, Genesis: genesisIDs(2)}
+	two := &Layout{Platform: fill(1), Shard: 2, Delay: 1, PairMessages: 3, Chains: Table([]uint64{0, 0}, genesisIDs(2))}
 	if e := two.Edge(0, Parent); e.State != Early || e.Neighbor != 1 || e.Limit != 3 {
 		t.Fatalf("two-shard edge %+v", e)
 	}
@@ -119,7 +126,7 @@ func TestNeighborsAndEdgesWithoutActivation(t *testing.T) {
 	if l := tree7(2, 30); l.Edge(0, Parent).Limit != 12*16 || l.Edge(0, Left).Limit != 6*16 {
 		t.Fatalf("limits %d %d", l.Edge(0, Parent).Limit, l.Edge(0, Left).Limit)
 	}
-	if _, e := (&Layout{Shard: 1, Activation: []uint64{1}}).Slot(^uint64(0)); e == nil {
+	if _, e := (&Layout{Shard: 1, Chains: Table([]uint64{1}, nil)}).Slot(^uint64(0)); e == nil {
 		t.Fatal("slot overflow accepted")
 	}
 }
@@ -132,12 +139,12 @@ func TestActivationWindow(t *testing.T) {
 	const e, k = 50, 30
 	act := append(make([]uint64, 7), e)
 	old := tree7(4, k)
-	grown := &Layout{Platform: old.Platform, Shard: 4, Delay: k, PairMessages: 16, Activation: act, Genesis: genesisIDs(8)}
-	child := &Layout{Platform: old.Platform, Shard: 8, Delay: k, PairMessages: 16, Activation: act, Genesis: genesisIDs(8)}
+	grown := &Layout{Platform: old.Platform, Shard: 4, Delay: k, PairMessages: 16, Chains: Table(act, genesisIDs(8))}
+	child := &Layout{Platform: old.Platform, Shard: 8, Delay: k, PairMessages: 16, Chains: Table(act, genesisIDs(8))}
 	if !bytes.Equal(old.Binding(), grown.Binding()) {
 		t.Fatal("appending a chain changed an existing binding")
 	}
-	if bytes.Equal(child.Binding(), (&Layout{Platform: old.Platform, Shard: 8, Delay: k, PairMessages: 16, Activation: append(make([]uint64, 7), e+1), Genesis: genesisIDs(8)}).Binding()) {
+	if bytes.Equal(child.Binding(), (&Layout{Platform: old.Platform, Shard: 8, Delay: k, PairMessages: 16, Chains: Table(append(make([]uint64, 7), e+1), genesisIDs(8))}).Binding()) {
 		t.Fatal("activation slot outside the new chain's binding")
 	}
 	if s, _ := child.Slot(0); s != e {
@@ -236,9 +243,13 @@ func TestLayoutValidate(t *testing.T) {
 		"delay":      func(l *Layout) { l.Delay = 0 },
 		"pairs":      func(l *Layout) { l.PairMessages = 0 },
 		"self":       func(l *Layout) { l.Shard = 8 },
-		"genesis":    func(l *Layout) { l.Genesis = l.Genesis[:6] },
-		"short id":   func(l *Layout) { l.Genesis[3] = "short" },
-		"activation": func(l *Layout) { l.Activation = l.Activation[:1] },
+		"genesis":    func(l *Layout) { l.Chains[4] = Chain{} },
+		"short id":   func(l *Layout) { l.Chains[4] = Chain{Genesis: "short"} },
+		"activation": func(l *Layout) { delete(l.Chains, 2) },
+		"zero":       func(l *Layout) { l.Chains[0] = Chain{} },
+		"root late":  func(l *Layout) { activate(l, 1, 1) },
+		"orphan":     func(l *Layout) { l.Chains[16] = Chain{} },
+		"early":      func(l *Layout) { activate(l, 3, 10); activate(l, 6, 9) },
 	} {
 		l := tree7(2, 30)
 		change(l)
@@ -260,8 +271,8 @@ func TestLayoutValidate(t *testing.T) {
 		}
 	}
 	l := tree7(2, 30)
-	l.Genesis[0] = core.ID(string(bytes.Repeat([]byte{9}, 32)))
-	l.Activation[5] = 9 // another shard's activation
+	l.Chains[1] = Chain{Genesis: core.ID(string(bytes.Repeat([]byte{9}, 32)))}
+	activate(l, 6, 9) // another shard's activation
 	if !bytes.Equal(l.Binding(), base.Binding()) {
 		t.Fatal("genesis IDs and other activations must stay out of the binding")
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -28,8 +29,19 @@ func TestAdjacentMessageQuery(t *testing.T) {
 		{"unknown", "unknown", false, "1"}, {"noseq", "unknown", false, "2"}, {"pending", "pending", false, "1"}, {"fork", "incomplete", false, "1"},
 		{"badOrigin", "incomplete", false, "1"}, {"badStatus", "incomplete", false, "1"}, {"shortGas", "incomplete", false, "1"},
 		{"revert", "incomplete", false, "1"}, {"badRoot", "incomplete", false, "1"}, {"badGas", "incomplete", false, "1"}, {"badSlot", "incomplete", false, "1"}, {"offline", "incomplete", false, "1"}, {"success", "success", false, "1"}, {"failed", "failed", false, "1"}, {"final", "success", true, "1"}, {"first", "success", false, "0"},
+		{"created", "success", false, "1"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			// created: the destination was created by the root and activates
+			// at slot 2, so its local height is the slot minus 2.
+			mf := mf
+			var act uint64
+			if tc.mode == "created" {
+				grown := *mf
+				grown.Shards = slices.Clone(mf.Shards)
+				grown.Shards[1].Activation, act = 2, 2
+				mf = &grown
+			}
 			var envs []sc.Envelope
 			var msgs [][]byte
 			for seq := range uint32(2) {
@@ -53,7 +65,7 @@ func TestAdjacentMessageQuery(t *testing.T) {
 			if tc.mode == "badRoot" {
 				src.Header.Links[sc.Left].Out[0] ^= 1
 			}
-			dst := block(3 + mf.Delay())
+			dst := block(3 + mf.Delay() - act)
 			dst.Header.Links[sc.Parent] = &composed.Link{Ref: []byte(src.ID())}
 			if tc.mode == "fork" {
 				dst.Header.Links[sc.Parent].Ref[0] ^= 1
@@ -91,7 +103,7 @@ func TestAdjacentMessageQuery(t *testing.T) {
 						if tc.mode == "failed" {
 							status = account.CallOutOfGas
 						}
-						gas, slot, origin := 9, b.Header.Height, 1
+						gas, slot, origin := 9, b.Header.Height+act, 1
 						switch tc.mode {
 						case "badOrigin":
 							origin++
@@ -143,6 +155,10 @@ func TestAdjacentMessageQuery(t *testing.T) {
 			if tc.status == "success" || tc.status == "failed" {
 				if out["id"] != hex.EncodeToString(wantID[:]) || out["contract"] != string(account.ContractID([32]byte{5})) || out["dst"] != float64(2) {
 					t.Fatalf("identity %#v", out)
+				}
+				hop := out["hops"].([]any)[1].(map[string]any)
+				if hop["slot"] != fmt.Sprint(3+mf.Delay()) || hop["height"] != fmt.Sprint(3+mf.Delay()-act) {
+					t.Fatalf("destination hop %#v", hop)
 				}
 			}
 		})

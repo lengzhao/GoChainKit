@@ -113,7 +113,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 	var raws [2][]byte
 	ids := make([]core.ID, 2)
 	for s := range uint64(2) {
-		l := &shardcap.Layout{Platform: platform, Shard: s + 1, Delay: spec.k, PairMessages: 8, Activation: []uint64{0, 0}, Genesis: []core.ID{core.ID(make([]byte, 32)), core.ID(make([]byte, 32))}}
+		l := &shardcap.Layout{Platform: platform, Shard: s + 1, Delay: spec.k, PairMessages: 8, Chains: shardcap.Table([]uint64{0, 0}, []core.ID{core.ID(make([]byte, 32)), core.ID(make([]byte, 32))})}
 		c := newClusterSpec(t, 4, byte(s+1))
 		c.network = account.ShardNetwork(platform[:], s+1)
 		var alloc []assetcap.Allocation
@@ -123,7 +123,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		self, fees := s+1, spec.fees[s]
 		c.model = func() (cmodel.Engine, error) {
 			return account.New(account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc, Fees: fees,
-				Shard: &account.ShardConfig{Platform: platform[:], ID: self, Count: 2}})
+				Shard: &account.ShardConfig{Platform: platform[:], ID: self}})
 		}
 		c.layout = l
 		engine, e := c.model()
@@ -148,7 +148,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		ids[s], net.layouts[s], net.shards[s] = g.ID(), l, c
 	}
 	for _, l := range net.layouts {
-		copy(l.Genesis, ids)
+		l.Chains = shardcap.Table([]uint64{0, 0}, ids)
 	}
 	for s := range 2 {
 		o := 1 - s

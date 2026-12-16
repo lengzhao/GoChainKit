@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"math/bits"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
@@ -21,13 +22,14 @@ type NeighborShard struct {
 	Layout  *shardcap.Layout `json:"layout"`
 	Members []valcap.Member  `json:"members"`
 	// Genesis is composed.EncodeNeighbor of the neighbor's genesis block,
-	// whose ID must equal Layout.Genesis[Layout.Shard-1].
+	// whose ID must equal Layout.Genesis(Layout.Shard).
 	Genesis []byte `json:"genesis"`
 	// EmptyBlocks matches the neighbor's poa.Config.EmptyBlocks.
 	EmptyBlocks bool `json:"emptyBlocks,omitempty"`
 }
 
-// NeighborVerifierConfig carries the platform-wide PoA rule parameters.
+// NeighborVerifierConfig carries the platform-wide PoA rule parameters;
+// GenesisTime is the platform's (slot 0).
 type NeighborVerifierConfig struct {
 	GenesisTime int64           `json:"genesisTime"`
 	SlotSeconds int64           `json:"slotSeconds"`
@@ -72,7 +74,7 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 			return nil, fmt.Errorf("neighbor verifier: shard %d listed twice", id)
 		}
 		g, e := composed.DecodeNeighbor(s.Genesis)
-		if e != nil || g.Header.Height != 0 || g.ID() != s.Layout.Genesis[id-1] {
+		if e != nil || g.Header.Height != 0 || g.ID() != s.Layout.Genesis(id) {
 			return nil, fmt.Errorf("neighbor verifier: shard %d genesis does not match its layout", id)
 		}
 		// The neighbor's set follows its header chain: every check runs
@@ -81,7 +83,14 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 		if e != nil {
 			return nil, e
 		}
-		rule, e := New(Config{GenesisTime: c.GenesisTime, SlotSeconds: c.SlotSeconds, EmptyBlocks: s.EmptyBlocks}, Deps{Members: members, Verifier: v})
+		// A shard created later starts at its activation slot: its local
+		// height h is global slot Activation+h.
+		act := s.Layout.Chains[id].Activation
+		hi, off := bits.Mul64(act, uint64(c.SlotSeconds))
+		if c.SlotSeconds <= 0 || hi != 0 || off > uint64(1<<63-1-c.GenesisTime) {
+			return nil, fmt.Errorf("neighbor verifier: shard %d activation overflows the clock", id)
+		}
+		rule, e := New(Config{GenesisTime: c.GenesisTime + int64(off), SlotSeconds: c.SlotSeconds, EmptyBlocks: s.EmptyBlocks}, Deps{Members: members, Verifier: v})
 		if e != nil {
 			return nil, e
 		}
@@ -267,8 +276,8 @@ func (n *neighborShard) links(parent, h composed.Header) error {
 			continue
 		case len(link.Ref) != shardcap.HashSize || bytes.Equal(link.Ref, zero[:]):
 			return fmt.Errorf("link %d reference malformed", d)
-		case edge.Target == l.Activation[edge.Neighbor-1]:
-			if string(link.Ref) != string(l.Genesis[edge.Neighbor-1]) {
+		case edge.Target == l.Chains[edge.Neighbor].Activation:
+			if string(link.Ref) != string(l.Genesis(edge.Neighbor)) {
 				return fmt.Errorf("link %d must reference the genesis of shard %d", d, edge.Neighbor)
 			}
 			continue

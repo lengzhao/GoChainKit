@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -94,10 +93,7 @@ func (p *Protocol) Layout() *shardcap.Layout {
 	if p.cfg.Shard == nil {
 		return nil
 	}
-	l := *p.cfg.Shard
-	l.Activation = slices.Clone(l.Activation)
-	l.Genesis = slices.Clone(l.Genesis)
-	return &l
+	return p.cfg.Shard.Clone()
 }
 
 // draftLinks builds the links of the block at height on parent (nil for
@@ -121,8 +117,8 @@ func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64
 		if edge.State != shardcap.Referencing {
 			continue
 		}
-		if edge.Target == l.Activation[edge.Neighbor-1] {
-			links[d].Ref = []byte(l.Genesis[edge.Neighbor-1])
+		if a, _ := l.Activation(edge.Neighbor); edge.Target == a {
+			links[d].Ref = []byte(l.Genesis(edge.Neighbor))
 			continue
 		}
 		if p.cfg.References == nil {
@@ -166,7 +162,7 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 	for d, link := range h.Links {
 		edge := l.Edge(slot, d)
 		// Genesis blocks send nothing; validateLinks checked the structure.
-		if edge.State != shardcap.Referencing || link == nil || edge.Target == l.Activation[edge.Neighbor-1] {
+		if edge.State != shardcap.Referencing || link == nil || edge.Target == l.Chains[edge.Neighbor].Activation {
 			if edge.State == shardcap.Referencing && link != nil {
 				faults[edge.Neighbor] = 0
 			}
@@ -290,8 +286,8 @@ func (p *Protocol) validateLinks(ctx context.Context, history core.ChainStore, p
 		if len(link.Ref) != shardcap.HashSize || bytes.Equal(link.Ref, zero[:]) {
 			return fmt.Errorf("link %d reference malformed", d)
 		}
-		if edge.Target == l.Activation[edge.Neighbor-1] {
-			if string(link.Ref) != string(l.Genesis[edge.Neighbor-1]) {
+		if edge.Target == l.Chains[edge.Neighbor].Activation {
+			if string(link.Ref) != string(l.Genesis(edge.Neighbor)) {
 				return fmt.Errorf("link %d must reference the genesis of shard %d", d, edge.Neighbor)
 			}
 			continue
@@ -342,7 +338,7 @@ func (p *Protocol) validateBackReference(ctx context.Context, history core.Chain
 	}
 	// Target−K ≥ Start ≥ own activation, so the local height is defined and,
 	// as K ≥ 1, strictly below h.
-	want, e := ancestorAt(ctx, history, core.ID(string(h.Parent)), h.Height-1, edge.Target-l.Delay-l.Activation[l.Shard-1])
+	want, e := ancestorAt(ctx, history, core.ID(string(h.Parent)), h.Height-1, edge.Target-l.Delay-l.Chains[l.Shard].Activation)
 	if e != nil {
 		return fmt.Errorf("link %d back reference: own ancestor: %w", d, e)
 	}

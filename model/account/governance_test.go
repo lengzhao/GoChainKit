@@ -46,7 +46,7 @@ func govEngine(t *testing.T, id uint64, g GovernanceConfig, names ...string) *go
 		alloc = append(alloc, assetcap.Allocation{Address: addrOf(c.keys[n]), Amount: 1_000})
 	}
 	c.e = bound(t, Config{Network: ShardNetwork(neighborPlatform[:], id), Allocations: alloc, Signatures: gcked.Verifier{},
-		Shard: &ShardConfig{Platform: neighborPlatform[:], ID: id, Count: 7, Governance: &g}})
+		Shard: &ShardConfig{Platform: neighborPlatform[:], ID: id, Governance: &g}})
 	_, c.env = neighborEngine(t, id, 10, nil)
 	c.state = genesisOf(t, c.e)
 	return c

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -11,6 +12,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +38,14 @@ type Layout struct {
 	PlatformID string        `json:"platformId"`
 	Manifest   string        `json:"manifest"`
 	Shards     []ShardLayout `json:"shards"`
+	// Locals is the number of members per shard (the last ones) running
+	// local verification; the others are full nodes. FollowP2P/FollowAPI are
+	// the follow port bases and NextFollow the next free offset: a followed
+	// shard keeps its ports when the platform grows (expand).
+	Locals     int `json:"localMembers,omitempty"`
+	FollowP2P  int `json:"followP2pPort,omitempty"`
+	FollowAPI  int `json:"followApiPort,omitempty"`
+	NextFollow int `json:"nextFollow,omitempty"`
 }
 type ShardLayout struct {
 	ID      uint64       `json:"id"`
@@ -178,6 +188,8 @@ func runInit(ctx context.Context, args []string) error {
 	followP2P := f.Int("follow-p2p-port", 29600, "first P2P port of followed shards on full nodes")
 	followAPI := f.Int("follow-api-port", 28600, "first API port of followed shards on full nodes")
 	gov := f.String("governance", "", "enable stake governance as minStake:rootMinStake:faultSlots:activationDelay (slots; activationDelay > K)")
+	createFee := f.Uint64("create-fee", shard.DefaultCreateFee, "amount a root shard-creation request burns")
+	publicity := f.Uint64("publicity-slots", 0, "minimum notice in slots between registering a shard and its activation (default 24 h)")
 	var fees feeFlags
 	f.Var(&fees, "fee", "initial fees of one chain as shard:transfer:crossTransfer:gasPrice, repeatable (default: no minimum)")
 	if e := f.Parse(args); e != nil {
@@ -186,8 +198,8 @@ func runInit(ctx context.Context, args []string) error {
 	if *shards == 0 || *shards > 64 || *validators < 1 || *validators > 100 {
 		return fmt.Errorf("shards must be 1..64 and validators 1..100")
 	}
-	if *locals < 0 || *locals > 0 && (*shards < 2 || *validators-*locals < 1) {
-		return fmt.Errorf("--local needs at least 2 shards and one full member per shard")
+	if *locals < 0 || *locals > 0 && *validators-*locals < 1 {
+		return fmt.Errorf("--local needs one full member per shard")
 	}
 	if *shards > 1 && max(*followP2P, *followAPI)+*validators*int(*shards)*int(*shards) > 65535 {
 		return fmt.Errorf("follow ports exceed 65535; lower --follow-p2p-port/--follow-api-port or the network size")
@@ -221,11 +233,12 @@ func runInit(ctx context.Context, args []string) error {
 	if e = newDir(root); e != nil {
 		return e
 	}
-	mf := shard.Manifest{Version: shard.Version, Name: *name, ShardCount: uint64(*shards), GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay}
+	mf := shard.Manifest{Version: shard.Version, Name: *name, GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay}
 	if *contracts {
 		mf.Contracts.Runtime = shard.ContractRuntime
 	}
 	mf.Governance = governance
+	mf.Management.CreateFee, mf.Management.PublicitySlots = *createFee, *publicity
 	layout := Layout{Manifest: filepath.Join(root, "platform.yaml")}
 	faucetDir := filepath.Join(root, "faucet")
 	if *accounts < 0 || *accounts > 4096 || *accounts > 0 && *balance == 0 {
@@ -237,7 +250,7 @@ func runInit(ctx context.Context, args []string) error {
 		}
 	}
 	var faucet [][32]byte
-	for s := uint64(1); s <= mf.ShardCount; s++ {
+	for s := uint64(1); s <= uint64(*shards); s++ {
 		sh := shard.Shard{ID: s, Fees: fees[s]}
 		sl := ShardLayout{ID: s}
 		for i := 0; i < *validators; i++ {
@@ -291,90 +304,16 @@ func runInit(ctx context.Context, args []string) error {
 		return e
 	}
 	layout.PlatformID = hexID(&mf)
-	apis := map[uint64][]string{}
-	for _, sl := range layout.Shards {
-		for _, n := range sl.Nodes {
-			apis[sl.ID] = append(apis[sl.ID], "http://"+n.API)
+	for s := range layout.Shards {
+		for i := range layout.Shards[s].Nodes {
+			n := &layout.Shards[s].Nodes[i]
+			n.API = "http://" + n.API
 		}
 	}
-	// Full nodes also listen for every other shard: member k of shard s
-	// serves shard j on follow base + ((s-1)·validators + k)·shards + j-1.
-	full := func(i int) bool { return mf.ShardCount > 1 && i < *validators-*locals }
-	for s := range layout.Shards {
-		sl := &layout.Shards[s]
-		for i := range sl.Nodes {
-			n := &sl.Nodes[i]
-			if mf.ShardCount == 1 {
-				continue
-			}
-			n.Verify = VerifyLocal
-			if !full(i) {
-				continue
-			}
-			n.Verify = VerifyFull
-			for j := uint64(1); j <= mf.ShardCount; j++ {
-				if j == sl.ID {
-					continue
-				}
-				port := ((int(sl.ID-1)**validators+i)*int(mf.ShardCount) + int(j-1))
-				n.Follow = append(n.Follow, FollowLayout{Shard: j, P2P: fmt.Sprintf("/ip4/%s/tcp/%d", *host, *followP2P+port), API: fmt.Sprintf("%s:%d", *host, *followAPI+port)})
-			}
-		}
-	}
-	for s := range layout.Shards {
-		sl := &layout.Shards[s]
-		sl.Network = mf.Network(sl.ID)
-		for i, n := range sl.Nodes {
-			var seeds []string
-			for j, peer := range sl.Nodes {
-				if j != i {
-					seeds = append(seeds, peer.P2P+"/p2p/"+peer.PeerID)
-				}
-			}
-			node := Node{Directory: n.Directory, P2P: n.P2P, API: n.API, Seeds: seeds, Verify: n.Verify}
-			switch n.Verify {
-			case VerifyLocal:
-				node.Neighbors, node.Trusted = map[uint64][]string{}, map[uint64][]string{}
-				for _, nb := range mf.Neighbors(sl.ID) {
-					node.Neighbors[nb] = apis[nb]
-					// Trust the first two full nodes of this shard, which
-					// execute the neighbor too.
-					var own []string
-					for k, peer := range sl.Nodes {
-						for _, f := range peer.Follow {
-							if full(k) && f.Shard == nb && len(own) < 2 {
-								own = append(own, "http://"+strings.TrimPrefix(f.API, "http://"))
-							}
-						}
-					}
-					node.Trusted[nb] = own
-				}
-			case VerifyFull:
-				node.Follow = map[uint64]Endpoint{}
-				for _, f := range n.Follow {
-					var fs []string
-					for _, other := range layout.Shards {
-						if other.ID == f.Shard {
-							for _, peer := range other.Nodes {
-								fs = append(fs, peer.P2P+"/p2p/"+peer.PeerID)
-							}
-						}
-					}
-					node.Follow[f.Shard] = Endpoint{P2P: f.P2P, API: f.API, Seeds: fs}
-				}
-			}
-			cfg, e := GraphYAML(&mf, sl.ID, n.Member, node)
-			if e != nil {
-				return e
-			}
-			if e = writeExclusive(n.Config, cfg); e != nil {
-				return e
-			}
-			sl.Nodes[i].API = "http://" + n.API
-			for k := range sl.Nodes[i].Follow {
-				sl.Nodes[i].Follow[k].API = "http://" + sl.Nodes[i].Follow[k].API
-			}
-		}
+	layout.Locals = *locals
+	layout.FollowP2P, layout.FollowAPI = *followP2P, *followAPI
+	if e = writeConfigs(&mf, &layout, false); e != nil {
+		return e
 	}
 	data, e = json.MarshalIndent(layout, "", "  ")
 	if e != nil {
@@ -383,7 +322,7 @@ func runInit(ctx context.Context, args []string) error {
 	if e = writeExclusive(filepath.Join(root, "network.json"), append(data, '\n')); e != nil {
 		return e
 	}
-	fmt.Printf("platform %s: %d shard(s) × %d members, genesis %s (slot %ds)\n", layout.PlatformID, mf.ShardCount, *validators, time.Unix(mf.GenesisTime, 0).Format(time.RFC3339), mf.SlotSeconds)
+	fmt.Printf("platform %s: %d shard(s) × %d members, genesis %s (slot %ds)\n", layout.PlatformID, len(mf.Shards), *validators, time.Unix(mf.GenesisTime, 0).Format(time.RFC3339), mf.SlotSeconds)
 	fmt.Println("manifest:", layout.Manifest)
 	fmt.Println("layout:  ", filepath.Join(root, "network.json"))
 	return nil
@@ -541,5 +480,110 @@ func (f *feeFlags) Set(v string) error {
 		return fmt.Errorf("--fee for shard %d given twice", s)
 	}
 	(*f)[s] = fee
+	return nil
+}
+
+// writeConfigs renders every member's node graph from mf and the layout.
+// With several shards the first members of each shard are full nodes, which
+// also execute every other shard on follow ports allocated once and kept in
+// the layout; the last Locals members verify locally against the neighbors'
+// members and two full nodes of their own shard. Seeds are the other members
+// of the shard (for a followed shard: its members). overwrite replaces
+// existing configs (expand).
+func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
+	host := "127.0.0.1"
+	if _, _, h, e := portBases(layout); e == nil {
+		host = h
+	}
+	apis := map[uint64][]string{}
+	for _, sl := range layout.Shards {
+		for _, n := range sl.Nodes {
+			apis[sl.ID] = append(apis[sl.ID], n.API)
+		}
+	}
+	multi := len(mf.Shards) > 1
+	full := func(i, members int) bool { return i < members-layout.Locals }
+	for s := range layout.Shards {
+		sl := &layout.Shards[s]
+		for i := range sl.Nodes {
+			n := &sl.Nodes[i]
+			n.Verify = VerifyLocal
+			if !full(i, len(sl.Nodes)) {
+				n.Follow = nil
+				continue
+			}
+			n.Verify = VerifyFull
+			if !multi {
+				continue
+			}
+			for _, j := range mf.IDs() {
+				if j == sl.ID || slices.ContainsFunc(n.Follow, func(f FollowLayout) bool { return f.Shard == j }) {
+					continue
+				}
+				port := layout.NextFollow
+				if layout.FollowP2P+port > 65535 || layout.FollowAPI+port > 65535 {
+					return fmt.Errorf("follow ports exceed 65535; lower --follow-p2p-port/--follow-api-port or the network size")
+				}
+				layout.NextFollow++
+				n.Follow = append(n.Follow, FollowLayout{Shard: j, P2P: fmt.Sprintf("/ip4/%s/tcp/%d", host, layout.FollowP2P+port), API: fmt.Sprintf("http://%s:%d", host, layout.FollowAPI+port)})
+			}
+			slices.SortFunc(n.Follow, func(a, b FollowLayout) int { return cmp.Compare(a.Shard, b.Shard) })
+		}
+	}
+	for s := range layout.Shards {
+		sl := &layout.Shards[s]
+		sl.Network = mf.Network(sl.ID)
+		for i, n := range sl.Nodes {
+			var seeds []string
+			for j, peer := range sl.Nodes {
+				if j != i {
+					seeds = append(seeds, peer.P2P+"/p2p/"+peer.PeerID)
+				}
+			}
+			node := Node{Directory: n.Directory, P2P: n.P2P, API: strings.TrimPrefix(n.API, "http://"), Seeds: seeds, Verify: n.Verify}
+			switch {
+			case !multi:
+			case n.Verify == VerifyLocal:
+				node.Neighbors, node.Trusted = map[uint64][]string{}, map[uint64][]string{}
+				for _, nb := range mf.Neighbors(sl.ID) {
+					node.Neighbors[nb] = apis[nb]
+					// Trust the first two full nodes of this shard, which
+					// execute the neighbor too.
+					var own []string
+					for _, peer := range sl.Nodes {
+						for _, f := range peer.Follow {
+							if peer.Verify == VerifyFull && f.Shard == nb && len(own) < 2 {
+								own = append(own, f.API)
+							}
+						}
+					}
+					node.Trusted[nb] = own
+				}
+			default:
+				node.Follow = map[uint64]Endpoint{}
+				for _, f := range n.Follow {
+					var fs []string
+					if other := layout.shard(f.Shard); other != nil {
+						for _, peer := range other.Nodes {
+							fs = append(fs, peer.P2P+"/p2p/"+peer.PeerID)
+						}
+					}
+					node.Follow[f.Shard] = Endpoint{P2P: f.P2P, API: strings.TrimPrefix(f.API, "http://"), Seeds: fs}
+				}
+			}
+			cfg, e := GraphYAML(mf, sl.ID, n.Member, node)
+			if e != nil {
+				return e
+			}
+			if overwrite {
+				e = os.WriteFile(n.Config, cfg, 0o600)
+			} else {
+				e = writeExclusive(n.Config, cfg)
+			}
+			if e != nil {
+				return e
+			}
+		}
+	}
 	return nil
 }

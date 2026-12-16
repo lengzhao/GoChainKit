@@ -121,7 +121,7 @@ func runModes(ctx context.Context, args []string) error {
 			return e
 		}
 	}
-	for j := uint64(1); j <= d.mf.ShardCount; j++ {
+	for _, j := range d.mf.IDs() {
 		d.compare(ctx, j)
 	}
 	d.trust(ctx)
@@ -223,7 +223,7 @@ func (d *modes) compare(ctx context.Context, j uint64) {
 	sm.Sources = srcs
 	d.check(fmt.Sprintf("shard %d state root", j), reached == len(srcs) && agree == reached && height > 0,
 		"height %d root %.16s: %d/%d nodes agree (modes %v)", height, sm.StateRoot, agree, len(srcs), keys(modesSeen))
-	if d.mf.ShardCount > 1 && d.hasLocal(j) {
+	if len(d.mf.Shards) > 1 && d.hasLocal(j) {
 		d.check(fmt.Sprintf("shard %d both modes", j), modesSeen["local"] && (modesSeen["full"] || modesSeen["follower"]), "local and full nodes reach the same state")
 	}
 	// Signing: every block of shard j is sealed by a member of shard j; full
@@ -278,7 +278,7 @@ func keys(m map[string]bool) []string {
 
 // trust reads /v1/neighbor/status of every member.
 func (d *modes) trust(ctx context.Context) {
-	if d.mf.ShardCount < 2 {
+	if len(d.mf.Shards) < 2 {
 		return
 	}
 	for _, sl := range d.layout.Shards {
@@ -372,7 +372,7 @@ func (d *modes) catchUp(ctx context.Context, member string, limit time.Duration)
 		case <-time.After(250 * time.Millisecond):
 		}
 	}
-	for j := uint64(1); j <= d.mf.ShardCount; j++ {
+	for _, j := range d.mf.IDs() {
 		sec := done[j]
 		cu.Shards = append(cu.Shards, ShardCatch{ID: j, Target: targets[j], Seconds: sec, Rate: float64(targets[j]) / max(sec, 0.001)})
 		cu.Blocks += targets[j]

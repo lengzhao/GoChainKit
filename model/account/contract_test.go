@@ -723,7 +723,7 @@ func TestShardedContractRouting(t *testing.T) {
 	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
 	journals, _ := journal.New(journal.Config{})
 	e, err := newBoundEngine(account.Config{Network: net, Allocations: []assetcap.Allocation{{Address: sender, Amount: funds}},
-		Shard: &account.ShardConfig{Platform: platform, ID: 1, Count: count}, Verifier: rejectSources{},
+		Shard: &account.ShardConfig{Platform: platform, ID: 1}, Verifier: rejectSources{},
 		Contracts: &account.ContractConfig{Runtime: rt, Journals: journals}})
 	if err != nil {
 		t.Fatal(err)

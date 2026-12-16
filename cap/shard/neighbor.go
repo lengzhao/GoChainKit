@@ -6,6 +6,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -111,21 +113,28 @@ type NeighborCodec interface {
 	NeighborList(ctx context.Context, chain core.ChainStore, b core.Block, nextHop uint64) ([][]byte, error)
 }
 
-// layoutJSON is the plugin-configuration form of a Layout: IDs in hex.
+// layoutJSON is the plugin-configuration form of a Layout: IDs in hex,
+// chains in ascending shard order.
 type layoutJSON struct {
-	Platform     string   `json:"platform"`
-	Shard        uint64   `json:"shard"`
-	Delay        uint64   `json:"delay"`
-	PairMessages uint64   `json:"pairMessages"`
-	Activation   []uint64 `json:"activation"`
-	Genesis      []string `json:"genesis"`
+	Platform     string      `json:"platform"`
+	Shard        uint64      `json:"shard"`
+	Delay        uint64      `json:"delay"`
+	PairMessages uint64      `json:"pairMessages"`
+	Chains       []chainJSON `json:"chains"`
+}
+
+type chainJSON struct {
+	ID         uint64 `json:"id"`
+	Activation uint64 `json:"activation"`
+	Genesis    string `json:"genesis"`
 }
 
 // MarshalJSON encodes l with hex platform and genesis IDs.
 func (l Layout) MarshalJSON() ([]byte, error) {
-	w := layoutJSON{Platform: hex.EncodeToString(l.Platform[:]), Shard: l.Shard, Delay: l.Delay, PairMessages: l.PairMessages, Activation: l.Activation, Genesis: []string{}}
-	for _, g := range l.Genesis {
-		w.Genesis = append(w.Genesis, hex.EncodeToString([]byte(g)))
+	w := layoutJSON{Platform: hex.EncodeToString(l.Platform[:]), Shard: l.Shard, Delay: l.Delay, PairMessages: l.PairMessages, Chains: []chainJSON{}}
+	for _, id := range slices.Sorted(maps.Keys(l.Chains)) {
+		c := l.Chains[id]
+		w.Chains = append(w.Chains, chainJSON{ID: id, Activation: c.Activation, Genesis: hex.EncodeToString([]byte(c.Genesis))})
 	}
 	return json.Marshal(w)
 }
@@ -140,14 +149,17 @@ func (l *Layout) UnmarshalJSON(b []byte) error {
 	if e != nil || len(p) != HashSize {
 		return fmt.Errorf("shard layout: platform must be %d hex bytes", HashSize)
 	}
-	out := Layout{Shard: w.Shard, Delay: w.Delay, PairMessages: w.PairMessages, Activation: w.Activation}
+	out := Layout{Shard: w.Shard, Delay: w.Delay, PairMessages: w.PairMessages, Chains: map[uint64]Chain{}}
 	copy(out.Platform[:], p)
-	for _, g := range w.Genesis {
-		id, e := hex.DecodeString(g)
+	for _, c := range w.Chains {
+		id, e := hex.DecodeString(c.Genesis)
 		if e != nil {
 			return fmt.Errorf("shard layout: genesis must be hex")
 		}
-		out.Genesis = append(out.Genesis, core.ID(id))
+		if _, dup := out.Chains[c.ID]; dup {
+			return fmt.Errorf("shard layout: shard %d listed twice", c.ID)
+		}
+		out.Chains[c.ID] = Chain{Activation: c.Activation, Genesis: core.ID(id)}
 	}
 	if e := out.Validate(); e != nil {
 		return e

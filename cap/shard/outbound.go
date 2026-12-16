@@ -70,12 +70,61 @@ type Layout struct {
 	// PairMessages bounds the transfers of one ordered (origin, final
 	// destination) pair per slot; it fixes the worst-case list per edge.
 	PairMessages uint64
-	// Activation[i-1] is the global slot at which shard i starts (its local
-	// height 0); initial shards use 0. Shards beyond the table do not exist.
-	Activation []uint64
-	// Genesis[i-1] is the genesis block ID of shard i; required for the
-	// neighbors of Shard, whose first references may point at it.
-	Genesis []core.ID
+	// Chains is the sparse activation table: every shard that exists or is
+	// scheduled, keyed by its one-based ID. A shard absent here does not
+	// exist. Every non-root entry's parent is present and activates no later.
+	Chains map[uint64]Chain
+}
+
+// Chain is one entry of the activation table.
+type Chain struct {
+	// Activation is the global slot at which the shard starts (its local
+	// height 0); initial shards use 0.
+	Activation uint64
+	// Genesis is the shard's genesis block ID; required for the neighbors
+	// of Shard, whose first references may point at it.
+	Genesis core.ID
+}
+
+// Clone deep-copies l.
+func (l *Layout) Clone() *Layout {
+	out := *l
+	out.Chains = make(map[uint64]Chain, len(l.Chains))
+	for k, v := range l.Chains {
+		out.Chains[k] = v
+	}
+	return &out
+}
+
+// Activation returns the activation slot of shard id.
+func (l *Layout) Activation(id uint64) (uint64, bool) {
+	c, ok := l.Chains[id]
+	return c.Activation, ok
+}
+
+// Genesis returns the genesis block ID of shard id.
+func (l *Layout) Genesis(id uint64) core.ID { return l.Chains[id].Genesis }
+
+// ValidateTable checks the tree shape of an activation table: no shard zero,
+// root 1 at slot 0, every other shard's parent present and active no later.
+func ValidateTable(t map[uint64]Chain) error {
+	root, ok := t[1]
+	if !ok || root.Activation != 0 {
+		return fmt.Errorf("shard layout: root shard 1 must activate at slot 0")
+	}
+	for id, c := range t {
+		if id == 0 {
+			return fmt.Errorf("shard layout: shard 0 is reserved for single chains")
+		}
+		if id == 1 {
+			continue
+		}
+		p, ok := t[id>>1]
+		if !ok || p.Activation > c.Activation {
+			return fmt.Errorf("shard layout: shard %d activates before its parent %d", id, id>>1)
+		}
+	}
+	return nil
 }
 
 // Validate checks the layout's shape.
@@ -83,12 +132,15 @@ func (l *Layout) Validate() error {
 	if l.Delay == 0 || l.PairMessages == 0 {
 		return fmt.Errorf("shard layout: delay and pair quota must be positive")
 	}
-	if l.Shard == 0 || l.Shard > uint64(len(l.Activation)) || len(l.Genesis) != len(l.Activation) {
-		return fmt.Errorf("shard layout: activation and genesis needed for every shard up to %d", l.Shard)
+	if _, ok := l.Chains[l.Shard]; !ok {
+		return fmt.Errorf("shard layout: shard %d missing from the activation table", l.Shard)
+	}
+	if e := ValidateTable(l.Chains); e != nil {
+		return e
 	}
 	for d := range Directions {
 		n, ok := l.neighbor(d)
-		if ok && len(l.Genesis[n-1]) != HashSize {
+		if ok && len(l.Chains[n].Genesis) != HashSize {
 			return fmt.Errorf("shard layout: neighbor %d genesis must be %d bytes", n, HashSize)
 		}
 	}
@@ -102,17 +154,21 @@ func (l *Layout) Binding() []byte {
 	out = binary.BigEndian.AppendUint64(out, l.Shard)
 	out = binary.BigEndian.AppendUint64(out, l.Delay)
 	out = binary.BigEndian.AppendUint64(out, l.PairMessages)
-	return binary.BigEndian.AppendUint64(out, l.Activation[l.Shard-1])
+	return binary.BigEndian.AppendUint64(out, l.Chains[l.Shard].Activation)
 }
 
 func (l *Layout) neighbor(d int) (uint64, bool) {
 	n, ok := Neighbor(l.Shard, d)
-	return n, ok && n <= uint64(len(l.Activation))
+	if !ok {
+		return 0, false
+	}
+	_, ok = l.Chains[n]
+	return n, ok
 }
 
 // Slot maps a local height of Shard to its global slot.
 func (l *Layout) Slot(height uint64) (uint64, error) {
-	s, carry := bits.Add64(height, l.Activation[l.Shard-1], 0)
+	s, carry := bits.Add64(height, l.Chains[l.Shard].Activation, 0)
 	if carry != 0 {
 		return 0, fmt.Errorf("height %d overflows the global slot", height)
 	}
@@ -148,11 +204,11 @@ type Edge struct {
 // no edges.
 func (l *Layout) Edge(slot uint64, d int) Edge {
 	n, ok := l.neighbor(d)
-	self := l.Activation[l.Shard-1]
-	if !ok || slot < self || slot < l.Activation[n-1] {
+	self, other := l.Chains[l.Shard].Activation, l.Chains[n].Activation
+	if !ok || slot < self || slot < other {
 		return Edge{}
 	}
-	e := Edge{State: Early, Neighbor: n, Start: max(self, l.Activation[n-1])}
+	e := Edge{State: Early, Neighbor: n, Start: max(self, other)}
 	if slot-e.Start >= l.Delay {
 		e.State, e.Target = Referencing, slot-l.Delay
 	}
@@ -162,7 +218,8 @@ func (l *Layout) Edge(slot uint64, d int) Edge {
 
 // active reports whether shard i exists at slot.
 func (l *Layout) active(i uint64, slot uint64) bool {
-	return i != 0 && i <= uint64(len(l.Activation)) && l.Activation[i-1] <= slot
+	c, ok := l.Chains[i]
+	return ok && i != 0 && c.Activation <= slot
 }
 
 // subtree counts the shards active at slot in the subtree rooted at id.
@@ -170,7 +227,13 @@ func (l *Layout) subtree(id uint64, slot uint64) uint64 {
 	if !l.active(id, slot) {
 		return 0
 	}
-	return 1 + l.subtree(2*id, slot) + l.subtree(2*id+1, slot)
+	n := uint64(1)
+	for d := Left; d <= Right; d++ {
+		if c, ok := Neighbor(id, d); ok {
+			n += l.subtree(c, slot)
+		}
+	}
+	return n
 }
 
 // limit is PairMessages for every ordered pair routed over the edge:
@@ -513,4 +576,40 @@ func VerifyList(platform [HashSize]byte, source uint64, slot uint64, dst uint64,
 // neighbor protocol: the hops one block's receipts send, in execution order.
 type Outbound interface {
 	OutboundEnvelopes(receipts []core.Receipt) ([]Envelope, error)
+}
+
+// Table builds a dense activation table for shards 1..len(activation):
+// shard i+1 activates at activation[i] with genesis[i] (genesis may be nil).
+func Table(activation []uint64, genesis []core.ID) map[uint64]Chain {
+	out := make(map[uint64]Chain, len(activation))
+	for i, a := range activation {
+		c := Chain{Activation: a}
+		if i < len(genesis) {
+			c.Genesis = genesis[i]
+		}
+		out[uint64(i+1)] = c
+	}
+	return out
+}
+
+// WorstInbound is the worst-case number of transfers shard id must consume
+// per slot once every shard of t is active: the sum of its edge limits.
+// Saturates at MaxUint64.
+func WorstInbound(t map[uint64]Chain, pairs uint64, id uint64) uint64 {
+	all := make(map[uint64]Chain, len(t))
+	for k := range t {
+		all[k] = Chain{}
+	}
+	l := &Layout{Shard: id, Delay: 1, PairMessages: pairs, Chains: all}
+	var total uint64
+	for d := range Directions {
+		if e := l.Edge(0, d); e.State != Absent {
+			s, c := bits.Add64(total, e.Limit, 0)
+			if c != 0 {
+				return ^uint64(0)
+			}
+			total = s
+		}
+	}
+	return total
 }

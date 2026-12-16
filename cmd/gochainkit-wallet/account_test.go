@@ -51,7 +51,7 @@ func newFixture(t *testing.T, count uint64) *fixture {
 	f := &fixture{platform: &Platform{Platform: hex.EncodeToString(pid), ShardCount: count}}
 	for s := range count {
 		network := account.ShardNetwork(pid, s+1)
-		e, err := account.New(account.Config{Network: network, Signatures: gcked.Verifier{}, Shard: &account.ShardConfig{Platform: pid, ID: s + 1, Count: count}, Verifier: noClaims{}})
+		e, err := account.New(account.Config{Network: network, Signatures: gcked.Verifier{}, Shard: &account.ShardConfig{Platform: pid, ID: s + 1}, Verifier: noClaims{}})
 		if err != nil {
 			t.Fatal(err)
 		}

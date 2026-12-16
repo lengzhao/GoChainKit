@@ -19,7 +19,7 @@ func testEngine(t testing.TB, network string, allocations ...assetcap.Allocation
 // shardEngine builds shard id of a count-shard platform, bound to its own chain.
 func shardEngine(t testing.TB, platform []byte, id, count uint64, allocations ...assetcap.Allocation) *Engine {
 	t.Helper()
-	return bound(t, Config{Network: ShardNetwork(platform, id), Allocations: allocations, Signatures: gcked.Verifier{}, Shard: &ShardConfig{Platform: platform, ID: id, Count: count}, Verifier: rejectAll{}})
+	return bound(t, Config{Network: ShardNetwork(platform, id), Allocations: allocations, Signatures: gcked.Verifier{}, Shard: &ShardConfig{Platform: platform, ID: id}, Verifier: rejectAll{}})
 }
 
 func bound(t testing.TB, c Config) *Engine {

@@ -109,10 +109,11 @@ func (f ChainFees) gasPrice() uint64 {
 // Quote is the minimum Fee of t on chain shard: the chain's transfer or
 // cross-shard minimum, or GasLimit × gas price for contracts.
 func (p *Platform) Quote(shard uint64, t account.Transaction) (uint64, error) {
-	if shard == 0 || shard > uint64(len(p.Shards)) {
-		return 0, fmt.Errorf("shard %d not in platform (shards 1..%d)", shard, len(p.Shards))
+	ps, ok := p.get(shard)
+	if !ok {
+		return 0, fmt.Errorf("shard %d not in platform (shards %v)", shard, p.ids())
 	}
-	f := p.Shards[shard-1].Fees
+	f := ps.Fees
 	switch t.Kind {
 	case account.KindTransfer:
 		return f.Transfer, nil
@@ -133,14 +134,32 @@ func (p *Platform) check() error {
 		return fmt.Errorf("platform: shardCount %d with %d shards", p.ShardCount, len(p.Shards))
 	}
 	for i, s := range p.Shards {
-		if s.ID != uint64(i+1) || s.Network == "" {
-			return fmt.Errorf("platform: shard %d incomplete", i+1)
+		if s.ID == 0 || i > 0 && s.ID <= p.Shards[i-1].ID || s.Network == "" {
+			return fmt.Errorf("platform: shard %d incomplete or out of order", s.ID)
 		}
 		if c, e := hex.DecodeString(s.Chain); e != nil || len(c) == 0 {
-			return fmt.Errorf("platform: shard %d chain unknown (unreachable when saved?)", i+1)
+			return fmt.Errorf("platform: shard %d chain unknown (unreachable when saved?)", s.ID)
 		}
 	}
 	return nil
+}
+
+// get returns shard id; IDs are sparse once the root creates shards.
+func (p *Platform) get(id uint64) (*PlatformShard, bool) {
+	for i := range p.Shards {
+		if p.Shards[i].ID == id {
+			return &p.Shards[i], true
+		}
+	}
+	return nil, false
+}
+
+func (p *Platform) ids() []uint64 {
+	out := make([]uint64, len(p.Shards))
+	for i, s := range p.Shards {
+		out[i] = s.ID
+	}
+	return out
 }
 
 // shard checks a --shard / --dst-shard value. Presence is decided by whether
@@ -153,14 +172,15 @@ func (p *Platform) shard(flag string, given bool, v uint64) (uint64, error) {
 	if v == 0 {
 		return 0, fmt.Errorf("--%s %d: shard numbers are positive", flag, v)
 	}
-	if v > p.ShardCount {
-		return 0, fmt.Errorf("--%s %d: platform has shards 1..%d", flag, v, p.ShardCount)
+	if _, ok := p.get(v); !ok {
+		return 0, fmt.Errorf("--%s %d: platform has shards %v", flag, v, p.ids())
 	}
 	return v, nil
 }
 
 func (p *Platform) chain(s uint64) core.ID {
-	c, _ := hex.DecodeString(p.Shards[s-1].Chain)
+	ps, _ := p.get(s)
+	c, _ := hex.DecodeString(ps.Chain)
 	return core.ID(c)
 }
 
@@ -430,10 +450,10 @@ func openWallet(ctx context.Context, store keycap.Store, id string) (*Wallet, er
 // Sign sets the executing chain and signs t under that chain's ID; the
 // signature covers Shard and DstShard.
 func (w *Wallet) Sign(ctx context.Context, p *Platform, shard uint64, t account.Transaction) (Signed, error) {
-	if shard == 0 || shard > p.ShardCount {
+	if _, ok := p.get(shard); !ok {
 		return Signed{}, fmt.Errorf("shard %d not in platform", shard)
 	}
-	if t.DstShard != nil && (*t.DstShard == 0 || *t.DstShard > p.ShardCount) {
+	if _, ok := p.get(deref(t.DstShard)); t.DstShard != nil && !ok {
 		return Signed{}, fmt.Errorf("destination shard %d not in platform", *t.DstShard)
 	}
 	if t.Kind == account.KindXTransfer && (t.DstShard == nil || !shardcap.Adjacent(shard, *t.DstShard)) {
@@ -470,7 +490,7 @@ func (w *Wallet) Transfer(to assetcap.Address, amount, fee, nonce uint64, dst *u
 // address on every chain, each chain with its own state, and deploys once
 // per chain.
 func (w *Wallet) Deploy(p *Platform, shard uint64, pkg []byte, gas, fee, nonce uint64) (account.Transaction, assetcap.Address, error) {
-	if shard == 0 || shard > uint64(len(p.Shards)) {
+	if _, ok := p.get(shard); !ok {
 		return account.Transaction{}, assetcap.Address{}, fmt.Errorf("shard %d not in platform", shard)
 	}
 	code, e := account.CompressCode(pkg)
@@ -678,7 +698,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		}
 		if *all {
 			var rows []AccountState
-			for s := uint64(1); s <= p.ShardCount; s++ {
+			for _, s := range p.ids() {
 				st, e := gw.Account(ctx, s, a)
 				if e != nil {
 					return fmt.Errorf("shard %d: %w", s, e)
@@ -708,7 +728,8 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e != nil {
 			return e
 		}
-		return print(p.Shards[s-1])
+		ps, _ := p.get(s)
+		return print(ps)
 	case "compile":
 		if *source == "" || *out == "" {
 			return errors.New("compile needs --source and --out")
@@ -1037,4 +1058,18 @@ func (s Signed) transaction() (account.Transaction, error) {
 		return account.Transaction{}, errors.New("signed transaction: shard does not match its data")
 	}
 	return t, nil
+}
+
+func deref(v *uint64) uint64 {
+	if v == nil {
+		return 0
+	}
+	return *v
+}
+
+func (p *Platform) network(s uint64) string {
+	if ps, ok := p.get(s); ok {
+		return ps.Network
+	}
+	return ""
 }
