@@ -5,10 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math/bits"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -19,7 +19,7 @@ import (
 
 // ErrUnavailable marks neighbor data that is not (yet) obtainable. A block
 // failing with it must be retried later, never rejected permanently.
-var ErrUnavailable = errors.New("neighbor data unavailable")
+var ErrUnavailable = fmt.Errorf("neighbor data unavailable: %w", chaincap.ErrDependency)
 
 // Directions of the binary tree, in header order.
 const (

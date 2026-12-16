@@ -334,7 +334,7 @@ func (p *Protocol) validateBackReference(ctx context.Context, history core.Chain
 		return fmt.Errorf("link %d back reference: own ancestor: %w", d, e)
 	}
 	if back != want {
-		return fmt.Errorf("link %d: shard %d@%d references another branch of this shard at slot %d", d, edge.Neighbor, edge.Target, edge.Target-l.Delay)
+		return fmt.Errorf("link %d: shard %d@%d references another branch of this shard at slot %d: %w", d, edge.Neighbor, edge.Target, edge.Target-l.Delay, chaincap.ErrDependency)
 	}
 	return nil
 }

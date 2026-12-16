@@ -10,13 +10,14 @@ import (
 	"sync"
 	"time"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
 // ErrNotCanonical reports a reference to a verified neighbor block that the
 // local view of that neighbor does not select. It is revocable: a later
 // neighbor reorg can make the block canonical again (consensus.md §4).
-var ErrNotCanonical = errors.New("neighbor block is not canonical")
+var ErrNotCanonical = fmt.Errorf("neighbor block is not canonical: %w", chaincap.ErrDependency)
 
 // Candidate answers a height query: block IDs the provider has at Height (its
 // canonical one first, none above its head) and its head. It only guides
@@ -503,7 +504,7 @@ func (s *Sync) VerifyReference(ctx context.Context, shard uint64, slot uint64, i
 		return fmt.Errorf("shard %d block %x is not at slot %d", shard, id, slot)
 	}
 	if prev != "" && h.Parent != prev {
-		return fmt.Errorf("shard %d block %x does not extend the previous reference %x", shard, id, prev)
+		return fmt.Errorf("shard %d block %x does not extend the previous reference %x: %w", shard, id, prev, chaincap.ErrDependency)
 	}
 	if got, ok := c.canonical(h.Height); !ok || got != id {
 		return fmt.Errorf("%w: shard %d slot %d", ErrNotCanonical, shard, slot)

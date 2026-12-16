@@ -7,6 +7,11 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
+// ErrDependency marks a block whose external dependencies do not match
+// the current branch. Reject the candidate, but allow new proposals after
+// synchronization or branch selection. It does not authorize a rewind.
+var ErrDependency = errors.New("block dependency not confirmed")
+
 // BranchProtocol is the optional single-parent branch capability. General
 // Protocols and Blocks remain free to describe other ancestry topologies.
 type BranchProtocol interface {

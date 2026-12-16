@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -576,7 +577,7 @@ func TestBackReference(t *testing.T) {
 			// A wrong ancestor: B[K] built on another branch of A.
 			src.forged = map[string]core.ID{fmt.Sprint(4, "@", k): fakeRef(2, 0)}
 			e := c.candidate(2*k, func(*composed.Header) {})
-			if e == nil || errors.Is(e, shardcap.ErrUnavailable) || !strings.Contains(e.Error(), "another branch") {
+			if !errors.Is(e, chaincap.ErrDependency) || errors.Is(e, shardcap.ErrUnavailable) || !strings.Contains(e.Error(), "another branch") {
 				t.Fatalf("wrong ancestor: %v", e)
 			}
 			// h = 2K+1 compares with A's block at slot 1, not the genesis.
