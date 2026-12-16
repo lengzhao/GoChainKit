@@ -15,8 +15,7 @@
 #   5. cross-shard transfers to oneself 1 -> 2 and 2 -> 1 (S4 neighbor
 #      credit: no relay, claim or second signature; only the source chain
 #      charges and advances its nonce; the destination balance grows by the
-#      full amount; the wallet reports this as an unverified observation,
-#      per-transaction arrival comes with S6);
+#      full amount; the gateway verifies the source block reference);
 #   6. Go contract: compile, deploy the same package on chains 1 and 2
 #      (independent addresses, no salt search, fee = gas used × that chain's
 #      gas price), independent calls, reverted call leaves no state, receipts.
@@ -145,14 +144,12 @@ cross_transfer() {
 	wallet transfer --shard "$src" --dst-shard "$dst" --key "$A" --to "$AADDR" --amount "$amount" --wait \
 		--timeout "$WAIT_TIMEOUT" --observe-timeout "$OBSERVE_TIMEOUT"
 	[ "$(field "$OUT" submitted.kind)" = xtransfer ] && [ "$(field "$OUT" submitted.dstShard)" = "$dst" ] && [ "$(field "$OUT" submitted.fee)" = "$fee" ] || die "$src->$dst transaction"
-	# Until S6 the wallet only reports an unverified balance change.
-	[ "$(field "$OUT" destination.observation)" = balance_increase_observed ] && [ "$(field "$OUT" destination.verified)" = False ] && [ "$(field "$OUT" destination.amount)" = "$amount" ] || die "$src->$dst destination observation"
-	grep -q credited <<<"$OUT" && die "$src->$dst claims arrival before S6"
+	[ "$(field "$OUT" transfer.reached)" = True ] && [ "$(field "$OUT" transfer.status.status)" = credited ] && [ "$(field "$OUT" transfer.status.amount)" = "$amount" ] && [ "$(field "$OUT" transfer.status.dst)" = "$dst" ] || die "$src->$dst transfer tracking"
 	bal
 	echo "Shard $src: $sb -> $(field "$OUT" $(( src - 1 )).balance) | Shard $dst: $db -> $(field "$OUT" $(( dst - 1 )).balance)"
 	[ "$(field "$OUT" $(( src - 1 )).balance)" = $((sb - amount - fee)) ] && [ "$(field "$OUT" $(( src - 1 )).nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
 	[ "$(field "$OUT" $(( dst - 1 )).balance)" = $((db + amount)) ] && [ "$(field "$OUT" $(( dst - 1 )).nonce)" = "$dn" ] || die "$src->$dst destination credit/nonce"
-	pass "chain $src -> chain $dst: destination balance +$amount observed (unverified until S6), fee $fee only on chain $src, only chain $src's nonce advanced"
+	pass "chain $src -> chain $dst: destination balance +$amount verified by transaction, fee $fee only on chain $src, only chain $src's nonce advanced"
 }
 
 echo; echo "== 1. platform, per-chain fees, one address on every chain"

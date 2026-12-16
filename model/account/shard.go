@@ -525,15 +525,24 @@ func (e *Engine) admitRules(t Transaction, next model.ExecutionContext) error {
 	return err
 }
 
+// ReceiptEnvelope returns the first-hop message, if this is a neighbor send.
+func ReceiptEnvelope(data []byte) (shardcap.Envelope, bool, error) {
+	if len(data) == 0 || data[0] != receiptEnvelope {
+		return shardcap.Envelope{}, false, nil
+	}
+	m, err := shardcap.DecodeEnvelope(data[1:])
+	return m, true, err
+}
+
 // OutboundEnvelopes implements cap/shard.Outbound: the envelopes one block's
 // receipts send, in execution order.
 func (e *Engine) OutboundEnvelopes(receipts []core.Receipt) ([]shardcap.Envelope, error) {
 	var out []shardcap.Envelope
 	for _, r := range receipts {
-		if len(r.Data) == 0 || r.Data[0] != receiptEnvelope {
+		m, ok, err := ReceiptEnvelope(r.Data)
+		if !ok {
 			continue
 		}
-		m, err := shardcap.DecodeEnvelope(r.Data[1:])
 		if err != nil {
 			return nil, err
 		}

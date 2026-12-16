@@ -436,3 +436,12 @@ func TestTrackingBudgetIsSeparate(t *testing.T) {
 		t.Fatal("tracking did not outlast --timeout; the test proves nothing")
 	}
 }
+
+func TestUnreadableOriginDoesNotRevokeArrival(t *testing.T) {
+	k := tracker{t: &Tracking{}}
+	k.observe(time.Time{}, TransferStatus{Status: TransferCredited, Hops: []TransferHop{{Verified: true, Block: "a"}, {Verified: true, Block: "b"}}})
+	k.observe(time.Time{}, TransferStatus{Status: TransferIncomplete, Hops: []TransferHop{{Error: "source unavailable"}}})
+	if k.t.History[1].Revoked {
+		t.Fatal(k.t.History)
+	}
+}

@@ -1,0 +1,94 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	sc "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	"github.com/lengzhao/GoChainKit/replication/neighbor"
+)
+
+func TestAdjacentTransferQuery(t *testing.T) {
+	mf, _, _, _ := gatewayFixture(t)
+	tx := strings.Repeat("ab", 32)
+	for _, tc := range []struct {
+		mode, status string
+		final        bool
+	}{
+		{"unknown", "unknown", false}, {"pending", "in_flight", false}, {"fork", "incomplete", false}, {"badTx", "incomplete", false}, {"offline", "incomplete", false}, {"arrived", "credited", false}, {"final", "credited", true},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindTransfer, Origin: 1, NextHop: 2, Dst: 2, Platform: mf.PlatformID(), Payload: sc.Transfer{Amount: 42}.Encode()}
+			for i := range m.OriginTx {
+				m.OriginTx[i] = 0xab
+			}
+			if tc.mode == "badTx" {
+				m.OriginTx[0] = 0
+			}
+			block := func(height uint64) composed.Envelope {
+				return composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Height: height, Links: make([]*composed.Link, sc.Directions)}}
+			}
+			src := block(3)
+			dst := block(3 + mf.Delay())
+			dst.Header.Links[sc.Parent] = &composed.Link{Ref: []byte(src.ID())}
+			if tc.mode == "fork" {
+				dst.Header.Links[sc.Parent].Ref[0] ^= 1
+			}
+			node := func(id uint64, b composed.Envelope) string {
+				head := block(b.Header.Height + 1)
+				if tc.mode == "final" || id == 1 {
+					head.Header.Finality, _ = json.Marshal(poa.Finality{Finalized: poa.Checkpoint{Height: b.Header.Height, ID: []byte(b.ID())}})
+				}
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					enc := json.NewEncoder(w)
+					switch {
+					case id == 2 && tc.mode == "offline":
+						w.WriteHeader(503)
+					case r.URL.Path == "/v1/receipts/"+tx:
+						if tc.mode == "unknown" {
+							w.WriteHeader(404)
+							return
+						}
+						enc.Encode(map[string]any{"id": tx, "blockId": fmt.Sprintf("%x", src.ID()), "data": append([]byte{6}, m.Encode()...)})
+					case strings.Contains(r.URL.Path, "/heights/"):
+						v := neighbor.Candidate{Height: b.Header.Height, Head: head.ID(), HeadHeight: head.Header.Height, IDs: []core.ID{b.ID()}}
+						if id == 2 && tc.mode == "pending" {
+							v.IDs = nil
+							v.HeadHeight = b.Header.Height - 1
+						}
+						enc.Encode(v)
+					default:
+						env := b
+						if strings.HasSuffix(r.URL.Path, fmt.Sprintf("%x", head.ID())) {
+							env = head
+						}
+						raw, _ := composed.EncodeNeighbor(env)
+						enc.Encode(map[string]any{"shard": id, "hash": fmt.Sprintf("%x", env.ID()), "raw": raw})
+					}
+				}))
+				t.Cleanup(server.Close)
+				return server.URL
+			}
+			g, err := NewGateway(mf, [][]string{{node(1, src)}, {node(2, dst)}}, http.DefaultClient)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gw := httptest.NewServer(g.Handler())
+			defer gw.Close()
+			status, out, _ := call(t, "GET", gw.URL+"/v1/transfers/1/"+tx, nil)
+			if status != 200 || out["status"] != tc.status || out["final"] != tc.final || out["tx"] != tx {
+				t.Fatalf("%d %#v", status, out)
+			}
+			if tc.status == "credited" && out["amount"] != "42" {
+				t.Fatal(out)
+			}
+		})
+	}
+}

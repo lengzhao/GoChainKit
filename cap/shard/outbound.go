@@ -32,6 +32,12 @@ const (
 // TopologyBinaryTree uses one-based heap numbering. ID zero is single-chain only.
 const TopologyBinaryTree = "binary-tree/v2"
 
+// Adjacent reports whether two nonzero IDs share a parent-child edge.
+// Active membership is checked separately by the caller.
+func Adjacent(a, b uint64) bool {
+	return a != 0 && b != 0 && (a>>1 == b || b>>1 == a)
+}
+
 // Neighbor computes the adjacent ID if representable, independent of activation.
 func Neighbor(id uint64, d int) (uint64, bool) {
 	if id == 0 {

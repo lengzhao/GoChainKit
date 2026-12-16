@@ -232,3 +232,15 @@ func TestGatewayCarriesDeployTransactions(t *testing.T) {
 		t.Fatalf("oversized body: status %d", status)
 	}
 }
+
+func TestRejectNonAdjacentBeforeForwarding(t *testing.T) {
+	_, fakes, gw, _ := gatewayFixture(t)
+	for _, dst := range []*uint64{nil, account.ShardID(0), account.ShardID(2), account.ShardID(4)} {
+		raw, _ := json.Marshal(account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(2), DstShard: dst, Nonce: 1, Amount: 1})
+		body, _ := json.Marshal(map[string][]byte{"data": raw})
+		status, _, _ := call(t, "POST", gw.URL+"/v1/transactions", body)
+		if status != 422 || fakes[1].hits.Load() != 0 {
+			t.Fatal(status, dst)
+		}
+	}
+}

@@ -175,6 +175,9 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 
 	// Cross-shard to oneself: DstShard is signed; changing it fails.
 	dst := uint64(3)
+	if _, err := w.Sign(ctx, f.platform, 2, w.Transfer(w.Addr, 5, 1, 2, &dst)); err == nil {
+		t.Fatal("signed sibling transfer")
+	}
 	xs, err := w.Sign(ctx, f.platform, 1, w.Transfer(w.Addr, 5, 1, 2, &dst))
 	if err != nil {
 		t.Fatal(err)
