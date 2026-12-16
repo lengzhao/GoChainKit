@@ -23,6 +23,7 @@ func TestAdjacentTransferQuery(t *testing.T) {
 		final        bool
 	}{
 		{"unknown", "unknown", false}, {"pending", "in_flight", false}, {"fork", "incomplete", false}, {"badTx", "incomplete", false}, {"offline", "incomplete", false}, {"arrived", "credited", false}, {"final", "credited", true},
+		{"notCarried", "incomplete", false}, {"listOffline", "incomplete", false}, {"badList", "incomplete", false}, {"dstListOffline", "credited", false},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindTransfer, Origin: 1, NextHop: 2, Dst: 2, Platform: mf.PlatformID(), Payload: sc.Transfer{Amount: 42}.Encode()}
@@ -36,6 +37,13 @@ func TestAdjacentTransferQuery(t *testing.T) {
 				return composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Height: height, Links: make([]*composed.Link, sc.Directions)}}
 			}
 			src := block(3)
+			list := []sc.Envelope{m}
+			if tc.mode == "notCarried" {
+				other := m
+				other.OriginTx[1] ^= 1
+				list = []sc.Envelope{other}
+			}
+			src.Header.Links[sc.Left] = &composed.Link{Out: sc.OutRoot(m.Platform, 1, 3, 2, list)}
 			dst := block(3 + mf.Delay())
 			dst.Header.Links[sc.Parent] = &composed.Link{Ref: []byte(src.ID())}
 			if tc.mode == "fork" {
@@ -57,6 +65,19 @@ func TestAdjacentTransferQuery(t *testing.T) {
 							return
 						}
 						enc.Encode(map[string]any{"id": tx, "blockId": fmt.Sprintf("%x", src.ID()), "data": append([]byte{6}, m.Encode()...)})
+					case strings.Contains(r.URL.Path, "/outbox/"):
+						if tc.mode == "listOffline" || tc.mode == "dstListOffline" && id == 2 {
+							w.WriteHeader(503)
+							return
+						}
+						items := [][]byte{}
+						for _, x := range list {
+							items = append(items, x.Encode())
+						}
+						if tc.mode == "badList" {
+							items = append(items, items[0])
+						}
+						enc.Encode(neighbor.Page{Block: src.ID(), NextHop: 2, Pages: 1, Count: uint32(len(items)), Items: items})
 					case strings.Contains(r.URL.Path, "/heights/"):
 						v := neighbor.Candidate{Height: b.Header.Height, Head: head.ID(), HeadHeight: head.Header.Height, IDs: []core.ID{b.ID()}}
 						if id == 2 && tc.mode == "pending" {
@@ -88,6 +109,24 @@ func TestAdjacentTransferQuery(t *testing.T) {
 			}
 			if tc.status == "credited" && out["amount"] != "42" {
 				t.Fatal(out)
+			}
+			// Evidence failures: a list contradicting the receipt is a
+			// conflict; an unreadable or unverifiable list is a read error,
+			// which wallets never take as a revocation.
+			hops, _ := out["hops"].([]any)
+			var dstHop map[string]any
+			if len(hops) == 2 {
+				dstHop, _ = hops[1].(map[string]any)
+			}
+			switch tc.mode {
+			case "notCarried":
+				if dstHop == nil || dstHop["conflict"] == nil || dstHop["verified"] != false {
+					t.Fatal(out)
+				}
+			case "listOffline", "badList":
+				if dstHop == nil || dstHop["error"] == nil || dstHop["conflict"] != nil || dstHop["verified"] != false {
+					t.Fatal(out)
+				}
 			}
 		})
 	}

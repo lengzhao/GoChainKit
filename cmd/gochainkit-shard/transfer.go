@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -174,19 +175,108 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 		// Canonical execution consumes the entire referenced list before user
 		// transactions. A different source fork at the same slot proves no credit.
 		dst.Error = ""
+		referenced := false
 		for dir, link := range block.Header.Links {
 			n, exists := sc.Neighbor(m.Dst, dir)
 			if exists && n == s.Origin && link != nil && bytes.Equal(link.Ref, raw) {
-				dst.Role = "credited"
-				dst.Block = hex.EncodeToString([]byte(target))
-				dst.Height, dst.ActualSlot = dst.Slot, dst.Slot
-				dst.Verified, dst.Found = true, true
-				s.Status, s.Final = api.TransferCredited, s.Hops[0].Final && dst.Final
-				return
+				referenced = true
 			}
 		}
-		dst.Final = false
-		dst.Conflict = "destination references another source block"
+		if !referenced {
+			dst.Final = false
+			dst.Conflict = "destination references another source block"
+			return
+		}
+		// Execution evidence: the referenced source header commits the
+		// complete list it sends to the destination. The destination's own
+		// archive (the list it consumed) is asked first, then the source.
+		switch e := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, m); {
+		case errors.Is(e, errNotCarried):
+			dst.Final = false
+			dst.Conflict = e.Error()
+			return
+		case e != nil:
+			dst.Final = false
+			dst.Error = e.Error()
+			return
+		}
+		dst.Role = "credited"
+		dst.Block = hex.EncodeToString([]byte(target))
+		dst.Height, dst.ActualSlot = dst.Slot, dst.Slot
+		dst.Verified, dst.Found = true, true
+		s.Status, s.Final = api.TransferCredited, s.Hops[0].Final && dst.Final
 		return
+	}
+}
+
+// errNotCarried marks a referenced source block whose committed list to the
+// destination does not contain the message: a contradiction, not a read
+// failure.
+var errNotCarried = errors.New("referenced source block does not carry this message")
+
+// carries checks that source block b (of shard origin, already identified by
+// its ID) sends envelope m in its list to m.Dst: the complete list must hash
+// to the out root b's header commits for that direction, and contain m's
+// exact bytes. Providers are tried in order; a list that is unreadable from
+// all of them is an error other than errNotCarried.
+func carries(ctx context.Context, providers []*neighbor.Client, b composed.Envelope, origin uint64, m sc.Envelope) error {
+	root := []byte(nil)
+	for dir, link := range b.Header.Links {
+		if n, ok := sc.Neighbor(origin, dir); ok && n == m.Dst && link != nil {
+			root = link.Out
+		}
+	}
+	if root == nil {
+		return fmt.Errorf("%w: no link to shard %d", errNotCarried, m.Dst)
+	}
+	want := m.Encode()
+	var errs []error
+	for _, p := range providers {
+		items, e := outbox(ctx, p, origin, b.ID(), m.Dst)
+		if e != nil {
+			errs = append(errs, e)
+			continue
+		}
+		msgs := make([]sc.Envelope, 0, len(items))
+		found := false
+		for _, raw := range items {
+			x, e := sc.DecodeEnvelope(raw)
+			if e != nil {
+				break
+			}
+			msgs = append(msgs, x)
+			found = found || bytes.Equal(x.Encode(), want)
+		}
+		if len(msgs) != len(items) || !bytes.Equal(sc.OutRoot(m.Platform, origin, b.Header.Height, m.Dst, msgs), root) {
+			// A provider serving a wrong list proves nothing; ask the next.
+			errs = append(errs, fmt.Errorf("%s: list does not match the committed out root", p.Name()))
+			continue
+		}
+		if !found {
+			return errNotCarried
+		}
+		return nil
+	}
+	return fmt.Errorf("message list unavailable: %w", errors.Join(errs...))
+}
+
+// outbox reads every page of the list block id of shard sends to nextHop.
+func outbox(ctx context.Context, c *neighbor.Client, shard uint64, id core.ID, nextHop uint64) ([][]byte, error) {
+	var items [][]byte
+	for page := uint32(0); ; page++ {
+		p, e := c.Outbox(ctx, shard, id, nextHop, page)
+		if e != nil {
+			return nil, e
+		}
+		if p.Block != id || p.NextHop != nextHop || p.Index != page || p.Pages == 0 {
+			return nil, fmt.Errorf("%s: outbox page for another list", c.Name())
+		}
+		items = append(items, p.Items...)
+		if page+1 >= p.Pages {
+			if uint32(len(items)) != p.Count {
+				return nil, fmt.Errorf("%s: outbox has %d of %d items", c.Name(), len(items), p.Count)
+			}
+			return items, nil
+		}
 	}
 }
