@@ -434,18 +434,21 @@ func (p *chainSync) handle(ctx context.Context, peer string, raw []byte) (out []
 		if e != nil {
 			return nil, localService(e)
 		}
-		if encodedSize(resp.Blocks)+len(v) > 2*1024*1024 {
-			if len(resp.Blocks) == 0 {
-				return nil, fmt.Errorf("block exceeds sync page budget")
-			}
+		if len(resp.Blocks) > 0 && encodedSize(resp.Blocks)+len(v) > syncPageBytes {
 			break
 		}
 		resp.Blocks = append(resp.Blocks, v)
 		resp.Cursor = []byte(id)
+		if len(v) > syncPageBytes {
+			// A block above the page budget travels alone; refusing it
+			// would leave every peer behind it forever (shard 12/16).
+			break
+		}
 	}
-	resp.Transactions, e = p.pendingBytes(ctx, peer, (11<<18)-encodedSize(resp.Blocks))
-	if e != nil {
-		return nil, localService(e)
+	if budget := syncResponseBytes - encodedSize(resp.Blocks); budget > 0 {
+		if resp.Transactions, e = p.pendingBytes(ctx, peer, budget); e != nil {
+			return nil, localService(e)
+		}
 	}
 	return json.Marshal(resp)
 }
@@ -492,7 +495,7 @@ func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([
 	if resp.Descriptor != p.Rules.Protocol() {
 		return cursor, fmt.Errorf("incompatible protocol")
 	}
-	if len(resp.Blocks) > 32 || encodedSize(resp.Blocks) > 2*1024*1024 || encodedSize(resp.Transactions)+encodedSize(resp.Blocks) > 11<<18 {
+	if !pageFits(resp) {
 		return cursor, fmt.Errorf("oversized block page")
 	}
 	p.mu.Lock()
@@ -531,6 +534,26 @@ func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([
 	}
 	return cursor, nil
 }
+
+// A sync page carries up to 32 blocks within syncPageBytes, plus pending
+// transactions within syncResponseBytes. A single block larger than the page
+// budget is sent alone without transactions: the protocol's DecodeBlock and
+// the transport bound its size. Before, such a block was refused with "block
+// exceeds sync page budget", so a valid block holding a large contract deploy
+// (2.36 MB under a 2 MiB budget) never left its producer and every member that
+// included the deploy lost its slot to the others' fill blocks.
+const (
+	syncPageBytes     = 2 << 20
+	syncResponseBytes = 11 << 18
+)
+
+func pageFits(m syncMessage) bool {
+	if len(m.Blocks) == 1 && len(m.Blocks[0]) > syncPageBytes {
+		return len(m.Transactions) == 0
+	}
+	return len(m.Blocks) <= 32 && encodedSize(m.Blocks) <= syncPageBytes && encodedSize(m.Transactions)+encodedSize(m.Blocks) <= syncResponseBytes
+}
+
 func encodedSize(values [][]byte) int {
 	n := 0
 	for _, v := range values {

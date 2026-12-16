@@ -86,7 +86,8 @@ func NewLibp2p(cfg Config, d Deps) (*Transport, error) {
 		return nil, err
 	}
 	if cfg.MaxMessageBytes == 0 {
-		cfg.MaxMessageBytes = 4 << 20
+		// 8 MiB carries a lone 4 MiB block in a sync page (base64 in JSON).
+		cfg.MaxMessageBytes = 8 << 20
 	}
 	if cfg.MaxMessageBytes < 128 || cfg.MaxMessageBytes > 32<<20 {
 		return nil, fmt.Errorf("network: message limit must be 128..33554432")

@@ -931,7 +931,9 @@ func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, observe 
 	}
 	r, e := gw.Wait(ctx, signed.ID, signed.Shard)
 	if e != nil {
-		return e
+		// Keep what the submission established: the nonce the wallet chose
+		// and the node's admission tell a missing predecessor from a drop.
+		return fmt.Errorf("%w (nonce %d, admission %q)", e, signed.Nonce, a.Status)
 	}
 	if e = r.decode(result); e != nil {
 		return e

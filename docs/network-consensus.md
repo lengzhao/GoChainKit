@@ -43,7 +43,7 @@ consensus/pow 的 interval 控制挖矿尝试间隔，mining 默认为 true，�
 
 导入器同时执行侧链准入（见 [存储·侧链准入](storage.md#侧链准入)）：执行前先调用账本的 `AdmitBranch`，按分叉深度、PoW 工作量比例和侧块总量拒绝；另外按来源 peer 配额限流。`replication/sync` 用 `replication.WithPeer` 在上下文中标注拉取对象，这个对象是 Router 请求的已认证 PeerID。`replication/importer` 的 `peerSideBlocks`（默认 256）限制单个 peer 在每个 `peerSideWindow`（默认 `1m`）内导致保存的侧块数：未成为主链的块计 1，切换主链时按被分离的块数计，这样同分换头的刷块（例如权威成员反复重签自己的 slot）也受限。配额用完后，该 peer 再发来不延伸链头的块就拒绝（`peer_quota`），窗口结束后恢复；跟踪的 peer 数最多 4096 个。本地出块不带 peer，不受配额限制。`peerSideBlocks` 取负数停用配额。拒绝原因计入 `gochainkit_blocks_rejected_total`。
 
-`replication/sync` 通过 `SyncDeps` 接收分支协议、只读账本视图、交易池、网络和导入器，负责主链分页追赶及交易传播。账本实现 `chain.AncestorIndex`（分支账本，格式 4 起）时，服务端直接按持久化 canonical 高度索引定位，冷启动第一页也只读取页内的块；否则缓存主链 ID 索引，链头变化时只从共同祖先增量更新。两种方式单次请求都只读取返回页内的区块。它通过显式注入的 MessageRouter 注册 `chain/sync/v1`；停止时注销路由、拒绝新请求、取消并等待已进入的处理器，再上报故障。Router 是同一 Network Handler 的唯一所有者，正文服务等其他消费者注册独立路由。见 [路由与引用正文](reference-bodies.md)。
+`replication/sync` 通过 `SyncDeps` 接收分支协议、只读账本视图、交易池、网络和导入器，负责主链分页追赶及交易传播。账本实现 `chain.AncestorIndex`（分支账本，格式 4 起）时，服务端直接按持久化 canonical 高度索引定位，冷启动第一页也只读取页内的块；否则缓存主链 ID 索引，链头变化时只从共同祖先增量更新。两种方式单次请求都只读取返回页内的区块。每页最多 32 块、2 MiB；超过 2 MiB 的单个区块（例如携带大合约部署包）单独成页且不附带待传播交易，其大小由协议的 DecodeBlock 与传输层限制约束，因此 `network/libp2p` 默认 `maxMessageBytes` 为 8 MiB，可承载 base64 编码后的 4 MiB 区块。它通过显式注入的 MessageRouter 注册 `chain/sync/v1`；停止时注销路由、拒绝新请求、取消并等待已进入的处理器，再上报故障。Router 是同一 Network Handler 的唯一所有者，正文服务等其他消费者注册独立路由。见 [路由与引用正文](reference-bodies.md)。
 
 ### 发送方身份、断开与广播
 
