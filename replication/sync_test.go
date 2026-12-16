@@ -466,3 +466,78 @@ func TestSyncServeReadsBoundedAndFollowsReorg(t *testing.T) {
 		t.Fatalf("stale side-branch locator must fall back to genesis page: %d %v", len(got), got[:1])
 	}
 }
+
+// sizedProtocol encodes a block as its ID padded to sizes[ID] bytes.
+type sizedProtocol struct {
+	linearProtocol
+	sizes map[core.ID]int
+}
+
+func (p sizedProtocol) EncodeBlock(b core.Block) ([]byte, error) {
+	out := []byte(b.ID() + "|")
+	return append(out, make([]byte, max(0, p.sizes[b.ID()]-len(out)))...), nil
+}
+func (p sizedProtocol) DecodeBlock(raw []byte) (core.Block, error) {
+	for i, c := range raw {
+		if c == '|' {
+			return powTestBlock(raw[:i]), nil
+		}
+	}
+	return nil, errors.New("no ID")
+}
+
+type pageRouter struct {
+	messagecap.MessageRouter
+	server *chainSync
+}
+
+func (r pageRouter) Request(ctx context.Context, peer, _ string, raw []byte) ([]byte, error) {
+	return r.server.handle(ctx, "client", raw)
+}
+
+type recordingImporter struct {
+	replicationcap.BlockImporter
+	ids *[]core.ID
+}
+
+func (i recordingImporter) Import(_ context.Context, b core.Block, _ *core.ExecutionResult) error {
+	*i.ids = append(*i.ids, b.ID())
+	return nil
+}
+
+// Regression (shard 12/16, VALIDATORS=7 wallet demo): a block holding the
+// counter contract deploy encodes to 2.36 MB. The sync server refused any
+// block above its 2 MiB page budget, so the block never reached a peer; each
+// member that included the deploy lost its slot, the deploy never confirmed
+// and the later Incr call waited behind it forever. A larger block must travel
+// alone in its own page, between ordinary pages.
+func TestSyncCarriesBlockAboveThePageBudgetAlone(t *testing.T) {
+	parents := map[core.ID]core.ID{"a": "genesis", "big": "a", "c": "big"}
+	sizes := map[core.ID]int{"a": 1 << 20, "big": 2355538, "c": 1 << 20}
+	rules := sizedProtocol{linearProtocol{parents: parents}, sizes}
+	head, reads := core.ID("c"), 0
+	server := &chainSync{SyncDeps: SyncDeps{Rules: rules, Ledger: countingLedger{head: &head, reads: &reads}, Pool: powTestPool{}}}
+	clientHead, clientReads := core.ID("genesis"), 0
+	var imported []core.ID
+	client := &chainSync{SyncDeps: SyncDeps{Rules: rules, Ledger: countingLedger{head: &clientHead, reads: &clientReads}, Pool: powTestPool{}, Router: pageRouter{server: server}, Importer: recordingImporter{ids: &imported}}}
+	ctx := context.Background()
+	cursor := []byte("genesis")
+	for page := 0; page < 4 && string(cursor) != "c"; page++ {
+		var e error
+		if cursor, e = client.syncPeer(ctx, "server", cursor); e != nil {
+			t.Fatalf("page %d after %v: %v", page, imported, e)
+		}
+	}
+	if len(imported) != 3 || imported[0] != "a" || imported[1] != "big" || imported[2] != "c" {
+		t.Fatalf("imported %v, want [a big c]", imported)
+	}
+	// The lone page holds exactly the large block and no transactions; a
+	// page with a large block beside another, or with transactions, is refused.
+	big := make([]byte, 2355538)
+	if !pageFits(syncMessage{Blocks: [][]byte{big}}) {
+		t.Fatal("lone large block refused")
+	}
+	if pageFits(syncMessage{Blocks: [][]byte{big, []byte("x")}}) || pageFits(syncMessage{Blocks: [][]byte{big}, Transactions: [][]byte{[]byte("t")}}) {
+		t.Fatal("large block accepted beside other items")
+	}
+}
