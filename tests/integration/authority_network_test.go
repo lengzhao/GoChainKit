@@ -50,6 +50,7 @@ type authorityNode struct {
 	api      *apihttp.Server
 	voter    *poa.Voter
 	choice   *poa.Choice
+	sealer   *poa.Sealer // nil without a producer
 	cancel   context.CancelFunc
 	done     chan struct{}
 	err      error // published by close(done)
@@ -188,6 +189,9 @@ func startAuthority(t *testing.T, path string, producer int, clock func() time.T
 	must(e)
 	run, cancel := context.WithCancel(ctx)
 	out := &authorityNode{ledger: s, protocol: p, network: n, api: http, voter: voter, choice: branch, cancel: cancel, done: make(chan struct{})}
+	if sl, ok := signing.(*poa.Sealer); ok {
+		out.sealer = sl
+	}
 	go func() { out.err = runner.Run(run); close(out.done) }()
 	t.Cleanup(func() { out.stop(t) })
 	authorityWait(t, []*authorityNode{out}, func() bool { return len(n.Addresses()) > 0 && len(http.Addresses()) > 0 })
