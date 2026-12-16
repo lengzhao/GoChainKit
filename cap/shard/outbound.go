@@ -5,10 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"math/bits"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -19,7 +19,7 @@ import (
 
 // ErrUnavailable marks neighbor data that is not (yet) obtainable. A block
 // failing with it must be retried later, never rejected permanently.
-var ErrUnavailable = errors.New("neighbor data unavailable")
+var ErrUnavailable = fmt.Errorf("neighbor data unavailable: %w", chaincap.ErrDependency)
 
 // Directions of the binary tree, in header order.
 const (
@@ -31,6 +31,12 @@ const (
 
 // TopologyBinaryTree uses one-based heap numbering. ID zero is single-chain only.
 const TopologyBinaryTree = "binary-tree/v2"
+
+// Adjacent reports whether two nonzero IDs share a parent-child edge.
+// Active membership is checked separately by the caller.
+func Adjacent(a, b uint64) bool {
+	return a != 0 && b != 0 && (a>>1 == b || b>>1 == a)
+}
 
 // Neighbor computes the adjacent ID if representable, independent of activation.
 func Neighbor(id uint64, d int) (uint64, bool) {

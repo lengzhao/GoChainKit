@@ -35,6 +35,7 @@ import (
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
@@ -65,8 +66,8 @@ Fees are quoted by the executing chain: without --fee the wallet pays the
 chain's minimum (contracts: gas × the chain's gas price); an explicit --fee
 below it is refused before signing. A cross-shard transfer charges only the
 executing chain and credits the full amount on --dst-shard; with --wait the
-wallet also samples the recipient's destination balance and reports the
-change as unverified (it is not bound to the transaction until S6).
+wallet tracks the transaction until arrival by default. Older gateways
+without transfer tracking only report an unverified balance change.
 
 transfer, deploy and call with --offline only sign: they need --platform and
 --nonce, print the signed transaction and send nothing. --wait waits for
@@ -434,6 +435,9 @@ func (w *Wallet) Sign(ctx context.Context, p *Platform, shard uint64, t account.
 	}
 	if t.DstShard != nil && (*t.DstShard == 0 || *t.DstShard > p.ShardCount) {
 		return Signed{}, fmt.Errorf("destination shard %d not in platform", *t.DstShard)
+	}
+	if t.Kind == account.KindXTransfer && (t.DstShard == nil || !shardcap.Adjacent(shard, *t.DstShard)) {
+		return Signed{}, fmt.Errorf("cross-shard transfer requires a destination adjacent to shard %d", shard)
 	}
 	t.Shard = account.ShardID(shard)
 	chain := p.chain(shard)
@@ -927,7 +931,9 @@ func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, observe 
 	}
 	r, e := gw.Wait(ctx, signed.ID, signed.Shard)
 	if e != nil {
-		return e
+		// Keep what the submission established: the nonce the wallet chose
+		// and the node's admission tell a missing predecessor from a drop.
+		return fmt.Errorf("%w (nonce %d, admission %q)", e, signed.Nonce, a.Status)
 	}
 	if e = r.decode(result); e != nil {
 		return e

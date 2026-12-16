@@ -219,7 +219,7 @@ func (p *branchImporter) Import(ctx context.Context, b core.Block, r *core.Execu
 func rejectReason(e error) (string, bool) {
 	var local *replicationcap.LocalServiceError
 	var committed *core.CommittedError
-	if errors.As(e, &local) || errors.As(e, &committed) || errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
+	if errors.As(e, &local) || errors.As(e, &committed) || errors.Is(e, chaincap.ErrDependency) || errors.Is(e, context.Canceled) || errors.Is(e, context.DeadlineExceeded) {
 		return "", false
 	}
 	var side *chaincap.SideBranchError

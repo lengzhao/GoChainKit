@@ -87,7 +87,7 @@ node:
 | 运维端点 | `api/http/ops`（挂在 `admin.modules`） | 不启用 | `/healthz`、`/readyz`、`/metrics` 都要令牌；`probeTimeout` 2s，`minPeers` 0（多节点网络建议设为 ≥1） |
 | 封禁持久化 | `network/libp2p.banFile` | 空（封禁操作失败） | 私有持久目录；文件损坏时网络启动失败（fail closed） |
 | 入站流 | `network/libp2p.maxInboundPerPeer` | 4（1..32，全局 32） | 默认 |
-| 网络消息 | `network/libp2p.maxMessageBytes` / `timeout` | 4 MiB / 5s | 默认 |
+| 网络消息 | `network/libp2p.maxMessageBytes` / `timeout` | 8 MiB / 5s | 默认 |
 | 在线备份 | `storage/admin.socket` | 不启用 | 启用；父目录 0700，socket 0600，只有 `GET /v1/snapshot` |
 | 最大分叉深度 | `storage/kv.sideBranches.maxForkDepth` | 64 | 默认；应不大于 `prune --retain`；负数停用（不安全） |
 | 侧块上限 | `sideBranches.maxBlocks` / `minWorkPercent` | 1024 / 25 | 默认 |

@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/shard"
@@ -61,6 +62,7 @@ func NewGateway(mf *shard.Manifest, endpoints [][]string, c *http.Client) (*Gate
 
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /v1/transfers/{origin}/{tx}", g.transfer)
 	mux.HandleFunc("GET /v1/shards", g.list)
 	mux.HandleFunc("GET /v1/shards/{id}/{path...}", g.perShard)
 	mux.HandleFunc("GET /v1/accounts/{address}", g.account)
@@ -251,6 +253,10 @@ func (g *Gateway) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := *tx.Shard
+	if tx.Kind == account.KindXTransfer && (tx.DstShard == nil || *tx.DstShard > g.mf.ShardCount || !shardcap.Adjacent(s, *tx.DstShard)) {
+		gatewayError(w, http.StatusUnprocessableEntity, "invalid_transaction", "cross-shard transfer requires an adjacent destination on this platform")
+		return
+	}
 	rep, e := g.do(r.Context(), g.shards[s-1], "POST", "/v1/transactions", body)
 	if e != nil {
 		gatewayError(w, http.StatusBadGateway, "shard_unavailable", e.Error())

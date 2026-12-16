@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -602,7 +603,7 @@ func TestReorgInvalidatesCanonicalMapping(t *testing.T) {
 	if e != nil || in[0].Block != b2 || len(in[0].Items) != 1 || string(in[0].Items[0]) != "new" {
 		t.Fatalf("after reorg: %+v %v", in, e)
 	}
-	if e := s.VerifyReference(ctx, nbr, 2, old[0].Block, ""); !errors.Is(e, ErrNotCanonical) {
+	if e := s.VerifyReference(ctx, nbr, 2, old[0].Block, ""); !errors.Is(e, ErrNotCanonical) || !errors.Is(e, chaincap.ErrDependency) {
 		t.Fatalf("old reference still canonical: %v", e)
 	}
 	if s.Stats().Reorgs != 1 {
@@ -624,7 +625,7 @@ func TestReferenceContinuity(t *testing.T) {
 		t.Fatal(e)
 	}
 	// CV-18: a reference whose parent is not the previous reference.
-	if e := s.VerifyReference(ctx, nbr, 3, f.a.canon[3], f.a.canon[1]); e == nil {
+	if e := s.VerifyReference(ctx, nbr, 3, f.a.canon[3], f.a.canon[1]); !errors.Is(e, chaincap.ErrDependency) {
 		t.Fatal("broken continuity accepted")
 	}
 	if e := s.VerifyReference(ctx, nbr, 3, f.a.canon[2], f.a.canon[1]); e == nil {
