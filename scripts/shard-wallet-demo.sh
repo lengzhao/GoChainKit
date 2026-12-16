@@ -4,20 +4,20 @@
 # on each, and every transaction names its chain). Starts a fresh local
 # network (SHARDS × VALIDATORS, contracts on) and a gateway, then drives
 # `gochainkit-wallet account` through:
-#   1. platform, per-chain fees (chain 0: 1/3/gas 1, chain 1: 2/5/gas 2),
+#   1. platform, per-chain fees (chain 1: 1/3/gas 1, chain 2: 2/5/gas 2),
 #      one address, balance and nonce on every chain;
-#   2. transfer on chain 0 priced by chain 0; chain 1 untouched;
-#   3. offline signing for chain 1 (no network) then submit;
+#   2. transfer on chain 1 priced by chain 1; chain 2 untouched;
+#   3. offline signing for chain 2 (no network) then submit;
 #   4. rejections: missing --shard, a fee below the chain's minimum,
 #      duplicate submission, reused nonce, Shard / DstShard changed or Shard
 #      dropped after signing, a transaction sent straight to another chain's
 #      node (421), a signature under another chain's ID;
-#   5. cross-shard transfers to oneself 0 -> 1 and 1 -> 0 (S4 neighbor
+#   5. cross-shard transfers to oneself 1 -> 2 and 2 -> 1 (S4 neighbor
 #      credit: no relay, claim or second signature; only the source chain
 #      charges and advances its nonce; the destination balance grows by the
 #      full amount; the wallet reports this as an unverified observation,
 #      per-transaction arrival comes with S6);
-#   6. Go contract: compile, deploy the same package on chains 0 and 1
+#   6. Go contract: compile, deploy the same package on chains 1 and 2
 #      (independent addresses, no salt search, fee = gas used × that chain's
 #      gas price), independent calls, reverted call leaves no state, receipts.
 # Every step prints the wallet command and its output; the run fails on the
@@ -31,7 +31,7 @@
 # Environment: DEMO_DIR (default data/wallet-demo), SHARDS (2), VALIDATORS (4),
 # GATEWAY_LISTEN (127.0.0.1:28999), P2P_PORT/API_PORT bases, KEEP=1 leaves
 # the network running.
-# QUICK=1 runs just the account and 0 -> 1 transfer demo in a fresh directory.
+# QUICK=1 runs just the account and 1 -> 2 transfer demo in a fresh directory.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -70,7 +70,7 @@ echo "== build"
 
 echo "== network: $SHARDS shards × $VALIDATORS members, contracts on, neighbor delay ${DELAY_SECONDS:-4}s"
 "$NET" init --shards "$SHARDS" --validators "$VALIDATORS" --accounts 2 --contracts --genesis-delay 6s \
-	--delay-seconds "${DELAY_SECONDS:-4}" --fee 0:1:3:1 --fee 1:2:5:2 \
+	--delay-seconds "${DELAY_SECONDS:-4}" --fee 1:1:3:1 --fee 2:2:5:2 \
 	--p2p-port "${P2P_PORT:-29600}" --api-port "${API_PORT:-28600}"
 "$NET" start
 "$BIN/gochainkit-shard" gateway --network "$NETDIR/network.json" --listen "$GATEWAY_LISTEN" >"$R/gateway.log" 2>&1 &
@@ -141,7 +141,7 @@ bal() { wallet balance --all --key "$A" >/dev/null; }   # sets $OUT to every cha
 
 cross_transfer() {
 	local src=$1 dst=$2 amount=$3 fee=$4
-	bal; sb=$(field "$OUT" $src.balance); sn=$(field "$OUT" $src.nonce); db=$(field "$OUT" $dst.balance); dn=$(field "$OUT" $dst.nonce)
+	bal; sb=$(field "$OUT" $(( src - 1 )).balance); sn=$(field "$OUT" $(( src - 1 )).nonce); db=$(field "$OUT" $(( dst - 1 )).balance); dn=$(field "$OUT" $(( dst - 1 )).nonce)
 	wallet transfer --shard "$src" --dst-shard "$dst" --key "$A" --to "$AADDR" --amount "$amount" --wait \
 		--timeout "$WAIT_TIMEOUT" --observe-timeout "$OBSERVE_TIMEOUT"
 	[ "$(field "$OUT" submitted.kind)" = xtransfer ] && [ "$(field "$OUT" submitted.dstShard)" = "$dst" ] && [ "$(field "$OUT" submitted.fee)" = "$fee" ] || die "$src->$dst transaction"
@@ -149,9 +149,9 @@ cross_transfer() {
 	[ "$(field "$OUT" destination.observation)" = balance_increase_observed ] && [ "$(field "$OUT" destination.verified)" = False ] && [ "$(field "$OUT" destination.amount)" = "$amount" ] || die "$src->$dst destination observation"
 	grep -q credited <<<"$OUT" && die "$src->$dst claims arrival before S6"
 	bal
-	echo "Shard $src: $sb -> $(field "$OUT" $src.balance) | Shard $dst: $db -> $(field "$OUT" $dst.balance)"
-	[ "$(field "$OUT" $src.balance)" = $((sb - amount - fee)) ] && [ "$(field "$OUT" $src.nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
-	[ "$(field "$OUT" $dst.balance)" = $((db + amount)) ] && [ "$(field "$OUT" $dst.nonce)" = "$dn" ] || die "$src->$dst destination credit/nonce"
+	echo "Shard $src: $sb -> $(field "$OUT" $(( src - 1 )).balance) | Shard $dst: $db -> $(field "$OUT" $(( dst - 1 )).balance)"
+	[ "$(field "$OUT" $(( src - 1 )).balance)" = $((sb - amount - fee)) ] && [ "$(field "$OUT" $(( src - 1 )).nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
+	[ "$(field "$OUT" $(( dst - 1 )).balance)" = $((db + amount)) ] && [ "$(field "$OUT" $(( dst - 1 )).nonce)" = "$dn" ] || die "$src->$dst destination credit/nonce"
 	pass "chain $src -> chain $dst: destination balance +$amount observed (unverified until S6), fee $fee only on chain $src, only chain $src's nonce advanced"
 }
 
@@ -166,45 +166,45 @@ before0=$(field "$OUT" 0.balance); before1=$(field "$OUT" 1.balance)
 pass "platform, per-chain fees, balance and nonce per chain"
 
 if [ "${QUICK:-0}" = 1 ]; then
-	cross_transfer 0 1 50 3
+	cross_transfer 1 2 50 3
 	echo "$OUT" >"$R/balances.json"
 	echo "Quick demo complete. Final balances: $R/balances.json"
 	exit 0
 fi
 
-echo; echo "== 2. transfer on chain 0, priced by chain 0 (no --fee)"
-wallet transfer --shard 0 --key "$A" --to "$B" --amount 100 --wait
-[ "$(field "$OUT" submitted.fee)" = 1 ] && [ "$(field "$OUT" receipt.transfer)" = True ] || die "chain 0 quote / receipt"
+echo; echo "== 2. transfer on chain 1, priced by chain 1 (no --fee)"
+wallet transfer --shard 1 --key "$A" --to "$B" --amount 100 --wait
+[ "$(field "$OUT" submitted.fee)" = 1 ] && [ "$(field "$OUT" receipt.transfer)" = True ] || die "chain 1 quote / receipt"
 wallet balance --all --key "$A"
-[ "$(field "$OUT" 0.balance)" = $((before0 - 101)) ] && [ "$(field "$OUT" 0.nonce)" = 1 ] || die "chain 0 balance/nonce"
-[ "$(field "$OUT" 1.balance)" = "$before1" ] && [ "$(field "$OUT" 1.nonce)" = 0 ] || die "chain 1 changed"
-pass "transfer on chain 0 at chain 0's fee 1; chain 1 account untouched"
+[ "$(field "$OUT" 0.balance)" = $((before0 - 101)) ] && [ "$(field "$OUT" 0.nonce)" = 1 ] || die "chain 1 balance/nonce"
+[ "$(field "$OUT" 1.balance)" = "$before1" ] && [ "$(field "$OUT" 1.nonce)" = 0 ] || die "chain 2 changed"
+pass "transfer on chain 1 at chain 1's fee 1; chain 2 account untouched"
 
-echo; echo "== 3. offline signing for chain 1, then submit"
-wallet transfer --shard 1 --key "$A" --to "$B" --amount 7 --offline --platform "$DIR/platform.json" --nonce 1
-[ "$(field "$OUT" fee)" = 2 ] || die "chain 1 quote"
+echo; echo "== 3. offline signing for chain 2, then submit"
+wallet transfer --shard 2 --key "$A" --to "$B" --amount 7 --offline --platform "$DIR/platform.json" --nonce 1
+[ "$(field "$OUT" fee)" = 2 ] || die "chain 2 quote"
 echo "$OUT" >"$DIR/c1-n1.json"
 wallet submit --file "$DIR/c1-n1.json" --wait
-pass "offline signed chain-1 transfer at chain 1's fee 2 confirmed"
+pass "offline signed chain-2 transfer at chain 2's fee 2 confirmed"
 
 echo; echo "== 4. rejections"
 wallet_fails "--shard required" transfer --key "$A" --to "$B" --amount 1
-wallet_fails "below chain 1's minimum 2" transfer --shard 1 --key "$A" --to "$B" --amount 1 --fee 1
-wallet_fails "below chain 0's minimum 3" transfer --shard 0 --dst-shard 1 --key "$A" --to "$B" --amount 1 --fee 2
+wallet_fails "below chain 2's minimum 2" transfer --shard 2 --key "$A" --to "$B" --amount 1 --fee 1
+wallet_fails "below chain 1's minimum 3" transfer --shard 1 --dst-shard 2 --key "$A" --to "$B" --amount 1 --fee 2
 wallet_fails "duplicate transaction" submit --file "$DIR/c1-n1.json"
-wallet transfer --shard 1 --key "$A" --to "$B" --amount 9 --offline --platform "$DIR/platform.json" --nonce 1
+wallet transfer --shard 2 --key "$A" --to "$B" --amount 9 --offline --platform "$DIR/platform.json" --nonce 1
 echo "$OUT" >"$DIR/c1-n1-reuse.json"
 wallet_fails "HTTP 422" submit --file "$DIR/c1-n1-reuse.json"
 pass "missing chain, underpriced fee, duplicate transaction and reused nonce rejected"
 
-wallet transfer --shard 0 --key "$A" --to "$B" --amount 9 --offline --platform "$DIR/platform.json" --nonce 2
+wallet transfer --shard 1 --key "$A" --to "$B" --amount 9 --offline --platform "$DIR/platform.json" --nonce 2
 echo "$OUT" >"$DIR/c0-n2.json"
-forge "$DIR/c0-n2.json" "$DIR/c0-n2-shard1.json" Shard 1
+forge "$DIR/c0-n2.json" "$DIR/c0-n2-shard1.json" Shard 2
 post_raw "$DIR/c0-n2-shard1.json" 4
 forge "$DIR/c0-n2.json" "$DIR/c0-n2-noshard.json" Shard null
 post_raw "$DIR/c0-n2-noshard.json" 4
 node1=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["shards"][1]["nodes"][0]["api"])' "$NETDIR/network.json")
-echo "\$ curl -X POST $node1/v1/transactions   # chain-0 transaction straight to a chain-1 node" >&2
+echo "\$ curl -X POST $node1/v1/transactions   # chain-1 transaction straight to a chain-2 node" >&2
 code=$(curl -s -o "$R/misdirected.json" -w '%{http_code}' -X POST "$node1/v1/transactions" -H 'Content-Type: application/json' \
 	-d "{\"data\":\"$(field "$(cat "$DIR/c0-n2.json")" data)\"}")
 cat "$R/misdirected.json"; echo
@@ -215,48 +215,48 @@ p = json.load(open(sys.argv[1]))
 p["shards"][0]["chain"], p["shards"][1]["chain"] = p["shards"][1]["chain"], p["shards"][0]["chain"]
 json.dump(p, open(sys.argv[2], "w"))
 EOF2
-wallet transfer --shard 0 --key "$A" --to "$B" --amount 9 --offline --platform "$DIR/platform-swapped.json" --nonce 2
+wallet transfer --shard 1 --key "$A" --to "$B" --amount 9 --offline --platform "$DIR/platform-swapped.json" --nonce 2
 echo "$OUT" >"$DIR/c0-n2-wrongchain.json"
 post_raw "$DIR/c0-n2-wrongchain.json" 4
-wallet transfer --shard 0 --dst-shard 1 --key "$A" --to "$AADDR" --amount 5 --offline --platform "$DIR/platform.json" --nonce 2
+wallet transfer --shard 1 --dst-shard 2 --key "$A" --to "$AADDR" --amount 5 --offline --platform "$DIR/platform.json" --nonce 2
 echo "$OUT" >"$DIR/x-n2.json"
-forge "$DIR/x-n2.json" "$DIR/x-n2-dst.json" DstShard 0
+forge "$DIR/x-n2.json" "$DIR/x-n2-dst.json" DstShard 1
 post_raw "$DIR/x-n2-dst.json" 4
 pass "Shard changed or dropped, DstShard changed, misdirected (421) and wrong-chain signatures rejected by the chains"
 wallet submit --file "$DIR/c0-n2.json" --wait
-pass "the genuine chain-0 nonce-2 transaction still confirms"
+pass "the genuine chain-1 nonce-2 transaction still confirms"
 
-echo; echo "== 5. cross-shard to oneself both ways (neighbor credit, explicit chain 0)"
-cross_transfer 0 1 50 3
-cross_transfer 1 0 20 5
+echo; echo "== 5. cross-shard to oneself both ways (neighbor credit, explicit chain 1)"
+cross_transfer 1 2 50 3
+cross_transfer 2 1 20 5
 
 echo; echo "== 6. the same contract on two chains"
 wallet compile --source "$ROOT/examples/contracts/counter.contract" --out "$DIR/counter.pkg"
 declare -a C
-for s in 0 1; do
+for s in 1 2; do
 	wallet deploy --shard "$s" --key "$A" --package "$DIR/counter.pkg" --gas 15000000 --wait --timeout 5m
 	C[$s]=$(field "$OUT" submitted.contract)
 	[ "$(field "$OUT" receipt.contract.status)" = success ] || die "deploy on chain $s failed"
 	[ "$(field "$OUT" receipt.contract.contract)" = "contract_${C[$s]}" ] || die "chain $s address differs from the wallet's"
-	price=$((s + 1))
+	price=$s
 	[ "$(field "$OUT" submitted.fee)" = $((15000000 * price)) ] && [ "$(field "$OUT" receipt.contract.fee)" = $(( $(field "$OUT" receipt.contract.gasUsed) * price )) ] || die "chain $s gas price"
 done
-[ "${C[0]}" != "${C[1]}" ] || die "both chains derived one address"
-pass "deployed on chain 0 (${C[0]:0:12}…) and chain 1 (${C[1]:0:12}…), charged gas × 1 and gas × 2"
-wallet call --shard 0 --key "$A" --contract "${C[0]}" --function Incr --arg int64:5 --gas 2000000 --result int64 --wait --timeout 5m
-[ "$(field "$OUT" receipt.result)" = 5 ] || die "chain 0 Incr(5)"
-wallet call --shard 1 --key "$A" --contract "${C[1]}" --function Incr --arg int64:7 --gas 2000000 --result int64 --wait --timeout 5m
-[ "$(field "$OUT" receipt.result)" = 7 ] || die "chain 1 Incr(7)"
-wallet call --shard 0 --key "$A" --contract "${C[0]}" --function Fail --arg int64:99 --gas 2000000 --wait
+[ "${C[1]}" != "${C[2]}" ] || die "both chains derived one address"
+pass "deployed on chain 1 (${C[1]:0:12}…) and chain 2 (${C[2]:0:12}…), charged gas × 1 and gas × 2"
+wallet call --shard 1 --key "$A" --contract "${C[1]}" --function Incr --arg int64:5 --gas 2000000 --result int64 --wait --timeout 5m
+[ "$(field "$OUT" receipt.result)" = 5 ] || die "chain 1 Incr(5)"
+wallet call --shard 2 --key "$A" --contract "${C[2]}" --function Incr --arg int64:7 --gas 2000000 --result int64 --wait --timeout 5m
+[ "$(field "$OUT" receipt.result)" = 7 ] || die "chain 2 Incr(7)"
+wallet call --shard 1 --key "$A" --contract "${C[1]}" --function Fail --arg int64:99 --gas 2000000 --wait
 [ "$(field "$OUT" receipt.contract.status)" = revert ] || die "Fail did not revert"
-wallet call --shard 0 --key "$A" --contract "${C[0]}" --function Count --gas 2000000 --result int64 --wait
+wallet call --shard 1 --key "$A" --contract "${C[1]}" --function Count --gas 2000000 --result int64 --wait
 [ "$(field "$OUT" receipt.result)" = 5 ] || die "reverted call leaked state or chains mixed"
 id=$(field "$OUT" submitted.id)
-wallet call --shard 1 --key "$A" --contract "${C[1]}" --function Count --gas 2000000 --result int64 --wait
-[ "$(field "$OUT" receipt.result)" = 7 ] || die "chain 1 state"
-wallet call --shard 1 --key "$A" --contract "${C[0]}" --function Count --gas 2000000 --wait
-[ "$(field "$OUT" receipt.contract.status)" != success ] || die "chain 1 ran chain 0's contract"
-wallet receipt --id "$id" --shard 0 --result int64
+wallet call --shard 2 --key "$A" --contract "${C[2]}" --function Count --gas 2000000 --result int64 --wait
+[ "$(field "$OUT" receipt.result)" = 7 ] || die "chain 2 state"
+wallet call --shard 2 --key "$A" --contract "${C[1]}" --function Count --gas 2000000 --wait
+[ "$(field "$OUT" receipt.contract.status)" != success ] || die "chain 2 ran chain 1's contract"
+wallet receipt --id "$id" --shard 1 --result int64
 wallet tx --id "$id"
 pass "independent contract state per chain, reverted call without state change, receipts"
 

@@ -1,5 +1,7 @@
 # 分片协议 · 固定槽位与相邻分片引用
 
+> 2026-12-16 编号变更见[架构设计](2026-12-16-architecture.md)。当前清单为 v3，拓扑为 `binary-tree/v2`，分片 ID 为 uint64，根片为 1，0 专用于单链。跨片信封及消息根使用 v2。下文旧编号和编码向量仅供历史对照。旧网络需另建清单及数据目录，不能原地重解释。
+
 > 2026-12-15 · [S5 直接邻片设计](s5-direct-neighbors.md)是新开发与验收依据。下文涉及递归证明、相互等待邻片终局、独立投票和 TC 补块的旧规则仅供历史版本或实验对照。新设计尚未切换至 main。
 
 2026-12-14 修订。本文定义目标行为。代码基线为 [PR #40 的 cb66cf6](https://github.com/lengzhao/GoChainKit/tree/cb66cf6)，尚未实现下列新规则。
@@ -12,11 +14,11 @@
 
 ## D1–D3 平台、拓扑与区块身份
 
-S1 清单为 `version: 2`（版本 1 直接拒绝），新增 `delaySeconds`（D，默认 60，须为 `slotSeconds` 的整数倍）、`topology: binary-tree/v1`、`limits.pairMessages`（默认 16）、`limits.maxInboundMessages`（默认 4000，按最坏入站校验），以及各链的 `fees`（`transfer`、`crossTransfer`、`gasPrice`，作为高度 0 的费表项）。同一地址可以在多条链上各分配一次。
+当前清单为 `version: 3`（拒绝版本 1 和 2），包含 `delaySeconds`（D，默认 60，须为 `slotSeconds` 的整数倍）、`topology: binary-tree/v2`、`limits.pairMessages`（默认 16）、`limits.maxInboundMessages`（默认 4000，按最坏入站校验），以及各链的 `fees`（`transfer`、`crossTransfer`、`gasPrice`，作为高度 0 的费表项）。同一地址可以在多条链上各分配一次。
 
 沿用统一清单、静态成员、独立分片账本和每节点一个所属分片。本阶段单机验证每片使用 7 个 PoA 成员，法定票数为 5。成员数量由清单指定。清单绑定创世时间、槽长、引用间隔、拓扑规则、成员集、容量限制与协议版本。初始清单决定不可变的平台身份。后续建链和调费走有版本的链上记录，不重算已有链的创世绑定。节点启动时拒绝混用新旧清单。
 
-参考 [GoVM 初版设计](https://github.com/lengzhao/govm/blob/43a72e8/README.md#L38-L69) 的父、左子、右子三个邻片。**建议默认**保留 GoChainKit 从 0 开始的片号。对分片 i，父为 floor((i−1)/2)（i > 0），子为 2i+1 和 2i+2，舍弃超出范围的编号。使用宽整数计算。N=1 无邻片。拓扑须对称、连通、无自环和重复边。首版采用二叉树和下文的多跳规则，固定时间差引用不依赖特定拓扑。
+参考 [GoVM 初版设计](https://github.com/lengzhao/govm/blob/43a72e8/README.md#L38-L69) 的父、左子、右子三个邻片。根片为 1，片号使用 `uint64`。非根片 i 的父片为 floor(i/2)，左右子片为 2i 和 2i+1。i ≥ 2⁶³ 时没有可表示的子片。静态清单按 1 到 N 连续排列，数组下标为 i−1。仅有根片的分片网络也使用编号 1。
 
 ### 连续槽位
 
@@ -47,14 +49,14 @@ Header 增加按父、左子、右子固定顺序排列的引用向量，每方�
 
 ### 交易和查询
 
-建议使用账户 v3，签名域与交易 ID 均升级版本并绑定执行链创世 ID。签名覆盖交易类型、显式执行片 Shard、跨片目的片 DstShard（如有）、收款地址、金额、费用、nonce 及合约参数。所有用户交易必须编码 Shard，缺失与显式 0 不同。解码先检查字段存在性，再验证规范编码。交易池、构块、导入和离线重放共用判定。
+建议使用账户 v3，签名域与交易 ID 均升级版本并绑定执行链创世 ID。签名覆盖交易类型、显式执行片 Shard、跨片目的片 DstShard（如有）、收款地址、金额、费用、nonce 及合约参数。纯单链的转账、部署、调用可省略 `Shard` 或显式使用 0。两者签名原文不同，签名后不可互换。JSON `null` 不属于规范编码。交易池、构块、导入和离线重放共用判定。
 
-S1 实现：`model/account.Transaction` 的 `Shard` 为必填指针（JSON `null` 或缺失都不算 0），`DstShard` 只用于 xtransfer 且必须不同于 `Shard`。签名域为 `account/tx` v3，交易 ID 前缀为 `gochainkit/account/tx/v3`。`checkKind` 只看签名中的片号；网关只按 `tx.Shard` 转发，节点返回的 421 原样转回，不改投。按地址的账户查询路由以及 probe/isolation 工具里剩下的 `Manifest.Home`，分别由 S3/S7 移除。
+分片网络要求 `model/account.Transaction.Shard` 显式填写有效正整数，`DstShard` 只用于 xtransfer 且必须不同于 `Shard`。签名域为 `account/tx` v3，交易 ID 前缀为 `gochainkit/account/tx/v3`。`checkKind` 只看签名中的片号；网关只按 `tx.Shard` 转发，节点返回的 421 原样转回，不改投。按地址的账户查询路由以及 probe/isolation 工具里剩下的 `Manifest.Home`，分别由 S3/S7 移除。
 
 | 操作 | 执行规则 |
 | --- | --- |
 | transfer | 仅在 Shard 修改本片两个账户，禁止 DstShard |
-| xtransfer | Shard 扣款，必填已激活且不同的 DstShard，允许两端地址相同，目的片可为 0 |
+| xtransfer | Shard 扣款，必填已激活且不同的 DstShard，允许两端地址相同，源片与目的片均不得为 0 |
 | deploy / call | 在 Shard 部署或调用，禁止 DstShard。保留按链派生地址和 Salt，取消按地址选片及搜索 Salt。调用只访问本片实例 |
 | 查询 | 网关显式指定片号，直连节点读取本链。可聚合展示各片余额，不合并可花费余额，不跨片推断 nonce |
 
@@ -70,7 +72,7 @@ S1 实现：`model/account.Transaction` 的 `Shard` 为必填指针（JSON `null
 
 首版固定初始集合，预留追加叶子链。建议由已终局的建链记录确定永不复用的片号、父片、成员、创世承诺、费表、路由版本和激活全局槽 E。激活前验证容量和父片空位，提前分发配置。已有链身份、账户、历史签名和旧路径保持不变。新增链初始资产默认零，非零注资须有可核对的资金来源。
 
-S1 编码：`shardcap.Layout.Activation[i]` 为各链的激活槽。单链 binding 只包含平台 ID、片号、K、`pairMessages`、拓扑规则和本链的 E，不含其他链的激活表和创世 ID，因此追加链不改变已有链的身份（测试覆盖 E、E+K、E+2K）。
+S1 编码：`shardcap.Layout.Activation[i-1]` 为各链的激活槽。单链 binding 只包含平台 ID、片号、K、`pairMessages`、拓扑规则和本链的 E，不含其他链的激活表和创世 ID，因此追加链不改变已有链的身份（测试覆盖 E、E+K、E+2K）。
 
 新链本地高度 0 对应全局槽 E，时间为 G+E×S。固定差值始终在全局槽上计算，映射到链 i 的本地高度为 slot−Eᵢ。初始链 Eᵢ=0。新边在 E 前不存在，E 起双方承诺出站根，E+K 首次互引对方槽 E 的块，E+2K 起校验反向引用。创世块不发送用户交易，但须写入该边的空根。缺席方向、未到引用期和已激活空列表须具有不同编码。历史验证按当时拓扑执行，旧消息不得因新增链改变目的或丢失。动态创建的治理权限和激活流程另期实现。
 

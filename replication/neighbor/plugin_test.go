@@ -21,27 +21,27 @@ func TestServiceConfig(t *testing.T) {
 	f := newFixture(0)
 	deps := ServiceDeps{Verifier: f.v, Backend: backend.NewMemory()}
 	for name, c := range map[string]ServiceConfig{
-		"no layout":     {Endpoints: map[string][]string{"0": {"http://x"}}},
-		"not neighbor":  {Layout: pluginLayout(), Endpoints: map[string][]string{"0": {"http://x"}, "5": {"http://y"}}},
+		"no layout":     {Endpoints: map[string][]string{"1": {"http://x"}}},
+		"not neighbor":  {Layout: pluginLayout(), Endpoints: map[string][]string{"1": {"http://x"}, "5": {"http://y"}}},
 		"no endpoints":  {Layout: pluginLayout()},
-		"bad url":       {Layout: pluginLayout(), Endpoints: map[string][]string{"0": {"ftp://x"}}},
-		"bad interval":  {Layout: pluginLayout(), Endpoints: map[string][]string{"0": {"http://x"}}, Interval: "-1s"},
+		"bad url":       {Layout: pluginLayout(), Endpoints: map[string][]string{"1": {"ftp://x"}}},
+		"bad interval":  {Layout: pluginLayout(), Endpoints: map[string][]string{"1": {"http://x"}}, Interval: "-1s"},
 		"invalid shard": {Layout: pluginLayout(), Endpoints: map[string][]string{"zero": {"http://x"}}},
 	} {
 		if _, e := NewService(c, deps); e == nil {
 			t.Fatalf("%s accepted", name)
 		}
 	}
-	if _, e := NewService(ServiceConfig{Layout: pluginLayout(), Endpoints: map[string][]string{"0": {"http://x"}}}, ServiceDeps{Verifier: f.v}); e == nil {
+	if _, e := NewService(ServiceConfig{Layout: pluginLayout(), Endpoints: map[string][]string{"1": {"http://x"}}}, ServiceDeps{Verifier: f.v}); e == nil {
 		t.Fatal("missing backend accepted")
 	}
 }
 
 func TestServiceLazyStartAndPrefetch(t *testing.T) {
 	f := newFixture(5)
-	srv := httptest.NewServer(Handler(Static(map[uint32]Serving{nbr: f.a}), 2))
+	srv := httptest.NewServer(Handler(Static(map[uint64]Serving{nbr: f.a}), 2))
 	defer srv.Close()
-	svc, e := NewService(ServiceConfig{Layout: pluginLayout(), Endpoints: map[string][]string{"0": {srv.URL}}, Interval: "5ms"}, ServiceDeps{Verifier: f.v, Backend: backend.NewMemory()})
+	svc, e := NewService(ServiceConfig{Layout: pluginLayout(), Endpoints: map[string][]string{"1": {srv.URL}}, Interval: "5ms"}, ServiceDeps{Verifier: f.v, Backend: backend.NewMemory()})
 	if e != nil {
 		t.Fatal(e)
 	}

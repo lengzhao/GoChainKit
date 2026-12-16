@@ -12,10 +12,10 @@ import (
 	"github.com/lengzhao/GoChainKit/shard"
 )
 
-func layoutManifest(n uint32) *shard.Manifest {
+func layoutManifest(n uint64) *shard.Manifest {
 	mf := &shard.Manifest{Version: shard.Version, Name: "layouts", ShardCount: n, GenesisTime: 1700000000}
 	for s := range n {
-		mf.Shards = append(mf.Shards, shard.Shard{ID: s, Members: []shard.Member{{ID: fmt.Sprint("s", s), Key: shard.Key{Algorithm: shard.KeyAlgorithm, Bytes: bytes.Repeat([]byte{byte(s + 1)}, 32)}}}})
+		mf.Shards = append(mf.Shards, shard.Shard{ID: s + 1, Members: []shard.Member{{ID: fmt.Sprint("s", s), Key: shard.Key{Algorithm: shard.KeyAlgorithm, Bytes: bytes.Repeat([]byte{byte(s + 1)}, 32)}}}})
 	}
 	mf.Normalize()
 	return mf
@@ -25,7 +25,7 @@ func layoutManifest(n uint32) *shard.Manifest {
 // shard expects is the genesis its neighbor actually builds, and the layout
 // changes the shard binding.
 func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
-	for _, n := range []uint32{1, 2, 7} {
+	for _, n := range []uint64{1, 2, 7} {
 		mf := layoutManifest(n)
 		if e := mf.Validate(); e != nil {
 			t.Fatal(e)
@@ -59,7 +59,7 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 			}
 			// Every live direction is a manifest neighbor.
 			for d := range shardcap.Directions {
-				if edge := l.Edge(0, d); edge.State != shardcap.Absent && !slices.Contains(mf.Neighbors(uint32(i)), edge.Neighbor) {
+				if edge := l.Edge(0, d); edge.State != shardcap.Absent && !slices.Contains(mf.Neighbors(uint64(i+1)), edge.Neighbor) {
 					t.Fatalf("N=%d shard %d direction %d: %d is no manifest neighbor", n, i, d, edge.Neighbor)
 				}
 			}

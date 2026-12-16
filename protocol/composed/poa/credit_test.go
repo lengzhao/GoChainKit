@@ -113,12 +113,12 @@ func (n *neighborNet) includedAt(s int, tx core.Transaction, top uint64) uint64 
 	return 0
 }
 
-func xfer(shard, dst uint32, nonce, amount, fee uint64, to assetcap.Address) account.Transaction {
-	return account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(shard), DstShard: account.ShardID(dst), Nonce: nonce, To: to, Amount: amount, Fee: fee}
+func xfer(shard, dst uint64, nonce, amount, fee uint64, to assetcap.Address) account.Transaction {
+	return account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(shard + 1), DstShard: account.ShardID(dst + 1), Nonce: nonce, To: to, Amount: amount, Fee: fee}
 }
 
-func local(shard uint32, nonce, amount, fee uint64, to assetcap.Address) account.Transaction {
-	return account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(shard), Nonce: nonce, To: to, Amount: amount, Fee: fee}
+func local(shard uint64, nonce, amount, fee uint64, to assetcap.Address) account.Transaction {
+	return account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(shard + 1), Nonce: nonce, To: to, Amount: amount, Fee: fee}
 }
 
 // K=30: Alice (one key, one address on both chains: 100 on A, 7 on B) sends

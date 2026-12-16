@@ -34,7 +34,7 @@ import (
 
 type noClaims struct{}
 
-func (noClaims) VerifySource(context.Context, uint32, []byte) (shardcap.Source, error) {
+func (noClaims) VerifySource(context.Context, uint64, []byte) (shardcap.Source, error) {
 	return shardcap.Source{}, errors.New("no claims")
 }
 
@@ -45,13 +45,13 @@ type fixture struct {
 	platform *Platform
 }
 
-func newFixture(t *testing.T, count uint32) *fixture {
+func newFixture(t *testing.T, count uint64) *fixture {
 	t.Helper()
 	pid := bytes.Repeat([]byte{7}, 32)
 	f := &fixture{platform: &Platform{Platform: hex.EncodeToString(pid), ShardCount: count}}
 	for s := range count {
-		network := account.ShardNetwork(pid, s)
-		e, err := account.New(account.Config{Network: network, Signatures: gcked.Verifier{}, Shard: &account.ShardConfig{Platform: pid, ID: s, Count: count}, Verifier: noClaims{}})
+		network := account.ShardNetwork(pid, s+1)
+		e, err := account.New(account.Config{Network: network, Signatures: gcked.Verifier{}, Shard: &account.ShardConfig{Platform: pid, ID: s + 1, Count: count}, Verifier: noClaims{}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -60,7 +60,7 @@ func newFixture(t *testing.T, count uint32) *fixture {
 			t.Fatal(err)
 		}
 		f.engines = append(f.engines, e)
-		f.platform.Shards = append(f.platform.Shards, PlatformShard{ID: s, Network: network, Chain: hex.EncodeToString([]byte(chain))})
+		f.platform.Shards = append(f.platform.Shards, PlatformShard{ID: s + 1, Network: network, Chain: hex.EncodeToString([]byte(chain))})
 	}
 	if err := f.platform.check(); err != nil {
 		t.Fatal(err)
@@ -136,13 +136,13 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 	w := openTestWallet(t, dir, "alice")
 	var other assetcap.Address
 	other[0] = 0xa1
-	for s := range uint32(3) {
-		signed, err := w.Sign(ctx, f.platform, s, w.Transfer(other, 10, 1, 1, nil))
+	for s := range uint64(3) {
+		signed, err := w.Sign(ctx, f.platform, s+1, w.Transfer(other, 10, 1, 1, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
 		data := decodeSigned(t, signed)
-		if signed.Shard != s || signed.Kind != "transfer" || bytes.Contains(data, seed) {
+		if signed.Shard != s+1 || signed.Kind != "transfer" || bytes.Contains(data, seed) {
 			t.Fatalf("%+v", signed)
 		}
 		tx, err := f.engines[s].DecodeTransaction(data)
@@ -152,12 +152,12 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 		if hex.EncodeToString([]byte(tx.ID())) != signed.ID {
 			t.Fatal("ID differs from the node's")
 		}
-		for k := range uint32(3) {
+		for k := range uint64(3) {
 			if k == s {
 				continue
 			}
 			var wrong *account.WrongShardError
-			if _, err = f.engines[k].DecodeTransaction(data); !errors.As(err, &wrong) || wrong.Expected != s {
+			if _, err = f.engines[k].DecodeTransaction(data); !errors.As(err, &wrong) || wrong.Expected != s+1 {
 				t.Fatalf("chain %d accepted or misreported chain %d's transaction: %v", k, s, err)
 			}
 			// Re-targeting Shard without re-signing fails everywhere.
@@ -174,12 +174,12 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 	}
 
 	// Cross-shard to oneself: DstShard is signed; changing it fails.
-	dst := uint32(2)
-	xs, err := w.Sign(ctx, f.platform, 0, w.Transfer(w.Addr, 5, 1, 2, &dst))
+	dst := uint64(3)
+	xs, err := w.Sign(ctx, f.platform, 1, w.Transfer(w.Addr, 5, 1, 2, &dst))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if xs.Kind != "xtransfer" || xs.DstShard == nil || *xs.DstShard != 2 {
+	if xs.Kind != "xtransfer" || xs.DstShard == nil || *xs.DstShard != 3 {
 		t.Fatalf("%+v", xs)
 	}
 	data := decodeSigned(t, xs)
@@ -196,14 +196,14 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 	swapped := *f.platform
 	swapped.Shards = append([]PlatformShard(nil), f.platform.Shards...)
 	swapped.Shards[1].Chain = f.platform.Shards[0].Chain
-	bad, err := w.Sign(ctx, &swapped, 1, w.Transfer(other, 10, 1, 1, nil))
+	bad, err := w.Sign(ctx, &swapped, 2, w.Transfer(other, 10, 1, 1, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = f.engines[1].DecodeTransaction(decodeSigned(t, bad)); err == nil || errors.As(err, new(*account.WrongShardError)) {
-		t.Fatal("signature under chain 0's ID accepted on chain 1:", err)
+		t.Fatal("signature under chain 1's ID accepted on chain 2:", err)
 	}
-	if _, err = w.Sign(ctx, f.platform, 3, w.Transfer(other, 1, 0, 1, nil)); err == nil {
+	if _, err = w.Sign(ctx, f.platform, 4, w.Transfer(other, 1, 0, 1, nil)); err == nil {
 		t.Fatal("signed for a shard outside the platform")
 	}
 }
@@ -230,8 +230,8 @@ func TestDeployOnEachChain(t *testing.T) {
 	pkg := fakePackage(t)
 	addrs := map[assetcap.Address]bool{}
 	for _, salt := range [][]byte{nil, bytes.Repeat([]byte{3}, 32)} {
-		for s := range uint32(2) {
-			tx, addr, err := w.Deploy(f.platform, s, pkg, salt, 1_000_000, 1_000_000, 1)
+		for s := range uint64(2) {
+			tx, addr, err := w.Deploy(f.platform, s+1, pkg, salt, 1_000_000, 1_000_000, 1)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -248,20 +248,20 @@ func TestDeployOnEachChain(t *testing.T) {
 			if a, _ := account.ContractAddress(id); a != addr {
 				t.Fatal("wallet and node derive different addresses")
 			}
-			signed, err := w.Sign(ctx, f.platform, s, tx)
-			if err != nil || signed.Shard != s || signed.Kind != "deploy" {
+			signed, err := w.Sign(ctx, f.platform, s+1, tx)
+			if err != nil || signed.Shard != s+1 || signed.Kind != "deploy" {
 				t.Fatal(signed, err)
 			}
 		}
 	}
-	if _, _, err := w.Deploy(f.platform, 0, pkg, []byte{1}, 1, 1, 1); err == nil {
+	if _, _, err := w.Deploy(f.platform, 1, pkg, []byte{1}, 1, 1, 1); err == nil {
 		t.Fatal("short salt accepted")
 	}
 	call, err := w.Call(assetcap.Address{9}, "Incr", []any{int64(5)}, 50_000, 50_000, 2)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if signed, err := w.Sign(ctx, f.platform, 1, call); err != nil || signed.Kind != "call" || signed.Shard != 1 {
+	if signed, err := w.Sign(ctx, f.platform, 2, call); err != nil || signed.Kind != "call" || signed.Shard != 2 {
 		t.Fatal(signed, err)
 	}
 }
@@ -290,9 +290,9 @@ type gatewayStub struct {
 	submitted    [][]byte
 	status       string
 	nonce        uint64
-	accountReads []uint32
+	accountReads []uint64
 	hits         int
-	credits      map[uint32]uint64 // cross-shard amounts credited per chain
+	credits      map[uint64]uint64 // cross-shard amounts credited per chain
 	// creditMode shapes the destination after a cross-shard submission:
 	// "" credits the transfer; "none" leaves it in flight; "unrelated"
 	// leaves it in flight while another transfer credits the same amount;
@@ -318,15 +318,15 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"platform": g.f.platform.Platform, "shardCount": g.f.platform.ShardCount, "shards": shards})
 	case strings.HasPrefix(r.URL.Path, "/v1/shards/") && strings.Contains(r.URL.Path, "/accounts/"):
-		var s uint32
+		var s uint64
 		var addr string
 		fmt.Sscanf(r.URL.Path, "/v1/shards/%d/accounts/%s", &s, &addr)
 		g.accountReads = append(g.accountReads, s)
-		json.NewEncoder(w).Encode(map[string]any{"address": addr, "balance": jsonUint(100 + uint64(s) + g.credits[s]), "nonce": jsonUint(g.nonce)})
+		json.NewEncoder(w).Encode(map[string]any{"address": addr, "balance": jsonUint(100 + uint64(s-1) + g.credits[s]), "nonce": jsonUint(g.nonce)})
 	case r.URL.Path == "/v1/fees":
-		var s uint32
+		var s uint64
 		fmt.Sscanf(r.URL.Query().Get("shard"), "%d", &s)
-		json.NewEncoder(w).Encode(map[string]any{"shard": s, "from": 0, "fees": g.f.platform.Shards[s].Fees})
+		json.NewEncoder(w).Encode(map[string]any{"shard": s, "from": 0, "fees": g.f.platform.Shards[s-1].Fees})
 	case strings.HasPrefix(r.URL.Path, "/v1/transfers/"):
 		if g.transfers == nil {
 			w.Header().Del("Content-Type")
@@ -338,7 +338,7 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !g.foreign { // answer for the requested transfer
 			parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/v1/transfers/"), "/")
 			o, _ := strconv.ParseUint(parts[0], 10, 32)
-			v.Origin, v.Tx = uint32(o), parts[1]
+			v.Origin, v.Tx = uint64(o), parts[1]
 		}
 		json.NewEncoder(w).Encode(v)
 	case strings.HasPrefix(r.URL.Path, "/v1/transactions/"):
@@ -357,12 +357,12 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		data, _ := base64.StdEncoding.DecodeString(in.Data)
 		var tx account.Transaction
 		_ = json.Unmarshal(data, &tx)
-		if tx.Shard == nil || *tx.Shard >= uint32(len(g.f.engines)) {
+		if tx.Shard == nil || *tx.Shard == 0 || *tx.Shard > uint64(len(g.f.engines)) {
 			w.WriteHeader(422)
 			io.WriteString(w, `{"error":{"code":"invalid_transaction"}}`)
 			return
 		}
-		wrapped, err := g.f.engines[*tx.Shard].DecodeTransaction(data)
+		wrapped, err := g.f.engines[*tx.Shard-1].DecodeTransaction(data)
 		if err != nil {
 			w.WriteHeader(422)
 			io.WriteString(w, `{"error":{"code":"invalid_transaction"}}`)
@@ -375,7 +375,7 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		g.confirmed[hex.EncodeToString([]byte(wrapped.ID()))] = true
 		if tx.DstShard != nil {
 			if g.credits == nil {
-				g.credits = map[uint32]uint64{}
+				g.credits = map[uint64]uint64{}
 			}
 			switch g.creditMode {
 			case "", "unrelated": // this transfer, or another of the same amount
@@ -427,10 +427,10 @@ func TestCLIExplicitChains(t *testing.T) {
 			t.Fatalf("%v without --shard: %v", args, err)
 		}
 	}
-	if _, err := run("transfer", "--shard", "1", "--dst-shard", "1", "--to", to, "--amount", "3"); err == nil {
+	if _, err := run("transfer", "--shard", "2", "--dst-shard", "2", "--to", to, "--amount", "3"); err == nil {
 		t.Fatal("--dst-shard equal to --shard accepted")
 	}
-	if _, err := run("transfer", "--shard", "2", "--to", to, "--amount", "3"); err == nil {
+	if _, err := run("transfer", "--shard", "3", "--to", to, "--amount", "3"); err == nil {
 		t.Fatal("shard outside the platform accepted")
 	}
 	out, err := run("balance", "--all")
@@ -438,17 +438,17 @@ func TestCLIExplicitChains(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rows []AccountState
-	if err = json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 2 || rows[1].Shard != 1 || rows[1].Balance != 101 {
+	if err = json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 2 || rows[1].Shard != 2 || rows[1].Balance != 101 {
 		t.Fatal(out, err)
 	}
-	if out, err = run("balance", "--shard", "0"); err != nil || !strings.Contains(out, `"balance": "100"`) {
+	if out, err = run("balance", "--shard", "1"); err != nil || !strings.Contains(out, `"balance": "100"`) {
 		t.Fatal(out, err)
 	}
-	if _, err = run("transfer", "--offline", "--platform", platformFile, "--shard", "1", "--to", to, "--amount", "3"); err == nil {
+	if _, err = run("transfer", "--offline", "--platform", platformFile, "--shard", "2", "--to", to, "--amount", "3"); err == nil {
 		t.Fatal("offline signing without --nonce")
 	}
 	reads := len(stub.accountReads)
-	out, err = run("transfer", "--offline", "--platform", platformFile, "--shard", "1", "--dst-shard", "0", "--nonce", "5", "--to", to, "--amount", "3", "--fee", "1")
+	out, err = run("transfer", "--offline", "--platform", platformFile, "--shard", "2", "--dst-shard", "1", "--nonce", "5", "--to", to, "--amount", "3", "--fee", "1")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -456,7 +456,7 @@ func TestCLIExplicitChains(t *testing.T) {
 		t.Fatal("offline signing used the network")
 	}
 	var signed Signed
-	if err = json.Unmarshal([]byte(out), &signed); err != nil || signed.Shard != 1 || signed.DstShard == nil || *signed.DstShard != 0 || signed.Kind != "xtransfer" {
+	if err = json.Unmarshal([]byte(out), &signed); err != nil || signed.Shard != 2 || signed.DstShard == nil || *signed.DstShard != 1 || signed.Kind != "xtransfer" {
 		t.Fatal(out, err)
 	}
 	signedFile := filepath.Join(work, "signed.json")
@@ -472,18 +472,18 @@ func TestCLIExplicitChains(t *testing.T) {
 	}
 	// Online signing takes the next nonce of the named chain.
 	stub.status = "pending"
-	out, err = run("transfer", "--shard", "0", "--to", to, "--amount", "3")
+	out, err = run("transfer", "--shard", "1", "--to", to, "--amount", "3")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var res struct{ Submitted Signed }
-	if err = json.Unmarshal([]byte(out), &res); err != nil || res.Submitted.Nonce != 5 || res.Submitted.Shard != 0 || stub.accountReads[len(stub.accountReads)-1] != 0 {
+	if err = json.Unmarshal([]byte(out), &res); err != nil || res.Submitted.Nonce != 5 || res.Submitted.Shard != 1 || stub.accountReads[len(stub.accountReads)-2] != 1 {
 		t.Fatal(out, err)
 	}
 }
 
 // TestChainFlagsByPresence: --dst-shard counts when given, not by value.
-// Omitted means a plain transfer, an explicit 0 is chain 0, and explicit
+// Omitted means a plain transfer, an explicit 0 is chain 1, and explicit
 // negative --shard / --dst-shard values, or a destination on a contract
 // transaction, fail before any request, signature or broadcast.
 func TestChainFlagsByPresence(t *testing.T) {
@@ -511,48 +511,50 @@ func TestChainFlagsByPresence(t *testing.T) {
 		return s, err
 	}
 	// Omitted: plain transfer on the named chain, no destination signed.
-	s, err := sign("--shard", "1")
-	if err != nil || s.Kind != "transfer" || s.DstShard != nil || s.Shard != 1 {
+	s, err := sign("--shard", "2")
+	if err != nil || s.Kind != "transfer" || s.DstShard != nil || s.Shard != 2 {
 		t.Fatalf("omitted --dst-shard: %+v %v", s, err)
 	}
 	if _, ok := mustTx(t, s)["DstShard"]; ok {
 		t.Fatal("DstShard signed without --dst-shard")
 	}
-	// Explicit 0 is chain 0, for both flags.
-	s, err = sign("--shard", "1", "--dst-shard", "0")
-	if err != nil || s.Kind != "xtransfer" || s.DstShard == nil || *s.DstShard != 0 {
-		t.Fatalf("--dst-shard 0: %+v %v", s, err)
+	// Explicit 1 is chain 1, for both flags.
+	s, err = sign("--shard", "2", "--dst-shard", "1")
+	if err != nil || s.Kind != "xtransfer" || s.DstShard == nil || *s.DstShard != 1 {
+		t.Fatalf("--dst-shard 1: %+v %v", s, err)
 	}
-	if v, ok := mustTx(t, s)["DstShard"]; !ok || v != float64(0) {
-		t.Fatal("explicit --dst-shard 0 not signed", v)
+	if v, ok := mustTx(t, s)["DstShard"]; !ok || v != float64(1) {
+		t.Fatal("explicit --dst-shard 1 not signed", v)
 	}
-	if s, err = sign("--shard", "0"); err != nil || s.Shard != 0 || s.Kind != "transfer" {
-		t.Fatalf("--shard 0: %+v %v", s, err)
+	if s, err = sign("--shard", "1"); err != nil || s.Shard != 1 || s.Kind != "transfer" {
+		t.Fatalf("--shard 1: %+v %v", s, err)
 	}
-	if _, err = sign("--shard", "0", "--dst-shard", "0"); err == nil {
-		t.Fatal("--dst-shard equal to --shard 0 accepted")
+	if _, err = sign("--shard", "1", "--dst-shard", "1"); err == nil {
+		t.Fatal("--dst-shard equal to --shard 1 accepted")
 	}
 
 	// Rejected before any request, signature or broadcast (online mode, so
 	// a silent fallback would fetch the nonce and submit).
 	hits := stub.hits
 	for _, args := range [][]string{
-		{"transfer", "--shard", "0", "--dst-shard", "-1", "--to", to, "--amount", "2"},
-		{"transfer", "--shard", "0", "--dst-shard", "-2", "--to", to, "--amount", "2"},
+		{"transfer", "--shard", "1", "--dst-shard", "-1", "--to", to, "--amount", "2"},
+		{"transfer", "--shard", "1", "--dst-shard", "-2", "--to", to, "--amount", "2"},
 		{"transfer", "--shard", "-1", "--to", to, "--amount", "2"},
-		{"transfer", "--shard", "-2", "--dst-shard", "1", "--to", to, "--amount", "2"},
+		{"transfer", "--shard", "-2", "--dst-shard", "2", "--to", to, "--amount", "2"},
 		{"balance", "--shard", "-1"},
+		{"balance", "--shard", "0"},
+		{"transfer", "--shard", "1", "--dst-shard", "0", "--to", to, "--amount", "2"},
 		{"receipt", "--shard", "-1", "--id", strings.Repeat("ab", 32)},
-		{"deploy", "--shard", "0", "--dst-shard", "1", "--package", "x", "--gas", "1"},
-		{"deploy", "--shard", "0", "--dst-shard", "0", "--package", "x", "--gas", "1"},
-		{"call", "--shard", "0", "--dst-shard", "1", "--contract", to, "--function", "F", "--gas", "1"},
-		{"call", "--shard", "1", "--dst-shard", "0", "--contract", to, "--function", "F", "--gas", "1"},
+		{"deploy", "--shard", "1", "--dst-shard", "2", "--package", "x", "--gas", "1"},
+		{"deploy", "--shard", "1", "--dst-shard", "1", "--package", "x", "--gas", "1"},
+		{"call", "--shard", "1", "--dst-shard", "2", "--contract", to, "--function", "F", "--gas", "1"},
+		{"call", "--shard", "2", "--dst-shard", "1", "--contract", to, "--function", "F", "--gas", "1"},
 	} {
 		out, err := run(args...)
 		if err == nil || out != "" {
 			t.Fatalf("%v: accepted (%q)", args, out)
 		}
-		if !strings.Contains(err.Error(), "non-negative") && !strings.Contains(err.Error(), "transfers only") {
+		if !strings.Contains(err.Error(), "invalid value") && !strings.Contains(err.Error(), "positive") && !strings.Contains(err.Error(), "transfers only") {
 			t.Fatalf("%v: unexpected error %v", args, err)
 		}
 	}
@@ -560,7 +562,7 @@ func TestChainFlagsByPresence(t *testing.T) {
 		t.Fatalf("rejected commands reached the gateway: %d requests, %d submissions", stub.hits-hits, len(stub.submitted))
 	}
 	// Offline negative values sign nothing either.
-	if _, err = sign("--shard", "1", "--dst-shard", "-1"); err == nil {
+	if _, err = sign("--shard", "2", "--dst-shard", "-1"); err == nil {
 		t.Fatal("offline --dst-shard -1 signed")
 	}
 }
@@ -578,7 +580,7 @@ func mustTx(t *testing.T, s Signed) map[string]any {
 // Without --fee the wallet pays the executing chain's minimum (cross-shard
 // minimum for xtransfer, gas × that chain's gas price for contracts); an
 // explicit fee below it is refused before any request; explicit shard 0 is
-// priced as chain 0. A cross-shard transfer reports the full amount arriving.
+// priced as chain 1. A cross-shard transfer reports the full amount arriving.
 func TestFeesQuotedByExecutingChain(t *testing.T) {
 	f := newFixture(t, 2)
 	f.platform.Shards[0].Fees = ChainFees{Transfer: 1, CrossTransfer: 3, GasPrice: 1}
@@ -597,7 +599,7 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 	if err != nil || !strings.Contains(out, `"crossTransfer": 5`) {
 		t.Fatal(out, err)
 	}
-	if out, err = run("fees", "--shard", "0"); err != nil || !strings.Contains(out, `"crossTransfer": 3`) {
+	if out, err = run("fees", "--shard", "1"); err != nil || !strings.Contains(out, `"crossTransfer": 3`) {
 		t.Fatal(out, err)
 	}
 	if _, err = run("fees"); err == nil {
@@ -616,13 +618,13 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 		args []string
 		fee  uint64
 	}{
-		{[]string{"transfer", "--shard", "0", "--to", to, "--amount", "9"}, 1},
-		{[]string{"transfer", "--shard", "1", "--to", to, "--amount", "9"}, 2},
-		{[]string{"transfer", "--shard", "0", "--dst-shard", "1", "--to", to, "--amount", "9"}, 3},
-		{[]string{"transfer", "--shard", "1", "--dst-shard", "0", "--to", to, "--amount", "9"}, 5},
-		{[]string{"call", "--shard", "0", "--contract", to, "--function", "F", "--gas", "1000"}, 1000},
-		{[]string{"call", "--shard", "1", "--contract", to, "--function", "F", "--gas", "1000"}, 2000},
-		{[]string{"transfer", "--shard", "1", "--to", to, "--amount", "9", "--fee", "7"}, 7},
+		{[]string{"transfer", "--shard", "1", "--to", to, "--amount", "9"}, 1},
+		{[]string{"transfer", "--shard", "2", "--to", to, "--amount", "9"}, 2},
+		{[]string{"transfer", "--shard", "1", "--dst-shard", "2", "--to", to, "--amount", "9"}, 3},
+		{[]string{"transfer", "--shard", "2", "--dst-shard", "1", "--to", to, "--amount", "9"}, 5},
+		{[]string{"call", "--shard", "1", "--contract", to, "--function", "F", "--gas", "1000"}, 1000},
+		{[]string{"call", "--shard", "2", "--contract", to, "--function", "F", "--gas", "1000"}, 2000},
+		{[]string{"transfer", "--shard", "2", "--to", to, "--amount", "9", "--fee", "7"}, 7},
 	} {
 		s, err := sign(c.args...)
 		if err != nil || s.Fee != c.fee || mustTx(t, s)["Fee"] != float64(c.fee) {
@@ -631,9 +633,9 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 	}
 	hits := stub.hits
 	for _, args := range [][]string{
-		{"transfer", "--shard", "1", "--dst-shard", "0", "--to", to, "--amount", "9", "--fee", "4"},
-		{"transfer", "--shard", "0", "--to", to, "--amount", "9", "--fee", "0"},
-		{"call", "--shard", "1", "--contract", to, "--function", "F", "--gas", "1000", "--fee", "1999"},
+		{"transfer", "--shard", "2", "--dst-shard", "1", "--to", to, "--amount", "9", "--fee", "4"},
+		{"transfer", "--shard", "1", "--to", to, "--amount", "9", "--fee", "0"},
+		{"call", "--shard", "2", "--contract", to, "--function", "F", "--gas", "1000", "--fee", "1999"},
 	} {
 		if out, err := run(append(args, "--offline", "--platform", platformFile, "--nonce", "1")...); err == nil || out != "" || !strings.Contains(err.Error(), "below chain") {
 			t.Fatalf("%v: %q %v", args, out, err)
@@ -655,7 +657,7 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 	}
 	var who struct{ Address string }
 	_ = json.Unmarshal([]byte(me), &who)
-	for _, dir := range [][2]string{{"0", "1"}, {"1", "0"}} {
+	for _, dir := range [][2]string{{"1", "2"}, {"2", "1"}} {
 		out, err = run("transfer", "--shard", dir[0], "--dst-shard", dir[1], "--to", who.Address, "--amount", "40", "--wait", "--timeout", "30s")
 		if err != nil {
 			t.Fatal(err)
@@ -668,7 +670,7 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 			t.Fatal(out, err)
 		}
 		src, d := res.Submitted.Shard, res.Destination
-		want := map[uint32]uint64{0: 3, 1: 5}[src]
+		want := map[uint64]uint64{1: 3, 2: 5}[src]
 		if d.Observation != BalanceIncreaseObserved || d.Verified || d.Amount != 40 || d.Increase != "40" || res.Submitted.Fee != want || fmt.Sprint(d.Shard) != dir[1] || d.To != who.Address {
 			t.Fatalf("%v: %s", dir, out)
 		}
@@ -701,7 +703,7 @@ func TestDestinationObservationNeverClaimsArrival(t *testing.T) {
 		srv := httptest.NewServer(stub)
 		var out bytes.Buffer
 		start := time.Now()
-		err := runAccount([]string{"transfer", "--shard", "0", "--dst-shard", "1", "--to", to, "--amount", "25", "--wait", "--observe-timeout", "300ms", "--api", srv.URL, "--keystore", dir, "--key", "erin"}, &out, strings.NewReader(""))
+		err := runAccount([]string{"transfer", "--shard", "1", "--dst-shard", "2", "--to", to, "--amount", "25", "--wait", "--observe-timeout", "300ms", "--api", srv.URL, "--keystore", dir, "--key", "erin"}, &out, strings.NewReader(""))
 		srv.Close()
 		if err != nil {
 			t.Fatalf("%s: %v", c.mode, err)
@@ -733,16 +735,16 @@ func TestDestinationObservationNeverClaimsArrival(t *testing.T) {
 // never an index panic.
 func TestQuoteRejectsUnknownShard(t *testing.T) {
 	f := newFixture(t, 2)
-	for _, s := range []uint32{2, 1 << 31, ^uint32(0)} {
+	for _, s := range []uint64{0, 3, 1 << 32, ^uint64(0)} {
 		if _, err := f.platform.Quote(s, account.Transaction{Kind: account.KindTransfer}); err == nil {
 			t.Fatalf("shard %d quoted", s)
 		}
 	}
-	if q, err := f.platform.Quote(0, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err != nil || q != ^uint64(0) {
+	if q, err := f.platform.Quote(1, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err != nil || q != ^uint64(0) {
 		t.Fatal(q, err)
 	}
 	f.platform.Shards[0].Fees.GasPrice = 2
-	if _, err := f.platform.Quote(0, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err == nil {
+	if _, err := f.platform.Quote(1, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err == nil {
 		t.Fatal("gas × price overflow quoted")
 	}
 }

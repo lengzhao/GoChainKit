@@ -47,7 +47,7 @@ func (p *Protocol) NeighborHeader(b core.Block) ([]byte, uint64, error) {
 // NeighborList implements cap/shard.NeighborCodec: the complete encoded list
 // b sends to nextHop, rebuilt from its stored receipts and checked against
 // the out root in b's link toward nextHop.
-func (p *Protocol) NeighborList(ctx context.Context, chain core.ChainStore, b core.Block, nextHop uint32) ([][]byte, error) {
+func (p *Protocol) NeighborList(ctx context.Context, chain core.ChainStore, b core.Block, nextHop uint64) ([][]byte, error) {
 	l := p.cfg.Shard
 	if l == nil {
 		return nil, fmt.Errorf("protocol has no shard layout")

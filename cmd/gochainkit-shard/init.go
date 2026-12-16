@@ -38,7 +38,7 @@ type Layout struct {
 	Shards     []ShardLayout `json:"shards"`
 }
 type ShardLayout struct {
-	ID      uint32       `json:"id"`
+	ID      uint64       `json:"id"`
 	Network string       `json:"network"`
 	Faucet  Faucet       `json:"faucet"`
 	Nodes   []NodeLayout `json:"nodes"`
@@ -158,8 +158,8 @@ func runInit(ctx context.Context, args []string) error {
 	genesis := f.Int64("genesis-time", 0, "genesis Unix time (default: now + genesis-delay)")
 	delay := f.Duration("genesis-delay", 30*time.Second, "genesis offset from now when genesis-time is 0")
 	host := f.String("host", "127.0.0.1", "IPv4 address the nodes listen and dial on")
-	p2pBase := f.Int("p2p-port", 19600, "first P2P port; shard s member i uses base+100*s+i")
-	apiBase := f.Int("api-port", 18600, "first API port; shard s member i uses base+100*s+i")
+	p2pBase := f.Int("p2p-port", 19600, "first P2P port; shard s member i uses base+100*(s-1)+i")
+	apiBase := f.Int("api-port", 18600, "first API port; shard s member i uses base+100*(s-1)+i")
 	accounts := f.Int("accounts", 32, "funded test accounts per shard (0: none)")
 	balance := f.Uint64("balance", 1_000_000_000_000, "genesis balance of each test account")
 	contracts := f.Bool("contracts", false, "enable Go contract transactions (contract/vm) on every shard")
@@ -175,7 +175,7 @@ func runInit(ctx context.Context, args []string) error {
 		*genesis = time.Now().Add(*delay).Unix()
 	}
 	for s := range fees {
-		if s >= uint32(*shards) {
+		if s == 0 || s > uint64(*shards) {
 			return fmt.Errorf("--fee for shard %d: platform has %d shards", s, *shards)
 		}
 	}
@@ -189,7 +189,7 @@ func runInit(ctx context.Context, args []string) error {
 	if e = newDir(root); e != nil {
 		return e
 	}
-	mf := shard.Manifest{Version: shard.Version, Name: *name, ShardCount: uint32(*shards), GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay}
+	mf := shard.Manifest{Version: shard.Version, Name: *name, ShardCount: uint64(*shards), GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay}
 	if *contracts {
 		mf.Contracts.Runtime = shard.ContractRuntime
 	}
@@ -204,7 +204,7 @@ func runInit(ctx context.Context, args []string) error {
 		}
 	}
 	var faucet [][32]byte
-	for s := uint32(0); s < mf.ShardCount; s++ {
+	for s := uint64(1); s <= mf.ShardCount; s++ {
 		sh := shard.Shard{ID: s, Fees: fees[s]}
 		sl := ShardLayout{ID: s}
 		for i := 0; i < *validators; i++ {
@@ -218,7 +218,7 @@ func runInit(ctx context.Context, args []string) error {
 				return fmt.Errorf("%s: %w", id, e)
 			}
 			sh.Members = append(sh.Members, shard.Member{ID: id, Key: key})
-			port := 100*int(s) + i
+			port := 100*int(s-1) + i
 			sl.Nodes = append(sl.Nodes, NodeLayout{
 				Member: id, PeerID: pid, Directory: dir, Config: filepath.Join(dir, "node.yaml"),
 				P2P: fmt.Sprintf("/ip4/%s/tcp/%d", *host, *p2pBase+port),
@@ -231,7 +231,7 @@ func runInit(ctx context.Context, args []string) error {
 			// funded independently on every shard.
 			for k := 0; k < *accounts; k++ {
 				name := fmt.Sprintf("account-%03d", k)
-				if s == 0 {
+				if s == 1 {
 					address, e := accountKey(ctx, faucetDir, name)
 					if e != nil {
 						return e
@@ -258,7 +258,7 @@ func runInit(ctx context.Context, args []string) error {
 		return e
 	}
 	layout.PlatformID = hexID(&mf)
-	apis := map[uint32][]string{}
+	apis := map[uint64][]string{}
 	for _, sl := range layout.Shards {
 		for _, n := range sl.Nodes {
 			apis[sl.ID] = append(apis[sl.ID], "http://"+n.API)
@@ -274,7 +274,7 @@ func runInit(ctx context.Context, args []string) error {
 					seeds = append(seeds, peer.P2P+"/p2p/"+peer.PeerID)
 				}
 			}
-			neighbors := map[uint32][]string{}
+			neighbors := map[uint64][]string{}
 			for _, nb := range mf.Neighbors(sl.ID) {
 				neighbors[nb] = apis[nb]
 			}
@@ -345,7 +345,7 @@ func (v *multi) Set(s string) error { *v = append(*v, s); return nil }
 func runConfig(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("config", flag.ContinueOnError)
 	manifest := f.String("manifest", "platform.yaml", "platform manifest")
-	id := f.Uint("shard", 0, "shard ID")
+	id := f.Uint64("shard", 1, "shard ID")
 	member := f.String("member", "", "member ID in the manifest")
 	dir := f.String("dir", "", "member directory holding keys/ (from keygen)")
 	p2p := f.String("p2p", "/ip4/0.0.0.0/tcp/19600", "libp2p listen multiaddr")
@@ -364,7 +364,7 @@ func runConfig(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	s, e := mf.Shard(uint32(*id))
+	s, e := mf.Shard(*id)
 	if e != nil {
 		return e
 	}
@@ -383,14 +383,14 @@ func runConfig(ctx context.Context, args []string) error {
 	if !bytes.Equal(key.Bytes, s.Members[i].Key.Bytes) {
 		return fmt.Errorf("keystore consensus key does not match manifest member %s", *member)
 	}
-	neighbors := map[uint32][]string{}
+	neighbors := map[uint64][]string{}
 	for _, v := range neighbor {
 		k, u, ok := strings.Cut(v, "=")
-		id, e := strconv.ParseUint(k, 10, 32)
-		if !ok || e != nil || u == "" {
+		id, e := strconv.ParseUint(k, 10, 64)
+		if !ok || e != nil || id == 0 || u == "" {
 			return fmt.Errorf("--neighbor %q: want <shard>=<url>", v)
 		}
-		neighbors[uint32(id)] = append(neighbors[uint32(id)], u)
+		neighbors[id] = append(neighbors[id], u)
 	}
 	cfg, e := GraphYAML(mf, s.ID, *member, Node{Directory: abs, P2P: *p2p, API: *api, Seeds: seeds, Neighbors: neighbors})
 	if e != nil {
@@ -407,12 +407,12 @@ func runConfig(ctx context.Context, args []string) error {
 }
 
 // feeFlags collects --fee shard:transfer:crossTransfer:gasPrice values.
-type feeFlags map[uint32]shard.Fees
+type feeFlags map[uint64]shard.Fees
 
-func (f *feeFlags) String() string { return fmt.Sprint(map[uint32]shard.Fees(*f)) }
+func (f *feeFlags) String() string { return fmt.Sprint(map[uint64]shard.Fees(*f)) }
 
 func (f *feeFlags) Set(v string) error {
-	var s uint32
+	var s uint64
 	var fee shard.Fees
 	if n, e := fmt.Sscanf(v, "%d:%d:%d:%d", &s, &fee.Transfer, &fee.CrossTransfer, &fee.GasPrice); e != nil || n != 4 || fmt.Sprintf("%d:%d:%d:%d", s, fee.Transfer, fee.CrossTransfer, fee.GasPrice) != v {
 		return fmt.Errorf("--fee %q: want shard:transfer:crossTransfer:gasPrice (decimal)", v)

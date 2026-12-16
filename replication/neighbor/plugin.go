@@ -78,13 +78,13 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 		return nil, e
 	}
 	s := &Service{cfg: cfg, v: d.Verifier, backend: d.Backend, started: make(chan struct{})}
-	known := map[uint32]bool{}
+	known := map[uint64]bool{}
 	for _, p := range cfg.Neighbors {
 		known[p.Shard] = true
 	}
 	for key, urls := range c.Endpoints {
-		id, e := strconv.ParseUint(key, 10, 32)
-		if e != nil || !known[uint32(id)] {
+		id, e := strconv.ParseUint(key, 10, 64)
+		if e != nil || !known[id] {
 			return nil, fmt.Errorf("neighbor service: %q is not a neighbor of shard %d", key, cfg.Self)
 		}
 		for _, u := range urls {
@@ -92,7 +92,7 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 			if e != nil {
 				return nil, e
 			}
-			s.providers = append(s.providers, scoped{cl, uint32(id)})
+			s.providers = append(s.providers, scoped{cl, id})
 		}
 	}
 	for id := range known {
@@ -106,31 +106,31 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 // scoped restricts a provider to the shard it serves.
 type scoped struct {
 	Provider
-	shard uint32
+	shard uint64
 }
 
-func (p scoped) check(shard uint32) error {
+func (p scoped) check(shard uint64) error {
 	if shard != p.shard {
 		return fmt.Errorf("%w: %s serves shard %d", ErrUnavailable, p.Name(), p.shard)
 	}
 	return nil
 }
 
-func (p scoped) Height(ctx context.Context, shard uint32, h uint64) (Candidate, error) {
+func (p scoped) Height(ctx context.Context, shard uint64, h uint64) (Candidate, error) {
 	if e := p.check(shard); e != nil {
 		return Candidate{}, e
 	}
 	return p.Provider.Height(ctx, shard, h)
 }
 
-func (p scoped) Block(ctx context.Context, shard uint32, id core.ID) ([]byte, error) {
+func (p scoped) Block(ctx context.Context, shard uint64, id core.ID) ([]byte, error) {
 	if e := p.check(shard); e != nil {
 		return nil, e
 	}
 	return p.Provider.Block(ctx, shard, id)
 }
 
-func (p scoped) Outbox(ctx context.Context, shard uint32, id core.ID, hop, page uint32) (Page, error) {
+func (p scoped) Outbox(ctx context.Context, shard uint64, id core.ID, hop uint64, page uint32) (Page, error) {
 	if e := p.check(shard); e != nil {
 		return Page{}, e
 	}
@@ -197,7 +197,7 @@ func (s *Service) Sync() *Sync {
 	return s.sync
 }
 
-func (s *Service) Reference(ctx context.Context, shard uint32, slot uint64) (core.ID, error) {
+func (s *Service) Reference(ctx context.Context, shard uint64, slot uint64) (core.ID, error) {
 	y, e := s.open(ctx)
 	if e != nil {
 		return "", fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
@@ -205,7 +205,7 @@ func (s *Service) Reference(ctx context.Context, shard uint32, slot uint64) (cor
 	return y.Reference(ctx, shard, slot)
 }
 
-func (s *Service) VerifyReference(ctx context.Context, shard uint32, slot uint64, id, prev core.ID) error {
+func (s *Service) VerifyReference(ctx context.Context, shard uint64, slot uint64, id, prev core.ID) error {
 	y, e := s.open(ctx)
 	if e != nil {
 		return fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
@@ -213,7 +213,7 @@ func (s *Service) VerifyReference(ctx context.Context, shard uint32, slot uint64
 	return y.VerifyReference(ctx, shard, slot, id, prev)
 }
 
-func (s *Service) BackReference(ctx context.Context, shard uint32, slot uint64, id core.ID, to uint32) (core.ID, error) {
+func (s *Service) BackReference(ctx context.Context, shard uint64, slot uint64, id core.ID, to uint64) (core.ID, error) {
 	y, e := s.open(ctx)
 	if e != nil {
 		return "", fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
@@ -221,7 +221,7 @@ func (s *Service) BackReference(ctx context.Context, shard uint32, slot uint64, 
 	return y.BackReference(ctx, shard, slot, id, to)
 }
 
-func (s *Service) List(ctx context.Context, shard uint32, id core.ID) ([][]byte, error) {
+func (s *Service) List(ctx context.Context, shard uint64, id core.ID) ([][]byte, error) {
 	y, e := s.open(ctx)
 	if e != nil {
 		return nil, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
@@ -233,7 +233,7 @@ var _ shardcap.ReferenceSource = (*Service)(nil)
 
 // ServerConfig names the shard the node serves.
 type ServerConfig struct {
-	Shard     uint32 `json:"shard"`
+	Shard     uint64 `json:"shard"`
 	PageItems int    `json:"pageItems,omitempty"`
 }
 
@@ -281,7 +281,7 @@ func NewServer(c ServerConfig, d ServerDeps) (*Server, error) {
 func (s *Server) Protocol() core.ProtocolDescriptor { return s.d.Protocol.Protocol() }
 func (s *Server) LedgerID() *core.LedgerIdentity    { return s.d.Ledger.LedgerID() }
 
-func (s *Server) source(shard uint32) (Serving, bool) {
+func (s *Server) source(shard uint64) (Serving, bool) {
 	if shard == s.cfg.Shard {
 		return s.local, true
 	}

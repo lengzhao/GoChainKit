@@ -2,6 +2,7 @@ package neighbor
 
 import (
 	"bytes"
+	ordered "cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -32,7 +33,7 @@ type Candidate struct {
 // list repeats Block, NextHop, Pages and Count; Index runs 0..Pages−1.
 type Page struct {
 	Block   core.ID
-	NextHop uint32
+	NextHop uint64
 	Index   uint32
 	Pages   uint32
 	Count   uint32
@@ -43,20 +44,20 @@ type Page struct {
 // than ErrProvider are treated as unavailability of that provider.
 type Provider interface {
 	Name() string
-	Height(ctx context.Context, shard uint32, height uint64) (Candidate, error)
-	Block(ctx context.Context, shard uint32, id core.ID) ([]byte, error)
-	Outbox(ctx context.Context, shard uint32, id core.ID, nextHop uint32, page uint32) (Page, error)
+	Height(ctx context.Context, shard uint64, height uint64) (Candidate, error)
+	Block(ctx context.Context, shard uint64, id core.ID) ([]byte, error)
+	Outbox(ctx context.Context, shard uint64, id core.ID, nextHop uint64, page uint32) (Page, error)
 }
 
 // Peer is one neighbor of Self and the global slot it was activated at.
 type Peer struct {
-	Shard      uint32 `json:"shard"`
+	Shard      uint64 `json:"shard"`
 	Activation uint64 `json:"activation"`
 }
 
 // Config bounds what one Sync fetches and trusts.
 type Config struct {
-	Self           uint32
+	Self           uint64
 	SelfActivation uint64
 	Delay          uint64 // K, in global slots
 	Neighbors      []Peer
@@ -70,17 +71,20 @@ type Config struct {
 }
 
 func (c *Config) defaults() error {
+	if c.Self == 0 {
+		return fmt.Errorf("neighbor sync: shard zero is reserved")
+	}
 	if c.Delay == 0 {
 		return fmt.Errorf("neighbor sync: delay must be positive")
 	}
-	seen := map[uint32]bool{}
+	seen := map[uint64]bool{}
 	for _, p := range c.Neighbors {
-		if p.Shard == c.Self || seen[p.Shard] {
+		if p.Shard == 0 || p.Shard == c.Self || seen[p.Shard] {
 			return fmt.Errorf("neighbor sync: invalid neighbor %d", p.Shard)
 		}
 		seen[p.Shard] = true
 	}
-	slices.SortFunc(c.Neighbors, func(a, b Peer) int { return int(int64(a.Shard) - int64(b.Shard)) })
+	slices.SortFunc(c.Neighbors, func(a, b Peer) int { return ordered.Compare(a.Shard, b.Shard) })
 	if c.Timeout <= 0 {
 		c.Timeout = 3 * time.Second
 	}
@@ -119,7 +123,7 @@ type Stats struct {
 // Input is one neighbor's contribution to a slot: the referenced block and
 // the verified complete list it sends to Self.
 type Input struct {
-	Shard uint32
+	Shard uint64
 	Slot  uint64 // global slot of Block
 	Block core.ID
 	Items [][]byte
@@ -133,8 +137,8 @@ type Sync struct {
 	v      Verifier
 	store  *Store
 	mu     sync.Mutex
-	chains map[uint32]*chain
-	peers  map[uint32]Peer
+	chains map[uint64]*chain
+	peers  map[uint64]Peer
 	srcs   []source
 	stats  Stats
 }
@@ -153,7 +157,7 @@ func New(ctx context.Context, c Config, v Verifier, store *Store, providers ...P
 	if e := c.defaults(); e != nil {
 		return nil, e
 	}
-	s := &Sync{c: c, v: v, store: store, chains: map[uint32]*chain{}, peers: map[uint32]Peer{}}
+	s := &Sync{c: c, v: v, store: store, chains: map[uint64]*chain{}, peers: map[uint64]Peer{}}
 	s.stats.ProviderFaults = map[string]uint64{}
 	for _, p := range providers {
 		s.srcs = append(s.srcs, source{p: p})
@@ -175,7 +179,7 @@ func New(ctx context.Context, c Config, v Verifier, store *Store, providers ...P
 }
 
 // replay re-verifies archived headers parent first.
-func (s *Sync) replay(ctx context.Context, shard uint32) error {
+func (s *Sync) replay(ctx context.Context, shard uint64) error {
 	raws, e := s.store.headers(ctx, shard)
 	if e != nil {
 		return e
@@ -204,7 +208,7 @@ func (s *Sync) replay(ctx context.Context, shard uint32) error {
 }
 
 // verify checks raw against its known parent and inserts it.
-func (s *Sync) verify(ctx context.Context, shard uint32, raw []byte, archive bool) (Header, error) {
+func (s *Sync) verify(ctx context.Context, shard uint64, raw []byte, archive bool) (Header, error) {
 	hid, pid, e := s.v.Link(shard, raw)
 	if e != nil {
 		return Header{}, fmt.Errorf("%w: %v", ErrProvider, e)
@@ -246,7 +250,7 @@ func (s *Sync) verify(ctx context.Context, shard uint32, raw []byte, archive boo
 	return h, nil
 }
 
-func (s *Sync) chain(shard uint32) (*chain, Peer, error) {
+func (s *Sync) chain(shard uint64) (*chain, Peer, error) {
 	c, ok := s.chains[shard]
 	if !ok {
 		return nil, Peer{}, fmt.Errorf("shard %d is not a neighbor of %d", shard, s.c.Self)
@@ -254,7 +258,7 @@ func (s *Sync) chain(shard uint32) (*chain, Peer, error) {
 	return c, s.peers[shard], nil
 }
 
-func (s *Sync) header(shard uint32, id core.ID) (Header, bool) {
+func (s *Sync) header(shard uint64, id core.ID) (Header, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h, ok := s.chains[shard].headers[id]
@@ -326,7 +330,7 @@ func (s *Sync) try(ctx context.Context, fn func(context.Context, Provider) error
 }
 
 // fetchHeader makes id a verified header, fetching unknown ancestors from p.
-func (s *Sync) fetchHeader(ctx context.Context, p Provider, shard uint32, id core.ID) (Header, error) {
+func (s *Sync) fetchHeader(ctx context.Context, p Provider, shard uint64, id core.ID) (Header, error) {
 	var pending [][]byte
 	want := id
 	for {
@@ -367,7 +371,7 @@ func (s *Sync) fetchHeader(ctx context.Context, p Provider, shard uint32, id cor
 }
 
 // Header returns the verified header of shard id, fetching it if needed.
-func (s *Sync) Header(ctx context.Context, shard uint32, id core.ID) (Header, error) {
+func (s *Sync) Header(ctx context.Context, shard uint64, id core.ID) (Header, error) {
 	if _, _, e := s.chain(shard); e != nil {
 		return Header{}, e
 	}
@@ -385,7 +389,7 @@ func (s *Sync) Header(ctx context.Context, shard uint32, id core.ID) (Header, er
 
 // Discover asks providers for candidates at a local height of shard and
 // verifies them by hash. It succeeds when at least one candidate verified.
-func (s *Sync) Discover(ctx context.Context, shard uint32, height uint64) error {
+func (s *Sync) Discover(ctx context.Context, shard uint64, height uint64) error {
 	if _, _, e := s.chain(shard); e != nil {
 		return e
 	}
@@ -435,7 +439,7 @@ func cmp(a, b error) error {
 }
 
 // Head returns the local canonical head of shard.
-func (s *Sync) Head(shard uint32) (Header, error) {
+func (s *Sync) Head(shard uint64) (Header, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, _, e := s.chain(shard)
@@ -448,7 +452,7 @@ func (s *Sync) Head(shard uint32) (Header, error) {
 // Reference returns the canonical block of shard at a global slot from the
 // local view (cap/shard ReferenceSource). Above the local head it is
 // ErrUnavailable; the caller waits or prefetches.
-func (s *Sync) Reference(_ context.Context, shard uint32, slot uint64) (core.ID, error) {
+func (s *Sync) Reference(_ context.Context, shard uint64, slot uint64) (core.ID, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, p, e := s.chain(shard)
@@ -470,7 +474,7 @@ func (s *Sync) Reference(_ context.Context, shard uint32, slot uint64) (core.ID,
 
 // BackReference returns the reference block id of shard holds toward shard
 // to (protocol.md 双向校验), read from its verified header.
-func (s *Sync) BackReference(ctx context.Context, shard uint32, _ uint64, id core.ID, to uint32) (core.ID, error) {
+func (s *Sync) BackReference(ctx context.Context, shard uint64, _ uint64, id core.ID, to uint64) (core.ID, error) {
 	h, e := s.Header(ctx, shard, id)
 	if e != nil {
 		return "", e
@@ -484,7 +488,7 @@ func (s *Sync) BackReference(ctx context.Context, shard uint32, _ uint64, id cor
 
 // VerifyReference checks that id is the canonical block of shard at slot and,
 // when prev is set, that its parent is prev (consensus.md 引用连续性, CV-18).
-func (s *Sync) VerifyReference(ctx context.Context, shard uint32, slot uint64, id, prev core.ID) error {
+func (s *Sync) VerifyReference(ctx context.Context, shard uint64, slot uint64, id, prev core.ID) error {
 	h, e := s.Header(ctx, shard, id)
 	if e != nil {
 		return e
@@ -508,7 +512,7 @@ func (s *Sync) VerifyReference(ctx context.Context, shard uint32, slot uint64, i
 }
 
 // Finalized reports whether shard's block id has verified finality evidence.
-func (s *Sync) Finalized(shard uint32, id core.ID) bool {
+func (s *Sync) Finalized(shard uint64, id core.ID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.chains[shard]
@@ -517,7 +521,7 @@ func (s *Sync) Finalized(shard uint32, id core.ID) bool {
 
 // List returns the verified complete list shard's block id sends to Self,
 // from the cache or archive when its root still matches, otherwise fetched.
-func (s *Sync) List(ctx context.Context, shard uint32, id core.ID) ([][]byte, error) {
+func (s *Sync) List(ctx context.Context, shard uint64, id core.ID) ([][]byte, error) {
 	h, e := s.Header(ctx, shard, id)
 	if e != nil {
 		return nil, e
@@ -678,7 +682,7 @@ func (s *Sync) Prefetch(ctx context.Context) error {
 	return first
 }
 
-func (s *Sync) prefetch(ctx context.Context, shard uint32) error {
+func (s *Sync) prefetch(ctx context.Context, shard uint64) error {
 	head, e := s.Head(shard)
 	if e != nil {
 		return e

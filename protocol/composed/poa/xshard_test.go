@@ -33,7 +33,7 @@ const (
 type user struct {
 	key   ed25519.PrivateKey
 	addr  assetcap.Address
-	home  uint32
+	home  uint64
 	nonce uint64
 }
 
@@ -44,12 +44,12 @@ type platform struct {
 	shards   []*cluster // shards[0], shards[1] run; index = shard ID
 	verifier *SourceVerifier
 	users    map[string]*user
-	genesis  map[uint32]uint64
+	genesis  map[uint64]uint64
 }
 
 // xsUser is a key funded on shard home; accounts are per chain, so home is
 // only where this test gives it a balance.
-func xsUser(home uint32, tag byte) *user {
+func xsUser(home uint64, tag byte) *user {
 	seed := sha256.Sum256([]byte{tag})
 	key := ed25519.NewKeyFromSeed(seed[:])
 	return &user{key: key, addr: asset.AddressOf(key.Public().(ed25519.PublicKey)), home: home}
@@ -57,12 +57,12 @@ func xsUser(home uint32, tag byte) *user {
 
 func newPlatform(t *testing.T, n int) *platform {
 	id := sha256.Sum256([]byte("xshard test platform"))
-	p := &platform{t: t, ctx: context.Background(), id: id[:], users: map[string]*user{}, genesis: map[uint32]uint64{}}
+	p := &platform{t: t, ctx: context.Background(), id: id[:], users: map[string]*user{}, genesis: map[uint64]uint64{}}
 	p.users["alice"] = xsUser(0, 'a') // shard 0
 	p.users["carol"] = xsUser(0, 'c') // shard 0
 	p.users["bob"] = xsUser(1, 'b')   // shard 1
 	p.users["dave"] = xsUser(1, 'd')  // shard 1
-	alloc := map[uint32][]assetcap.Allocation{
+	alloc := map[uint64][]assetcap.Allocation{
 		0: {{Address: p.users["alice"].addr, Amount: xsGenesis}, {Address: p.users["carol"].addr, Amount: xsGenesis}},
 		1: {{Address: p.users["bob"].addr, Amount: xsGenesis}},
 	}
@@ -72,10 +72,10 @@ func newPlatform(t *testing.T, n int) *platform {
 	lazy := &lazyVerifier{}
 	var specs []*cluster
 	var sources []SourceShard
-	for s := range uint32(xsShards) {
+	for s := range uint64(xsShards) {
 		c := newClusterSpec(t, n, byte(s+1))
-		c.network = account.ShardNetwork(p.id, s)
-		cfg := account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc[s], Shard: &account.ShardConfig{Platform: p.id, ID: s, Count: xsShards}, Verifier: lazy}
+		c.network = account.ShardNetwork(p.id, s+1)
+		cfg := account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc[s], Shard: &account.ShardConfig{Platform: p.id, ID: s + 1, Count: xsShards}, Verifier: lazy}
 		c.model = func() (cmodel.Engine, error) { return account.New(cfg) }
 		engine, e := c.model()
 		if e != nil {
@@ -90,7 +90,7 @@ func newPlatform(t *testing.T, n int) *platform {
 		}
 		g, _, _ := proto.Genesis(p.ctx)
 		gv, _ := composed.Unwrap(g)
-		sources = append(sources, SourceShard{Shard: s, Binding: gv.Header.Binding, Members: c.members})
+		sources = append(sources, SourceShard{Shard: s + 1, Binding: gv.Header.Binding, Members: c.members})
 		specs = append(specs, c)
 		for _, a := range alloc[s] {
 			p.genesis[s] += a.Amount
@@ -115,7 +115,7 @@ func newPlatform(t *testing.T, n int) *platform {
 
 type lazyVerifier struct{ v *SourceVerifier }
 
-func (l *lazyVerifier) VerifySource(ctx context.Context, src uint32, proof []byte) (shardcap.Source, error) {
+func (l *lazyVerifier) VerifySource(ctx context.Context, src uint64, proof []byte) (shardcap.Source, error) {
 	if l.v == nil {
 		return shardcap.Source{}, errors.New("verifier not configured")
 	}
@@ -132,11 +132,11 @@ func (p *platform) steps(k int) {
 
 // node returns the first online member of shard s.
 // chain is shard s's genesis binding, the signing domain of its transactions.
-func (p *platform) chain(s uint32) core.ID {
+func (p *platform) chain(s uint64) core.ID {
 	return p.shards[s].nodes[0].p.ExecutionModel().(*account.Engine).Chain()
 }
 
-func (p *platform) node(s uint32) *clusterNode {
+func (p *platform) node(s uint64) *clusterNode {
 	for _, n := range p.shards[s].nodes {
 		if n.online {
 			return n
@@ -146,7 +146,7 @@ func (p *platform) node(s uint32) *clusterNode {
 	return nil
 }
 
-func (p *platform) state(s uint32, final bool) core.StateReader {
+func (p *platform) state(s uint64, final bool) core.StateReader {
 	c, n := p.shards[s], p.node(s)
 	id, e := n.store.Head(p.ctx)
 	if e != nil {
@@ -180,7 +180,7 @@ func (p *platform) balance(name string) uint64 {
 func (p *platform) xtransfer(from, to string, amount, fee uint64) core.Transaction {
 	u, v := p.users[from], p.users[to]
 	u.nonce++
-	raw := account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(u.home), DstShard: account.ShardID(v.home), Nonce: u.nonce, To: v.addr, Amount: amount, Fee: fee}
+	raw := account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(u.home + 1), DstShard: account.ShardID(v.home + 1), Nonce: u.nonce, To: v.addr, Amount: amount, Fee: fee}
 	if e := raw.Sign(p.ctx, suite.Key(u.key), p.chain(u.home)); e != nil {
 		p.t.Fatal(e)
 	}
@@ -195,13 +195,13 @@ func (p *platform) xtransfer(from, to string, amount, fee uint64) core.Transacti
 
 // claims runs a relay from src to dst: it reads the destination inbox and
 // the source's finalized outbox and returns the claim transactions.
-func (p *platform) claims(src, dst uint32) []core.Transaction {
-	next, e := account.NextInbound(p.ctx, p.state(dst, false), src)
+func (p *platform) claims(src, dst uint64) []core.Transaction {
+	next, e := account.NextInbound(p.ctx, p.state(dst, false), src+1)
 	if e != nil {
 		p.t.Fatal(e)
 	}
 	n := p.node(src)
-	cs, e := Outbound(p.ctx, n.p, n.store, dst, next, 64)
+	cs, e := Outbound(p.ctx, n.p, n.store, dst+1, next, 64)
 	if e != nil {
 		p.t.Fatal(e)
 	}
@@ -216,18 +216,18 @@ func (p *platform) claims(src, dst uint32) []core.Transaction {
 	return out
 }
 
-func (p *platform) submit(dst uint32, txs ...core.Transaction) {
+func (p *platform) submit(dst uint64, txs ...core.Transaction) {
 	p.shards[dst].pool = append(p.shards[dst].pool, txs...)
 }
 
-func (p *platform) relay(src, dst uint32) int {
+func (p *platform) relay(src, dst uint64) int {
 	txs := p.claims(src, dst)
 	p.submit(dst, txs...)
 	return len(txs)
 }
 
-func (p *platform) status(src, dst uint32, seq uint64) shardcap.Status {
-	s, e := account.MessageStatus(p.ctx, src, dst, seq, p.state(src, false), p.state(src, true), p.state(dst, false), p.state(dst, true))
+func (p *platform) status(src, dst uint64, seq uint64) shardcap.Status {
+	s, e := account.MessageStatus(p.ctx, src+1, dst+1, seq, p.state(src, false), p.state(src, true), p.state(dst, false), p.state(dst, true))
 	if e != nil {
 		p.t.Fatal(e)
 	}
@@ -239,8 +239,8 @@ func (p *platform) status(src, dst uint32, seq uint64) shardcap.Status {
 // credits more than the source emitted (no double crediting).
 func (p *platform) conserve() {
 	t := p.t
-	supplies := map[uint32]account.Supply{}
-	for s := range uint32(len(p.shards)) {
+	supplies := map[uint64]account.Supply{}
+	for s := range uint64(len(p.shards)) {
 		for _, final := range []bool{false, true} {
 			st := p.state(s, final)
 			var sum uint64
@@ -270,7 +270,7 @@ func (p *platform) conserve() {
 }
 
 // waitStatus steps until message (src→dst, seq) reaches want.
-func (p *platform) waitStatus(src, dst uint32, seq uint64, want shardcap.Status, max int) {
+func (p *platform) waitStatus(src, dst uint64, seq uint64, want shardcap.Status, max int) {
 	for i := 0; i < max; i++ {
 		if p.status(src, dst, seq) == want {
 			return
@@ -524,7 +524,7 @@ func TestCrossShardForgedClaims(t *testing.T) {
 		"amount":    edit(func(c *shardcap.Claim) { c.Messages[0].Amount = 5000 }),
 		"recipient": edit(func(c *shardcap.Claim) { c.Messages[0].To = p.users["dave"].addr }),
 		"sequence":  edit(func(c *shardcap.Claim) { c.Messages[0].Seq = 2 }),
-		"source-2":  edit(func(c *shardcap.Claim) { c.Messages[0].Src = 2 }),
+		"source-2":  edit(func(c *shardcap.Claim) { c.Messages[0].Src = 3 }),
 		// Rewrite the source header to commit a forged message instead.
 		"outbox": edit(func(c *shardcap.Claim) {
 			c.Messages[0].Amount = 5000
@@ -583,8 +583,8 @@ func TestCrossShardForgedClaims(t *testing.T) {
 	// Transfers with a misplaced destination shard (T-WS-3) never sign.
 	u := p.users["alice"]
 	for _, raw := range []account.Transaction{
-		{Kind: account.KindTransfer, Shard: account.ShardID(0), DstShard: account.ShardID(1), Nonce: u.nonce + 1, To: p.users["bob"].addr, Amount: 1},
-		{Kind: account.KindXTransfer, Shard: account.ShardID(0), Nonce: u.nonce + 1, To: p.users["carol"].addr, Amount: 1},
+		{Kind: account.KindTransfer, Shard: account.ShardID(1), DstShard: account.ShardID(2), Nonce: u.nonce + 1, To: p.users["bob"].addr, Amount: 1},
+		{Kind: account.KindXTransfer, Shard: account.ShardID(1), Nonce: u.nonce + 1, To: p.users["carol"].addr, Amount: 1},
 	} {
 		if e := raw.Sign(p.ctx, suite.Key(u.key), p.chain(0)); e == nil {
 			t.Fatalf("kind %d with destination %v signed", raw.Kind, raw.DstShard)
@@ -622,7 +622,7 @@ func mustClaim(t *testing.T, tx core.Transaction) shardcap.Claim {
 func subClaim(t *testing.T, p *platform, tx core.Transaction, k int) core.Transaction {
 	c := mustClaim(t, tx)
 	c.Messages = c.Messages[:k]
-	out, e := account.ClaimTransaction(p.chain(c.Messages[0].Dst), c)
+	out, e := account.ClaimTransaction(p.chain(c.Messages[0].Dst-1), c)
 	if e != nil {
 		t.Fatal(e)
 	}

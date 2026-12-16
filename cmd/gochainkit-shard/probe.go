@@ -121,7 +121,7 @@ func (c client) block(ctx context.Context, api, id string) (header, error) {
 // Report is the probe result written as JSON.
 type Report struct {
 	Platform      string        `json:"platformId"`
-	Shard         uint32        `json:"shard"`
+	Shard         uint64        `json:"shard"`
 	Members       int           `json:"members"`
 	SlotSeconds   int64         `json:"slotSeconds"`
 	Started       time.Time     `json:"started"`
@@ -230,7 +230,7 @@ type probe struct {
 func runProbe(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("probe", flag.ContinueOnError)
 	layoutPath := f.String("network", "data/shardnet/network.json", "network.json from init")
-	id := f.Uint("shard", 0, "shard to observe")
+	id := f.Uint64("shard", 1, "shard to observe")
 	duration := f.Duration("duration", 5*time.Minute, "observation time")
 	poll := f.Duration("poll", 100*time.Millisecond, "head polling interval")
 	settle := f.Duration("settle", 6*time.Second, "extra time for every node to reach the last height")
@@ -255,11 +255,14 @@ func runProbe(ctx context.Context, args []string) error {
 	if hexID(mf) != layout.PlatformID {
 		return fmt.Errorf("network.json does not match %s", layout.Manifest)
 	}
-	sh, e := mf.Shard(uint32(*id))
+	sh, e := mf.Shard(*id)
 	if e != nil {
 		return e
 	}
-	sl := layout.Shards[*id]
+	if *id > uint64(len(layout.Shards)) || layout.Shards[*id-1].ID != *id {
+		return fmt.Errorf("shard %d missing from layout", *id)
+	}
+	sl := layout.Shards[*id-1]
 	p := &probe{c: client{&http.Client{Transport: &http.Transport{MaxIdleConnsPerHost: 4}}}, mf: mf, sh: sh,
 		blocks: map[string]header{}, firstSeen: map[string]time.Time{}, allSeen: map[uint64]time.Time{}, roots: map[uint64]map[string]string{}}
 	for _, n := range sl.Nodes {

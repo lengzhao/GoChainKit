@@ -23,7 +23,7 @@ const MaxClaimMessages = 256
 // Message is one cross-shard transfer emitted by a source shard. Seq is
 // strictly consecutive from 1 within (Src, Dst).
 type Message struct {
-	Src, Dst uint32
+	Src, Dst uint64
 	Seq      uint64
 	From, To [32]byte
 	Amount   uint64
@@ -32,7 +32,7 @@ type Message struct {
 
 // Validate checks the shape of a message without platform context.
 func (m Message) Validate() error {
-	if m.Src == m.Dst || m.Seq == 0 || m.Amount == 0 || len(m.TxID) != HashSize {
+	if m.Src == 0 || m.Dst == 0 || m.Src == m.Dst || m.Seq == 0 || m.Amount == 0 || len(m.TxID) != HashSize {
 		return fmt.Errorf("invalid cross-shard message")
 	}
 	return nil
@@ -40,9 +40,9 @@ func (m Message) Validate() error {
 
 // Encode is the canonical, fixed-layout message encoding.
 func (m Message) Encode() []byte {
-	out := make([]byte, 0, 4+4+8+32+32+8+HashSize)
-	out = binary.BigEndian.AppendUint32(out, m.Src)
-	out = binary.BigEndian.AppendUint32(out, m.Dst)
+	out := make([]byte, 0, 8+8+8+32+32+8+HashSize)
+	out = binary.BigEndian.AppendUint64(out, m.Src)
+	out = binary.BigEndian.AppendUint64(out, m.Dst)
 	out = binary.BigEndian.AppendUint64(out, m.Seq)
 	out = append(out, m.From[:]...)
 	out = append(out, m.To[:]...)
@@ -52,17 +52,17 @@ func (m Message) Encode() []byte {
 
 // DecodeMessage inverts Encode.
 func DecodeMessage(data []byte) (Message, error) {
-	if len(data) != 4+4+8+32+32+8+HashSize {
+	if len(data) != 8+8+8+32+32+8+HashSize {
 		return Message{}, fmt.Errorf("invalid cross-shard message encoding")
 	}
 	var m Message
-	m.Src = binary.BigEndian.Uint32(data)
-	m.Dst = binary.BigEndian.Uint32(data[4:])
-	m.Seq = binary.BigEndian.Uint64(data[8:])
-	copy(m.From[:], data[16:48])
-	copy(m.To[:], data[48:80])
-	m.Amount = binary.BigEndian.Uint64(data[80:])
-	m.TxID = bytes.Clone(data[88:])
+	m.Src = binary.BigEndian.Uint64(data)
+	m.Dst = binary.BigEndian.Uint64(data[8:])
+	m.Seq = binary.BigEndian.Uint64(data[16:])
+	copy(m.From[:], data[24:56])
+	copy(m.To[:], data[56:88])
+	m.Amount = binary.BigEndian.Uint64(data[88:])
+	m.TxID = bytes.Clone(data[96:])
 	return m, m.Validate()
 }
 
@@ -184,7 +184,7 @@ type Claim struct {
 
 // Source is the outbox commitment of a finalized source block.
 type Source struct {
-	Shard  uint32
+	Shard  uint64
 	Height uint64
 	Block  core.ID
 	Outbox []byte
@@ -194,7 +194,7 @@ type Source struct {
 // platform and returns that block's outbox commitment. It must be
 // self-contained: only the platform manifest, no source-shard state.
 type SourceVerifier interface {
-	VerifySource(ctx context.Context, src uint32, proof []byte) (Source, error)
+	VerifySource(ctx context.Context, src uint64, proof []byte) (Source, error)
 }
 
 // Outbox is implemented by execution models that emit cross-shard messages:

@@ -121,8 +121,8 @@ func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64
 		if edge.State != shardcap.Referencing {
 			continue
 		}
-		if edge.Target == l.Activation[edge.Neighbor] {
-			links[d].Ref = []byte(l.Genesis[edge.Neighbor])
+		if edge.Target == l.Activation[edge.Neighbor-1] {
+			links[d].Ref = []byte(l.Genesis[edge.Neighbor-1])
 			continue
 		}
 		if p.cfg.References == nil {
@@ -165,7 +165,7 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 	for d, link := range h.Links {
 		edge := l.Edge(slot, d)
 		// Genesis blocks send nothing; validateLinks checked the structure.
-		if edge.State != shardcap.Referencing || link == nil || edge.Target == l.Activation[edge.Neighbor] {
+		if edge.State != shardcap.Referencing || link == nil || edge.Target == l.Activation[edge.Neighbor-1] {
 			continue
 		}
 		if p.cfg.References == nil {
@@ -277,8 +277,8 @@ func (p *Protocol) validateLinks(ctx context.Context, history core.ChainStore, p
 		if len(link.Ref) != shardcap.HashSize || bytes.Equal(link.Ref, zero[:]) {
 			return fmt.Errorf("link %d reference malformed", d)
 		}
-		if edge.Target == l.Activation[edge.Neighbor] {
-			if string(link.Ref) != string(l.Genesis[edge.Neighbor]) {
+		if edge.Target == l.Activation[edge.Neighbor-1] {
+			if string(link.Ref) != string(l.Genesis[edge.Neighbor-1]) {
 				return fmt.Errorf("link %d must reference the genesis of shard %d", d, edge.Neighbor)
 			}
 			continue
@@ -329,7 +329,7 @@ func (p *Protocol) validateBackReference(ctx context.Context, history core.Chain
 	}
 	// Target−K ≥ Start ≥ own activation, so the local height is defined and,
 	// as K ≥ 1, strictly below h.
-	want, e := ancestorAt(ctx, history, core.ID(string(h.Parent)), h.Height-1, edge.Target-l.Delay-l.Activation[l.Shard])
+	want, e := ancestorAt(ctx, history, core.ID(string(h.Parent)), h.Height-1, edge.Target-l.Delay-l.Activation[l.Shard-1])
 	if e != nil {
 		return fmt.Errorf("link %d back reference: own ancestor: %w", d, e)
 	}

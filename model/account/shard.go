@@ -27,13 +27,13 @@ const (
 type ShardConfig struct {
 	// Platform is the 32-byte PlatformID.
 	Platform []byte
-	ID       uint32
-	Count    uint32
+	ID       uint64
+	Count    uint64
 }
 
 // ShardNetwork is the composed network name of shard id (protocol.md D2).
-func ShardNetwork(platform []byte, id uint32) string {
-	return "gck-shard/" + hex.EncodeToString(platform) + "/" + strconv.FormatUint(uint64(id), 10)
+func ShardNetwork(platform []byte, id uint64) string {
+	return "gck-shard/" + hex.EncodeToString(platform) + "/" + strconv.FormatUint(id, 10)
 }
 
 // checkShardConfig binds the shard settings to the network name, which the
@@ -46,7 +46,7 @@ func checkShardConfig(c Config) error {
 		return nil
 	}
 	s := c.Shard
-	if len(s.Platform) != shardcap.HashSize || s.Count < 2 || s.ID >= s.Count {
+	if len(s.Platform) != shardcap.HashSize || s.ID == 0 || s.ID > s.Count {
 		return fmt.Errorf("invalid shard configuration")
 	}
 	if c.Network != ShardNetwork(s.Platform, s.ID) {
@@ -64,21 +64,24 @@ func (e *Engine) neighbor() bool { return e.shard != nil && e.verifier == nil }
 // The signed Shard selects the executing chain; no address implies a shard.
 // A transaction another shard would accept fails with WrongShardError.
 func (e *Engine) checkKind(t Transaction) error {
-	shard := *t.Shard // SigningPayload ensured presence
 	if e.shard == nil {
 		if t.Kind != KindTransfer && !t.isContract() {
 			return fmt.Errorf("cross-shard transaction on an unsharded chain")
 		}
-		if shard != 0 {
-			return fmt.Errorf("transaction for shard %d on an unsharded chain", shard)
+		if t.Shard != nil && *t.Shard != 0 {
+			return fmt.Errorf("transaction for shard %d on an unsharded chain", *t.Shard)
 		}
 		return nil
 	}
+	if t.Shard == nil {
+		return fmt.Errorf("transaction shard required on a sharded platform")
+	}
+	shard := *t.Shard
 	self, count := e.shard.ID, e.shard.Count
-	if shard >= count {
+	if shard == 0 || shard > count {
 		return fmt.Errorf("transaction for unknown shard %d", shard)
 	}
-	if t.DstShard != nil && *t.DstShard >= count {
+	if t.DstShard != nil && (*t.DstShard == 0 || *t.DstShard > count) {
 		return fmt.Errorf("transaction to unknown shard %d", *t.DstShard)
 	}
 	if t.Kind == KindClaim && e.verifier == nil {
@@ -91,7 +94,7 @@ func (e *Engine) checkKind(t Transaction) error {
 			return fmt.Errorf("claim shard %d is not its destination %d", shard, dst)
 		}
 		for i, m := range msgs {
-			if m.Dst != dst || m.Src != src || m.Src == dst || m.Src >= count {
+			if m.Dst != dst || m.Src != src || m.Src == dst || m.Src == 0 || m.Src > count {
 				return fmt.Errorf("claim messages need one foreign source and one destination shard")
 			}
 			if m.Seq != msgs[0].Seq+uint64(i) {
@@ -146,11 +149,11 @@ func cloneClaim(c *shardcap.Claim) *shardcap.Claim {
 	return out
 }
 
-func seqKey(prefix string, shard uint32) string {
-	return prefix + string(binary.BigEndian.AppendUint32(nil, shard))
+func seqKey(prefix string, shard uint64) string {
+	return prefix + string(binary.BigEndian.AppendUint64(nil, shard))
 }
-func outboxKey(dst uint32) string { return seqKey("shard/outbox/", dst) }
-func inboxKey(src uint32) string  { return seqKey("shard/inbox/", src) }
+func outboxKey(dst uint64) string { return seqKey("shard/outbox/", dst) }
+func inboxKey(src uint64) string  { return seqKey("shard/inbox/", src) }
 
 const supplyKey = "shard/supply"
 
@@ -324,13 +327,13 @@ func getSeq(ctx context.Context, s core.StateReader, k string) (uint64, error) {
 
 // NextOutbound is the sequence number the next message to dst will get; all
 // lower ones have been emitted.
-func NextOutbound(ctx context.Context, s core.StateReader, dst uint32) (uint64, error) {
+func NextOutbound(ctx context.Context, s core.StateReader, dst uint64) (uint64, error) {
 	return getSeq(ctx, s, outboxKey(dst))
 }
 
 // NextInbound is the next sequence number expected from src; all lower ones
 // have been credited.
-func NextInbound(ctx context.Context, s core.StateReader, src uint32) (uint64, error) {
+func NextInbound(ctx context.Context, s core.StateReader, src uint64) (uint64, error) {
 	return getSeq(ctx, s, inboxKey(src))
 }
 
@@ -386,11 +389,11 @@ func ClaimTransaction(chain core.ID, c shardcap.Claim) (core.Transaction, error)
 // source's head and finalized states and the destination's head and finalized
 // states (protocol.md D13). Each reader may be nil when unavailable; the
 // result is the furthest state the provided readers prove.
-func MessageStatus(ctx context.Context, src, dst uint32, seq uint64, srcHead, srcFinal, dstHead, dstFinal core.StateReader) (shardcap.Status, error) {
+func MessageStatus(ctx context.Context, src, dst uint64, seq uint64, srcHead, srcFinal, dstHead, dstFinal core.StateReader) (shardcap.Status, error) {
 	steps := []struct {
 		s      core.StateReader
-		read   func(context.Context, core.StateReader, uint32) (uint64, error)
-		shard  uint32
+		read   func(context.Context, core.StateReader, uint64) (uint64, error)
+		shard  uint64
 		status shardcap.Status
 	}{
 		{dstFinal, NextInbound, src, shardcap.StatusDelivered},

@@ -13,8 +13,8 @@ DIR=${SHARDNET_DIR:-$ROOT/data/shardnet}
 STEADY=${STEADY:-5m}
 TX_RATE=${TX_RATE:-20}
 DOWN=${DOWN:-30}
-CRASH=${CRASH:-s0-v07}
-STOP=${STOP:-s0-v13}
+CRASH=${CRASH:-s1-v07}
+STOP=${STOP:-s1-v13}
 mkdir -p "$DIR/reports"
 
 echo "== steady state: $STEADY at $TX_RATE tx/s"

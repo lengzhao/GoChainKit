@@ -21,7 +21,7 @@ type NeighborShard struct {
 	Layout  *shardcap.Layout `json:"layout"`
 	Members []valcap.Member  `json:"members"`
 	// Genesis is composed.EncodeNeighbor of the neighbor's genesis block,
-	// whose ID must equal Layout.Genesis[Layout.Shard].
+	// whose ID must equal Layout.Genesis[Layout.Shard-1].
 	Genesis []byte `json:"genesis"`
 }
 
@@ -50,7 +50,7 @@ type neighborShard struct {
 // Whether a neighbor's own references are canonical on its neighbors is that
 // shard's quorum's responsibility; finality evidence covers it (§7).
 type NeighborVerifier struct {
-	shards map[uint32]*neighborShard
+	shards map[uint64]*neighborShard
 }
 
 // NewNeighborVerifier builds the verifier for the listed neighbors.
@@ -59,7 +59,7 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 	if v == nil || len(c.Shards) == 0 {
 		return nil, fmt.Errorf("neighbor verifier: shards and verifier required")
 	}
-	out := &NeighborVerifier{shards: map[uint32]*neighborShard{}}
+	out := &NeighborVerifier{shards: map[uint64]*neighborShard{}}
 	for _, s := range c.Shards {
 		if s.Layout == nil || s.Layout.Validate() != nil {
 			return nil, fmt.Errorf("neighbor verifier: invalid layout")
@@ -69,7 +69,7 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 			return nil, fmt.Errorf("neighbor verifier: shard %d listed twice", id)
 		}
 		g, e := composed.DecodeNeighbor(s.Genesis)
-		if e != nil || g.Header.Height != 0 || g.ID() != s.Layout.Genesis[id] {
+		if e != nil || g.Header.Height != 0 || g.ID() != s.Layout.Genesis[id-1] {
 			return nil, fmt.Errorf("neighbor verifier: shard %d genesis does not match its layout", id)
 		}
 		members, e := NewMembers(MembersConfig{Members: s.Members})
@@ -93,7 +93,7 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 	return out, nil
 }
 
-func (v *NeighborVerifier) shard(id uint32) (*neighborShard, error) {
+func (v *NeighborVerifier) shard(id uint64) (*neighborShard, error) {
 	n, ok := v.shards[id]
 	if !ok {
 		return nil, fmt.Errorf("neighbor verifier: unknown shard %d", id)
@@ -111,7 +111,7 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte) (shardcap.Neig
 		Shard: n.layout.Shard, ID: env.ID(), Parent: core.ID(string(env.Header.Parent)), Height: env.Header.Height,
 		Score:     shardcap.NeighborScore{Justified: f.Justified.Height, View: env.Header.View, Height: env.Header.Height},
 		Finalized: f.Finalized.Height, FinalizedID: core.ID(string(f.Finalized.ID)),
-		Out: map[uint32][]byte{}, Refs: map[uint32]core.ID{}, Raw: bytes.Clone(raw),
+		Out: map[uint64][]byte{}, Refs: map[uint64]core.ID{}, Raw: bytes.Clone(raw),
 	}
 	slot, e := n.layout.Slot(env.Header.Height)
 	if e != nil {
@@ -129,7 +129,7 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte) (shardcap.Neig
 	return h, nil
 }
 
-func (v *NeighborVerifier) Genesis(shard uint32) (shardcap.NeighborHeader, error) {
+func (v *NeighborVerifier) Genesis(shard uint64) (shardcap.NeighborHeader, error) {
 	n, e := v.shard(shard)
 	if e != nil {
 		return shardcap.NeighborHeader{}, e
@@ -137,7 +137,7 @@ func (v *NeighborVerifier) Genesis(shard uint32) (shardcap.NeighborHeader, error
 	return n.head.Clone(), nil
 }
 
-func (v *NeighborVerifier) Link(shard uint32, raw []byte) (core.ID, core.ID, error) {
+func (v *NeighborVerifier) Link(shard uint64, raw []byte) (core.ID, core.ID, error) {
 	if _, e := v.shard(shard); e != nil {
 		return "", "", e
 	}
@@ -148,7 +148,7 @@ func (v *NeighborVerifier) Link(shard uint32, raw []byte) (core.ID, core.ID, err
 	return env.ID(), core.ID(string(env.Header.Parent)), nil
 }
 
-func (v *NeighborVerifier) Verify(ctx context.Context, shard uint32, raw []byte, parent shardcap.NeighborHeader) (shardcap.NeighborHeader, error) {
+func (v *NeighborVerifier) Verify(ctx context.Context, shard uint64, raw []byte, parent shardcap.NeighborHeader) (shardcap.NeighborHeader, error) {
 	n, e := v.shard(shard)
 	if e != nil {
 		return shardcap.NeighborHeader{}, e
@@ -215,8 +215,8 @@ func (n *neighborShard) links(parent, h composed.Header) error {
 			continue
 		case len(link.Ref) != shardcap.HashSize || bytes.Equal(link.Ref, zero[:]):
 			return fmt.Errorf("link %d reference malformed", d)
-		case edge.Target == l.Activation[edge.Neighbor]:
-			if string(link.Ref) != string(l.Genesis[edge.Neighbor]) {
+		case edge.Target == l.Activation[edge.Neighbor-1]:
+			if string(link.Ref) != string(l.Genesis[edge.Neighbor-1]) {
 				return fmt.Errorf("link %d must reference the genesis of shard %d", d, edge.Neighbor)
 			}
 			continue
@@ -229,7 +229,7 @@ func (n *neighborShard) links(parent, h composed.Header) error {
 	return nil
 }
 
-func (v *NeighborVerifier) OutRoot(h shardcap.NeighborHeader, nextHop uint32, items [][]byte) ([]byte, error) {
+func (v *NeighborVerifier) OutRoot(h shardcap.NeighborHeader, nextHop uint64, items [][]byte) ([]byte, error) {
 	n, e := v.shard(h.Shard)
 	if e != nil {
 		return nil, e

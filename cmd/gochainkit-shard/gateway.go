@@ -36,7 +36,7 @@ type Gateway struct {
 }
 
 type upstream struct {
-	id    uint32
+	id    uint64
 	nodes []string
 	next  atomic.Uint32 // member to try first
 }
@@ -52,9 +52,9 @@ func NewGateway(mf *shard.Manifest, endpoints [][]string, c *http.Client) (*Gate
 	g := &Gateway{mf: mf, http: c}
 	for i, nodes := range endpoints {
 		if len(nodes) == 0 {
-			return nil, fmt.Errorf("shard %d has no endpoints", i)
+			return nil, fmt.Errorf("shard %d has no endpoints", i+1)
 		}
-		g.shards = append(g.shards, &upstream{id: uint32(i), nodes: nodes})
+		g.shards = append(g.shards, &upstream{id: uint64(i + 1), nodes: nodes})
 	}
 	return g, nil
 }
@@ -122,8 +122,8 @@ func (g *Gateway) do(ctx context.Context, u *upstream, method, path string, body
 	return nil, fmt.Errorf("shard %d unreachable: %w", u.id, errors.Join(errs...))
 }
 
-func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, s uint32, method, path string, body []byte) {
-	rep, e := g.do(r.Context(), g.shards[s], method, path, body)
+func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, s uint64, method, path string, body []byte) {
+	rep, e := g.do(r.Context(), g.shards[s-1], method, path, body)
 	if e != nil {
 		gatewayError(w, http.StatusBadGateway, "shard_unavailable", e.Error())
 		return
@@ -131,22 +131,22 @@ func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, s uint32, meth
 	writeReply(w, s, rep)
 }
 
-func writeReply(w http.ResponseWriter, s uint32, rep *reply) {
+func writeReply(w http.ResponseWriter, s uint64, rep *reply) {
 	if ct := rep.header.Get("Content-Type"); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	}
-	w.Header().Set("X-Shard", strconv.FormatUint(uint64(s), 10))
+	w.Header().Set("X-Shard", strconv.FormatUint(s, 10))
 	w.WriteHeader(rep.status)
 	_, _ = w.Write(rep.body)
 }
 
-func (g *Gateway) shardID(w http.ResponseWriter, raw string) (uint32, bool) {
-	v, e := strconv.ParseUint(raw, 10, 32)
-	if e != nil || v >= uint64(g.mf.ShardCount) {
+func (g *Gateway) shardID(w http.ResponseWriter, raw string) (uint64, bool) {
+	v, e := strconv.ParseUint(raw, 10, 64)
+	if e != nil || v == 0 || v > g.mf.ShardCount {
 		gatewayError(w, http.StatusNotFound, "unknown_shard", fmt.Sprintf("platform has %d shards", g.mf.ShardCount))
 		return 0, false
 	}
-	return uint32(v), true
+	return v, true
 }
 
 func withQuery(path string, r *http.Request) string {
@@ -167,13 +167,13 @@ func (g *Gateway) perShard(w http.ResponseWriter, r *http.Request) {
 
 // queryShard reads the required ?shard= parameter (protocol.md D4: queries
 // name their chain explicitly). A missing parameter is an error, never 0.
-func (g *Gateway) queryShard(w http.ResponseWriter, r *http.Request) (uint32, bool) {
+func (g *Gateway) queryShard(w http.ResponseWriter, r *http.Request) (uint64, bool) {
 	q := r.URL.Query()
 	if !q.Has("shard") {
 		gatewayError(w, http.StatusBadRequest, "shard_required", "query needs ?shard=<id>: accounts and fees are per chain")
 		return 0, false
 	}
-	v, e := strconv.ParseUint(q.Get("shard"), 10, 32)
+	v, e := strconv.ParseUint(q.Get("shard"), 10, 64)
 	if e != nil || q.Get("shard") != strconv.FormatUint(v, 10) {
 		gatewayError(w, http.StatusBadRequest, "invalid_input", "shard must be a decimal shard ID")
 		return 0, false
@@ -215,14 +215,13 @@ func (g *Gateway) fees(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("X-Shard", strconv.FormatUint(uint64(s), 10))
+	w.Header().Set("X-Shard", strconv.FormatUint(s, 10))
 	_ = json.NewEncoder(w).Encode(map[string]any{"shard": s, "from": 0, "fees": sh.Fees})
 }
 
 // submit routes an account transaction to tx.Shard. Signature and the full
 // D6 rule are checked by the shard; the gateway only needs the routing field.
-// A node that still answers 421 (stale manifest) is retried once on the
-// shard it names.
+// A node response of 421 is returned to the caller.
 func (g *Gateway) submit(w http.ResponseWriter, r *http.Request) {
 	body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, maxGatewayBody))
 	if e != nil {
@@ -247,12 +246,12 @@ func (g *Gateway) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	// The signed Shard is the only routing input (protocol.md D4–D8): the
 	// gateway never infers a shard from an address or rewrites a transaction.
-	if tx.Shard == nil || *tx.Shard >= g.mf.ShardCount {
+	if tx.Shard == nil || *tx.Shard == 0 || *tx.Shard > g.mf.ShardCount {
 		gatewayError(w, http.StatusUnprocessableEntity, "invalid_transaction", "transaction needs a shard of this platform")
 		return
 	}
 	s := *tx.Shard
-	rep, e := g.do(r.Context(), g.shards[s], "POST", "/v1/transactions", body)
+	rep, e := g.do(r.Context(), g.shards[s-1], "POST", "/v1/transactions", body)
 	if e != nil {
 		gatewayError(w, http.StatusBadGateway, "shard_unavailable", e.Error())
 		return
@@ -282,7 +281,7 @@ func (g *Gateway) transaction(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 	for i, rep := range replies {
 		if rep != nil && rep.status == http.StatusOK {
-			writeReply(w, uint32(i), rep)
+			writeReply(w, uint64(i+1), rep)
 			return
 		}
 	}
@@ -291,7 +290,7 @@ func (g *Gateway) transaction(w http.ResponseWriter, r *http.Request) {
 
 // ShardStatus is one row of GET /v1/shards.
 type ShardStatus struct {
-	ID        uint32   `json:"id"`
+	ID        uint64   `json:"id"`
 	Network   string   `json:"network"`
 	Endpoints []string `json:"endpoints"`
 	Reachable bool     `json:"reachable"`
@@ -370,6 +369,9 @@ func runGateway(ctx context.Context, args []string) error {
 	}
 	endpoints := make([][]string, len(layout.Shards))
 	for i, s := range layout.Shards {
+		if s.ID != uint64(i+1) {
+			return fmt.Errorf("unexpected shard %d at index %d", s.ID, i)
+		}
 		for _, n := range s.Nodes {
 			endpoints[i] = append(endpoints[i], n.API)
 		}

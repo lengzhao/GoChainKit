@@ -25,7 +25,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
+
 	"math/bits"
 	"net/http"
 	"os"
@@ -75,12 +75,12 @@ confirmation and prints the receipt.`
 // Platform is what a wallet needs to sign for and route to every shard.
 type Platform struct {
 	Platform   string          `json:"platform"`
-	ShardCount uint32          `json:"shardCount"`
+	ShardCount uint64          `json:"shardCount"`
 	Shards     []PlatformShard `json:"shards"`
 }
 
 type PlatformShard struct {
-	ID      uint32    `json:"id"`
+	ID      uint64    `json:"id"`
 	Network string    `json:"network"`
 	Chain   string    `json:"chain"` // hex ShardChainID, the signing domain
 	Fees    ChainFees `json:"fees"`
@@ -107,11 +107,11 @@ func (f ChainFees) gasPrice() uint64 {
 
 // Quote is the minimum Fee of t on chain shard: the chain's transfer or
 // cross-shard minimum, or GasLimit × gas price for contracts.
-func (p *Platform) Quote(shard uint32, t account.Transaction) (uint64, error) {
-	if int(shard) >= len(p.Shards) {
-		return 0, fmt.Errorf("shard %d not in platform (shards 0..%d)", shard, len(p.Shards)-1)
+func (p *Platform) Quote(shard uint64, t account.Transaction) (uint64, error) {
+	if shard == 0 || shard > uint64(len(p.Shards)) {
+		return 0, fmt.Errorf("shard %d not in platform (shards 1..%d)", shard, len(p.Shards))
 	}
-	f := p.Shards[shard].Fees
+	f := p.Shards[shard-1].Fees
 	switch t.Kind {
 	case account.KindTransfer:
 		return f.Transfer, nil
@@ -132,11 +132,11 @@ func (p *Platform) check() error {
 		return fmt.Errorf("platform: shardCount %d with %d shards", p.ShardCount, len(p.Shards))
 	}
 	for i, s := range p.Shards {
-		if s.ID != uint32(i) || s.Network == "" {
-			return fmt.Errorf("platform: shard %d incomplete", i)
+		if s.ID != uint64(i+1) || s.Network == "" {
+			return fmt.Errorf("platform: shard %d incomplete", i+1)
 		}
 		if c, e := hex.DecodeString(s.Chain); e != nil || len(c) == 0 {
-			return fmt.Errorf("platform: shard %d chain unknown (unreachable when saved?)", i)
+			return fmt.Errorf("platform: shard %d chain unknown (unreachable when saved?)", i+1)
 		}
 	}
 	return nil
@@ -145,29 +145,29 @@ func (p *Platform) check() error {
 // shard checks a --shard / --dst-shard value. Presence is decided by whether
 // the flag was given, never by its value: an absent flag is an error, and an
 // explicit negative value is rejected rather than read as "not given".
-func (p *Platform) shard(flag string, given bool, v int) (uint32, error) {
+func (p *Platform) shard(flag string, given bool, v uint64) (uint64, error) {
 	if !given {
 		return 0, fmt.Errorf("--%s required: every transaction names its chain explicitly", flag)
 	}
-	if v < 0 {
-		return 0, fmt.Errorf("--%s %d: shard numbers are non-negative", flag, v)
+	if v == 0 {
+		return 0, fmt.Errorf("--%s %d: shard numbers are positive", flag, v)
 	}
-	if v >= int(p.ShardCount) {
-		return 0, fmt.Errorf("--%s %d: platform has shards 0..%d", flag, v, p.ShardCount-1)
+	if v > p.ShardCount {
+		return 0, fmt.Errorf("--%s %d: platform has shards 1..%d", flag, v, p.ShardCount)
 	}
-	return uint32(v), nil
+	return v, nil
 }
 
-func (p *Platform) chain(s uint32) core.ID {
-	c, _ := hex.DecodeString(p.Shards[s].Chain)
+func (p *Platform) chain(s uint64) core.ID {
+	c, _ := hex.DecodeString(p.Shards[s-1].Chain)
 	return core.ID(c)
 }
 
 // Signed is a signed transaction ready for submission.
 type Signed struct {
 	ID       string  `json:"id"`
-	Shard    uint32  `json:"shard"`
-	DstShard *uint32 `json:"dstShard,omitempty"`
+	Shard    uint64  `json:"shard"`
+	DstShard *uint64 `json:"dstShard,omitempty"`
 	Kind     string  `json:"kind"`
 	Fee      uint64  `json:"fee"`              // charged on Shard only (cap for contracts)
 	Amount   uint64  `json:"amount,omitempty"` // credited in full on DstShard for xtransfer
@@ -234,9 +234,9 @@ func (g *Gateway) do(ctx context.Context, method, path string, in, out any) erro
 func (g *Gateway) Platform(ctx context.Context) (*Platform, error) {
 	var in struct {
 		Platform   string `json:"platform"`
-		ShardCount uint32 `json:"shardCount"`
+		ShardCount uint64 `json:"shardCount"`
 		Shards     []struct {
-			ID        uint32 `json:"id"`
+			ID        uint64 `json:"id"`
 			Network   string `json:"network"`
 			Chain     string `json:"chain"`
 			Reachable bool   `json:"reachable"`
@@ -267,14 +267,14 @@ func (g *Gateway) Platform(ctx context.Context) (*Platform, error) {
 // AccountState is one chain's GET /v1/accounts/{address}.
 type AccountState struct {
 	Address string `json:"address"`
-	Shard   uint32 `json:"shard"`
+	Shard   uint64 `json:"shard"`
 	Balance uint64 `json:"balance,string"`
 	Nonce   uint64 `json:"nonce,string"`
 	At      string `json:"at"`
 }
 
 // Account reads a's account on shard s through the gateway's per-shard API.
-func (g *Gateway) Account(ctx context.Context, s uint32, a assetcap.Address) (AccountState, error) {
+func (g *Gateway) Account(ctx context.Context, s uint64, a assetcap.Address) (AccountState, error) {
 	var out AccountState
 	e := g.do(ctx, "GET", fmt.Sprintf("/v1/shards/%d/accounts/%s", s, hex.EncodeToString(a[:])), nil, &out)
 	out.Shard = s
@@ -312,9 +312,9 @@ type TxStatus struct {
 	Head    string `json:"head,omitempty"`
 }
 
-func (g *Gateway) Transaction(ctx context.Context, id string, s uint32) (TxStatus, error) {
+func (g *Gateway) Transaction(ctx context.Context, id string, s uint64) (TxStatus, error) {
 	var out TxStatus
-	e := g.do(ctx, "GET", "/v1/transactions/"+id+"?shard="+strconv.FormatUint(uint64(s), 10), nil, &out)
+	e := g.do(ctx, "GET", "/v1/transactions/"+id+"?shard="+strconv.FormatUint(s, 10), nil, &out)
 	return out, e
 }
 
@@ -322,7 +322,7 @@ func (g *Gateway) Transaction(ctx context.Context, id string, s uint32) (TxStatu
 // and call transactions.
 type Receipt struct {
 	ID       string           `json:"id"`
-	Shard    uint32           `json:"shard"`
+	Shard    uint64           `json:"shard"`
 	BlockID  string           `json:"blockId"`
 	Index    uint64           `json:"index,string"`
 	Transfer bool             `json:"transfer,omitempty"`
@@ -364,7 +364,7 @@ func (r *Receipt) decode(kind string) error {
 	return e
 }
 
-func (g *Gateway) Receipt(ctx context.Context, id string, s uint32) (Receipt, error) {
+func (g *Gateway) Receipt(ctx context.Context, id string, s uint64) (Receipt, error) {
 	var in struct {
 		ID      string `json:"id"`
 		Data    []byte `json:"data"`
@@ -386,7 +386,7 @@ func (g *Gateway) Receipt(ctx context.Context, id string, s uint32) (Receipt, er
 }
 
 // Wait polls until id is confirmed on shard s, then returns its receipt.
-func (g *Gateway) Wait(ctx context.Context, id string, s uint32) (Receipt, error) {
+func (g *Gateway) Wait(ctx context.Context, id string, s uint64) (Receipt, error) {
 	for {
 		st, e := g.Transaction(ctx, id, s)
 		if e == nil && st.Status == "confirmed" {
@@ -428,9 +428,12 @@ func openWallet(ctx context.Context, store keycap.Store, id string) (*Wallet, er
 
 // Sign sets the executing chain and signs t under that chain's ID; the
 // signature covers Shard and DstShard.
-func (w *Wallet) Sign(ctx context.Context, p *Platform, shard uint32, t account.Transaction) (Signed, error) {
-	if shard >= p.ShardCount {
+func (w *Wallet) Sign(ctx context.Context, p *Platform, shard uint64, t account.Transaction) (Signed, error) {
+	if shard == 0 || shard > p.ShardCount {
 		return Signed{}, fmt.Errorf("shard %d not in platform", shard)
+	}
+	if t.DstShard != nil && (*t.DstShard == 0 || *t.DstShard > p.ShardCount) {
+		return Signed{}, fmt.Errorf("destination shard %d not in platform", *t.DstShard)
 	}
 	t.Shard = account.ShardID(shard)
 	chain := p.chain(shard)
@@ -451,7 +454,7 @@ func (w *Wallet) Sign(ctx context.Context, p *Platform, shard uint32, t account.
 
 // Transfer builds a transfer on the executing chain, or a cross-shard one
 // credited on chain dst when dst is set; to may be the sender itself.
-func (w *Wallet) Transfer(to assetcap.Address, amount, fee, nonce uint64, dst *uint32) account.Transaction {
+func (w *Wallet) Transfer(to assetcap.Address, amount, fee, nonce uint64, dst *uint64) account.Transaction {
 	if dst == nil {
 		return account.Transaction{Kind: account.KindTransfer, Nonce: nonce, To: to, Amount: amount, Fee: fee}
 	}
@@ -462,7 +465,10 @@ func (w *Wallet) Transfer(to assetcap.Address, amount, fee, nonce uint64, dst *u
 // address that chain derives (vm deployment v1 over the chain's network,
 // sender, nonce, salt and package digest). Addresses carry no shard: the
 // same package deployed on two chains yields two independent contracts.
-func (w *Wallet) Deploy(p *Platform, shard uint32, pkg []byte, salt []byte, gas, fee, nonce uint64) (account.Transaction, assetcap.Address, error) {
+func (w *Wallet) Deploy(p *Platform, shard uint64, pkg []byte, salt []byte, gas, fee, nonce uint64) (account.Transaction, assetcap.Address, error) {
+	if shard == 0 || shard > uint64(len(p.Shards)) {
+		return account.Transaction{}, assetcap.Address{}, fmt.Errorf("shard %d not in platform", shard)
+	}
 	if len(salt) != 0 && len(salt) != 32 {
 		return account.Transaction{}, assetcap.Address{}, errors.New("--salt must be 32 bytes")
 	}
@@ -472,7 +478,7 @@ func (w *Wallet) Deploy(p *Platform, shard uint32, pkg []byte, salt []byte, gas,
 	}
 	var s32 [32]byte
 	copy(s32[:], salt)
-	id, e := contract.Address(pkg, account.Deployment(p.Shards[shard].Network, w.Addr, nonce, s32))
+	id, e := contract.Address(pkg, account.Deployment(p.Shards[shard-1].Network, w.Addr, nonce, s32))
 	if e != nil {
 		return account.Transaction{}, assetcap.Address{}, e
 	}
@@ -542,7 +548,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	wait := f.Bool("wait", false, "wait for confirmation and print the receipt")
 	timeout := f.Duration("timeout", 2*time.Minute, "requests and waiting for the executing chain to confirm (not cross-shard tracking)")
 	observe := f.Duration("observe-timeout", 10*time.Minute, "cross-shard --wait / track --wait: tracking budget after the source block, separate from --timeout (4 hops at K=30 take 240 s before finality)")
-	originFlag := f.Int("origin", 0, "origin chain of a tracked transfer (track; required)")
+	originFlag := f.Uint64("origin", 0, "origin chain of a tracked transfer (track; required)")
 	until := f.String("until", "arrived", "track --wait / cross-shard --wait: stop at included, arrived or final")
 	address := f.String("address", "", "account to query (balance)")
 	to := f.String("to", "", "recipient address (transfer)")
@@ -559,8 +565,8 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	f.Var(&callArgs, "arg", "call argument type:value, repeatable (int64|uint64|string|bool|bytes)")
 	file := f.String("file", "-", "signed transaction file (submit)")
 	id := f.String("id", "", "transaction ID (tx, receipt)")
-	shardFlag := f.Int("shard", 0, "executing chain (required for balance, transfer, deploy, call, receipt; never defaults to 0)")
-	dstFlag := f.Int("dst-shard", 0, "destination chain of a cross-shard transfer (only when given)")
+	shardFlag := f.Uint64("shard", 0, "executing chain (required for balance, transfer, deploy, call, receipt; never defaults to 0)")
+	dstFlag := f.Uint64("dst-shard", 0, "destination chain of a cross-shard transfer (only when given)")
 	all := f.Bool("all", false, "balance on every chain")
 	saltHex := f.String("salt", "", "32-byte hex deployment salt (deploy; default none)")
 	if e := f.Parse(args[1:]); e != nil {
@@ -574,12 +580,9 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	given := map[string]bool{}
 	f.Visit(func(fl *flag.Flag) { given[fl.Name] = true })
 	hasShard, hasDst := given["shard"], given["dst-shard"]
-	for name, v := range map[string]int{"shard": *shardFlag, "dst-shard": *dstFlag, "origin": *originFlag} {
-		if given[name] && v < 0 {
-			return fmt.Errorf("--%s %d: shard numbers are non-negative", name, v)
-		}
-		if given[name] && uint64(v) > math.MaxUint32 {
-			return fmt.Errorf("--%s %d: shard numbers fit in 32 bits", name, v)
+	for name, v := range map[string]uint64{"shard": *shardFlag, "dst-shard": *dstFlag, "origin": *originFlag} {
+		if given[name] && v == 0 {
+			return fmt.Errorf("--%s %d: shard numbers are positive", name, v)
 		}
 	}
 	// Waiting parameters are checked before anything is signed or sent: a
@@ -677,7 +680,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		}
 		if *all {
 			var rows []AccountState
-			for s := range p.ShardCount {
+			for s := uint64(1); s <= p.ShardCount; s++ {
 				st, e := gw.Account(ctx, s, a)
 				if e != nil {
 					return fmt.Errorf("shard %d: %w", s, e)
@@ -707,7 +710,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e != nil {
 			return e
 		}
-		return print(p.Shards[s])
+		return print(p.Shards[s-1])
 	case "compile":
 		if *source == "" || *out == "" {
 			return errors.New("compile needs --source and --out")
@@ -738,7 +741,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e != nil {
 			return e
 		}
-		var dst *uint32
+		var dst *uint64
 		if hasDst {
 			d, e := p.shard("dst-shard", true, *dstFlag)
 			if e != nil {
@@ -859,7 +862,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			mode = *until
 		}
 		// Tracking has its own budget (--observe-timeout), not --timeout.
-		t, e := gw.Track(context.WithoutCancel(ctx), uint32(*originFlag), strings.ToLower(*id), mode, *observe)
+		t, e := gw.Track(context.WithoutCancel(ctx), *originFlag, strings.ToLower(*id), mode, *observe)
 		if e != nil {
 			return e
 		}
@@ -879,7 +882,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			return errors.New("--shard required")
 		}
 		if command == "tx" {
-			st, e := gw.Transaction(ctx, strings.ToLower(*id), uint32(*shardFlag))
+			st, e := gw.Transaction(ctx, strings.ToLower(*id), *shardFlag)
 			if e != nil {
 				return e
 			}
@@ -889,7 +892,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if *wait {
 			get = gw.Wait
 		}
-		r, e := get(ctx, strings.ToLower(*id), uint32(*shardFlag))
+		r, e := get(ctx, strings.ToLower(*id), *shardFlag)
 		if e != nil {
 			return e
 		}
@@ -966,7 +969,7 @@ const (
 // credit can hide it. Per-transaction arrival comes with S6, bound by
 // transaction ID to a canonical destination block.
 type DestinationObservation struct {
-	Shard  uint32 `json:"shard"`
+	Shard  uint64 `json:"shard"`
 	To     string `json:"to"`
 	Amount uint64 `json:"amount,string"` // credited in full when it arrives: only the source chain charges
 	// BalanceBefore and BalanceAfter are the recipient's balance before
@@ -982,7 +985,7 @@ type DestinationObservation struct {
 
 const observationNote = "unverified balance change, not bound to this transaction; per-transaction arrival needs S6"
 
-func newObservation(shard uint32, to assetcap.Address, amount, before uint64) *DestinationObservation {
+func newObservation(shard uint64, to assetcap.Address, amount, before uint64) *DestinationObservation {
 	return &DestinationObservation{Shard: shard, To: hex.EncodeToString(to[:]), Amount: amount, BalanceBefore: before, BalanceAfter: before, Increase: "0", Observation: NoIncreaseObserved, Note: observationNote}
 }
 
@@ -1034,7 +1037,7 @@ func (s Signed) transaction() (account.Transaction, error) {
 	if e = json.Unmarshal(data, &t); e != nil {
 		return account.Transaction{}, fmt.Errorf("signed transaction data: %w", e)
 	}
-	if t.Shard == nil || *t.Shard != s.Shard {
+	if s.Shard == 0 || t.Shard == nil || *t.Shard != s.Shard {
 		return account.Transaction{}, errors.New("signed transaction: shard does not match its data")
 	}
 	return t, nil

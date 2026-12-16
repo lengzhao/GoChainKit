@@ -32,7 +32,7 @@ const (
 // answered from. Block and At differ: a hop can be processed in block B and
 // read at a later head H, and a reorg can replace B while H moves on.
 type TransferHop struct {
-	Shard      uint32 `json:"shard"`
+	Shard      uint64 `json:"shard"`
 	Slot       uint64 `json:"slot,string"`
 	Verified   bool   `json:"verified"`
 	Found      bool   `json:"found"`
@@ -48,9 +48,9 @@ type TransferHop struct {
 
 // TransferStatus is the gateway's view of one cross-shard transfer.
 type TransferStatus struct {
-	Origin uint32        `json:"origin"`
+	Origin uint64        `json:"origin"`
 	Tx     string        `json:"tx"`
-	Dst    uint32        `json:"dst"`
+	Dst    uint64        `json:"dst"`
 	Amount uint64        `json:"amount,string"`
 	Status string        `json:"status"`
 	Final  bool          `json:"final"`
@@ -101,7 +101,7 @@ func (s TransferStatus) blocks() []string {
 var ErrNoTransferQuery = errors.New("gateway has no /v1/transfers endpoint (S6)")
 
 // Transfer reads the tracked view of (origin, tx).
-func (g *Gateway) Transfer(ctx context.Context, origin uint32, tx string) (TransferStatus, error) {
+func (g *Gateway) Transfer(ctx context.Context, origin uint64, tx string) (TransferStatus, error) {
 	var out TransferStatus
 	e := g.do(ctx, "GET", "/v1/transfers/"+strconv.FormatUint(uint64(origin), 10)+"/"+tx, nil, &out)
 	var api *APIError
@@ -142,7 +142,7 @@ type TrackEvent struct {
 // Tracking is the result of following a transfer: the last view and every
 // change seen while polling.
 type Tracking struct {
-	Origin  uint32         `json:"origin"`
+	Origin  uint64         `json:"origin"`
 	Tx      string         `json:"tx"`
 	Stage   string         `json:"stage"`
 	Reached bool           `json:"reached"` // the --until stage was reached
@@ -228,7 +228,7 @@ var trackInterval = time.Second
 // Track follows (origin, tx) until stage until is reached (and holds for one
 // more poll when settle is set), window ends, or ctx is done. until "" reads
 // once.
-func (g *Gateway) Track(ctx context.Context, origin uint32, tx, until string, window time.Duration) (*Tracking, error) {
+func (g *Gateway) Track(ctx context.Context, origin uint64, tx, until string, window time.Duration) (*Tracking, error) {
 	if until != "" && stageRank[until] == 0 {
 		return nil, fmt.Errorf("--until %q: want included, arrived or final", until)
 	}

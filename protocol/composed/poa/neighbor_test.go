@@ -23,7 +23,7 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 )
 
-// Two real PoA shards (0 and 1, K=3) reference each other through
+// Two real PoA shards (1 and 2, K=3) reference each other through
 // replication/neighbor over the D10 HTTP interface: every member drafts and
 // validates links through a Sync whose verifier is this package's
 // NeighborVerifier and whose provider is the other shard's ledger.
@@ -58,7 +58,7 @@ func (s clusterServing) Block(ctx context.Context, id core.ID) ([]byte, error) {
 	return l.Block(ctx, id)
 }
 
-func (s clusterServing) Outbox(ctx context.Context, id core.ID, hop uint32) ([][]byte, error) {
+func (s clusterServing) Outbox(ctx context.Context, id core.ID, hop uint64) ([][]byte, error) {
 	l, e := s.local()
 	if e != nil {
 		return nil, e
@@ -101,15 +101,15 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 	net := &neighborNet{t: t, ctx: ctx, k: spec.k, user: xsUser(0, 'n')}
 	var raws [2][]byte
 	ids := make([]core.ID, 2)
-	for s := range uint32(2) {
-		l := &shardcap.Layout{Platform: platform, Shard: s, Delay: spec.k, PairMessages: 8, Activation: []uint64{0, 0}, Genesis: []core.ID{core.ID(make([]byte, 32)), core.ID(make([]byte, 32))}}
+	for s := range uint64(2) {
+		l := &shardcap.Layout{Platform: platform, Shard: s + 1, Delay: spec.k, PairMessages: 8, Activation: []uint64{0, 0}, Genesis: []core.ID{core.ID(make([]byte, 32)), core.ID(make([]byte, 32))}}
 		c := newClusterSpec(t, 4, byte(s+1))
-		c.network = account.ShardNetwork(platform[:], s)
+		c.network = account.ShardNetwork(platform[:], s+1)
 		var alloc []assetcap.Allocation
 		if b := spec.balances[s]; b != 0 {
 			alloc = []assetcap.Allocation{{Address: net.user.addr, Amount: b}}
 		}
-		self, fees := s, spec.fees[s]
+		self, fees := s+1, spec.fees[s]
 		c.model = func() (cmodel.Engine, error) {
 			return account.New(account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc, Fees: fees,
 				Shard: &account.ShardConfig{Platform: platform[:], ID: self, Count: 2}})
@@ -147,7 +147,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 			t.Fatal(e)
 		}
 		net.vs[s] = v
-		srv := httptest.NewServer(neighbor.Handler(neighbor.Static(map[uint32]neighbor.Serving{uint32(o): clusterServing{net.shards[o]}}), 2))
+		srv := httptest.NewServer(neighbor.Handler(neighbor.Static(map[uint64]neighbor.Serving{uint64(o + 1): clusterServing{net.shards[o]}}), 2))
 		t.Cleanup(srv.Close)
 		net.urls[s] = srv.URL
 		net.dbs[s] = filepath.Join(t.TempDir(), "neighbor.db")
@@ -196,11 +196,11 @@ func (n *neighborNet) open(s int, online bool) *neighbor.Sync {
 	return sync
 }
 
-// transfer submits one cross-shard transfer of 1 from the user on shard 0 to
-// the same address on shard 1.
+// transfer submits one cross-shard transfer of 1 from the user on shard 1 to
+// the same address on shard 2.
 func (n *neighborNet) transfer() {
 	n.user.nonce++
-	n.submit(0, account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(0), DstShard: account.ShardID(1), Nonce: n.user.nonce, To: n.user.addr, Amount: 1, Fee: 1})
+	n.submit(0, account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(1), DstShard: account.ShardID(2), Nonce: n.user.nonce, To: n.user.addr, Amount: 1, Fee: 1})
 }
 
 // submit signs raw with the user's key for shard s and pools it there.
@@ -243,14 +243,14 @@ func TestNeighborSyncBetweenPoAShards(t *testing.T) {
 			t.Fatalf("shard %d stopped at %d", s, h.Header.Height)
 		}
 	}
-	// Every block of shard 1 above K references shard 0 at h−K, and the
-	// lists it consumes are the ones shard 0 committed.
+	// Every block of shard 2 above K references shard 1 at h−K, and the
+	// lists it consumes are the ones shard 1 committed.
 	var nonEmpty int
 	for h := uint64(nbrK + 1); h <= 14; h++ {
 		b1 := n.shards[1].block(n.shards[1].nodes[0], n.atHeight(1, h))
 		want := n.atHeight(0, h-nbrK)
 		if core.ID(string(b1.Header.Links[shardcap.Parent].Ref)) != want {
-			t.Fatalf("shard 1@%d references %x, want %x", h, b1.Header.Links[shardcap.Parent].Ref, want)
+			t.Fatalf("shard 2@%d references %x, want %x", h, b1.Header.Links[shardcap.Parent].Ref, want)
 		}
 		in, e := n.syncs[1].Inputs(ctx, h)
 		if e != nil || len(in) != 1 || in[0].Block != want {
@@ -258,11 +258,11 @@ func TestNeighborSyncBetweenPoAShards(t *testing.T) {
 		}
 		src := n.shards[0].block(n.shards[0].nodes[0], want)
 		if len(in[0].Items) != len(src.Transactions) {
-			t.Fatalf("shard 0@%d has %d transactions, list holds %d", h-nbrK, len(src.Transactions), len(in[0].Items))
+			t.Fatalf("shard 1@%d has %d transactions, list holds %d", h-nbrK, len(src.Transactions), len(in[0].Items))
 		}
 		for _, it := range in[0].Items {
 			m, e := shardcap.DecodeEnvelope(it)
-			if e != nil || m.Dst != 1 || m.Origin != 0 {
+			if e != nil || m.Dst != 2 || m.Origin != 1 {
 				t.Fatalf("envelope %+v %v", m, e)
 			}
 		}
@@ -271,9 +271,9 @@ func TestNeighborSyncBetweenPoAShards(t *testing.T) {
 	if nonEmpty == 0 {
 		t.Fatal("no non-empty list exercised")
 	}
-	// Finality evidence from shard 0's own certificates.
+	// Finality evidence from shard 1's own certificates.
 	f, _ := HeaderFinality(heads[0])
-	if f.Finalized.Height == 0 || !n.syncs[1].Finalized(0, core.ID(string(f.Finalized.ID))) {
+	if f.Finalized.Height == 0 || !n.syncs[1].Finalized(1, core.ID(string(f.Finalized.ID))) {
 		t.Fatalf("finalized %d not proven to the neighbor", f.Finalized.Height)
 	}
 	// Restart offline: every fetched slot replays from the archive.
@@ -307,11 +307,11 @@ func TestNeighborVerifierRejectsForgery(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	g, _ := v.Genesis(0)
+	g, _ := v.Genesis(1)
 	parent := g
 	for h := uint64(1); h <= 4; h++ {
 		raw, _ := clusterServing{n.shards[0]}.Block(ctx, n.atHeight(0, h))
-		if parent, e = v.Verify(ctx, 0, raw, parent); e != nil {
+		if parent, e = v.Verify(ctx, 1, raw, parent); e != nil {
 			t.Fatal(e)
 		}
 	}
@@ -319,7 +319,7 @@ func TestNeighborVerifierRejectsForgery(t *testing.T) {
 		t.Fatal("verified chain mismatch")
 	}
 	raw, _ := clusterServing{n.shards[0]}.Block(ctx, n.atHeight(0, 5))
-	if _, e := v.Verify(ctx, 0, raw, parent); e != nil {
+	if _, e := v.Verify(ctx, 1, raw, parent); e != nil {
 		t.Fatal(e)
 	}
 	env, _ := composed.DecodeNeighbor(raw)
@@ -340,25 +340,25 @@ func TestNeighborVerifierRejectsForgery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, e := v.Verify(ctx, 0, fr, parent); e == nil {
+		if _, e := v.Verify(ctx, 1, fr, parent); e == nil {
 			t.Fatalf("%s forgery accepted", name)
 		}
 	}
 	// Out roots: the verifier recomputes the root of the committed list.
-	h5, _ := v.Verify(ctx, 0, raw, parent)
-	items, e := clusterServing{n.shards[0]}.Outbox(ctx, h5.ID, 1)
+	h5, _ := v.Verify(ctx, 1, raw, parent)
+	items, e := clusterServing{n.shards[0]}.Outbox(ctx, h5.ID, 2)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if r, e := v.OutRoot(h5, 1, items); e != nil || string(r) != string(h5.Out[1]) {
+	if r, e := v.OutRoot(h5, 2, items); e != nil || string(r) != string(h5.Out[2]) {
 		t.Fatalf("out root %v", e)
 	}
 	if len(items) > 0 {
-		if r, _ := v.OutRoot(h5, 1, items[1:]); string(r) == string(h5.Out[1]) {
+		if r, _ := v.OutRoot(h5, 2, items[1:]); string(r) == string(h5.Out[2]) {
 			t.Fatal("shortened list matches")
 		}
 	}
-	if _, e := v.OutRoot(h5, 1, [][]byte{[]byte("junk")}); e == nil {
+	if _, e := v.OutRoot(h5, 2, [][]byte{[]byte("junk")}); e == nil {
 		t.Fatal("junk envelope accepted")
 	}
 }
@@ -378,12 +378,12 @@ func (n *neighborNet) atHeight(s int, h uint64) core.ID {
 	return c.IDs[0]
 }
 
-// verified returns shard 0's verified neighbor header at h on shard 1's
+// verified returns shard 1's verified neighbor header at h on shard 2's
 // verifier, checking the chain from genesis.
 func (n *neighborNet) verified(h uint64) (shardcap.NeighborHeader, []byte) {
 	n.t.Helper()
 	v := n.vs[1]
-	head, e := v.Genesis(0)
+	head, e := v.Genesis(1)
 	if e != nil {
 		n.t.Fatal(e)
 	}
@@ -392,19 +392,19 @@ func (n *neighborNet) verified(h uint64) (shardcap.NeighborHeader, []byte) {
 		if raw, e = (clusterServing{n.shards[0]}).Block(n.ctx, n.atHeight(0, i)); e != nil {
 			n.t.Fatal(e)
 		}
-		if head, e = v.Verify(n.ctx, 0, raw, head); e != nil {
-			n.t.Fatalf("verify shard 0@%d: %v", i, e)
+		if head, e = v.Verify(n.ctx, 1, raw, head); e != nil {
+			n.t.Fatalf("verify shard 1@%d: %v", i, e)
 		}
 	}
 	return head, raw
 }
 
-// A shard-0 proposer goes offline: shard 0 fills its height under a timeout
-// certificate in the next view, shard 1's neighbor verifier accepts the view
-// change and rejects a missing or forged certificate, and shard 1 keeps
-// referencing shard 0 at h−K across the fill. With shard 0 then stalled (no
-// quorum), shard 1 waits at the first height whose reference is missing,
-// signs no timeouts and never substitutes an empty list; once shard 0
+// A shard-1 proposer goes offline: shard 1 fills its height under a timeout
+// certificate in the next view, shard 2's neighbor verifier accepts the view
+// change and rejects a missing or forged certificate, and shard 2 keeps
+// referencing shard 1 at h−K across the fill. With shard 1 then stalled (no
+// quorum), shard 2 waits at the first height whose reference is missing,
+// signs no timeouts and never substitutes an empty list; once shard 1
 // recovers, both catch up with the slot clock.
 func TestNeighborViewChangeAndRecovery(t *testing.T) {
 	n := newNeighborNet(t)
@@ -431,12 +431,12 @@ func TestNeighborViewChangeAndRecovery(t *testing.T) {
 	// Legal view change, then the following block in the same view.
 	parent, _ := n.verified(hf - 1)
 	raw, _ := clusterServing{s0}.Block(ctx, fill.ID())
-	fh, e := n.vs[1].Verify(ctx, 0, raw, parent)
+	fh, e := n.vs[1].Verify(ctx, 1, raw, parent)
 	if e != nil || fh.Score.View != fill.Header.View {
 		t.Fatalf("legal view change rejected: %v", e)
 	}
 	nextRaw, _ := clusterServing{s0}.Block(ctx, n.atHeight(0, hf+1))
-	if _, e = n.vs[1].Verify(ctx, 0, nextRaw, fh); e != nil {
+	if _, e = n.vs[1].Verify(ctx, 1, nextRaw, fh); e != nil {
 		t.Fatalf("block after the fill: %v", e)
 	}
 	tc, _ := DecodeTimeoutCertificate(fill.Header.Timeout)
@@ -475,21 +475,21 @@ func TestNeighborViewChangeAndRecovery(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, e := n.vs[1].Verify(ctx, 0, fr, parent); e == nil {
+		if _, e := n.vs[1].Verify(ctx, 1, fr, parent); e == nil {
 			t.Fatalf("%s accepted", name)
 		}
 	}
 	regress, _ := composed.DecodeNeighbor(nextRaw)
 	regress.Header.View = h0.Header.View
-	if rr, _ := composed.EncodeNeighbor(regress); func() error { _, e := n.vs[1].Verify(ctx, 0, rr, fh); return e }() == nil {
+	if rr, _ := composed.EncodeNeighbor(regress); func() error { _, e := n.vs[1].Verify(ctx, 1, rr, fh); return e }() == nil {
 		t.Fatal("view regression after the fill accepted")
 	}
-	// Shard 1 referenced the fill at hf+K.
+	// Shard 2 referenced the fill at hf+K.
 	s1 := n.shards[1]
 	if b := s1.block(s1.nodes[0], n.atHeight(1, hf+nbrK)); core.ID(string(b.Header.Links[shardcap.Parent].Ref)) != fill.ID() {
-		t.Fatal("shard 1 did not reference the fill block")
+		t.Fatal("shard 2 did not reference the fill block")
 	}
-	// Shard 0 loses its quorum: it stops at an offline proposer's height.
+	// Shard 1 loses its quorum: it stops at an offline proposer's height.
 	h0 = s0.head(s0.nodes[0])
 	var down []*clusterNode
 	for i := range 2 {
@@ -503,21 +503,21 @@ func TestNeighborViewChangeAndRecovery(t *testing.T) {
 	}
 	stall := s0.head(s0.online()).Header.Height
 	if stall != h0.Header.Height {
-		t.Fatalf("shard 0 advanced to %d without quorum (from %d)", stall, h0.Header.Height)
+		t.Fatalf("shard 1 advanced to %d without quorum (from %d)", stall, h0.Header.Height)
 	}
 	h1 := s1.head(s1.nodes[0]).Header.Height
 	if h1 != stall+nbrK {
-		t.Fatalf("shard 1 at %d, want to wait at %d (shard 0 stalled at %d)", h1, stall+nbrK, stall)
+		t.Fatalf("shard 2 at %d, want to wait at %d (shard 1 stalled at %d)", h1, stall+nbrK, stall)
 	}
 	if s1.fills() != 0 {
-		t.Fatal("shard 1 filled a height while waiting for neighbor data")
+		t.Fatal("shard 2 filled a height while waiting for neighbor data")
 	}
 	for _, m := range s1.nodes {
 		m.voter.mu.Lock()
 		waiting := len(m.voter.tvotes)
 		m.voter.mu.Unlock()
 		if waiting != 0 {
-			t.Fatal("shard 1 member signed a timeout while waiting for neighbor data")
+			t.Fatal("shard 2 member signed a timeout while waiting for neighbor data")
 		}
 	}
 	for _, d := range down {
@@ -535,7 +535,7 @@ func TestNeighborViewChangeAndRecovery(t *testing.T) {
 	for h := uint64(nbrK + 1); h <= slot; h++ {
 		b := s1.block(s1.nodes[0], n.atHeight(1, h))
 		if core.ID(string(b.Header.Links[shardcap.Parent].Ref)) != n.atHeight(0, h-nbrK) {
-			t.Fatalf("shard 1@%d references a non-canonical shard 0 block", h)
+			t.Fatalf("shard 2@%d references a non-canonical shard 1 block", h)
 		}
 	}
 }

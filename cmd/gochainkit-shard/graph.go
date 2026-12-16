@@ -22,7 +22,7 @@ type Node struct {
 	Seeds     []string // full multiaddrs with /p2p/<peer ID>
 	// Neighbors maps each neighbor shard onto its members' API base URLs
 	// (http://host:port); the node reads neighbor blocks from them (D10).
-	Neighbors map[uint32][]string
+	Neighbors map[uint64][]string
 }
 
 // Production policy for one shard member, sized from protocol.md §13:
@@ -69,7 +69,7 @@ func m(kv ...string) map[string]string {
 }
 
 // Graph builds the plugin graph for member of shard id.
-func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any, error) {
+func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any, error) {
 	s, e := mf.Shard(id)
 	if e != nil {
 		return nil, e
@@ -83,7 +83,6 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 	pol := defaultPolicy(mf)
 	network := mf.Network(id)
 	p := map[string]any{
-		"model":       plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "fees": feeTable(s)}, m("signatures", "verifier")),
 		"members":     plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil),
 		"verifier":    plugin("keystore/ed25519/verifier", nil, nil),
 		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "evidenceFile": filepath.Join(n.Directory, "block-evidence.jsonl")}, m("members", "members", "verifier", "verifier")),
@@ -118,8 +117,9 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 	// rejects misdirected transactions, sends cross-shard transfers to its
 	// neighbors and credits theirs from each block's neighbor input. There
 	// is no claim verifier: claims are invalid under the neighbor protocol.
-	if cfg := shardConfig(mf, id); cfg != nil {
-		p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "fees": feeTable(s), "shard": map[string]any{"platform": cfg.Platform, "id": cfg.ID, "count": cfg.Count}}, m("signatures", "verifier"))
+	cfg := shardConfig(mf, id)
+	p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "fees": feeTable(s), "shard": map[string]any{"platform": cfg.Platform, "id": cfg.ID, "count": cfg.Count}}, m("signatures", "verifier"))
+	if mf.ShardCount > 1 {
 		if e := neighborGraph(p, mf, id, n); e != nil {
 			return nil, e
 		}
@@ -152,12 +152,12 @@ func Graph(mf *shard.Manifest, id uint32, member string, n Node) (map[string]any
 // headers with the PoA neighbor verifier, archives them in neighbor.db and
 // prefetches from the neighbors' members. The node serves its own chain and
 // that archive on the read-only /v1/shards/{id}/... routes.
-func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) error {
+func neighborGraph(p map[string]any, mf *shard.Manifest, id uint64, n Node) error {
 	layouts, raws, e := neighborIdentities(mf)
 	if e != nil {
 		return e
 	}
-	self := layouts[id]
+	self := layouts[id-1]
 	var shards []map[string]any
 	endpoints := map[string][]string{}
 	for _, nb := range mf.Neighbors(id) {
@@ -166,7 +166,7 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint32, n Node) erro
 			return fmt.Errorf("shard %d: no API endpoints for neighbor shard %d", id, nb)
 		}
 		endpoints[fmt.Sprint(nb)] = urls
-		shards = append(shards, map[string]any{"layout": layouts[nb], "members": mf.Shards[nb].Validators(), "genesis": raws[nb]})
+		shards = append(shards, map[string]any{"layout": layouts[nb-1], "members": mf.Shards[nb-1].Validators(), "genesis": raws[nb-1]})
 	}
 	proto := p["protocol"].(map[string]any)
 	proto["config"].(map[string]any)["shard"] = self
@@ -211,7 +211,7 @@ func neighborIdentities(mf *shard.Manifest) ([]*shardcap.Layout, [][]byte, error
 
 // GraphYAML renders a graph through JSON first, so byte slices and fixed
 // arrays take exactly the shapes the plugin decoders read.
-func GraphYAML(mf *shard.Manifest, id uint32, member string, n Node) ([]byte, error) {
+func GraphYAML(mf *shard.Manifest, id uint64, member string, n Node) ([]byte, error) {
 	g, e := Graph(mf, id, member, n)
 	if e != nil {
 		return nil, e

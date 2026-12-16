@@ -91,7 +91,7 @@ func errorClass(e error) (int, string) {
 // WrongShard is implemented by errors for requests that belong to another
 // shard (docs/sharding/protocol.md D6). They answer 421 Misdirected Request
 // with the owning shard, so gateways and wallets can re-route.
-type WrongShard interface{ WrongShard() uint32 }
+type WrongShard interface{ WrongShard() uint64 }
 
 func WriteError(w http.ResponseWriter, e error) {
 	var wrong WrongShard
@@ -104,7 +104,7 @@ func WriteError(w http.ResponseWriter, e error) {
 }
 
 // WriteWrongShard answers 421 {"error":{"code":"wrong_shard","expected":k}}.
-func WriteWrongShard(w http.ResponseWriter, expected uint32) {
+func WriteWrongShard(w http.ResponseWriter, expected uint64) {
 	WriteJSON(w, http.StatusMisdirectedRequest, map[string]any{"error": map[string]any{"code": "wrong_shard", "message": http.StatusText(http.StatusMisdirectedRequest), "expected": expected}})
 }
 func writeError(w http.ResponseWriter, status int, code string) {

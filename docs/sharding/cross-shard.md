@@ -1,5 +1,7 @@
 # 跨分片转账 · 按邻片区块自动执行
 
+> 2026-12-16 编号变更见[架构设计](2026-12-16-architecture.md)。当前清单为 v3，拓扑为 `binary-tree/v2`，分片 ID 为 uint64，根片为 1，0 专用于单链。跨片信封及消息根使用 v2。下文旧编号和编码向量仅供历史对照。旧网络需另建清单及数据目录，不能原地重解释。
+
 > 2026-12-15 · [S5 直接邻片设计](s5-direct-neighbors.md)是新开发与验收依据。下文涉及递归证明、相互等待邻片终局、独立投票和 TC 补块的旧规则仅供历史版本或实验对照。新设计尚未切换至 main。
 
 目标规范，配合[分片协议](protocol.md) D9–D12 阅读。相邻两片的自动入账已在 S4 实现（见 [D11 实现](#d11-实现s4两片相邻自动入账)），多跳转发、到账查询和联动回滚仍待 S5/S6。[旧 Claim 流程](cross-shard-v1.md)只在配置了 Claim 验证器的旧部署中保留，由 S7 删除。
@@ -18,13 +20,13 @@ OutRoot = H(domain, platform, sourceShard, slot, nextHop, count, canonicalLength
 
 使用域分离、固定整数端序、明确长度和空列表测试向量。每个方向的邻块哈希指向过去，OutRoot 承诺本块输出，两者不得混用。接收方按自身在源片的方向直接重算并比较，不需要逐条或桶级 Merkle 路径。缺项、重复、换序、换方向和伪造空列表均应失败。列表中不含本块哈希，避免自引用。
 
-**S1 冻结的编码**（`cap/shard/outbound.go`；测试向量在 `outbound_test.go`，已用独立 Python 实现核对）：
+**当前编码**（`cap/shard/outbound.go`；测试向量在 `outbound_test.go`，已用独立 Python 实现核对）：
 
 | 项 | 编码 |
 | --- | --- |
-| 消息信封 v1 | 大端：`u8 version=1 ‖ u16 kind ‖ platform[32] ‖ u32 origin ‖ originTx[32] ‖ u32 dst ‖ u32 nextHop ‖ u32 len ‖ payload`，载荷 ≤ 1024 字节。首版只有 kind=1 Transfer；未知版本或类型、尾随字节、origin = dst 均拒绝 |
+| 消息信封 v2 | 大端：`u8 version=2 ‖ u16 kind ‖ platform[32] ‖ u64 origin ‖ originTx[32] ‖ u64 dst ‖ u64 nextHop ‖ u32 len ‖ payload`，载荷 ≤ 1024 字节。首版只有 kind=1 Transfer；未知版本或类型、尾随字节、origin = dst 均拒绝 |
 | Transfer 载荷 | `from[32] ‖ to[32] ‖ u64 amount`（amount > 0） |
-| OutRoot | `sha256("gochainkit/shard/out/v1\0" ‖ platform ‖ u32 source ‖ u64 globalSlot ‖ u32 nextHop ‖ u32 count ‖ (u32 len ‖ envelope)*)`，空列表同样有根 |
+| OutRoot | `sha256("gochainkit/shard/out/v2\0" ‖ platform ‖ u64 source ‖ u64 globalSlot ‖ u64 nextHop ‖ u32 count ‖ (u32 len ‖ envelope)*)`，空列表同样有根 |
 | Header.Links | 固定 3 项，依次为父、左、右：`null` 表示该方向此槽没有邻片；`{"Out":…}` 表示边已存在但还没到引用期；`{"Ref":…,"Out":…}` 表示正在引用。分片模式下 `Header.Outbox` 为空 |
 | 每边上限 | 当槽活跃拓扑中经过该边的有序片对数 × `pairMessages`；超过上限则不能出块 |
 

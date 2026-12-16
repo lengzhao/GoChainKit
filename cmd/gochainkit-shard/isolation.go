@@ -30,7 +30,7 @@ import (
 type IsolationReport struct {
 	Platform string        `json:"platform"`
 	Started  time.Time     `json:"started"`
-	Stopped  []uint32      `json:"stoppedShards"`
+	Stopped  []uint64      `json:"stoppedShards"`
 	Shards   []ShardChecks `json:"shards"`
 	Checks   []Check       `json:"checks"`
 	Pass     bool          `json:"pass"`
@@ -38,7 +38,7 @@ type IsolationReport struct {
 
 // ShardChecks summarises one shard as seen through its members.
 type ShardChecks struct {
-	ID          uint32 `json:"id"`
+	ID          uint64 `json:"id"`
 	Network     string `json:"network"`
 	Chain       string `json:"chain,omitempty"`
 	Members     int    `json:"members"`
@@ -59,7 +59,7 @@ type isolation struct {
 	mf      *shard.Manifest
 	layout  Layout
 	gateway string
-	stopped map[uint32]bool
+	stopped map[uint64]bool
 	rep     *IsolationReport
 }
 
@@ -87,7 +87,7 @@ func runIsolation(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	d := &isolation{c: client{&http.Client{Timeout: 5 * time.Second}}, gateway: strings.TrimRight(*gateway, "/"), stopped: map[uint32]bool{}}
+	d := &isolation{c: client{&http.Client{Timeout: 5 * time.Second}}, gateway: strings.TrimRight(*gateway, "/"), stopped: map[uint64]bool{}}
 	if e = json.Unmarshal(raw, &d.layout); e != nil {
 		return e
 	}
@@ -97,17 +97,17 @@ func runIsolation(ctx context.Context, args []string) error {
 	if d.mf.ShardCount < 2 {
 		return fmt.Errorf("isolation needs at least 2 shards, platform has %d", d.mf.ShardCount)
 	}
-	d.rep = &IsolationReport{Platform: d.layout.PlatformID, Started: time.Now(), Stopped: []uint32{}}
+	d.rep = &IsolationReport{Platform: d.layout.PlatformID, Started: time.Now(), Stopped: []uint64{}}
 	for _, s := range strings.Split(*stoppedFlag, ",") {
 		if s == "" {
 			continue
 		}
-		v, e := strconv.ParseUint(s, 10, 32)
-		if e != nil || v >= uint64(d.mf.ShardCount) {
+		v, e := strconv.ParseUint(s, 10, 64)
+		if e != nil || v == 0 || v > d.mf.ShardCount {
 			return fmt.Errorf("bad --stopped %q", s)
 		}
-		d.stopped[uint32(v)] = true
-		d.rep.Stopped = append(d.rep.Stopped, uint32(v))
+		d.stopped[uint64(v)] = true
+		d.rep.Stopped = append(d.rep.Stopped, uint64(v))
 	}
 	d.run(ctx, *window)
 	d.rep.Pass = !slices.ContainsFunc(d.rep.Checks, func(c Check) bool { return !c.Pass })
@@ -125,9 +125,9 @@ func runIsolation(ctx context.Context, args []string) error {
 }
 
 // heights reads every member's head height; unreachable members are absent.
-func (d *isolation) heights(ctx context.Context, s uint32) map[string]uint64 {
+func (d *isolation) heights(ctx context.Context, s uint64) map[string]uint64 {
 	out := map[string]uint64{}
-	for _, n := range d.layout.Shards[s].Nodes {
+	for _, n := range d.layout.Shards[s-1].Nodes {
 		if h, _, e := d.c.head(ctx, n.API); e == nil {
 			out[n.Member] = h.Height
 		}
@@ -145,10 +145,10 @@ func maxHeight(m map[string]uint64) uint64 {
 
 func (d *isolation) run(ctx context.Context, window time.Duration) {
 	n := d.mf.ShardCount
-	chains := map[string]uint32{}
+	chains := map[string]uint64{}
 	start := make([]map[string]uint64, n)
-	for s := range n {
-		sl := d.layout.Shards[s]
+	for s := uint64(1); s <= n; s++ {
+		sl := d.layout.Shards[s-1]
 		sc := ShardChecks{ID: s, Network: d.mf.Network(s), Members: len(sl.Nodes)}
 		dbs := map[string]bool{}
 		for _, node := range sl.Nodes {
@@ -183,13 +183,13 @@ func (d *isolation) run(ctx context.Context, window time.Duration) {
 			chains[sc.Chain] = s
 		}
 		d.rep.Shards = append(d.rep.Shards, sc)
-		start[s] = d.heights(ctx, s)
-		d.rep.Shards[s].HeightStart = maxHeight(start[s])
+		start[s-1] = d.heights(ctx, s)
+		d.rep.Shards[s-1].HeightStart = maxHeight(start[s-1])
 	}
-	dirs := map[string]uint32{}
+	dirs := map[string]uint64{}
 	shared := 0
-	for s := range n {
-		for _, node := range d.layout.Shards[s].Nodes {
+	for s := uint64(1); s <= n; s++ {
+		for _, node := range d.layout.Shards[s-1].Nodes {
 			if _, dup := dirs[node.Directory]; dup {
 				shared++
 			}
@@ -208,9 +208,9 @@ func (d *isolation) run(ctx context.Context, window time.Duration) {
 		return
 	case <-time.After(window):
 	}
-	for s := range n {
+	for s := uint64(1); s <= n; s++ {
 		end := d.heights(ctx, s)
-		d.rep.Shards[s].HeightEnd = maxHeight(end)
+		d.rep.Shards[s-1].HeightEnd = maxHeight(end)
 		if d.stopped[s] {
 			continue
 		}
@@ -220,9 +220,9 @@ func (d *isolation) run(ctx context.Context, window time.Duration) {
 				lag++
 			}
 		}
-		grew := maxHeight(end) > maxHeight(start[s])
-		d.check(fmt.Sprintf("shard %d produces", s), grew && lag == 0 && len(end) == len(d.layout.Shards[s].Nodes),
-			"height %d → %d in %s; %d/%d members within 2 blocks of the head", maxHeight(start[s]), maxHeight(end), window, len(end)-lag, len(d.layout.Shards[s].Nodes))
+		grew := maxHeight(end) > maxHeight(start[s-1])
+		d.check(fmt.Sprintf("shard %d produces", s), grew && lag == 0 && len(end) == len(d.layout.Shards[s-1].Nodes),
+			"height %d → %d in %s; %d/%d members within 2 blocks of the head", maxHeight(start[s-1]), maxHeight(end), window, len(end)-lag, len(d.layout.Shards[s-1].Nodes))
 	}
 }
 
@@ -253,8 +253,8 @@ type funded struct {
 	chain   core.ID
 }
 
-func (d *isolation) funded(ctx context.Context, s uint32, api string) (*funded, error) {
-	f := d.layout.Shards[s].Faucet
+func (d *isolation) funded(ctx context.Context, s uint64, api string) (*funded, error) {
+	f := d.layout.Shards[s-1].Faucet
 	if len(f.Accounts) == 0 {
 		return nil, fmt.Errorf("shard %d has no test accounts", s)
 	}
@@ -284,7 +284,7 @@ func (d *isolation) funded(ctx context.Context, s uint32, api string) (*funded, 
 	return out, e
 }
 
-func (d *isolation) transfer(ctx context.Context, s uint32, f *funded, to assetcap.Address) (account.Transaction, []byte, error) {
+func (d *isolation) transfer(ctx context.Context, s uint64, f *funded, to assetcap.Address) (account.Transaction, []byte, error) {
 	raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s), Nonce: f.nonce + 1, To: to, Amount: 1}
 	if e := raw.Sign(ctx, gcked.Key(f.key), f.chain); e != nil {
 		return raw, nil, e
@@ -326,9 +326,9 @@ func (d *isolation) status(ctx context.Context, url string) (int, map[string]any
 	return resp.StatusCode, out
 }
 
-func (d *isolation) liveShards() []uint32 {
-	var out []uint32
-	for s := range d.mf.ShardCount {
+func (d *isolation) liveShards() []uint64 {
+	var out []uint64
+	for s := uint64(1); s <= d.mf.ShardCount; s++ {
 		if !d.stopped[s] {
 			out = append(out, s)
 		}
@@ -352,11 +352,11 @@ func (d *isolation) checkMisdirected(ctx context.Context) {
 		return
 	}
 	b := live[0]
-	a := (b + 1) % d.mf.ShardCount
-	nodeB := d.layout.Shards[b].Nodes[0].API
+	a := b%d.mf.ShardCount + 1
+	nodeB := d.layout.Shards[b-1].Nodes[0].API
 	apiA := ""
 	if !d.stopped[a] {
-		apiA = d.layout.Shards[a].Nodes[0].API
+		apiA = d.layout.Shards[a-1].Nodes[0].API
 	}
 	var acct funded
 	if apiA != "" {
@@ -421,7 +421,7 @@ func mustData(body []byte) []byte {
 // gateway and waits until each is confirmed and visible per shard.
 func (d *isolation) checkRouting(ctx context.Context) {
 	for _, s := range d.liveShards() {
-		api := d.layout.Shards[s].Nodes[0].API
+		api := d.layout.Shards[s-1].Nodes[0].API
 		f, e := d.funded(ctx, s, api)
 		if e != nil {
 			d.check(fmt.Sprintf("shard %d routed transfer", s), false, "%v", e)
@@ -448,7 +448,7 @@ func (d *isolation) checkRouting(ctx context.Context) {
 		var where any
 		for time.Since(began) < 30*time.Second && ctx.Err() == nil {
 			// Receipts exist only once the transaction is in a committed block.
-			st, tx := d.status(ctx, d.gateway+"/v1/shards/"+strconv.FormatUint(uint64(s), 10)+"/receipts/"+id)
+			st, tx := d.status(ctx, d.gateway+"/v1/shards/"+strconv.FormatUint(s, 10)+"/receipts/"+id)
 			if st == 200 {
 				confirmed, where = true, tx["blockId"]
 				break
@@ -462,7 +462,7 @@ func (d *isolation) checkRouting(ctx context.Context) {
 	}
 }
 
-func (d *isolation) balance(ctx context.Context, s uint32, a assetcap.Address) (uint64, error) {
+func (d *isolation) balance(ctx context.Context, s uint64, a assetcap.Address) (uint64, error) {
 	var acct struct {
 		Balance uint64 `json:"balance,string"`
 	}

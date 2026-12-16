@@ -47,7 +47,7 @@ type (
 // selected canonical chain. Contents are keyed by block ID; only the
 // canonical mapping changes on a reorg.
 type chain struct {
-	shard   uint32
+	shard   uint64
 	genesis Header
 	headers map[core.ID]Header
 	best    core.ID

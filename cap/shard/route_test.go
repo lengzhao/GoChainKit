@@ -9,22 +9,22 @@ import (
 
 func TestPathAndHops(t *testing.T) {
 	for _, c := range []struct {
-		src, dst uint32
+		src, dst uint64
 		want     string
 	}{
-		{3, 6, "[3 1 0 2 6]"},
-		{6, 3, "[6 2 0 1 3]"},
-		{0, 6, "[0 2 6]"},
-		{4, 3, "[4 1 3]"},
-		{5, 5, "[5]"},
+		{4, 7, "[4 2 1 3 7]"},
+		{7, 4, "[7 3 1 2 4]"},
+		{1, 7, "[1 3 7]"},
+		{5, 4, "[5 2 4]"},
+		{6, 6, "[6]"},
 	} {
 		if got := fmt.Sprint(Path(c.src, c.dst)); got != c.want {
 			t.Errorf("Path(%d,%d)=%s, want %s", c.src, c.dst, got, c.want)
 		}
 	}
 	// Every hop of every path is NextHop of the previous one.
-	for src := range uint32(15) {
-		for dst := range uint32(15) {
+	for src := uint64(1); src <= 15; src++ {
+		for dst := uint64(1); dst <= 15; dst++ {
 			p := Path(src, dst)
 			for i := 0; i+1 < len(p); i++ {
 				if NextHop(p[i], dst) != p[i+1] {
@@ -33,28 +33,28 @@ func TestPathAndHops(t *testing.T) {
 			}
 		}
 	}
-	l := tree7(3, 30)
-	hops, e := l.Hops(3, 6, 100)
-	if e != nil || fmt.Sprint(hops) != "[{3 100} {1 130} {0 160} {2 190} {6 220}]" {
+	l := tree7(4, 30)
+	hops, e := l.Hops(4, 7, 100)
+	if e != nil || fmt.Sprint(hops) != "[{4 100} {2 130} {1 160} {3 190} {7 220}]" {
 		t.Fatalf("hops %v %v", hops, e)
 	}
-	if _, e := l.Hops(3, 6, ^uint64(0)-50); e == nil {
+	if _, e := l.Hops(4, 7, ^uint64(0)-50); e == nil {
 		t.Fatal("overflowing schedule accepted")
 	}
 }
 
 func TestRouteAndQuota(t *testing.T) {
-	l := tree7(3, 30)
+	l := tree7(4, 30)
 	pay := Transfer{From: fill(1), To: fill(1), Amount: 5}.Encode()
-	m, e := l.Route(100, KindTransfer, fill(9), 6, pay)
-	if e != nil || m.Origin != 3 || m.Dst != 6 || m.NextHop != 1 || m.OriginTx != fill(9) {
+	m, e := l.Route(100, KindTransfer, fill(9), 7, pay)
+	if e != nil || m.Origin != 4 || m.Dst != 7 || m.NextHop != 2 || m.OriginTx != fill(9) {
 		t.Fatalf("route %+v %v", m, e)
 	}
 	for name, f := range map[string]func() error{
-		"self":         func() error { _, e := l.Route(100, KindTransfer, fill(9), 3, pay); return e },
-		"unknown kind": func() error { _, e := l.Route(100, 9, fill(9), 6, pay); return e },
+		"self":         func() error { _, e := l.Route(100, KindTransfer, fill(9), 4, pay); return e },
+		"unknown kind": func() error { _, e := l.Route(100, 9, fill(9), 7, pay); return e },
 		"no such shard": func() error {
-			_, e := l.Route(100, KindTransfer, fill(9), 7, pay)
+			_, e := l.Route(100, KindTransfer, fill(9), 8, pay)
 			return e
 		},
 	} {
@@ -63,57 +63,57 @@ func TestRouteAndQuota(t *testing.T) {
 		}
 	}
 	// Shard 6 activates at slot 500: unreachable before.
-	late := tree7(3, 30)
+	late := tree7(4, 30)
 	late.Activation[6] = 500
-	if _, e := late.Route(499, KindTransfer, fill(9), 6, pay); e == nil {
+	if _, e := late.Route(499, KindTransfer, fill(9), 7, pay); e == nil {
 		t.Fatal("inactive destination accepted")
 	}
-	if _, e := late.Route(500, KindTransfer, fill(9), 6, pay); e != nil {
+	if _, e := late.Route(500, KindTransfer, fill(9), 7, pay); e != nil {
 		t.Fatal(e)
 	}
 
 	q := l.Quota()
 	for range l.PairMessages {
-		if e := q.Reserve(6); e != nil {
+		if e := q.Reserve(7); e != nil {
 			t.Fatal(e)
 		}
 	}
-	if e := q.Reserve(6); !errors.Is(e, ErrQuota) {
+	if e := q.Reserve(7); !errors.Is(e, ErrQuota) {
 		t.Fatalf("over quota: %v", e)
 	}
-	if e := q.Reserve(5); e != nil {
+	if e := q.Reserve(6); e != nil {
 		t.Fatal("quotas are per destination", e)
 	}
-	q.Release(6)
-	if e := q.Reserve(6); e != nil {
+	q.Release(7)
+	if e := q.Reserve(7); e != nil {
 		t.Fatal("released slot not reusable", e)
 	}
 }
 
 func TestInboundRejects(t *testing.T) {
-	l := tree7(1, 30) // parent 0, children 3 and 4
+	l := tree7(2, 30) // parent 1, children 4 and 5
 	const slot = 130
 	var fromLeft, fromParent [Directions][]Envelope
-	fromLeft[Left] = []Envelope{envelope(3, 6, 1, 1), envelope(3, 1, 1, 2)}
-	fromParent[Parent] = []Envelope{envelope(6, 3, 1, 3)}
+	fromLeft[Left] = []Envelope{envelope(4, 7, 2, 1), envelope(4, 2, 2, 2)}
+	fromParent[Parent] = []Envelope{envelope(7, 4, 2, 3)}
 	in, e := l.Inbound(slot, fromLeft, nil)
-	if e != nil || len(in.Credits) != 1 || in.Credits[0].Dst != 1 || len(in.Forwards) != 1 {
+	if e != nil || len(in.Credits) != 1 || in.Credits[0].Dst != 2 || len(in.Forwards) != 1 {
 		t.Fatalf("inbound %+v %v", in, e)
 	}
 	f := in.Forwards[0]
 	want := fromLeft[Left][0]
-	want.NextHop = 0
-	if f.NextHop != 0 || string(f.Encode()) != string(want.Encode()) {
+	want.NextHop = 1
+	if f.NextHop != 1 || string(f.Encode()) != string(want.Encode()) {
 		t.Fatal("forward changed more than the next hop")
 	}
-	if in, e := l.Inbound(slot, fromParent, nil); e != nil || in.Forwards[0].NextHop != 3 {
+	if in, e := l.Inbound(slot, fromParent, nil); e != nil || in.Forwards[0].NextHop != 4 {
 		t.Fatalf("downward forward %v", e)
 	}
 
 	list := func(d int, ms ...Envelope) (out [Directions][]Envelope) { out[d] = ms; return }
 	over := make([]Envelope, 17)
 	for i := range over {
-		over[i] = envelope(3, 6, 1, uint64(i+1))
+		over[i] = envelope(4, 7, 2, uint64(i+1))
 	}
 	cases := map[string]struct {
 		slot  uint64
@@ -121,15 +121,15 @@ func TestInboundRejects(t *testing.T) {
 		seen  Seen
 		want  string
 	}{
-		"detour":       {slot, list(Left, envelope(4, 0, 1, 1)), nil, "off its route"},
-		"send back":    {slot, list(Parent, envelope(3, 6, 1, 1)), nil, "off its route"},
-		"wrong field":  {slot, list(Left, envelope(3, 6, 4, 1)), nil, "off its route"},
-		"unknown kind": {slot, list(Left, func() Envelope { m := envelope(3, 6, 1, 1); m.Kind = 2; return m }()), nil, "kind 2 unknown"},
-		"platform":     {slot, list(Left, func() Envelope { m := envelope(3, 6, 1, 1); m.Platform[0] = 1; return m }()), nil, "platform"},
-		"duplicate":    {slot, list(Left, envelope(3, 6, 1, 1), envelope(3, 0, 1, 1)), nil, "duplicate"},
+		"detour":       {slot, list(Left, envelope(5, 1, 2, 1)), nil, "off its route"},
+		"send back":    {slot, list(Parent, envelope(4, 7, 2, 1)), nil, "off its route"},
+		"wrong field":  {slot, list(Left, envelope(4, 7, 5, 1)), nil, "off its route"},
+		"unknown kind": {slot, list(Left, func() Envelope { m := envelope(4, 7, 2, 1); m.Kind = 2; return m }()), nil, "kind 2 unknown"},
+		"platform":     {slot, list(Left, func() Envelope { m := envelope(4, 7, 2, 1); m.Platform[0] = 1; return m }()), nil, "platform"},
+		"duplicate":    {slot, list(Left, envelope(4, 7, 2, 1), envelope(4, 1, 2, 1)), nil, "duplicate"},
 		"over quota":   {slot, list(Left, over...), nil, "exceeds 16"},
-		"early edge":   {10, list(Left, envelope(3, 6, 1, 1)), nil, "without a reference"},
-		"seen": {slot, list(Left, envelope(3, 6, 1, 1)), func(uint32, [HashSize]byte) (bool, error) { return true, nil },
+		"early edge":   {10, list(Left, envelope(4, 7, 2, 1)), nil, "without a reference"},
+		"seen": {slot, list(Left, envelope(4, 7, 2, 1)), func(uint64, [HashSize]byte) (bool, error) { return true, nil },
 			"already processed"},
 	}
 	for name, c := range cases {
@@ -138,12 +138,12 @@ func TestInboundRejects(t *testing.T) {
 		}
 	}
 	// Missing history is a wait, never a rejection.
-	_, e = l.Inbound(slot, fromLeft, func(uint32, [HashSize]byte) (bool, error) { return false, ErrUnavailable })
+	_, e = l.Inbound(slot, fromLeft, func(uint64, [HashSize]byte) (bool, error) { return false, ErrUnavailable })
 	if !errors.Is(e, ErrUnavailable) {
 		t.Fatalf("unavailable history: %v", e)
 	}
-	// Outputs refuses detours too: shard 1 cannot send 3's message to 6 via 3.
-	if _, e := l.Outputs(slot, []Envelope{envelope(3, 6, 3, 1)}); e == nil || !strings.Contains(e.Error(), "off its route") {
+	// Outputs refuses detours too: shard 2 cannot send 4's message to 7 via 4.
+	if _, e := l.Outputs(slot, []Envelope{envelope(4, 7, 4, 1)}); e == nil || !strings.Contains(e.Error(), "off its route") {
 		t.Fatalf("outputs detour: %v", e)
 	}
 }
@@ -169,7 +169,7 @@ type net struct {
 }
 
 type order struct {
-	dst      uint32
+	dst      uint64
 	from, to [32]byte
 	amount   uint64
 }
@@ -177,7 +177,7 @@ type order struct {
 func newNet(t *testing.T, n int, k, pairs uint64, fund map[[32]byte]uint64) *net {
 	w := &net{t: t, fee: 1, outs: map[Hop][Directions][]Envelope{}, hops: map[[HashSize]byte][]Hop{}}
 	for i := range n {
-		l := &Layout{Platform: fill(0xaa), Shard: uint32(i), Delay: k, PairMessages: pairs, Activation: make([]uint64, n), Genesis: genesisIDs(n)}
+		l := &Layout{Platform: fill(0xaa), Shard: uint64(i + 1), Delay: k, PairMessages: pairs, Activation: make([]uint64, n), Genesis: genesisIDs(n)}
 		w.layouts = append(w.layouts, l)
 		b := map[[32]byte]uint64{}
 		for a, v := range fund {
@@ -201,7 +201,7 @@ func (w *net) step(slot uint64) {
 			if e.State != Referencing {
 				continue
 			}
-			nb := w.layouts[e.Neighbor]
+			nb := w.layouts[e.Neighbor-1]
 			for dd := range Directions {
 				if ne := nb.Edge(e.Target, dd); ne.State != Absent && ne.Neighbor == l.Shard {
 					msgs := w.outs[Hop{e.Neighbor, e.Target}][dd]
@@ -218,7 +218,7 @@ func (w *net) step(slot uint64) {
 			}
 		}
 		w.inbound[s] = max(w.inbound[s], total)
-		seen := func(_ uint32, tx [HashSize]byte) (bool, error) { return w.seen[s][tx], nil }
+		seen := func(_ uint64, tx [HashSize]byte) (bool, error) { return w.seen[s][tx], nil }
 		in, err := l.Inbound(slot, lists, seen)
 		if err != nil {
 			w.t.Fatalf("shard %d slot %d: %v", s, slot, err)
@@ -264,14 +264,14 @@ func (w *net) step(slot uint64) {
 		if err != nil {
 			w.t.Fatalf("shard %d slot %d outputs: %v", s, slot, err)
 		}
-		w.outs[Hop{uint32(s), slot}] = outs
+		w.outs[Hop{uint64(s + 1), slot}] = outs
 	}
 	w.conserved(slot)
 }
 
 func (w *net) mark(s int, slot uint64, m Envelope) {
 	w.seen[s][m.OriginTx] = true
-	w.hops[m.OriginTx] = append(w.hops[m.OriginTx], Hop{uint32(s), slot})
+	w.hops[m.OriginTx] = append(w.hops[m.OriginTx], Hop{uint64(s + 1), slot})
 }
 
 // conserved checks Σbalances + burned + Σout − Σin = genesis.
@@ -288,7 +288,7 @@ func (w *net) conserved(slot uint64) {
 	}
 }
 
-// TestFourHopTransfer: the documented 3@100 → 1@130 → 0@160 → 2@190 → 6@220
+// TestFourHopTransfer: the documented 4@100 → 2@130 → 1@160 → 3@190 → 7@220
 // transfer between the same address on both chains, K=30. Intermediate
 // blocks are empty (no local transactions) and still forward.
 func TestFourHopTransfer(t *testing.T) {
@@ -296,7 +296,7 @@ func TestFourHopTransfer(t *testing.T) {
 	w := newNet(t, 7, 30, 16, map[[32]byte]uint64{alice: 1000})
 	for slot := uint64(0); slot <= 260; slot++ {
 		if slot == 100 {
-			w.pending[3] = append(w.pending[3], order{dst: 6, from: alice, to: alice, amount: 100})
+			w.pending[3] = append(w.pending[3], order{dst: 7, from: alice, to: alice, amount: 100})
 		}
 		w.step(slot)
 		for _, s := range []int{0, 1, 2, 4, 5} {
@@ -319,7 +319,7 @@ func TestFourHopTransfer(t *testing.T) {
 	if len(w.hops) != 1 {
 		t.Fatalf("messages %d", len(w.hops))
 	}
-	want, _ := w.layouts[3].Hops(3, 6, 100)
+	want, _ := w.layouts[3].Hops(4, 7, 100)
 	for _, got := range w.hops {
 		if fmt.Sprint(got) != fmt.Sprint(want) {
 			t.Fatalf("observed hops %v, schedule %v", got, want)
@@ -349,8 +349,8 @@ func TestHotspotLoad(t *testing.T) {
 	for slot := uint64(0); slot < load+4*k+20; slot++ {
 		if slot < load {
 			for s := range n {
-				for dst := range uint32(n) {
-					if dst == uint32(s) {
+				for dst := uint64(1); dst <= uint64(n); dst++ {
+					if dst == uint64(s+1) {
 						continue
 					}
 					for range q + 2 {
@@ -373,7 +373,7 @@ func TestHotspotLoad(t *testing.T) {
 	for tx, h := range w.hops {
 		last := h[len(h)-1]
 		first := h[0]
-		want, _ := w.layouts[first.Shard].Hops(first.Shard, last.Shard, first.Slot)
+		want, _ := w.layouts[first.Shard-1].Hops(first.Shard, last.Shard, first.Slot)
 		if fmt.Sprint(h) != fmt.Sprint(want) {
 			t.Fatalf("message %x hops %v, schedule %v", tx[:4], h, want)
 		}
@@ -399,44 +399,44 @@ func TestHotspotLoad(t *testing.T) {
 // origin slot derived from the hop's position, inbound and outbound alike.
 func TestRouteActivation(t *testing.T) {
 	list := func(d int, ms ...Envelope) (out [Directions][]Envelope) { out[d] = ms; return }
-	l := tree7(1, 30) // N=7: shards 0..6
+	l := tree7(2, 30) // N=7: shards 1..7
 	for name, c := range map[string]struct {
 		slot  uint64
 		lists [Directions][]Envelope
 		want  string
 	}{
-		// Path 7→3→1 is a valid tree path, but shard 7 does not exist.
-		"missing origin": {130, list(Left, envelope(7, 1, 1, 1)), "not active at origin slot 70"},
-		// Path 2→0→1→3→7: shard 1 would forward to a shard that does not exist.
-		"missing destination": {130, list(Parent, envelope(2, 7, 1, 1)), "not active at origin slot 70"},
+		// Path 8→4→2 is a valid tree path, but shard 8 does not exist.
+		"missing origin": {130, list(Left, envelope(8, 2, 2, 1)), "not active at origin slot 70"},
+		// Path 3→1→2→4→8: shard 2 would forward to a shard that does not exist.
+		"missing destination": {130, list(Parent, envelope(3, 8, 2, 1)), "not active at origin slot 70"},
 		// Shard 1 at 40 reads parent slot 10; 6 sits two hops before 0, so the
 		// origin slot would be 10−60.
-		"slot underflow": {40, list(Parent, envelope(6, 1, 1, 1)), "predates"},
+		"slot underflow": {40, list(Parent, envelope(7, 2, 2, 1)), "predates"},
 	} {
 		if _, e := l.Inbound(c.slot, c.lists, nil); e == nil || !strings.Contains(e.Error(), c.want) {
 			t.Errorf("%s: %v", name, e)
 		}
 	}
-	if _, e := l.Outputs(130, []Envelope{envelope(2, 7, 3, 1)}); e == nil || !strings.Contains(e.Error(), "not active at origin slot 70") {
+	if _, e := l.Outputs(130, []Envelope{envelope(3, 8, 4, 1)}); e == nil || !strings.Contains(e.Error(), "not active at origin slot 70") {
 		t.Error("outputs forwarded toward a missing shard")
 	}
-	if _, e := l.Outputs(130, []Envelope{envelope(7, 0, 0, 1)}); e == nil || !strings.Contains(e.Error(), "not active at origin slot 70") {
+	if _, e := l.Outputs(130, []Envelope{envelope(8, 1, 1, 1)}); e == nil || !strings.Contains(e.Error(), "not active at origin slot 70") {
 		t.Error("outputs forwarded from a missing shard")
 	}
-	if _, e := tree7(0, 30).Outputs(30, []Envelope{envelope(6, 1, 1, 1)}); e == nil || !strings.Contains(e.Error(), "predates") {
+	if _, e := tree7(1, 30).Outputs(30, []Envelope{envelope(7, 2, 2, 1)}); e == nil || !strings.Contains(e.Error(), "predates") {
 		t.Error("outputs accepted a forward older than the origin's first slot")
 	}
 
-	// Shard 3 activates at 150, in flight for a transfer 6@100 → 3@220
-	// (6→2→0→1→3): shard 1 must not forward it at 190, inbound or outbound.
-	late := tree7(1, 30)
+	// Shard 4 activates at 150, in flight for a transfer 7@100 → 4@220
+	// (7→3→1→2→4): shard 2 must not forward it at 190, inbound or outbound.
+	late := tree7(2, 30)
 	late.Activation[3] = 150
-	msg := envelope(6, 3, 1, 1)
+	msg := envelope(7, 4, 2, 1)
 	if _, e := late.Inbound(190, list(Parent, msg), nil); e == nil || !strings.Contains(e.Error(), "origin slot 100") {
 		t.Fatalf("in-flight activation inbound: %v", e)
 	}
 	fwd := msg
-	fwd.NextHop = 3
+	fwd.NextHop = 4
 	if _, e := late.Outputs(190, []Envelope{fwd}); e == nil || !strings.Contains(e.Error(), "origin slot 100") {
 		t.Fatal("in-flight activation outbound accepted")
 	}
@@ -448,12 +448,12 @@ func TestRouteActivation(t *testing.T) {
 	if _, e := late.Outputs(240, in.Forwards); e != nil {
 		t.Fatal(e)
 	}
-	src := tree7(6, 30)
+	src := tree7(7, 30)
 	src.Activation[3] = 150
-	if _, e := src.Route(149, KindTransfer, fill(9), 3, msg.Payload); e == nil {
+	if _, e := src.Route(149, KindTransfer, fill(9), 4, msg.Payload); e == nil {
 		t.Fatal("route to a shard before it activates")
 	}
-	if _, e := src.Route(150, KindTransfer, fill(9), 3, msg.Payload); e != nil {
+	if _, e := src.Route(150, KindTransfer, fill(9), 4, msg.Payload); e != nil {
 		t.Fatal(e)
 	}
 }
@@ -468,7 +468,7 @@ func TestFourHopTransferLateLeaf(t *testing.T) {
 	}
 	for slot := uint64(0); slot <= 230; slot++ {
 		if slot == 100 {
-			w.pending[3] = append(w.pending[3], order{dst: 6, from: a, to: a, amount: 100})
+			w.pending[3] = append(w.pending[3], order{dst: 7, from: a, to: a, amount: 100})
 		}
 		w.step(slot)
 	}

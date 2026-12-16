@@ -60,7 +60,7 @@ func TestBenchKeysMemoryOnlyAndBoundCache(t *testing.T) {
 	// Another platform or shard: the cache is refused.
 	for _, c := range []struct {
 		platform string
-		shard    uint32
+		shard    uint64
 	}{{"p2", 0}, {"p1", 1}} {
 		if _, e = benchKeys(ctx, c.platform, c.shard, f, cache, 1); e == nil || !strings.Contains(e.Error(), "belongs to") {
 			t.Fatalf("cache used for %s/%d: %v", c.platform, c.shard, e)

@@ -19,7 +19,7 @@ import (
 
 // fakeShard answers like a node of shard id and counts requests per path.
 type fakeShard struct {
-	id   uint32
+	id   uint64
 	mf   *shard.Manifest
 	hits atomic.Int64
 	last atomic.Value
@@ -35,7 +35,7 @@ func (f *fakeShard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/v1/chain/head":
 		json.NewEncoder(w).Encode(map[string]any{"id": "aa", "data": "big", "shard": f.id})
 	case strings.HasPrefix(r.URL.Path, "/v1/transactions/"):
-		if f.id == 1 {
+		if f.id == 2 {
 			json.NewEncoder(w).Encode(map[string]any{"id": "found", "shard": f.id})
 			return
 		}
@@ -49,12 +49,12 @@ func (f *fakeShard) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func gatewayFixture(t *testing.T) (*shard.Manifest, []*fakeShard, *httptest.Server, *httptest.Server) {
 	t.Helper()
 	mf := &shard.Manifest{Version: shard.Version, Name: "gw", ShardCount: 2, GenesisTime: 1700000000}
-	for s := range uint32(2) {
-		mf.Shards = append(mf.Shards, shard.Shard{ID: s, Members: []shard.Member{{ID: "s" + itoa(int(s)), Key: shard.Key{Algorithm: shard.KeyAlgorithm, Bytes: bytes.Repeat([]byte{byte(s + 1)}, 32)}}},
+	for s := range uint64(2) {
+		mf.Shards = append(mf.Shards, shard.Shard{ID: s + 1, Members: []shard.Member{{ID: "s" + itoa(int(s+1)), Key: shard.Key{Algorithm: shard.KeyAlgorithm, Bytes: bytes.Repeat([]byte{byte(s + 1)}, 32)}}},
 			Fees: shard.Fees{Transfer: 2 + 3*uint64(s), CrossTransfer: 4 + uint64(s), GasPrice: 1 + uint64(s)}})
 	}
 	mf.Normalize()
-	fakes := []*fakeShard{{id: 0, mf: mf}, {id: 1, mf: mf}}
+	fakes := []*fakeShard{{id: 1, mf: mf}, {id: 2, mf: mf}}
 	s0 := httptest.NewServer(fakes[0])
 	s1 := httptest.NewServer(fakes[1])
 	dead := httptest.NewServer(http.NotFoundHandler())
@@ -87,14 +87,14 @@ func TestGatewayRoutesByShard(t *testing.T) {
 	// One address, two independent accounts: each query names its chain.
 	a := assetcap.Address{7: 1}
 	addr := hex.EncodeToString(a[:])
-	for s := range uint32(2) {
-		status, out, h := call(t, "GET", gw.URL+"/v1/accounts/"+addr+"?shard="+itoa(int(s))+"&at=ab", nil)
-		if status != 200 || out["shard"] != float64(s) || h.Get("X-Shard") != itoa(int(s)) || out["path"] != "/v1/accounts/"+addr+"?at=ab" {
+	for s := range uint64(2) {
+		status, out, h := call(t, "GET", gw.URL+"/v1/accounts/"+addr+"?shard="+itoa(int(s+1))+"&at=ab", nil)
+		if status != 200 || out["shard"] != float64(s+1) || h.Get("X-Shard") != itoa(int(s+1)) || out["path"] != "/v1/accounts/"+addr+"?at=ab" {
 			t.Fatal("account routing", s, status, out)
 		}
 	}
 	before := [2]int64{fakes[0].hits.Load(), fakes[1].hits.Load()}
-	for q, want := range map[string]int{"": 400, "?at=ab": 400, "?shard=": 400, "?shard=01": 400, "?shard=x": 400, "?shard=2": 404} {
+	for q, want := range map[string]int{"": 400, "?at=ab": 400, "?shard=": 400, "?shard=01": 400, "?shard=x": 400, "?shard=0": 404, "?shard=3": 404} {
 		status, out, _ := call(t, "GET", gw.URL+"/v1/accounts/"+addr+q, nil)
 		if status != want {
 			t.Fatal("account query", q, status, out)
@@ -104,44 +104,44 @@ func TestGatewayRoutesByShard(t *testing.T) {
 		t.Fatal("a query without a valid shard reached a node")
 	}
 	// Fees per chain, from the manifest.
-	for s := range uint32(2) {
-		status, out, h := call(t, "GET", gw.URL+"/v1/fees?shard="+itoa(int(s)), nil)
+	for s := range uint64(2) {
+		status, out, h := call(t, "GET", gw.URL+"/v1/fees?shard="+itoa(int(s+1)), nil)
 		fees, _ := out["fees"].(map[string]any)
 		want := mf.Shards[s].Fees
-		if status != 200 || h.Get("X-Shard") != itoa(int(s)) || fees["transfer"] != float64(want.Transfer) || fees["crossTransfer"] != float64(want.CrossTransfer) || fees["gasPrice"] != float64(want.GasPrice) {
+		if status != 200 || h.Get("X-Shard") != itoa(int(s+1)) || fees["transfer"] != float64(want.Transfer) || fees["crossTransfer"] != float64(want.CrossTransfer) || fees["gasPrice"] != float64(want.GasPrice) {
 			t.Fatal("fees", s, status, out)
 		}
 	}
 	if status, _, _ := call(t, "GET", gw.URL+"/v1/fees", nil); status != 400 {
 		t.Fatal("fees without shard", status)
 	}
-	// Per-shard reads, failing over past the stopped member of shard 0.
-	status, out, _ := call(t, "GET", gw.URL+"/v1/shards/0/blocks/abc?x=1", nil)
-	if status != 200 || out["shard"] != float64(0) || out["path"] != "/v1/blocks/abc?x=1" {
+	// Per-shard reads, failing over past the stopped member of shard 1.
+	status, out, _ := call(t, "GET", gw.URL+"/v1/shards/1/blocks/abc?x=1", nil)
+	if status != 200 || out["shard"] != float64(1) || out["path"] != "/v1/blocks/abc?x=1" {
 		t.Fatal(status, out)
 	}
-	if status, _, _ = call(t, "GET", gw.URL+"/v1/shards/2/chain/head", nil); status != 404 {
+	if status, _, _ = call(t, "GET", gw.URL+"/v1/shards/3/chain/head", nil); status != 404 {
 		t.Fatal("unknown shard", status)
 	}
 	status, out, _ = call(t, "GET", gw.URL+"/v1/shards", nil)
 	rows := out["shards"].([]any)
-	if status != 200 || len(rows) != 2 || rows[1].(map[string]any)["reachable"] != true || rows[1].(map[string]any)["network"] != mf.Network(1) {
+	if status != 200 || len(rows) != 2 || rows[1].(map[string]any)["reachable"] != true || rows[1].(map[string]any)["network"] != mf.Network(2) {
 		t.Fatal(status, out)
 	}
-	if head := rows[0].(map[string]any)["head"].(map[string]any); head["data"] != nil || head["shard"] != float64(0) {
+	if head := rows[0].(map[string]any)["head"].(map[string]any); head["data"] != nil || head["shard"] != float64(1) {
 		t.Fatal("head", head)
 	}
 	// Transactions route by their Shard field.
-	for s := range uint32(2) {
-		raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s), Nonce: 1, Amount: 1})
+	for s := range uint64(2) {
+		raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s + 1), Nonce: 1, Amount: 1})
 		body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 		before := fakes[s].hits.Load()
 		status, _, h := call(t, "POST", gw.URL+"/v1/transactions", body)
-		if status != 200 || h.Get("X-Shard") != itoa(int(s)) || fakes[s].hits.Load() != before+1 {
+		if status != 200 || h.Get("X-Shard") != itoa(int(s+1)) || fakes[s].hits.Load() != before+1 {
 			t.Fatal("submit routing", s, status)
 		}
 	}
-	raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(5), Nonce: 1, Amount: 1})
+	raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(6), Nonce: 1, Amount: 1})
 	body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 	if status, _, _ = call(t, "POST", gw.URL+"/v1/transactions", body); status != 422 {
 		t.Fatal("shard outside platform", status)
@@ -151,18 +151,18 @@ func TestGatewayRoutesByShard(t *testing.T) {
 	}
 	// Lookup by ID searches every shard unless ?shard= names one.
 	status, out, h := call(t, "GET", gw.URL+"/v1/transactions/ab", nil)
-	if status != 200 || out["shard"] != float64(1) || h.Get("X-Shard") != "1" {
+	if status != 200 || out["shard"] != float64(2) || h.Get("X-Shard") != "2" {
 		t.Fatal(status, out)
 	}
-	if status, _, _ = call(t, "GET", gw.URL+"/v1/transactions/ab?shard=0", nil); status != 404 {
+	if status, _, _ = call(t, "GET", gw.URL+"/v1/transactions/ab?shard=1", nil); status != 404 {
 		t.Fatal(status)
 	}
 	// A whole shard down: its requests fail, the other shard still serves.
 	s1.Close()
-	if status, _, _ = call(t, "GET", gw.URL+"/v1/accounts/"+addr+"?shard=1", nil); status != 502 {
+	if status, _, _ = call(t, "GET", gw.URL+"/v1/accounts/"+addr+"?shard=2", nil); status != 502 {
 		t.Fatal("down shard", status)
 	}
-	if status, _, _ = call(t, "GET", gw.URL+"/v1/accounts/"+addr+"?shard=0", nil); status != 200 {
+	if status, _, _ = call(t, "GET", gw.URL+"/v1/accounts/"+addr+"?shard=1", nil); status != 200 {
 		t.Fatal("live shard", status)
 	}
 	status, out, _ = call(t, "GET", gw.URL+"/v1/shards", nil)
@@ -194,10 +194,10 @@ func TestGatewayNeverReroutes(t *testing.T) {
 	g, _ := NewGateway(mf, [][]string{{a.URL}, {b.URL}}, http.DefaultClient)
 	gw := httptest.NewServer(g.Handler())
 	defer gw.Close()
-	raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(0), Nonce: 1, Amount: 1})
+	raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(1), Nonce: 1, Amount: 1})
 	body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 	status, _, h := call(t, "POST", gw.URL+"/v1/transactions", body)
-	if status != 421 || h.Get("X-Shard") != "0" || hits[0].Load() != 1 || hits[1].Load() != 0 {
+	if status != 421 || h.Get("X-Shard") != "1" || hits[0].Load() != 1 || hits[1].Load() != 0 {
 		t.Fatal(status, h)
 	}
 	// A transaction without Shard is refused, never defaulted to shard 0.
@@ -214,7 +214,7 @@ func TestGatewayNeverReroutes(t *testing.T) {
 func TestGatewayCarriesDeployTransactions(t *testing.T) {
 	_, fakes, gw, _ := gatewayFixture(t)
 	deploy := func(code int) []byte {
-		raw, _ := json.Marshal(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(1), Nonce: 1, Code: bytes.Repeat([]byte{7}, code), GasLimit: 1, Fee: 1})
+		raw, _ := json.Marshal(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(2), Nonce: 1, Code: bytes.Repeat([]byte{7}, code), GasLimit: 1, Fee: 1})
 		body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 		return body
 	}
@@ -223,7 +223,7 @@ func TestGatewayCarriesDeployTransactions(t *testing.T) {
 		t.Fatal("test body does not exceed the old 64 KiB limit")
 	}
 	before := fakes[1].hits.Load()
-	if status, _, h := call(t, "POST", gw.URL+"/v1/transactions", body); status != 200 || h.Get("X-Shard") != "1" || fakes[1].hits.Load() != before+1 {
+	if status, _, h := call(t, "POST", gw.URL+"/v1/transactions", body); status != 200 || h.Get("X-Shard") != "2" || fakes[1].hits.Load() != before+1 {
 		t.Fatalf("deploy of %d bytes: status %d", len(body), status)
 	}
 	big := deploy(maxGatewayBody)

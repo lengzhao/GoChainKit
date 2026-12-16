@@ -154,9 +154,6 @@ func (c *chain) sign(tx account.Transaction) core.Transaction {
 	c.t.Helper()
 	c.nonce++
 	tx.Nonce = c.nonce
-	if tx.Shard == nil {
-		tx.Shard = account.ShardID(0)
-	}
 	if err := tx.Sign(context.Background(), gcked.Key(c.key), c.engine.Chain()); err != nil {
 		c.t.Fatal(err)
 	}
@@ -691,7 +688,7 @@ func TestCodecAndBinding(t *testing.T) {
 
 type rejectSources struct{}
 
-func (rejectSources) VerifySource(context.Context, uint32, []byte) (shardcap.Source, error) {
+func (rejectSources) VerifySource(context.Context, uint64, []byte) (shardcap.Source, error) {
 	return shardcap.Source{}, context.Canceled
 }
 
@@ -702,7 +699,7 @@ func TestShardedContractRouting(t *testing.T) {
 	ctx := context.Background()
 	platform := bytes.Repeat([]byte{4}, 32)
 	const count = 2
-	net := account.ShardNetwork(platform, 0)
+	net := account.ShardNetwork(platform, 1)
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	sender := asset.AddressOf(key.Public().(ed25519.PublicKey))
 	rt, err := contract.Open(ctx, contract.Config{CacheDir: t.TempDir()})
@@ -712,7 +709,7 @@ func TestShardedContractRouting(t *testing.T) {
 	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
 	journals, _ := journal.New(journal.Config{})
 	e, err := newBoundEngine(account.Config{Network: net, Allocations: []assetcap.Allocation{{Address: sender, Amount: funds}},
-		Shard: &account.ShardConfig{Platform: platform, ID: 0, Count: count}, Verifier: rejectSources{},
+		Shard: &account.ShardConfig{Platform: platform, ID: 1, Count: count}, Verifier: rejectSources{},
 		Contracts: &account.ContractConfig{Runtime: rt, Journals: journals}})
 	if err != nil {
 		t.Fatal(err)
@@ -733,13 +730,13 @@ func TestShardedContractRouting(t *testing.T) {
 		return w
 	}
 	code, _ := account.CompressCode(counterPackage(t))
-	misdeclared := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(1), Nonce: 1, Code: code, GasLimit: 11_000_000, Fee: 11_000_000})
+	misdeclared := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(2), Nonce: 1, Code: code, GasLimit: 11_000_000, Fee: 11_000_000})
 	var wrong *account.WrongShardError
-	if err := e.ValidateTransaction(ctx, misdeclared); !errors.As(err, &wrong) || wrong.Expected != 1 {
+	if err := e.ValidateTransaction(ctx, misdeclared); !errors.As(err, &wrong) || wrong.Expected != 2 {
 		t.Fatalf("deploy for another shard: %v", err)
 	}
 	for i, salt := range [][32]byte{{1}, {2}} {
-		tx := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(0), Nonce: uint64(i + 1), Code: code, Salt: salt[:], GasLimit: 11_000_000, Fee: 11_000_000})
+		tx := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(1), Nonce: uint64(i + 1), Code: code, Salt: salt[:], GasLimit: 11_000_000, Fee: 11_000_000})
 		out, err := e.ExecuteInContext(ctx, core.NewMapState(state, ""), []core.Transaction{tx}, execContext{1})
 		if err != nil {
 			t.Fatal(err)
@@ -757,7 +754,7 @@ func TestShardedContractRouting(t *testing.T) {
 		}
 	}
 	in, _ := contract.EncodeCall("Count")
-	call := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(0), DstShard: account.ShardID(1), Nonce: 3, To: sender, Input: in, GasLimit: 1_000_000, Fee: 1_000_000}
+	call := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(1), DstShard: account.ShardID(2), Nonce: 3, To: sender, Input: in, GasLimit: 1_000_000, Fee: 1_000_000}
 	if err := call.Sign(ctx, gcked.Key(key), e.Chain()); err == nil {
 		t.Fatal("signed a call with a destination shard")
 	}

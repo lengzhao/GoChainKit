@@ -19,7 +19,7 @@ import (
 // fakeHeader is the test header encoding; Sig and Cert stand in for the
 // proposer signature and the finality certificate.
 type fakeHeader struct {
-	Shard     uint32            `json:"shard"`
+	Shard     uint64            `json:"shard"`
 	Height    uint64            `json:"height"`
 	Parent    []byte            `json:"parent"`
 	View      uint64            `json:"view"`
@@ -27,7 +27,7 @@ type fakeHeader struct {
 	Fin       uint64            `json:"fin"`
 	FinID     []byte            `json:"finID"`
 	Cert      []byte            `json:"cert"`
-	Out       map[uint32][]byte `json:"out"`
+	Out       map[uint64][]byte `json:"out"`
 	Salt      string            `json:"salt"`
 	Sig       []byte            `json:"sig"`
 }
@@ -46,9 +46,9 @@ func certFor(id []byte) []byte {
 
 func id(raw []byte) core.ID { s := sha256.Sum256(raw); return core.ID(s[:]) }
 
-type fakeVerifier struct{ genesis map[uint32][]byte }
+type fakeVerifier struct{ genesis map[uint64][]byte }
 
-func (v fakeVerifier) decode(shard uint32, raw []byte) (fakeHeader, error) {
+func (v fakeVerifier) decode(shard uint64, raw []byte) (fakeHeader, error) {
 	var f fakeHeader
 	if e := json.Unmarshal(raw, &f); e != nil || f.Shard != shard {
 		return f, fmt.Errorf("not a header of shard %d", shard)
@@ -62,7 +62,7 @@ func (v fakeVerifier) header(f fakeHeader, raw []byte) Header {
 	return h
 }
 
-func (v fakeVerifier) Genesis(shard uint32) (Header, error) {
+func (v fakeVerifier) Genesis(shard uint64) (Header, error) {
 	raw := v.genesis[shard]
 	f, e := v.decode(shard, raw)
 	if e != nil {
@@ -71,12 +71,12 @@ func (v fakeVerifier) Genesis(shard uint32) (Header, error) {
 	return v.header(f, raw), nil
 }
 
-func (v fakeVerifier) Link(shard uint32, raw []byte) (core.ID, core.ID, error) {
+func (v fakeVerifier) Link(shard uint64, raw []byte) (core.ID, core.ID, error) {
 	f, e := v.decode(shard, raw)
 	return id(raw), core.ID(f.Parent), e
 }
 
-func (v fakeVerifier) Verify(_ context.Context, shard uint32, raw []byte, parent Header) (Header, error) {
+func (v fakeVerifier) Verify(_ context.Context, shard uint64, raw []byte, parent Header) (Header, error) {
 	f, e := v.decode(shard, raw)
 	if e != nil {
 		return Header{}, e
@@ -93,15 +93,15 @@ func (v fakeVerifier) Verify(_ context.Context, shard uint32, raw []byte, parent
 	return v.header(f, raw), nil
 }
 
-func outRoot(shard uint32, height uint64, hop uint32, items [][]byte) []byte {
+func outRoot(shard uint64, height uint64, hop uint64, items [][]byte) []byte {
 	h := sha256.New()
 	h.Write([]byte("out"))
-	h.Write(binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint32(binary.BigEndian.AppendUint32(nil, shard), hop), height))
+	h.Write(binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, shard), hop), height))
 	h.Write(encodeList(items))
 	return h.Sum(nil)
 }
 
-func (v fakeVerifier) OutRoot(h Header, hop uint32, items [][]byte) ([]byte, error) {
+func (v fakeVerifier) OutRoot(h Header, hop uint64, items [][]byte) ([]byte, error) {
 	for _, it := range items {
 		if len(it) == 0 || it[0] == 'X' {
 			return nil, fmt.Errorf("invalid envelope")
@@ -113,24 +113,24 @@ func (v fakeVerifier) OutRoot(h Header, hop uint32, items [][]byte) ([]byte, err
 // fakeChain is one shard's ledger as a node would serve it.
 type fakeChain struct {
 	mu     sync.Mutex
-	shard  uint32
+	shard  uint64
 	raws   map[core.ID][]byte
 	canon  []core.ID
-	lists  map[core.ID]map[uint32][][]byte
+	lists  map[core.ID]map[uint64][][]byte
 	byHash map[core.ID]fakeHeader
 }
 
-func newFakeChain(shard uint32) (*fakeChain, []byte) {
+func newFakeChain(shard uint64) (*fakeChain, []byte) {
 	// Genesis commits the empty list on every edge (protocol.md D3).
-	g := fakeHeader{Shard: shard, Out: map[uint32][]byte{}}
-	for hop := uint32(0); hop < 3; hop++ {
+	g := fakeHeader{Shard: shard, Out: map[uint64][]byte{}}
+	for hop := uint64(1); hop <= 3; hop++ {
 		if hop != shard {
 			g.Out[hop] = outRoot(shard, 0, hop, nil)
 		}
 	}
 	raw, _ := json.Marshal(g)
-	c := &fakeChain{shard: shard, raws: map[core.ID][]byte{}, lists: map[core.ID]map[uint32][][]byte{}, byHash: map[core.ID]fakeHeader{}}
-	c.raws[id(raw)], c.byHash[id(raw)], c.lists[id(raw)] = raw, g, map[uint32][][]byte{}
+	c := &fakeChain{shard: shard, raws: map[core.ID][]byte{}, lists: map[core.ID]map[uint64][][]byte{}, byHash: map[core.ID]fakeHeader{}}
+	c.raws[id(raw)], c.byHash[id(raw)], c.lists[id(raw)] = raw, g, map[uint64][][]byte{}
 	c.canon = []core.ID{id(raw)}
 	return c, raw
 }
@@ -145,11 +145,11 @@ type blockOpt struct {
 }
 
 // add appends a block on parent with lists toward each hop.
-func (c *fakeChain) add(parent core.ID, lists map[uint32][][]byte, o blockOpt) core.ID {
+func (c *fakeChain) add(parent core.ID, lists map[uint64][][]byte, o blockOpt) core.ID {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p := c.byHash[parent]
-	f := fakeHeader{Shard: c.shard, Height: p.Height + 1, Parent: []byte(parent), View: o.view, Justified: o.justified, Salt: o.salt, Out: map[uint32][]byte{}}
+	f := fakeHeader{Shard: c.shard, Height: p.Height + 1, Parent: []byte(parent), View: o.view, Justified: o.justified, Salt: o.salt, Out: map[uint64][]byte{}}
 	for hop, items := range lists {
 		f.Out[hop] = outRoot(c.shard, f.Height, hop, items)
 	}
@@ -169,7 +169,7 @@ func (c *fakeChain) add(parent core.ID, lists map[uint32][][]byte, o blockOpt) c
 	return h
 }
 
-func (c *fakeChain) extend(n int, lists func(height uint64) map[uint32][][]byte) {
+func (c *fakeChain) extend(n int, lists func(height uint64) map[uint64][][]byte) {
 	for range n {
 		head := c.canon[len(c.canon)-1]
 		c.add(head, lists(uint64(len(c.canon))), blockOpt{canonical: true})
@@ -196,7 +196,7 @@ func (c *fakeChain) Block(_ context.Context, h core.ID) ([]byte, error) {
 	return raw, nil
 }
 
-func (c *fakeChain) Outbox(_ context.Context, h core.ID, hop uint32) ([][]byte, error) {
+func (c *fakeChain) Outbox(_ context.Context, h core.ID, hop uint64) ([][]byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	f, ok := c.byHash[h]
@@ -212,11 +212,11 @@ func (c *fakeChain) Outbox(_ context.Context, h core.ID, hop uint32) ([][]byte, 
 // node is an in-process Provider over fakeChains with fault hooks.
 type node struct {
 	name     string
-	chains   map[uint32]Serving
+	chains   map[uint64]Serving
 	page     int
 	down     bool
 	mutate   func(p *Page)
-	block    func(shard uint32, h core.ID, raw []byte) []byte
+	block    func(shard uint64, h core.ID, raw []byte) []byte
 	height   func(c *Candidate)
 	pageErr  func(index uint32) error
 	requests int
@@ -235,7 +235,7 @@ func (n *node) hit() error {
 	return nil
 }
 
-func (n *node) Height(ctx context.Context, shard uint32, height uint64) (Candidate, error) {
+func (n *node) Height(ctx context.Context, shard uint64, height uint64) (Candidate, error) {
 	if e := n.hit(); e != nil {
 		return Candidate{}, e
 	}
@@ -246,7 +246,7 @@ func (n *node) Height(ctx context.Context, shard uint32, height uint64) (Candida
 	return c, e
 }
 
-func (n *node) Block(ctx context.Context, shard uint32, h core.ID) ([]byte, error) {
+func (n *node) Block(ctx context.Context, shard uint64, h core.ID) ([]byte, error) {
 	if e := n.hit(); e != nil {
 		return nil, e
 	}
@@ -259,7 +259,7 @@ func (n *node) Block(ctx context.Context, shard uint32, h core.ID) ([]byte, erro
 	return raw, e
 }
 
-func (n *node) Outbox(ctx context.Context, shard uint32, h core.ID, hop uint32, page uint32) (Page, error) {
+func (n *node) Outbox(ctx context.Context, shard uint64, h core.ID, hop uint64, page uint32) (Page, error) {
 	if e := n.hit(); e != nil {
 		return Page{}, e
 	}
@@ -285,7 +285,7 @@ func (n *node) Outbox(ctx context.Context, shard uint32, h core.ID, hop uint32, 
 	return p, nil
 }
 
-const self, nbr = uint32(1), uint32(0)
+const self, nbr = uint64(2), uint64(1)
 
 // fixture: neighbor shard 0 feeding self shard 1, K=3.
 type fixture struct {
@@ -294,21 +294,21 @@ type fixture struct {
 	cfg Config
 }
 
-func msgs(height uint64) map[uint32][][]byte {
+func msgs(height uint64) map[uint64][][]byte {
 	if height%2 == 0 {
-		return map[uint32][][]byte{self: {}} // empty list, still committed
+		return map[uint64][][]byte{self: {}} // empty list, still committed
 	}
-	return map[uint32][][]byte{self: {[]byte(fmt.Sprintf("m%d-a", height)), []byte(fmt.Sprintf("m%d-b", height)), []byte(fmt.Sprintf("m%d-c", height))}}
+	return map[uint64][][]byte{self: {[]byte(fmt.Sprintf("m%d-a", height)), []byte(fmt.Sprintf("m%d-b", height)), []byte(fmt.Sprintf("m%d-c", height))}}
 }
 
 func newFixture(height int) *fixture {
 	a, g := newFakeChain(nbr)
 	a.extend(height, msgs)
-	return &fixture{a: a, v: fakeVerifier{genesis: map[uint32][]byte{nbr: g}}, cfg: Config{Self: self, Delay: 3, Neighbors: []Peer{{Shard: nbr}}, Timeout: time.Second, Interval: time.Millisecond}}
+	return &fixture{a: a, v: fakeVerifier{genesis: map[uint64][]byte{nbr: g}}, cfg: Config{Self: self, Delay: 3, Neighbors: []Peer{{Shard: nbr}}, Timeout: time.Second, Interval: time.Millisecond}}
 }
 
 func (f *fixture) honest(name string) *node {
-	return &node{name: name, chains: map[uint32]Serving{nbr: f.a}, page: 2}
+	return &node{name: name, chains: map[uint64]Serving{nbr: f.a}, page: 2}
 }
 
 func (f *fixture) sync(t *testing.T, db storagecap.Database, providers ...Provider) *Sync {
@@ -359,7 +359,7 @@ func TestTamperedListsAreProviderFaults(t *testing.T) {
 			}
 		},
 		"invalid envelope": func(p *Page) { p.Items[0] = []byte("Xbad") },
-		"wrong direction":  func(p *Page) { p.NextHop = 2 },
+		"wrong direction":  func(p *Page) { p.NextHop = 3 },
 		"fake empty":       func(p *Page) { p.Items, p.Count, p.Pages = nil, 0, 1 },
 		"page out of place": func(p *Page) {
 			p.Index = 1 - p.Index
@@ -392,7 +392,7 @@ func TestMixedForkPagesRejected(t *testing.T) {
 	f := newFixture(1)
 	a1 := f.a.canon[1]
 	// A competing A1' carrying a different list of the same length.
-	fork := f.a.add(f.a.canon[0], map[uint32][][]byte{self: {[]byte("f-a"), []byte("f-b"), []byte("f-c")}}, blockOpt{salt: "fork"})
+	fork := f.a.add(f.a.canon[0], map[uint64][][]byte{self: {[]byte("f-a"), []byte("f-b"), []byte("f-c")}}, blockOpt{salt: "fork"})
 	forkItems := f.a.lists[fork][self]
 	t.Run("page labelled with the fork", func(t *testing.T) {
 		bad := f.honest("bad")
@@ -423,10 +423,10 @@ func TestMixedForkPagesRejected(t *testing.T) {
 func TestForgedCanonicalHeaderSwitchesSource(t *testing.T) {
 	f := newFixture(4)
 	liar := f.honest("liar")
-	forged := fakeHeader{Shard: nbr, Height: 1, Parent: []byte(f.a.canon[0]), Out: map[uint32][]byte{self: outRoot(nbr, 1, self, nil)}, Sig: []byte("not a signature")}
+	forged := fakeHeader{Shard: nbr, Height: 1, Parent: []byte(f.a.canon[0]), Out: map[uint64][]byte{self: outRoot(nbr, 1, self, nil)}, Sig: []byte("not a signature")}
 	forgedRaw, _ := json.Marshal(forged)
 	liar.height = func(c *Candidate) { c.IDs = []core.ID{id(forgedRaw)} }
-	liar.block = func(_ uint32, h core.ID, raw []byte) []byte {
+	liar.block = func(_ uint64, h core.ID, raw []byte) []byte {
 		if h == id(forgedRaw) {
 			return forgedRaw
 		}
@@ -445,7 +445,7 @@ func TestForgedCanonicalHeaderSwitchesSource(t *testing.T) {
 	}
 	// A block served under the wrong hash is a fault as well.
 	swap := f.honest("swap")
-	swap.block = func(_ uint32, h core.ID, raw []byte) []byte { return f.a.raws[f.a.canon[2]] }
+	swap.block = func(_ uint64, h core.ID, raw []byte) []byte { return f.a.raws[f.a.canon[2]] }
 	s = f.sync(t, nil, swap)
 	if _, e := s.Header(context.Background(), nbr, f.a.canon[1]); !errors.Is(e, ErrUnavailable) || s.Stats().Faults == 0 {
 		t.Fatalf("swapped block: %v", e)
@@ -505,7 +505,7 @@ func TestTimeoutAndMissingPageWaitThenRetry(t *testing.T) {
 
 type slowProvider struct{ *node }
 
-func (p *slowProvider) Height(ctx context.Context, shard uint32, h uint64) (Candidate, error) {
+func (p *slowProvider) Height(ctx context.Context, shard uint64, h uint64) (Candidate, error) {
 	<-ctx.Done()
 	return Candidate{}, ctx.Err()
 }
@@ -591,7 +591,7 @@ func TestReorgInvalidatesCanonicalMapping(t *testing.T) {
 	// A reorganizes from height 1 onto a higher-view branch (a timeout
 	// rebuild) whose A2' carries a different, non-empty list.
 	b1 := f.a.add(f.a.canon[0], msgs(1), blockOpt{view: 1, salt: "b", canonical: true})
-	b2 := f.a.add(b1, map[uint32][][]byte{self: {[]byte("new")}}, blockOpt{view: 1, canonical: true})
+	b2 := f.a.add(b1, map[uint64][][]byte{self: {[]byte("new")}}, blockOpt{view: 1, canonical: true})
 	if e := s.Prefetch(ctx); e != nil {
 		t.Fatal(e)
 	}
@@ -747,7 +747,7 @@ func TestArchiveServesCatchingUpNodes(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	mirror := &node{name: "archive", chains: map[uint32]Serving{nbr: srv}, page: 1}
+	mirror := &node{name: "archive", chains: map[uint64]Serving{nbr: srv}, page: 1}
 	down := f.honest("source")
 	down.down = true
 	c := f.sync(t, nil, down, mirror)
@@ -764,7 +764,7 @@ func TestConfigValidation(t *testing.T) {
 	for name, c := range map[string]Config{
 		"zero delay": {Self: 1, Neighbors: []Peer{{Shard: 0}}},
 		"self":       {Self: 1, Delay: 3, Neighbors: []Peer{{Shard: 1}}},
-		"duplicate":  {Self: 1, Delay: 3, Neighbors: []Peer{{Shard: 0}, {Shard: 0}}},
+		"duplicate":  {Self: 1, Delay: 3, Neighbors: []Peer{{Shard: 2}, {Shard: 2}}},
 		"unknown":    {Self: 1, Delay: 3, Neighbors: []Peer{{Shard: 5}}},
 	} {
 		if _, e := New(context.Background(), c, f.v, st); e == nil {

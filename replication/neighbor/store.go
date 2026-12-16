@@ -29,9 +29,9 @@ type Store struct {
 }
 
 type listKey struct {
-	shard   uint32
+	shard   uint64
 	id      core.ID
-	nextHop uint32
+	nextHop uint64
 }
 
 // NewStore wraps db (nil keeps everything in memory only).
@@ -57,15 +57,15 @@ func NewStore(ctx context.Context, db storagecap.Database) (*Store, error) {
 	return s, e
 }
 
-func headerKey(shard uint32, id core.ID) []byte {
-	return append(binary.BigEndian.AppendUint32(nil, shard), id...)
+func headerKey(shard uint64, id core.ID) []byte {
+	return append(binary.BigEndian.AppendUint64(nil, shard), id...)
 }
 
 func listDBKey(k listKey) []byte {
-	out := binary.BigEndian.AppendUint32(nil, k.shard)
+	out := binary.BigEndian.AppendUint64(nil, k.shard)
 	out = binary.BigEndian.AppendUint32(out, uint32(len(k.id)))
 	out = append(out, k.id...)
-	return binary.BigEndian.AppendUint32(out, k.nextHop)
+	return binary.BigEndian.AppendUint64(out, k.nextHop)
 }
 
 // encodeList is u32 count ‖ (u32 len ‖ item)*.
@@ -107,13 +107,13 @@ func (s *Store) putHeader(ctx context.Context, h Header) error {
 }
 
 // headers returns the archived raw headers of shard.
-func (s *Store) headers(ctx context.Context, shard uint32) ([][]byte, error) {
+func (s *Store) headers(ctx context.Context, shard uint64) ([][]byte, error) {
 	if s.db == nil {
 		return nil, nil
 	}
 	var out [][]byte
 	e := s.db.View(ctx, func(r storagecap.Reader) error {
-		return r.Scan(nsHeaders, binary.BigEndian.AppendUint32(nil, shard), func(_, v []byte) error {
+		return r.Scan(nsHeaders, binary.BigEndian.AppendUint64(nil, shard), func(_, v []byte) error {
 			out = append(out, v)
 			return nil
 		})

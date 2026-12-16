@@ -35,7 +35,7 @@ func (s NeighborScore) Less(o NeighborScore) bool {
 // header. Raw is the material the verifier accepted; archives keep and serve
 // exactly these bytes.
 type NeighborHeader struct {
-	Shard  uint32
+	Shard  uint64
 	ID     core.ID
 	Parent core.ID
 	Height uint64 // local height of Shard
@@ -46,10 +46,10 @@ type NeighborHeader struct {
 	FinalizedID core.ID
 	// Out maps each next hop this block commits a list to onto the list's
 	// out root. A next hop missing here has no list in this block.
-	Out map[uint32][]byte
+	Out map[uint64][]byte
 	// Refs maps each neighbor this block references onto the referenced
 	// block ID (protocol.md 双向校验 reads it back).
-	Refs map[uint32]core.ID
+	Refs map[uint64]core.ID
 	Raw  []byte
 }
 
@@ -57,12 +57,12 @@ type NeighborHeader struct {
 func (h NeighborHeader) Clone() NeighborHeader {
 	out := h
 	out.Raw = bytes.Clone(h.Raw)
-	out.Out = make(map[uint32][]byte, len(h.Out))
+	out.Out = make(map[uint64][]byte, len(h.Out))
 	for k, v := range h.Out {
 		out.Out[k] = bytes.Clone(v)
 	}
 	if h.Refs != nil {
-		out.Refs = make(map[uint32]core.ID, len(h.Refs))
+		out.Refs = make(map[uint64]core.ID, len(h.Refs))
 		for k, v := range h.Refs {
 			out.Refs[k] = v
 		}
@@ -74,18 +74,18 @@ func (h NeighborHeader) Clone() NeighborHeader {
 // manifest only; it holds no neighbor state.
 type NeighborVerifier interface {
 	// Genesis returns the trusted genesis header of shard.
-	Genesis(shard uint32) (NeighborHeader, error)
+	Genesis(shard uint64) (NeighborHeader, error)
 	// Link decodes raw only far enough to return its block ID and claimed
 	// parent ID, without verifying anything.
-	Link(shard uint32, raw []byte) (id, parent core.ID, err error)
+	Link(shard uint64, raw []byte) (id, parent core.ID, err error)
 	// Verify decodes raw as a header of shard and checks it against its
 	// verified parent: identity binding, height and parent link, proposer
 	// signature and schedule, view and timeout rules, finality certificate
 	// and link structure.
-	Verify(ctx context.Context, shard uint32, raw []byte, parent NeighborHeader) (NeighborHeader, error)
+	Verify(ctx context.Context, shard uint64, raw []byte, parent NeighborHeader) (NeighborHeader, error)
 	// OutRoot validates every encoded envelope of the list h sends to
 	// nextHop and returns the list's root.
-	OutRoot(h NeighborHeader, nextHop uint32, items [][]byte) ([]byte, error)
+	OutRoot(h NeighborHeader, nextHop uint64, items [][]byte) ([]byte, error)
 }
 
 // NeighborCodec is implemented by protocols that serve their own blocks to
@@ -95,13 +95,13 @@ type NeighborCodec interface {
 	NeighborHeader(b core.Block) (raw []byte, height uint64, err error)
 	// NeighborList wraps core.ErrNotFound when the block has no edge to
 	// nextHop.
-	NeighborList(ctx context.Context, chain core.ChainStore, b core.Block, nextHop uint32) ([][]byte, error)
+	NeighborList(ctx context.Context, chain core.ChainStore, b core.Block, nextHop uint64) ([][]byte, error)
 }
 
 // layoutJSON is the plugin-configuration form of a Layout: IDs in hex.
 type layoutJSON struct {
 	Platform     string   `json:"platform"`
-	Shard        uint32   `json:"shard"`
+	Shard        uint64   `json:"shard"`
 	Delay        uint64   `json:"delay"`
 	PairMessages uint64   `json:"pairMessages"`
 	Activation   []uint64 `json:"activation"`

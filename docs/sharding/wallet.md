@@ -14,7 +14,7 @@
 - **私钥不离开钱包**：密钥保存在加密 keystore 中，口令通过 `GOCHAINKIT_KEYSTORE_PASSWORD` 提供。签名经 `keystore/signer` 完成：每次签名时临时解密，签完即清除。CLI 不提供导出私钥的命令，输出中也不含私钥。
 - **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "3"}`。签名覆盖 `Shard`、`DstShard` 和 `Fee`。签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，链都会拒绝。
 - **片号必须显式给出**：`balance`、`fees`、`transfer`、`deploy`、`call`、`receipt` 缺少 `--shard` 时直接报错，从不默认为 0；超出平台范围的片号同样报错。
-- **是否跨片只看参数是否出现**，不看取值：不给 `--dst-shard` 就是链内转账；给出 `--dst-shard 0` 就是以链 0 为目的链。
+- 不给 `--dst-shard` 就是链内转账。跨片转账必须指定相邻目的片，例如 `--shard 1 --dst-shard 2`。分片编号使用 uint64，从 1 开始，0 专用于纯单链。
 - **非法片号提前拒绝**：显式负值（如 `--shard -1`、`--dst-shard -2`）一律拒绝，`deploy`、`call` 带 `--dst-shard` 也拒绝。这些检查都在任何请求、签名或广播之前完成。`--dst-shard` 必须不同于 `--shard`，目的地址可以是自己。
 
 ## 费用
@@ -108,7 +108,7 @@
 
 ## 可执行示例
 
-快速演示使用临时目录，启动两个分片，每片 7 个节点。用同一账户从分片 0 向分片 1 转账 50，源片扣除 53（含手续费 3），目标片增加 50。只有源片的 nonce 递增。
+快速演示使用临时目录，启动两个分片，每片 7 个节点。用同一账户从分片 1 向分片 2 转账 50，源片扣除 53（含手续费 3），目标片增加 50。只有源片的 nonce 递增。
 
 ```sh
 QUICK=1 VALIDATORS=7 bash scripts/shard-wallet-demo.sh
@@ -124,11 +124,13 @@ scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_
 
 脚本会：
 1. 构建程序；
-2. 用 `init --contracts --delay-seconds 4 --fee 0:1:3:1 --fee 1:2:5:2` 初始化 2 条链并启动。两条链费率不同：链 0 为 1/3/gas 1，链 1 为 2/5/gas 2；邻片引用延迟 K=2 槽；
+2. 用 `init --contracts --delay-seconds 4 --fee 1:1:3:1 --fee 2:2:5:2` 初始化 2 条链并启动。两条链费率不同：链 1 为 1/3/gas 1，链 2 为 2/5/gas 2；邻片引用延迟 K=2 槽；
 3. 启动网关；
 4. 逐条打印并执行钱包命令，任一结果不符合预期即失败退出。
 
 所有测试账户使用同一组密钥，在每条链上都有创世余额。报告写到 `$DEMO_DIR/reports/wallet-demo.json`。
+
+> 以下为旧版零起始编号的历史结果。
 
 2026-12-14 在本机（main 9816926 + 本分支，2 链 × 1 节点）一次跑通，10 项检查全部通过（跨片一项按修正后的“未验证观察”口径复跑）：
 

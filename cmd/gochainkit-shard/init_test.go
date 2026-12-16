@@ -72,17 +72,17 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 	}
 	peers := map[string]bool{}
 	for _, sl := range layout.Shards {
-		if sl.Network != mf.Network(sl.ID) || len(sl.Nodes) != 4 || len(sl.Faucet.Accounts) != 2 || len(mf.Shards[sl.ID].Allocations) != 2 {
+		if sl.Network != mf.Network(sl.ID) || len(sl.Nodes) != 4 || len(sl.Faucet.Accounts) != 2 || len(mf.Shards[sl.ID-1].Allocations) != 2 {
 			t.Fatalf("shard %d layout %+v", sl.ID, sl)
 		}
 		for i, n := range sl.Nodes {
 			peers[n.PeerID] = true
-			if want := 29000 + 100*int(sl.ID) + i; !strings.HasSuffix(n.P2P, "/tcp/"+itoa(want)) || n.API != "http://127.0.0.1:"+itoa(28000+100*int(sl.ID)+i) {
+			if want := 29000 + 100*int(sl.ID-1) + i; !strings.HasSuffix(n.P2P, "/tcp/"+itoa(want)) || n.API != "http://127.0.0.1:"+itoa(28000+100*int(sl.ID-1)+i) {
 				t.Fatalf("ports %+v", n)
 			}
 			// The keystore holds the manifest member's consensus key.
 			key, pid, e := identityOf(ctx, n.Directory, false)
-			if e != nil || pid != n.PeerID || !bytes.Equal(key.Bytes, mf.Shards[sl.ID].Members[i].Key.Bytes) {
+			if e != nil || pid != n.PeerID || !bytes.Equal(key.Bytes, mf.Shards[sl.ID-1].Members[i].Key.Bytes) {
 				t.Fatalf("identity of %s: %v", n.Member, e)
 			}
 			cfg, e := os.ReadFile(n.Config)
@@ -96,9 +96,9 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 			if !strings.Contains(string(cfg), mf.Network(sl.ID)) || !strings.Contains(string(cfg), "unlocked: true") || !strings.Contains(string(cfg), "maxTransactions: 4000") {
 				t.Fatalf("%s config:\n%s", n.Member, cfg)
 			}
-			// Assembly opens chain.db and is never closed here; leave s1-v02 for
+			// Assembly opens chain.db and is never closed here; leave s2-v02 for
 			// the config regeneration below, which uses the same directory.
-			if n.Member != "s1-v02" {
+			if n.Member != "s2-v02" {
 				assemble(t, n.Config, mf, sl.ID)
 			}
 		}
@@ -119,21 +119,21 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 	// config: regenerate one member's graph from the manifest and its keystore.
 	node := layout.Shards[1].Nodes[2]
 	target := filepath.Join(t.TempDir(), "node.yaml")
-	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "1", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID}); e == nil || !strings.Contains(e.Error(), "no API endpoints for neighbor shard 0") {
+	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "2", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID}); e == nil || !strings.Contains(e.Error(), "no API endpoints for neighbor shard 1") {
 		t.Fatal("config without neighbor endpoints:", e)
 	}
-	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "1", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID, "--neighbor", "0=" + layout.Shards[0].Nodes[0].API}); e != nil {
+	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "2", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID, "--neighbor", "1=" + layout.Shards[0].Nodes[0].API}); e != nil {
 		t.Fatal(e)
 	}
 	if cfg, _ := os.ReadFile(target); !strings.Contains(string(cfg), layout.Shards[0].Nodes[0].API) || !strings.Contains(string(cfg), "replication/neighbor") {
 		t.Fatalf("config lacks the neighbor service:\n%s", cfg)
 	}
-	assemble(t, target, mf, 1)
+	assemble(t, target, mf, 2)
 	other := layout.Shards[1].Nodes[3]
-	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "1", "--member", node.Member, "--dir", other.Directory, "--out", filepath.Join(t.TempDir(), "x.yaml")}); e == nil || !strings.Contains(e.Error(), "does not match") {
+	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "2", "--member", node.Member, "--dir", other.Directory, "--out", filepath.Join(t.TempDir(), "x.yaml")}); e == nil || !strings.Contains(e.Error(), "does not match") {
 		t.Fatalf("accepted another member's keystore: %v", e)
 	}
-	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "0", "--member", node.Member, "--dir", node.Directory}); e == nil {
+	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "1", "--member", node.Member, "--dir", node.Directory}); e == nil {
 		t.Fatal("accepted a member of another shard")
 	}
 
@@ -147,7 +147,7 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 	}
 }
 
-func assemble(t *testing.T, path string, mf *shard.Manifest, id uint32) {
+func assemble(t *testing.T, path string, mf *shard.Manifest, id uint64) {
 	t.Helper()
 	f, e := os.Open(path)
 	if e != nil {
@@ -175,7 +175,7 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint32) {
 		t.Fatal(e)
 	}
 	engine := p.ExecutionModel().(*account.Engine)
-	if string(engine.Chain()) != string(bindings[id].Binding) {
+	if string(engine.Chain()) != string(bindings[id-1].Binding) {
 		t.Fatalf("shard %d: assembled chain differs from the derived binding", id)
 	}
 	if engine.PlatformID() == nil {
@@ -215,8 +215,8 @@ func TestInitWithContracts(t *testing.T) {
 	if string(with[0].Binding) == string(without[0].Binding) {
 		t.Fatal("contracts do not change the binding")
 	}
-	for s := range uint32(2) {
-		cfg := filepath.Join(out, "nodes", "s"+itoa(int(s))+"-v00", "node.yaml")
+	for s := range uint64(2) {
+		cfg := filepath.Join(out, "nodes", "s"+itoa(int(s+1))+"-v00", "node.yaml")
 		data, e := os.ReadFile(cfg)
 		if e != nil {
 			t.Fatal(e)
@@ -226,7 +226,7 @@ func TestInitWithContracts(t *testing.T) {
 				t.Fatalf("shard %d config lacks %q", s, want)
 			}
 		}
-		assemble(t, cfg, mf, s)
+		assemble(t, cfg, mf, s+1)
 	}
 	bad := *mf
 	bad.Contracts = shard.Contracts{Runtime: "evm"}
@@ -242,7 +242,7 @@ func TestInitFees(t *testing.T) {
 	t.Setenv(passwordEnv, "test-password")
 	ctx := context.Background()
 	out := filepath.Join(t.TempDir(), "net")
-	if e := runInit(ctx, []string{"--out", out, "--shards", "2", "--validators", "1", "--accounts", "1", "--fee", "0:1:3:1", "--fee", "1:2:5:2", "--genesis-time", "1700000000", "--p2p-port", "29400", "--api-port", "28400"}); e != nil {
+	if e := runInit(ctx, []string{"--out", out, "--shards", "2", "--validators", "1", "--accounts", "1", "--fee", "1:1:3:1", "--fee", "2:2:5:2", "--genesis-time", "1700000000", "--p2p-port", "29400", "--api-port", "28400"}); e != nil {
 		t.Fatal(e)
 	}
 	mf, e := shard.Load(filepath.Join(out, "platform.yaml"))
@@ -252,8 +252,8 @@ func TestInitFees(t *testing.T) {
 	if mf.Shards[0].Fees != (shard.Fees{Transfer: 1, CrossTransfer: 3, GasPrice: 1}) || mf.Shards[1].Fees != (shard.Fees{Transfer: 2, CrossTransfer: 5, GasPrice: 2}) {
 		t.Fatalf("fees %+v %+v", mf.Shards[0].Fees, mf.Shards[1].Fees)
 	}
-	for s := range uint32(2) {
-		cfg := filepath.Join(out, "nodes", "s"+itoa(int(s))+"-v00", "node.yaml")
+	for s := range uint64(2) {
+		cfg := filepath.Join(out, "nodes", "s"+itoa(int(s+1))+"-v00", "node.yaml")
 		data, e := os.ReadFile(cfg)
 		if e != nil {
 			t.Fatal(e)
@@ -278,7 +278,7 @@ func TestInitFees(t *testing.T) {
 	if string(with[1].Binding) == string(without[1].Binding) {
 		t.Fatal("chain fees do not enter the binding")
 	}
-	for i, bad := range [][]string{{"--fee", "2:1:1:1"}, {"--fee", "0:1:1"}, {"--fee", "0:1:1:1", "--fee", "0:2:2:2"}, {"--fee", "0:-1:1:1"}, {"--fee", "x"}} {
+	for i, bad := range [][]string{{"--fee", "3:1:1:1"}, {"--fee", "0:1:1:1"}, {"--fee", "1:1:1"}, {"--fee", "1:1:1:1", "--fee", "1:2:2:2"}, {"--fee", "0:-1:1:1"}, {"--fee", "x"}} {
 		dir := filepath.Join(t.TempDir(), "bad")
 		args := append([]string{"--out", dir, "--shards", "2", "--validators", "1", "--accounts", "1"}, bad...)
 		if e := runInit(ctx, args); e == nil {
@@ -288,4 +288,23 @@ func TestInitFees(t *testing.T) {
 			t.Fatalf("case %d left output behind", i)
 		}
 	}
+}
+
+func TestRootOnlyNetworkUsesShardOne(t *testing.T) {
+	t.Setenv(passwordEnv, "test-password")
+	out := filepath.Join(t.TempDir(), "root")
+	if err := runInit(context.Background(), []string{"--out", out, "--validators", "1", "--accounts", "1", "--genesis-time", "1700000000"}); err != nil {
+		t.Fatal(err)
+	}
+	mf, err := shard.Load(filepath.Join(out, "platform.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = mf.Shard(0); err == nil {
+		t.Fatal("shard zero accepted in root-only network")
+	}
+	if mf.ShardCount != 1 || mf.Shards[0].ID != 1 || len(mf.Neighbors(1)) != 0 {
+		t.Fatal("invalid root layout")
+	}
+	assemble(t, filepath.Join(out, "nodes", "s1-v00", "node.yaml"), mf, 1)
 }

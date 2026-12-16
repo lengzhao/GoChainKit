@@ -26,11 +26,10 @@ import (
 // KeyAlgorithm is the only member key algorithm (keystore/ed25519).
 const KeyAlgorithm = "ed25519/gck-domain-v1"
 
-// Version is the only accepted manifest version. Version 1 (Claim protocol,
-// no neighbor references) is rejected rather than reinterpreted.
-const Version = 2
+// Version is the only accepted manifest version. Older manifests used zero-based IDs.
+const Version = 3
 
-// TopologyBinaryTree: parent floor((i−1)/2), children 2i+1 and 2i+2.
+// TopologyBinaryTree: parent floor(i/2), children 2i and 2i+1.
 const TopologyBinaryTree = shardcap.TopologyBinaryTree
 
 // MaxShards bounds ShardCount so that topology and capacity checks stay
@@ -53,7 +52,7 @@ const (
 type Manifest struct {
 	Version     int    `yaml:"version" json:"version"`
 	Name        string `yaml:"name" json:"name"`
-	ShardCount  uint32 `yaml:"shardCount" json:"shardCount"`
+	ShardCount  uint64 `yaml:"shardCount" json:"shardCount"`
 	GenesisTime int64  `yaml:"genesisTime" json:"genesisTime"`
 	SlotSeconds int64  `yaml:"slotSeconds" json:"slotSeconds"`
 	// DelaySeconds (D) is the neighbor reference delay; K = D / SlotSeconds.
@@ -90,7 +89,7 @@ type Contracts struct {
 	MaxArtifactBytes  int    `yaml:"maxArtifactBytes,omitempty" json:"maxArtifactBytes,omitempty"`
 }
 type Shard struct {
-	ID          uint32       `yaml:"id" json:"id"`
+	ID          uint64       `yaml:"id" json:"id"`
 	Members     []Member     `yaml:"members" json:"members"`
 	Allocations []Allocation `yaml:"allocations,omitempty" json:"allocations"`
 	// Fees is the chain's initial fee table entry, effective from height 0.
@@ -265,7 +264,7 @@ func (m *Manifest) Validate() error {
 	if m.Limits.MaxBlockTransactions <= 0 || m.Limits.MaxBlockBytes <= 0 || m.Limits.MaxClaimMessages <= 0 || m.Limits.PairMessages <= 0 || m.Limits.MaxInboundMessages <= 0 {
 		return fail("limits must be positive")
 	}
-	for id := range m.ShardCount {
+	for id := uint64(1); id <= m.ShardCount; id++ {
 		if load := m.inbound(id); load > uint64(m.Limits.MaxInboundMessages) {
 			return fail("shard %d worst-case inbound %d transfers per block exceeds maxInboundMessages %d", id, load, m.Limits.MaxInboundMessages)
 		}
@@ -283,8 +282,8 @@ func (m *Manifest) Validate() error {
 	ids, keys := map[string]bool{}, map[string]bool{}
 	var total uint64
 	for i, s := range m.Shards {
-		if s.ID != uint32(i) {
-			return fail("shard %d listed at position %d; shards must be ordered 0..N-1", s.ID, i)
+		if s.ID != uint64(i+1) {
+			return fail("shard %d listed at position %d; shards must be ordered 1..N", s.ID, i)
 		}
 		if len(s.Members) != n {
 			return fail("shard %d has %d members, every shard needs %d", s.ID, len(s.Members), n)
@@ -321,7 +320,7 @@ func (m *Manifest) Validate() error {
 	return nil
 }
 
-// PlatformID = sha256("gochainkit/shard/platform/v2\0" ‖ canonical JSON).
+// PlatformID = sha256("gochainkit/shard/platform/v3\0" ‖ canonical JSON).
 // Every consensus parameter, including delay, topology and capacity, is a
 // manifest field and so changes the platform and every shard binding.
 func (m *Manifest) PlatformID() [32]byte {
@@ -329,28 +328,28 @@ func (m *Manifest) PlatformID() [32]byte {
 	if e != nil {
 		panic(e) // only plain fields
 	}
-	return sha256.Sum256(append([]byte("gochainkit/shard/platform/v2\x00"), data...))
+	return sha256.Sum256(append([]byte("gochainkit/shard/platform/v3\x00"), data...))
 }
 
 // Network is the shard's composed network name (D2), also the VM ChainID.
-func (m *Manifest) Network(shard uint32) string {
+func (m *Manifest) Network(shard uint64) string {
 	id := m.PlatformID()
-	return "gck-shard/" + hex.EncodeToString(id[:]) + "/" + strconv.FormatUint(uint64(shard), 10)
+	return "gck-shard/" + hex.EncodeToString(id[:]) + "/" + strconv.FormatUint(shard, 10)
 }
 
 // Home is the legacy address-to-shard mapping of protocol v1. Accounts are
 // per chain now; only tooling still being migrated (gateway account queries,
 // probe, isolation; S3/S7) calls it, never consensus or validation.
-func (m *Manifest) Home(a assetcap.Address) uint32 {
+func (m *Manifest) Home(a assetcap.Address) uint64 {
 	return asset.Home(a, m.ShardCount)
 }
 
 // Shard returns shard id, or an error when it does not exist.
-func (m *Manifest) Shard(id uint32) (*Shard, error) {
-	if id >= m.ShardCount {
+func (m *Manifest) Shard(id uint64) (*Shard, error) {
+	if id == 0 || id > m.ShardCount {
 		return nil, fmt.Errorf("shard %d not in platform (%d shards)", id, m.ShardCount)
 	}
-	return &m.Shards[id], nil
+	return &m.Shards[id-1], nil
 }
 
 // Validators converts members to the PoA roster, preserving order: the
@@ -418,26 +417,25 @@ func (m *Manifest) ReferenceHeight(h uint64) (uint64, bool) {
 }
 
 // Neighbors returns the ascending neighbor IDs of shard id in the binary
-// tree: parent (id−1)/2 for id > 0, children 2id+1 and 2id+2 below
-// ShardCount. Arithmetic is 64-bit, so no ID wraps.
-func (m *Manifest) Neighbors(id uint32) []uint32 {
-	var out []uint32
-	if id > 0 {
-		out = append(out, (id-1)/2)
+// tree. Only active shards in this manifest are returned.
+func (m *Manifest) Neighbors(id uint64) []uint64 {
+	if id == 0 || id > m.ShardCount {
+		return nil
 	}
-	for _, c := range []uint64{2*uint64(id) + 1, 2*uint64(id) + 2} {
-		if c < uint64(m.ShardCount) {
-			out = append(out, uint32(c))
+	var out []uint64
+	for d := range shardcap.Directions {
+		if n, ok := shardcap.Neighbor(id, d); ok && n <= m.ShardCount {
+			out = append(out, n)
 		}
 	}
 	return out
 }
 
 // subtree is the number of shards in the binary subtree rooted at id.
-func (m *Manifest) subtree(id uint32) uint64 {
-	n, size := uint64(m.ShardCount), uint64(0)
-	for lo, hi := uint64(id), uint64(id); lo < n; lo, hi = 2*lo+1, 2*hi+2 {
-		size += min(hi, n-1) - lo + 1
+func (m *Manifest) subtree(id uint64) uint64 {
+	n, size := m.ShardCount, uint64(0)
+	for lo, hi := id, id; lo != 0 && lo <= n; lo, hi = 2*lo, 2*hi+1 {
+		size += min(hi, n) - lo + 1
 	}
 	return size
 }
@@ -445,8 +443,8 @@ func (m *Manifest) subtree(id uint32) uint64 {
 // EdgeLimit is the worst-case transfers per block on the edge from to to
 // (neighbors): PairMessages for every (origin, destination) pair routed over
 // it. Saturates at MaxUint64.
-func (m *Manifest) EdgeLimit(from, to uint32) uint64 {
-	n := uint64(m.ShardCount)
+func (m *Manifest) EdgeLimit(from, to uint64) uint64 {
+	n := m.ShardCount
 	var pairs uint64
 	if to > from { // down the tree: origins outside to's subtree
 		s := m.subtree(to)
@@ -462,7 +460,7 @@ func (m *Manifest) EdgeLimit(from, to uint32) uint64 {
 	return lo
 }
 
-func (m *Manifest) inbound(id uint32) uint64 {
+func (m *Manifest) inbound(id uint64) uint64 {
 	var total uint64
 	for _, n := range m.Neighbors(id) {
 		l := m.EdgeLimit(n, id)
@@ -477,7 +475,7 @@ func (m *Manifest) inbound(id uint32) uint64 {
 // Layout is the neighbor layout of shard id for protocol/composed: every
 // manifest shard activates at slot 0. The caller fills Genesis with the
 // shards' genesis block IDs.
-func (m *Manifest) Layout(id uint32) (*shardcap.Layout, error) {
+func (m *Manifest) Layout(id uint64) (*shardcap.Layout, error) {
 	if _, e := m.Shard(id); e != nil {
 		return nil, e
 	}

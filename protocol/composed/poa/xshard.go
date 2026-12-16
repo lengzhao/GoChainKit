@@ -37,7 +37,7 @@ type SourceProof struct {
 
 // SourceShard is one shard's identity as derived from the platform manifest.
 type SourceShard struct {
-	Shard   uint32          `json:"shard"`
+	Shard   uint64          `json:"shard"`
 	Binding []byte          `json:"binding"`
 	Members []valcap.Member `json:"members"`
 }
@@ -51,7 +51,7 @@ type SourceVerifierDeps struct {
 
 // SourceVerifier implements cap/shard.SourceVerifier for PoA finality.
 type SourceVerifier struct {
-	shards   map[uint32]SourceShard
+	shards   map[uint64]SourceShard
 	max      int
 	verifier signer.Verifier
 }
@@ -60,12 +60,12 @@ func NewSourceVerifier(c SourceVerifierConfig, d SourceVerifierDeps) (*SourceVer
 	if d.Verifier == nil || len(c.Shards) == 0 {
 		return nil, fmt.Errorf("source verifier: shards and verifier required")
 	}
-	v := &SourceVerifier{shards: map[uint32]SourceShard{}, max: c.MaxHeaders, verifier: d.Verifier}
+	v := &SourceVerifier{shards: map[uint64]SourceShard{}, max: c.MaxHeaders, verifier: d.Verifier}
 	if v.max <= 0 {
 		v.max = DefaultMaxProofHeaders
 	}
 	for _, s := range c.Shards {
-		if _, dup := v.shards[s.Shard]; dup || len(s.Binding) != 32 || len(s.Members) == 0 {
+		if _, dup := v.shards[s.Shard]; dup || s.Shard == 0 || len(s.Binding) != 32 || len(s.Members) == 0 {
 			return nil, fmt.Errorf("source verifier: invalid shard %d", s.Shard)
 		}
 		s.Binding, s.Members = bytes.Clone(s.Binding), clone(s.Members)
@@ -78,7 +78,7 @@ func headerID(h composed.Header) core.ID { return composed.Envelope{Header: h}.I
 
 // VerifySource checks the proof against shard src's manifest identity and
 // returns the outbox commitment of the proven block.
-func (v *SourceVerifier) VerifySource(ctx context.Context, src uint32, proof []byte) (shardcap.Source, error) {
+func (v *SourceVerifier) VerifySource(ctx context.Context, src uint64, proof []byte) (shardcap.Source, error) {
 	s, ok := v.shards[src]
 	if !ok {
 		return shardcap.Source{}, fmt.Errorf("unknown source shard %d", src)
@@ -176,7 +176,7 @@ func proveFrom(chain []composed.Envelope, i int, max int) (SourceProof, error) {
 // a source shard to dst, starting at sequence from. It reads only the source
 // ledger, so any untrusted relay can run it. Claims are ordered by sequence
 // and hold at most one source block each; at most limit claims are returned.
-func Outbound(ctx context.Context, p *composed.Protocol, chain core.ChainStore, dst uint32, from uint64, limit int) ([]shardcap.Claim, error) {
+func Outbound(ctx context.Context, p *composed.Protocol, chain core.ChainStore, dst uint64, from uint64, limit int) ([]shardcap.Claim, error) {
 	head, e := chain.Head(ctx)
 	if e != nil {
 		return nil, e

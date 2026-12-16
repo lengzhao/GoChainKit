@@ -36,7 +36,7 @@ import (
 // transfer succeeded. Empty blocks, claims and other transactions add nothing.
 type BenchReport struct {
 	Platform    string    `json:"platformId"`
-	Shard       uint32    `json:"shard"`
+	Shard       uint64    `json:"shard"`
 	Members     int       `json:"members"`
 	SlotSeconds int64     `json:"slotSeconds"`
 	Host        BenchHost `json:"host"`
@@ -98,7 +98,7 @@ type benchKey struct {
 // the network it was made for.
 type keyCache struct {
 	Platform string     `json:"platformId"`
-	Shard    uint32     `json:"shard"`
+	Shard    uint64     `json:"shard"`
 	Keys     []benchKey `json:"keys"`
 }
 
@@ -108,7 +108,7 @@ type keyCache struct {
 // also written there (0600) for stepped runs; a cache is used only when it
 // names this platform and shard and every key derives its account's
 // address, so a cache from another network is refused, never used.
-func benchKeys(ctx context.Context, platform string, shardID uint32, f Faucet, cache string, n int) ([]benchKey, error) {
+func benchKeys(ctx context.Context, platform string, shardID uint64, f Faucet, cache string, n int) ([]benchKey, error) {
 	if n > len(f.Accounts) {
 		return nil, fmt.Errorf("need %d accounts, network has %d", n, len(f.Accounts))
 	}
@@ -186,7 +186,7 @@ func checkKeys(f Faucet, keys []benchKey) error {
 func runBench(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("bench", flag.ContinueOnError)
 	layoutPath := f.String("network", "data/shardnet/network.json", "network.json from init")
-	id := f.Uint("shard", 0, "shard to load")
+	id := f.Uint64("shard", 1, "shard to load")
 	rate := f.Float64("rate", 1000, "offered transfers per second")
 	nAcc := f.Int("accounts", 0, "sending accounts (default: rate, at most the funded accounts)")
 	duration := f.Duration("duration", 3*time.Minute, "load time")
@@ -211,14 +211,14 @@ func runBench(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	sh, e := mf.Shard(uint32(*id))
+	sh, e := mf.Shard(*id)
 	if e != nil {
 		return e
 	}
-	if int(*id) >= len(layout.Shards) {
+	if *id > uint64(len(layout.Shards)) || layout.Shards[*id-1].ID != *id {
 		return fmt.Errorf("shard %d not in %s", *id, *layoutPath)
 	}
-	sl := layout.Shards[*id]
+	sl := layout.Shards[*id-1]
 	n := *nAcc
 	if n <= 0 {
 		n = min(int(*rate), len(sl.Faucet.Accounts))

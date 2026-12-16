@@ -17,10 +17,10 @@ func ConfigFor(l *shardcap.Layout) (Config, error) {
 	if e := l.Validate(); e != nil {
 		return Config{}, e
 	}
-	c := Config{Self: l.Shard, SelfActivation: l.Activation[l.Shard], Delay: l.Delay}
+	c := Config{Self: l.Shard, SelfActivation: l.Activation[l.Shard-1], Delay: l.Delay}
 	for d := range shardcap.Directions {
-		if n, ok := shardcap.Neighbor(l.Shard, d); ok && uint64(n) < uint64(len(l.Activation)) {
-			c.Neighbors = append(c.Neighbors, Peer{Shard: n, Activation: l.Activation[n]})
+		if n, ok := shardcap.Neighbor(l.Shard, d); ok && n <= uint64(len(l.Activation)) {
+			c.Neighbors = append(c.Neighbors, Peer{Shard: n, Activation: l.Activation[n-1]})
 		}
 	}
 	return c, nil
@@ -81,7 +81,7 @@ func (l *Local) Block(ctx context.Context, id core.ID) ([]byte, error) {
 	return raw, e
 }
 
-func (l *Local) Outbox(ctx context.Context, id core.ID, nextHop uint32) ([][]byte, error) {
+func (l *Local) Outbox(ctx context.Context, id core.ID, nextHop uint64) ([][]byte, error) {
 	b, e := l.chain.Block(ctx, id)
 	if e != nil {
 		return nil, notFound(e)

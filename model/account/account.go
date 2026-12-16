@@ -69,14 +69,13 @@ const KeyAlgorithm = "ed25519/gck-domain-v1"
 // Transaction v2 (protocol.md D4). Signed kinds sign the canonical JSON
 // without Signature under Domain(chain), where chain is the shard's genesis
 // binding, so a transaction never verifies on another shard or platform.
-// Shard is the executing chain, signed and required for every kind (0 on an
-// unsharded chain; the destination for legacy claims). DstShard is the
-// destination of a cross-shard transfer and absent otherwise. Both encode
-// presence: a missing field never reads as shard 0 (protocol.md D4–D8).
+// Plain chains accept an omitted Shard or a signed, explicit zero. On a
+// sharded platform the engine requires a positive executing shard, including
+// for a root-only network. Only cross-shard transfers carry DstShard.
 type Transaction struct {
 	Kind        uint8   `json:",omitempty"`
-	Shard       *uint32 // executing chain; required, nil ≠ 0
-	DstShard    *uint32 `json:",omitempty"` // xtransfer destination; nil otherwise
+	Shard       *uint64 `json:",omitempty"`
+	DstShard    *uint64 `json:",omitempty"` // xtransfer destination; nil otherwise
 	Nonce       uint64
 	To          assetcap.Address
 	Amount, Fee uint64
@@ -99,7 +98,7 @@ type transaction struct {
 // WrongShardError reports a transaction or address that belongs to another
 // shard (D6). It is invalid everywhere except shard Expected, so it matches
 // core.ErrInvalidTransaction; HTTP maps it to 421 Misdirected Request.
-type WrongShardError struct{ Shard, Expected uint32 }
+type WrongShardError struct{ Shard, Expected uint64 }
 
 func (e *WrongShardError) Error() string {
 	return fmt.Sprintf("wrong shard: belongs to shard %d, this is shard %d", e.Expected, e.Shard)
@@ -107,7 +106,7 @@ func (e *WrongShardError) Error() string {
 func (e *WrongShardError) Is(target error) bool { return target == core.ErrInvalidTransaction }
 
 // WrongShard returns the shard the request belongs to.
-func (e *WrongShardError) WrongShard() uint32 { return e.Expected }
+func (e *WrongShardError) WrongShard() uint64 { return e.Expected }
 
 // Domain is the signing domain of account transactions on chain.
 func Domain(chain core.ID) signcap.Domain {
@@ -117,18 +116,20 @@ func Domain(chain core.ID) signcap.Domain {
 func (t *transaction) ID() core.ID { return t.id }
 
 // ShardID returns a pointer for Transaction.Shard and DstShard.
-func ShardID(v uint32) *uint32 { return &v }
+func ShardID(v uint64) *uint64 { return &v }
 
-// checkShards: Shard is required; DstShard is required for and only for a
-// cross-shard transfer and must differ from Shard (the address may not).
+// The chain-specific requirement for Shard is enforced by Engine.checkKind.
 func (t Transaction) checkShards() error {
-	if t.Shard == nil {
-		return fmt.Errorf("transaction shard required")
+	if t.Kind != KindXTransfer {
+		if t.DstShard != nil {
+			return fmt.Errorf("destination shard only allowed for cross-shard transfers")
+		}
+		return nil
 	}
-	if (t.Kind == KindXTransfer) != (t.DstShard != nil) {
-		return fmt.Errorf("destination shard required for and only for cross-shard transfers")
+	if t.Shard == nil || t.DstShard == nil {
+		return fmt.Errorf("cross-shard transfer requires source and destination shards")
 	}
-	if t.DstShard != nil && *t.DstShard == *t.Shard {
+	if *t.DstShard == *t.Shard {
 		return fmt.Errorf("cross-shard transfer to its own shard")
 	}
 	return nil

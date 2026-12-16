@@ -18,7 +18,7 @@ BIN=${SHARDNET_BIN:-$(dirname "$DIR")/shardnet-bin}
 STEADY=${STEADY:-3m}
 OUTAGE=${OUTAGE:-2m}
 TX_RATE=${TX_RATE:-10}
-STOP_SHARD=${STOP_SHARD:-1}
+STOP_SHARD=${STOP_SHARD:-2}
 GATEWAY_LISTEN=${GATEWAY_LISTEN:-127.0.0.1:28900}
 GATEWAY="http://$GATEWAY_LISTEN"
 export GOCHAINKIT_KEYSTORE_PASSWORD=${GOCHAINKIT_KEYSTORE_PASSWORD:-development-only-change-me}
@@ -29,8 +29,9 @@ fail() { failed="$failed [$1]"; echo "!! $1 failed (continuing)"; }
 
 shards=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["shards"]))' "$DIR/network.json")
 [ "$shards" -ge 2 ] || { echo "need ≥ 2 shards (init --shards 2)" >&2; exit 1; }
+[[ "$STOP_SHARD" =~ ^[1-9][0-9]*$ ]] && [ "$STOP_SHARD" -le "$shards" ] || { echo "STOP_SHARD must be in 1..$shards" >&2; exit 1; }
 members_of() { python3 -c 'import json,sys
-print(" ".join(n["member"] for n in json.load(open(sys.argv[1]))["shards"][int(sys.argv[2])]["nodes"]))' "$DIR/network.json" "$1"; }
+print(" ".join(n["member"] for n in json.load(open(sys.argv[1]))["shards"][int(sys.argv[2])-1]["nodes"]))' "$DIR/network.json" "$1"; }
 
 "$BIN/gochainkit-shard" gateway --network "$DIR/network.json" --listen "$GATEWAY_LISTEN" >"$R/gateway.log" 2>&1 &
 gw=$!
@@ -50,7 +51,7 @@ probe_all() { # duration label shards...
 	return $rc
 }
 
-all=$(seq 0 $((shards - 1)))
+all=$(seq 1 "$shards")
 FROM=${FROM:-steady} # steady | outage: skip the earlier stages
 if [ "$FROM" = steady ]; then
 echo "== steady: $shards shards, $STEADY at $TX_RATE tx/s each"
@@ -73,7 +74,7 @@ echo "== recovery: restarting shard $STOP_SHARD"
 "$NET" start $(members_of "$STOP_SHARD") >/dev/null
 # Wait until the gateway sees the shard again before loading it.
 for _ in $(seq 60); do
-	curl -fsS "$GATEWAY/v1/shards" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["shards"][int(sys.argv[1])]["reachable"] else 1)' "$STOP_SHARD" && break
+	curl -fsS "$GATEWAY/v1/shards" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin)["shards"][int(sys.argv[1])-1]["reachable"] else 1)' "$STOP_SHARD" && break
 	sleep 1
 done
 sleep 5

@@ -30,12 +30,8 @@ func feeTable(s *shard.Shard) account.FeeTable {
 	return out
 }
 
-// shardConfig is the model/account shard setting; nil for a one-shard
-// platform, which runs as a plain chain.
-func shardConfig(mf *shard.Manifest, id uint32) *account.ShardConfig {
-	if mf.ShardCount < 2 {
-		return nil
-	}
+// shardConfig is the model/account shard setting, including root-only networks.
+func shardConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
 	pid := mf.PlatformID()
 	return &account.ShardConfig{Platform: pid[:], ID: id, Count: mf.ShardCount}
 }
@@ -81,7 +77,7 @@ func Layouts(mf *shard.Manifest) ([]*shardcap.Layout, error) {
 	out := make([]*shardcap.Layout, mf.ShardCount)
 	ids := make([]core.ID, mf.ShardCount)
 	for i := range mf.Shards {
-		l, e := mf.Layout(uint32(i))
+		l, e := mf.Layout(uint64(i + 1))
 		if e != nil {
 			return nil, e
 		}

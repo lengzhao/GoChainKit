@@ -29,32 +29,27 @@ const (
 	Directions
 )
 
-// TopologyBinaryTree is the only topology rule: parent ⌊(i−1)/2⌋, children
-// 2i+1 and 2i+2.
-const TopologyBinaryTree = "binary-tree/v1"
+// TopologyBinaryTree uses one-based heap numbering. ID zero is single-chain only.
+const TopologyBinaryTree = "binary-tree/v2"
 
-// Neighbor returns the shard in direction d of shard id, false when the
-// direction has no shard number (the root has no parent). Whether that shard
-// exists is a question of activation.
-func Neighbor(id uint32, d int) (uint32, bool) {
-	var n uint64
+// Neighbor computes the adjacent ID if representable, independent of activation.
+func Neighbor(id uint64, d int) (uint64, bool) {
+	if id == 0 {
+		return 0, false
+	}
+	if d == Parent {
+		return id >> 1, id > 1
+	}
+	if id >= 1<<63 {
+		return 0, false
+	}
 	switch d {
-	case Parent:
-		if id == 0 {
-			return 0, false
-		}
-		n = (uint64(id) - 1) / 2
 	case Left:
-		n = 2*uint64(id) + 1
+		return id << 1, true
 	case Right:
-		n = 2*uint64(id) + 2
-	default:
-		return 0, false
+		return id<<1 | 1, true
 	}
-	if n > uint64(^uint32(0)) {
-		return 0, false
-	}
-	return uint32(n), true
+	return 0, false
 }
 
 // Layout is the neighbor view of one shard. Platform, Shard, Delay,
@@ -64,15 +59,15 @@ func Neighbor(id uint32, d int) (uint32, bool) {
 // identities and signing domains unchanged (protocol.md D3 动态建链).
 type Layout struct {
 	Platform [HashSize]byte
-	Shard    uint32
+	Shard    uint64
 	Delay    uint64 // K, in global slots
 	// PairMessages bounds the transfers of one ordered (origin, final
 	// destination) pair per slot; it fixes the worst-case list per edge.
 	PairMessages uint64
-	// Activation[i] is the global slot at which shard i starts (its local
+	// Activation[i-1] is the global slot at which shard i starts (its local
 	// height 0); initial shards use 0. Shards beyond the table do not exist.
 	Activation []uint64
-	// Genesis[i] is the genesis block ID of shard i; required for the
+	// Genesis[i-1] is the genesis block ID of shard i; required for the
 	// neighbors of Shard, whose first references may point at it.
 	Genesis []core.ID
 }
@@ -82,12 +77,12 @@ func (l *Layout) Validate() error {
 	if l.Delay == 0 || l.PairMessages == 0 {
 		return fmt.Errorf("shard layout: delay and pair quota must be positive")
 	}
-	if uint64(l.Shard) >= uint64(len(l.Activation)) || len(l.Genesis) != len(l.Activation) {
+	if l.Shard == 0 || l.Shard > uint64(len(l.Activation)) || len(l.Genesis) != len(l.Activation) {
 		return fmt.Errorf("shard layout: activation and genesis needed for every shard up to %d", l.Shard)
 	}
 	for d := range Directions {
 		n, ok := l.neighbor(d)
-		if ok && len(l.Genesis[n]) != HashSize {
+		if ok && len(l.Genesis[n-1]) != HashSize {
 			return fmt.Errorf("shard layout: neighbor %d genesis must be %d bytes", n, HashSize)
 		}
 	}
@@ -96,22 +91,22 @@ func (l *Layout) Validate() error {
 
 // Binding is the canonical encoding of the consensus part of the layout.
 func (l *Layout) Binding() []byte {
-	out := []byte("gochainkit/shard/layout/v2\x00" + TopologyBinaryTree + "\x00")
+	out := []byte("gochainkit/shard/layout/v3\x00" + TopologyBinaryTree + "\x00")
 	out = append(out, l.Platform[:]...)
-	out = binary.BigEndian.AppendUint32(out, l.Shard)
+	out = binary.BigEndian.AppendUint64(out, l.Shard)
 	out = binary.BigEndian.AppendUint64(out, l.Delay)
 	out = binary.BigEndian.AppendUint64(out, l.PairMessages)
-	return binary.BigEndian.AppendUint64(out, l.Activation[l.Shard])
+	return binary.BigEndian.AppendUint64(out, l.Activation[l.Shard-1])
 }
 
-func (l *Layout) neighbor(d int) (uint32, bool) {
+func (l *Layout) neighbor(d int) (uint64, bool) {
 	n, ok := Neighbor(l.Shard, d)
-	return n, ok && uint64(n) < uint64(len(l.Activation))
+	return n, ok && n <= uint64(len(l.Activation))
 }
 
 // Slot maps a local height of Shard to its global slot.
 func (l *Layout) Slot(height uint64) (uint64, error) {
-	s, carry := bits.Add64(height, l.Activation[l.Shard], 0)
+	s, carry := bits.Add64(height, l.Activation[l.Shard-1], 0)
 	if carry != 0 {
 		return 0, fmt.Errorf("height %d overflows the global slot", height)
 	}
@@ -134,7 +129,7 @@ const (
 // Edge describes direction d of Shard at global slot.
 type Edge struct {
 	State    LinkState
-	Neighbor uint32
+	Neighbor uint64
 	Start    uint64 // slot the edge appeared: max of both activations
 	// Target is the referenced neighbor slot (Referencing only). When it is
 	// the neighbor's activation slot the reference must be its genesis.
@@ -147,11 +142,11 @@ type Edge struct {
 // no edges.
 func (l *Layout) Edge(slot uint64, d int) Edge {
 	n, ok := l.neighbor(d)
-	self := l.Activation[l.Shard]
-	if !ok || slot < self || slot < l.Activation[n] {
+	self := l.Activation[l.Shard-1]
+	if !ok || slot < self || slot < l.Activation[n-1] {
 		return Edge{}
 	}
-	e := Edge{State: Early, Neighbor: n, Start: max(self, l.Activation[n])}
+	e := Edge{State: Early, Neighbor: n, Start: max(self, l.Activation[n-1])}
 	if slot-e.Start >= l.Delay {
 		e.State, e.Target = Referencing, slot-l.Delay
 	}
@@ -161,7 +156,7 @@ func (l *Layout) Edge(slot uint64, d int) Edge {
 
 // active reports whether shard i exists at slot.
 func (l *Layout) active(i uint64, slot uint64) bool {
-	return i < uint64(len(l.Activation)) && l.Activation[i] <= slot
+	return i != 0 && i <= uint64(len(l.Activation)) && l.Activation[i-1] <= slot
 }
 
 // subtree counts the shards active at slot in the subtree rooted at id.
@@ -169,17 +164,17 @@ func (l *Layout) subtree(id uint64, slot uint64) uint64 {
 	if !l.active(id, slot) {
 		return 0
 	}
-	return 1 + l.subtree(2*id+1, slot) + l.subtree(2*id+2, slot)
+	return 1 + l.subtree(2*id, slot) + l.subtree(2*id+1, slot)
 }
 
 // limit is PairMessages for every ordered pair routed over the edge:
 // s×(n−s) for a subtree of s of n active shards, either direction.
-func (l *Layout) limit(slot uint64, d int, n uint32) uint64 {
-	child := uint64(n)
+func (l *Layout) limit(slot uint64, d int, n uint64) uint64 {
+	child := n
 	if d == Parent {
-		child = uint64(l.Shard)
+		child = l.Shard
 	}
-	s, total := l.subtree(child, slot), l.subtree(0, slot)
+	s, total := l.subtree(child, slot), l.subtree(1, slot)
 	hi, pairs := bits.Mul64(s, total-s)
 	if hi != 0 {
 		return ^uint64(0)
@@ -195,19 +190,19 @@ func (l *Layout) limit(slot uint64, d int, n uint32) uint64 {
 // (S3). Slots are global. A missing answer must wrap ErrUnavailable.
 type ReferenceSource interface {
 	// Reference returns the canonical block ID of shard at slot.
-	Reference(ctx context.Context, shard uint32, slot uint64) (core.ID, error)
+	Reference(ctx context.Context, shard uint64, slot uint64) (core.ID, error)
 	// VerifyReference checks that id is the canonical block of shard at slot
 	// and, when prev is not empty, that its parent is prev: references of
 	// one chain follow a single neighbor branch (consensus.md 引用连续性).
-	VerifyReference(ctx context.Context, shard uint32, slot uint64, id, prev core.ID) error
+	VerifyReference(ctx context.Context, shard uint64, slot uint64, id, prev core.ID) error
 	// BackReference returns the reference that block id of shard at slot
 	// holds toward shard to (protocol.md 双向校验). Callers ask only when that
 	// link is in its reference period; id was verified by VerifyReference.
-	BackReference(ctx context.Context, shard uint32, slot uint64, id core.ID, to uint32) (core.ID, error)
+	BackReference(ctx context.Context, shard uint64, slot uint64, id core.ID, to uint64) (core.ID, error)
 	// List returns the complete encoded list block id of shard sends to this
 	// shard, verified against that block's out root; nil for a genesis block.
 	// Callers ask only for a reference VerifyReference accepted.
-	List(ctx context.Context, shard uint32, id core.ID) ([][]byte, error)
+	List(ctx context.Context, shard uint64, id core.ID) ([][]byte, error)
 }
 
 // Block is the neighbor input of one block of a sharded chain (cross-shard.md
@@ -231,7 +226,7 @@ type BlockContext interface {
 // Message envelope (cross-shard.md D9).
 
 // EnvelopeVersion is the only envelope version.
-const EnvelopeVersion = 1
+const EnvelopeVersion = 2
 
 // Kind selects the envelope payload. Unknown kinds are invalid.
 type Kind uint16
@@ -248,22 +243,22 @@ type Envelope struct {
 	Version  uint8
 	Kind     Kind
 	Platform [HashSize]byte
-	Origin   uint32         // shard that executed the user transaction
+	Origin   uint64         // shard that executed the user transaction
 	OriginTx [HashSize]byte // that transaction's ID
-	Dst      uint32         // final destination shard
-	NextHop  uint32         // neighbor receiving this hop
+	Dst      uint64         // final destination shard
+	NextHop  uint64         // neighbor receiving this hop
 	Payload  []byte
 }
 
 // envelopeHeader is the encoded size without the payload bytes.
-const envelopeHeader = 1 + 2 + HashSize + 4 + HashSize + 4 + 4 + 4
+const envelopeHeader = 1 + 2 + HashSize + 8 + HashSize + 8 + 8 + 4
 
 // Validate checks version, kind, payload and endpoints.
 func (m Envelope) Validate() error {
 	if m.Version != EnvelopeVersion {
 		return fmt.Errorf("envelope version %d unsupported", m.Version)
 	}
-	if m.Origin == m.Dst {
+	if m.Origin == 0 || m.Dst == 0 || m.NextHop == 0 || m.Origin == m.Dst {
 		return fmt.Errorf("envelope must leave its origin shard")
 	}
 	if len(m.Payload) > MaxPayload {
@@ -279,16 +274,16 @@ func (m Envelope) Validate() error {
 }
 
 // Encode is the canonical big-endian layout: u8 version ‖ u16 kind ‖
-// platform ‖ u32 origin ‖ originTx ‖ u32 dst ‖ u32 nextHop ‖ u32 len ‖ payload.
+// platform ‖ u64 origin ‖ originTx ‖ u64 dst ‖ u64 nextHop ‖ u32 len ‖ payload.
 func (m Envelope) Encode() []byte {
 	out := make([]byte, 0, envelopeHeader+len(m.Payload))
 	out = append(out, m.Version)
 	out = binary.BigEndian.AppendUint16(out, uint16(m.Kind))
 	out = append(out, m.Platform[:]...)
-	out = binary.BigEndian.AppendUint32(out, m.Origin)
+	out = binary.BigEndian.AppendUint64(out, m.Origin)
 	out = append(out, m.OriginTx[:]...)
-	out = binary.BigEndian.AppendUint32(out, m.Dst)
-	out = binary.BigEndian.AppendUint32(out, m.NextHop)
+	out = binary.BigEndian.AppendUint64(out, m.Dst)
+	out = binary.BigEndian.AppendUint64(out, m.NextHop)
 	out = binary.BigEndian.AppendUint32(out, uint32(len(m.Payload)))
 	return append(out, m.Payload...)
 }
@@ -304,16 +299,16 @@ func DecodeEnvelope(data []byte) (Envelope, error) {
 	p := data[3:]
 	copy(m.Platform[:], p)
 	p = p[HashSize:]
-	m.Origin = binary.BigEndian.Uint32(p)
-	copy(m.OriginTx[:], p[4:])
-	p = p[4+HashSize:]
-	m.Dst = binary.BigEndian.Uint32(p)
-	m.NextHop = binary.BigEndian.Uint32(p[4:])
-	n := binary.BigEndian.Uint32(p[8:])
-	if uint64(n) != uint64(len(p)-12) {
+	m.Origin = binary.BigEndian.Uint64(p)
+	copy(m.OriginTx[:], p[8:])
+	p = p[8+HashSize:]
+	m.Dst = binary.BigEndian.Uint64(p)
+	m.NextHop = binary.BigEndian.Uint64(p[8:])
+	n := binary.BigEndian.Uint32(p[16:])
+	if uint64(n) != uint64(len(p)-20) {
 		return Envelope{}, fmt.Errorf("envelope payload length mismatch")
 	}
-	m.Payload = bytes.Clone(p[12:])
+	m.Payload = bytes.Clone(p[20:])
 	return m, m.Validate()
 }
 
@@ -350,19 +345,19 @@ func DecodeTransfer(data []byte) (Transfer, error) {
 }
 
 // OutRoot commits the complete ordered list a block of source at global slot
-// sends to nextHop: sha256("gochainkit/shard/out/v1\0" ‖ platform ‖
-// u32 source ‖ u64 slot ‖ u32 nextHop ‖ u32 count ‖ (u32 len ‖ envelope)*).
+// sends to nextHop: sha256("gochainkit/shard/out/v2\0" ‖ platform ‖
+// u64 source ‖ u64 slot ‖ u64 nextHop ‖ u32 count ‖ (u32 len ‖ envelope)*).
 // The empty list has a root too; the block hash is not an input.
-func OutRoot(platform [HashSize]byte, source uint32, slot uint64, nextHop uint32, msgs []Envelope) []byte {
+func OutRoot(platform [HashSize]byte, source uint64, slot uint64, nextHop uint64, msgs []Envelope) []byte {
 	h := sha256.New()
-	h.Write([]byte("gochainkit/shard/out/v1\x00"))
+	h.Write([]byte("gochainkit/shard/out/v2\x00"))
 	h.Write(platform[:])
-	var n [24]byte
-	binary.BigEndian.PutUint32(n[0:], source)
-	binary.BigEndian.PutUint64(n[4:], slot)
-	binary.BigEndian.PutUint32(n[12:], nextHop)
-	binary.BigEndian.PutUint32(n[16:], uint32(len(msgs)))
-	h.Write(n[:20])
+	var n [28]byte
+	binary.BigEndian.PutUint64(n[0:], source)
+	binary.BigEndian.PutUint64(n[8:], slot)
+	binary.BigEndian.PutUint64(n[16:], nextHop)
+	binary.BigEndian.PutUint32(n[24:], uint32(len(msgs)))
+	h.Write(n[:])
 	for _, m := range msgs {
 		enc := m.Encode()
 		h.Write(binary.BigEndian.AppendUint32(nil, uint32(len(enc))))
@@ -411,7 +406,7 @@ func (l *Layout) Outputs(slot uint64, msgs []Envelope) ([Directions][]Envelope, 
 
 // VerifyList checks that msgs are the complete list source sent to dst at
 // global slot, against the OutRoot in the source block's link toward dst.
-func VerifyList(platform [HashSize]byte, source uint32, slot uint64, dst uint32, root []byte, msgs []Envelope) error {
+func VerifyList(platform [HashSize]byte, source uint64, slot uint64, dst uint64, root []byte, msgs []Envelope) error {
 	for _, m := range msgs {
 		if e := m.Validate(); e != nil {
 			return e

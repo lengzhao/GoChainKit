@@ -23,7 +23,7 @@ type Serving interface {
 	Block(ctx context.Context, id core.ID) ([]byte, error)
 	// Outbox returns the complete list block id sends to nextHop. It wraps
 	// storagecap.ErrNotFound for unknown blocks or directions.
-	Outbox(ctx context.Context, id core.ID, nextHop uint32) ([][]byte, error)
+	Outbox(ctx context.Context, id core.ID, nextHop uint64) ([][]byte, error)
 }
 
 // DefaultPageItems is the server page size.
@@ -33,11 +33,11 @@ const DefaultPageItems = 256
 const MaxResponseBytes = 8 << 20
 
 // Sources resolves the Serving of one shard.
-type Sources func(shard uint32) (Serving, bool)
+type Sources func(shard uint64) (Serving, bool)
 
 // Static serves a fixed set of shards.
-func Static(m map[uint32]Serving) Sources {
-	return func(s uint32) (Serving, bool) { v, ok := m[s]; return v, ok }
+func Static(m map[uint64]Serving) Sources {
+	return func(s uint64) (Serving, bool) { v, ok := m[s]; return v, ok }
 }
 
 // Handler serves cross-shard.md D10 for the shards in sources:
@@ -62,8 +62,8 @@ func Handler(sources Sources, pageItems int) http.Handler {
 			http.NotFound(w, r)
 			return
 		}
-		shard, e := strconv.ParseUint(parts[2], 10, 32)
-		src, ok := sources(uint32(shard))
+		shard, e := strconv.ParseUint(parts[2], 10, 64)
+		src, ok := sources(shard)
 		if e != nil || !ok {
 			http.Error(w, "unknown shard", http.StatusNotFound)
 			return
@@ -85,16 +85,16 @@ func Handler(sources Sources, pageItems int) http.Handler {
 				return
 			}
 			raw, e := src.Block(ctx, id)
-			reply(w, blockBody{Shard: uint32(shard), Hash: parts[4], Raw: raw}, e)
+			reply(w, blockBody{Shard: shard, Hash: parts[4], Raw: raw}, e)
 		case len(parts) == 7 && parts[3] == "blocks" && parts[5] == "outbox":
 			id, e := parseID(parts[4])
-			hop, e2 := strconv.ParseUint(parts[6], 10, 32)
+			hop, e2 := strconv.ParseUint(parts[6], 10, 64)
 			page, e3 := strconv.ParseUint(cmpString(r.URL.Query().Get("page"), "0"), 10, 32)
 			if e != nil || e2 != nil || e3 != nil {
 				http.Error(w, "bad outbox request", http.StatusBadRequest)
 				return
 			}
-			items, e := src.Outbox(ctx, id, uint32(hop))
+			items, e := src.Outbox(ctx, id, hop)
 			if e != nil {
 				reply(w, nil, e)
 				return
@@ -105,7 +105,7 @@ func Handler(sources Sources, pageItems int) http.Handler {
 				return
 			}
 			lo := int(page) * pageItems
-			reply(w, Page{Block: id, NextHop: uint32(hop), Index: uint32(page), Pages: uint32(pages), Count: uint32(len(items)), Items: items[lo:min(lo+pageItems, len(items))]}, nil)
+			reply(w, Page{Block: id, NextHop: hop, Index: uint32(page), Pages: uint32(pages), Count: uint32(len(items)), Items: items[lo:min(lo+pageItems, len(items))]}, nil)
 		default:
 			http.NotFound(w, r)
 		}
@@ -120,7 +120,7 @@ func cmpString(a, b string) string {
 }
 
 type blockBody struct {
-	Shard uint32 `json:"shard"`
+	Shard uint64 `json:"shard"`
 	Hash  string `json:"hash"`
 	Raw   []byte `json:"raw"`
 }
@@ -192,12 +192,12 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	return nil
 }
 
-func (c *Client) Height(ctx context.Context, shard uint32, height uint64) (Candidate, error) {
+func (c *Client) Height(ctx context.Context, shard uint64, height uint64) (Candidate, error) {
 	var out Candidate
 	return out, c.get(ctx, fmt.Sprintf("/v1/shards/%d/heights/%d", shard, height), &out)
 }
 
-func (c *Client) Block(ctx context.Context, shard uint32, id core.ID) ([]byte, error) {
+func (c *Client) Block(ctx context.Context, shard uint64, id core.ID) ([]byte, error) {
 	var out blockBody
 	if e := c.get(ctx, fmt.Sprintf("/v1/shards/%d/blocks/%x", shard, id), &out); e != nil {
 		return nil, e
@@ -208,14 +208,14 @@ func (c *Client) Block(ctx context.Context, shard uint32, id core.ID) ([]byte, e
 	return out.Raw, nil
 }
 
-func (c *Client) Outbox(ctx context.Context, shard uint32, id core.ID, nextHop uint32, page uint32) (Page, error) {
+func (c *Client) Outbox(ctx context.Context, shard uint64, id core.ID, nextHop uint64, page uint32) (Page, error) {
 	var out Page
 	return out, c.get(ctx, fmt.Sprintf("/v1/shards/%d/blocks/%x/outbox/%d?page=%d", shard, id, nextHop, page), &out)
 }
 
 // Serving exposes the verified, archived data of one neighbor, so an archive
 // node can be a provider for nodes that are catching up.
-func (s *Sync) Serving(shard uint32) (Serving, error) {
+func (s *Sync) Serving(shard uint64) (Serving, error) {
 	if _, _, e := s.chain(shard); e != nil {
 		return nil, e
 	}
@@ -224,7 +224,7 @@ func (s *Sync) Serving(shard uint32) (Serving, error) {
 
 type archive struct {
 	s     *Sync
-	shard uint32
+	shard uint64
 }
 
 func (a archive) Height(_ context.Context, height uint64) (Candidate, error) {
@@ -253,7 +253,7 @@ func (a archive) Block(_ context.Context, id core.ID) ([]byte, error) {
 }
 
 // Outbox serves only the list toward the archive owner, the one it verified.
-func (a archive) Outbox(ctx context.Context, id core.ID, nextHop uint32) ([][]byte, error) {
+func (a archive) Outbox(ctx context.Context, id core.ID, nextHop uint64) ([][]byte, error) {
 	if nextHop != a.s.c.Self {
 		return nil, storagecap.ErrNotFound
 	}
@@ -318,7 +318,7 @@ func (c *Candidate) UnmarshalJSON(b []byte) error {
 
 type pageWire struct {
 	Block   hexID    `json:"block"`
-	NextHop uint32   `json:"nextHop"`
+	NextHop uint64   `json:"nextHop"`
 	Index   uint32   `json:"index"`
 	Pages   uint32   `json:"pages"`
 	Count   uint32   `json:"count"`
