@@ -1,0 +1,59 @@
+== A. single-window candidate, concrete traces
+  no lock                                      UNSAFE: conflicting final prefixes ((0, ['X0']), (9, ['Y3', 'Y4']))
+  lock after seeing 5 signers                  UNSAFE: conflicting final prefixes ((0, ['X0']), (9, ['Y3', 'Y4']))
+  lock on own signature, unlock on 4/7 rival   UNSAFE: conflicting final prefixes ((0, ['X0']), (9, ['Y3', 'Y4']))
+  lock on own signature, unlock on 5/7 rival   trace rejected at ('Y16', 'lock forbids')
+  permanent lock                               trace rejected at ('Y16', 'lock forbids')
+  4/3 partition for 2 windows, then full sync for 10 windows:
+  no lock                                      new final targets after reconnect: 66
+  lock after seeing 5 signers                  new final targets after reconnect: 66
+  lock on own signature, unlock on 4/7 rival   new final targets after reconnect: 66
+  lock on own signature, unlock on 5/7 rival   new final targets after reconnect: 0
+  permanent lock                               new final targets after reconnect: 0
+== B. revision: block signatures as FFG votes on aligned windows
+  part A adversary (hide + partition + Byzantine on both tips): no conflict
+  4/3 split, 7 honest              reconnect at slot 21 -> first new final at slot 32, cp epoch 3
+  3/2 split, 2 silent Byzantine    reconnect at slot 21 -> first new final at slot 32, cp epoch 3
+  no split, 2 silent Byzantine     reconnect at slot 21 -> first new final at slot 25, cp epoch 2
+  fuzz single-window + longest chain:   273/2000 runs with conflicting finality
+  fuzz revision with 3 Byzantine:       66/2000
+  fuzz revision, 2 Byzantine:           0/2000
+  fuzz revision, restarts keep record:  0/2000
+== C. bounded exhaustive window-level search (5 honest + 2 Byzantine)
+  revision, 6 windows, 2 branches: 8953 states, no conflicting finality
+  revision, 5 windows, 3 branches: 4346 states, no conflicting finality
+  revision, 4 windows, 4 branches: 1130 states, no conflicting finality
+  one restart that loses the signing record: conflict (124 states)
+    window 1: justified links [((0, 'G'), (1, 'B'))]
+    window 2: justified links [((1, 'B'), (2, 'B'))]
+    window 3: justified links [((0, 'G'), (3, 'A'))]
+    window 4: justified links [((3, 'A'), (4, 'A'))]
+  restart without record, resume only with source epoch >= restart window: 21531 states, safe
+  liveness after sync: 3122 reachable states after 4 windows (no reduction); highest justified unique per window and never blocked by records
+== D. committee hand-over: old O, disjoint new N (5 honest + 2 Byzantine each)
+  switch by slot, N may use any justified source   UNSAFE (49 states, 3 branches)
+    window 1 (O): justified links [((0, 'G'), (1, 'B'))]
+    window 2 (O): justified links [((1, 'B'), (2, 'B'))]
+    window 3 (N): justified links [((0, 'G'), (3, 'A'))]
+    window 4 (N): justified links [((3, 'A'), (4, 'A'))]
+  N must start from an O-finalized checkpoint      UNSAFE (22 states, 3 branches)
+    window 1 (O): justified links [((0, 'G'), (1, 'B'))]
+    window 2 (O): justified links [((1, 'B'), (2, 'B'))]
+    window 3 (N): justified links [((0, 'G'), (3, 'A'))]
+    window 4 (N): justified links [((3, 'A'), (4, 'A'))]
+  pool O and N signatures (5 of 14)                UNSAFE (20 states, 3 branches)
+    window 1 (O): justified links [((0, 'G'), (1, 'B'))]
+    window 2 (O): justified links [((1, 'B'), (2, 'B'))]
+    window 3 (P): justified links [((0, 'G'), (3, 'A')), ((2, 'B'), (3, 'B'))]
+    window 4 (P): justified links [((1, 'B'), (4, 'B')), ((3, 'A'), (4, 'A'))]
+  joint window, then N from any source             UNSAFE (253 states, 3 branches)
+    window 1 (O): justified links [((0, 'G'), (1, 'B'))]
+    window 2 (O): justified links [((1, 'B'), (2, 'B'))]
+    window 3 (J): justified links []
+    window 4 (N): justified links [((0, 'G'), (4, 'A'))]
+    window 5 (N): justified links [((4, 'A'), (5, 'A'))]
+  joint window, then N from joint/N sources        safe   (7279 states, 3 branches)
+  two joint windows, then N from joint/N           safe   (45874 states, 3 branches)
+  3 O, joint, 3 N                                  safe   (52683 states, 3 branches)
+all checks passed
+python3 -I docs/sharding/root_window_model.py  96.59s user 0.87s system 96% cpu 1:41.16 total
