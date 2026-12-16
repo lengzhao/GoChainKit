@@ -87,9 +87,17 @@ type shardChain struct {
 	key    ed25519.PrivateKey
 	nonce  uint64
 	slot   uint64
+	// faults is the fault streak of each referenced neighbor block.
+	faults map[uint64]uint64
 }
 
 func newShard(t *testing.T, id uint64, gas account.GasSchedule) *shardChain {
+	t.Helper()
+	return newShardWith(t, id, gas, nil)
+}
+
+// newShardWith also enables stake governance when gov is set.
+func newShardWith(t *testing.T, id uint64, gas account.GasSchedule, gov *account.GovernanceConfig) *shardChain {
 	t.Helper()
 	rt, err := contract.Open(context.Background(), contract.Config{CacheDir: t.TempDir(), Timeout: testTimeout})
 	if err != nil {
@@ -100,7 +108,7 @@ func newShard(t *testing.T, id uint64, gas account.GasSchedule) *shardChain {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	e, err := newBoundEngine(account.Config{Network: account.ShardNetwork(xPlatform[:], id),
 		Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key.Public().(ed25519.PublicKey)), Amount: funds}},
-		Shard:       &account.ShardConfig{Platform: xPlatform[:], ID: id, Count: 7},
+		Shard:       &account.ShardConfig{Platform: xPlatform[:], ID: id, Count: 7, Governance: gov},
 		Contracts:   &account.ContractConfig{Runtime: rt, Journals: journals, Gas: gas}})
 	if err != nil {
 		t.Fatal(err)
@@ -118,7 +126,7 @@ func (c *shardChain) env(credits ...shardcap.Envelope) shardEnv {
 		genesis[i] = core.ID(string(make([]byte, 32)))
 	}
 	l := &shardcap.Layout{Platform: xPlatform, Shard: c.id, Delay: 3, PairMessages: 4, Activation: make([]uint64, 7), Genesis: genesis}
-	return shardEnv{height: c.slot, block: &shardcap.Block{Layout: l, Slot: c.slot, Credits: credits}}
+	return shardEnv{height: c.slot, block: &shardcap.Block{Layout: l, Slot: c.slot, Credits: credits, Faults: c.faults}}
 }
 
 func (c *shardChain) sign(tx account.Transaction) core.Transaction {
