@@ -190,7 +190,7 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 		// Execution evidence: the referenced source header commits the
 		// complete list it sends to the destination. The destination's own
 		// archive (the list it consumed) is asked first, then the source.
-		switch e := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, m); {
+		switch e := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, m, g.mf.EdgeLimit(s.Origin, m.Dst)); {
 		case errors.Is(e, errNotCarried):
 			dst.Final = false
 			dst.Conflict = e.Error()
@@ -219,7 +219,7 @@ var errNotCarried = errors.New("referenced source block does not carry this mess
 // to the out root b's header commits for that direction, and contain m's
 // exact bytes. Providers are tried in order; a list that is unreadable from
 // all of them is an error other than errNotCarried.
-func carries(ctx context.Context, providers []*neighbor.Client, b composed.Envelope, origin uint64, m sc.Envelope) error {
+func carries(ctx context.Context, providers []*neighbor.Client, b composed.Envelope, origin uint64, m sc.Envelope, limit uint64) error {
 	root := []byte(nil)
 	for dir, link := range b.Header.Links {
 		if n, ok := sc.Neighbor(origin, dir); ok && n == m.Dst && link != nil {
@@ -232,7 +232,7 @@ func carries(ctx context.Context, providers []*neighbor.Client, b composed.Envel
 	want := m.Encode()
 	var errs []error
 	for _, p := range providers {
-		items, e := outbox(ctx, p, origin, b.ID(), m.Dst)
+		items, e := outbox(ctx, p, origin, b.ID(), m.Dst, limit)
 		if e != nil {
 			errs = append(errs, e)
 			continue
@@ -261,7 +261,8 @@ func carries(ctx context.Context, providers []*neighbor.Client, b composed.Envel
 }
 
 // outbox reads every page of the list block id of shard sends to nextHop.
-func outbox(ctx context.Context, c *neighbor.Client, shard uint64, id core.ID, nextHop uint64) ([][]byte, error) {
+func outbox(ctx context.Context, c *neighbor.Client, shard uint64, id core.ID, nextHop, limit uint64) ([][]byte, error) {
+	var count, pages uint32
 	var items [][]byte
 	for page := uint32(0); ; page++ {
 		p, e := c.Outbox(ctx, shard, id, nextHop, page)
@@ -270,6 +271,17 @@ func outbox(ctx context.Context, c *neighbor.Client, shard uint64, id core.ID, n
 		}
 		if p.Block != id || p.NextHop != nextHop || p.Index != page || p.Pages == 0 {
 			return nil, fmt.Errorf("%s: outbox page for another list", c.Name())
+		}
+		if page == 0 {
+			count, pages = p.Count, p.Pages
+		}
+		if p.Pages != pages || p.Count != count || uint64(count) > limit || pages > max(1, count) || (count > 0 && len(p.Items) == 0) || uint64(len(items))+uint64(len(p.Items)) > uint64(count) {
+			return nil, fmt.Errorf("%s: inconsistent or oversized outbox", c.Name())
+		}
+		for _, raw := range p.Items {
+			if _, err := sc.DecodeEnvelope(raw); err != nil {
+				return nil, err
+			}
 		}
 		items = append(items, p.Items...)
 		if page+1 >= p.Pages {

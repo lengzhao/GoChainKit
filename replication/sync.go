@@ -445,7 +445,8 @@ func (p *chainSync) handle(ctx context.Context, peer string, raw []byte) (out []
 			break
 		}
 	}
-	if budget := syncResponseBytes - encodedSize(resp.Blocks); budget > 0 {
+	if size := encodedSize(resp.Blocks); size <= syncPageBytes {
+		budget := syncResponseBytes - size
 		if resp.Transactions, e = p.pendingBytes(ctx, peer, budget); e != nil {
 			return nil, localService(e)
 		}

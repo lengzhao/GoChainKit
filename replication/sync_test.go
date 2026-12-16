@@ -473,6 +473,8 @@ type sizedProtocol struct {
 	sizes map[core.ID]int
 }
 
+func (p sizedProtocol) EncodeTransaction(core.Transaction) ([]byte, error) { return []byte("t"), nil }
+
 func (p sizedProtocol) EncodeBlock(b core.Block) ([]byte, error) {
 	out := []byte(b.ID() + "|")
 	return append(out, make([]byte, max(0, p.sizes[b.ID()]-len(out)))...), nil
@@ -523,6 +525,11 @@ func TestSyncCarriesBlockAboveThePageBudgetAlone(t *testing.T) {
 	ctx := context.Background()
 	cursor := []byte("genesis")
 	for page := 0; page < 4 && string(cursor) != "c"; page++ {
+		// An outstanding transaction must not share the large block's page.
+		server.Pool = powTestPool{}
+		if page == 1 {
+			server.Pool = listPoWPool{txs: []core.Transaction{powTestBlock("pending")}}
+		}
 		var e error
 		if cursor, e = client.syncPeer(ctx, "server", cursor); e != nil {
 			t.Fatalf("page %d after %v: %v", page, imported, e)

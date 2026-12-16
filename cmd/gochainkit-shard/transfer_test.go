@@ -131,3 +131,44 @@ func TestAdjacentTransferQuery(t *testing.T) {
 		})
 	}
 }
+
+func TestOutboxPageLimits(t *testing.T) {
+	id := core.ID(strings.Repeat("a", 32))
+	m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindTransfer, Origin: 1, NextHop: 2, Dst: 2, Payload: sc.Transfer{Amount: 1}.Encode()}
+	for _, mode := range []string{"valid", "count", "pages", "limit", "empty", "overflow"} {
+		t.Run(mode, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				p := neighbor.Page{Block: id, NextHop: 2, Pages: 2, Count: 2, Items: [][]byte{m.Encode()}}
+				if r.URL.Query().Get("page") == "1" {
+					p.Index = 1
+					switch mode {
+					case "count":
+						p.Count = 3
+					case "pages":
+						p.Pages = 1
+					case "overflow":
+						p.Items = append(p.Items, m.Encode())
+					}
+				} else if mode == "empty" {
+					p.Items = nil
+				} else if mode == "limit" {
+					p.Count = 3
+				}
+				_ = json.NewEncoder(w).Encode(p)
+			}))
+			defer srv.Close()
+			c, e := neighbor.NewClient(srv.URL, srv.Client())
+			if e != nil {
+				t.Fatal(e)
+			}
+			got, e := outbox(t.Context(), c, 1, id, 2, 2)
+			if mode == "valid" {
+				if e != nil || len(got) != 2 {
+					t.Fatal(len(got), e)
+				}
+			} else if e == nil {
+				t.Fatal("invalid page accepted")
+			}
+		})
+	}
+}
