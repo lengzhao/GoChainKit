@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -30,11 +31,21 @@ import (
 
 const nbrK = 3
 
-// clusterServing serves the current ledger of a cluster's first member.
+// clusterServing serves the current ledger of a cluster's first online
+// node; with every node down the shard serves nothing.
 type clusterServing struct{ c *cluster }
 
 func (s clusterServing) local() (*neighbor.Local, error) {
-	n := s.c.nodes[0]
+	var n *clusterNode
+	for _, x := range s.c.nodes {
+		if x.online {
+			n = x
+			break
+		}
+	}
+	if n == nil {
+		return nil, fmt.Errorf("shard offline: %w", storagecap.ErrNotFound)
+	}
 	idx, e := heightapi.New(heightapi.Config{}, heightapi.Deps{Protocol: n.p, Ledger: n.store})
 	if e != nil {
 		return nil, e

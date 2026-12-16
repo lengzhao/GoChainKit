@@ -31,6 +31,7 @@
 # GATEWAY_LISTEN (127.0.0.1:28999), P2P_PORT/API_PORT bases, KEEP=1 leaves
 # the network running.
 # QUICK=1 runs just the account and 1 -> 2 transfer demo in a fresh directory.
+# RESTART=0 skips the restart check after the cross-shard transfers.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -145,11 +146,54 @@ cross_transfer() {
 		--timeout "$WAIT_TIMEOUT" --observe-timeout "$OBSERVE_TIMEOUT"
 	[ "$(field "$OUT" submitted.kind)" = xtransfer ] && [ "$(field "$OUT" submitted.dstShard)" = "$dst" ] && [ "$(field "$OUT" submitted.fee)" = "$fee" ] || die "$src->$dst transaction"
 	[ "$(field "$OUT" transfer.reached)" = True ] && [ "$(field "$OUT" transfer.status.status)" = credited ] && [ "$(field "$OUT" transfer.status.amount)" = "$amount" ] && [ "$(field "$OUT" transfer.status.dst)" = "$dst" ] || die "$src->$dst transfer tracking"
+	XID=$(field "$OUT" submitted.id); XSRC=$src
 	bal
 	echo "Shard $src: $sb -> $(field "$OUT" $(( src - 1 )).balance) | Shard $dst: $db -> $(field "$OUT" $(( dst - 1 )).balance)"
 	[ "$(field "$OUT" $(( src - 1 )).balance)" = $((sb - amount - fee)) ] && [ "$(field "$OUT" $(( src - 1 )).nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
 	[ "$(field "$OUT" $(( dst - 1 )).balance)" = $((db + amount)) ] && [ "$(field "$OUT" $(( dst - 1 )).nonce)" = "$dn" ] || die "$src->$dst destination credit/nonce"
 	pass "chain $src -> chain $dst: destination balance +$amount verified by transaction, fee $fee only on chain $src, only chain $src's nonce advanced"
+}
+
+start_gateway() {
+	"$BIN/gochainkit-shard" gateway --network "$NETDIR/network.json" --listen "$GATEWAY_LISTEN" >>"$R/gateway.log" 2>&1 &
+	gw=$!
+	for _ in $(seq 100); do
+		curl -fsS "$GATEWAY/v1/shards" 2>/dev/null | grep -q '"reachable":true' && ! curl -fsS "$GATEWAY/v1/shards" | grep -q '"reachable":false' && break
+		sleep 0.3
+	done
+}
+# accounts: balance and nonce per chain of a `balance --all` answer, without
+# the snapshot (head) each chain answered at.
+accounts() { python3 -c 'import json,sys; print(json.dumps([[a["shard"],a["balance"],a["nonce"]] for a in json.load(sys.stdin)]))' <<<"$1"; }
+# transfer_view: the gateway's per-transaction view of the last cross-shard
+# transfer, reduced to what must survive a restart (status, amount,
+# destination, processing block of every verified hop).
+transfer_view() {
+	curl -fsS "$GATEWAY/v1/transfers/$XSRC/$XID" | python3 -c 'import json,sys; v=json.load(sys.stdin)
+print(json.dumps({"status":v["status"],"amount":v.get("amount"),"dst":v.get("dst"),"blocks":[h.get("block") for h in v.get("hops",[]) if h.get("verified")]}))'
+}
+# restart_check: stop every node and the gateway, start them on the same
+# data, and require the same credited view and balances. Nothing about the
+# transfer is kept outside the chains' own blocks, receipts and lists.
+restart_check() {
+	local before after bals
+	before=$(transfer_view); bal; bals=$(accounts "$OUT")
+	echo "before restart: $before"
+	grep -q '"status": "credited"' <<<"$before" || die "transfer not credited before restart"
+	kill "$gw" 2>/dev/null || true; wait "$gw" 2>/dev/null || true
+	"$NET" stop >/dev/null
+	"$NET" start >/dev/null
+	start_gateway
+	for _ in $(seq 120); do
+		after=$(transfer_view 2>/dev/null || true)
+		[ "$after" = "$before" ] && break
+		sleep 1
+	done
+	echo "after restart:  $after"
+	[ "$after" = "$before" ] || die "transfer view changed across restart"
+	for _ in $(seq 60); do bal 2>/dev/null && [ "$(accounts "$OUT")" = "$bals" ] && break; sleep 1; done
+	[ "$(accounts "$OUT")" = "$bals" ] || die "balances changed across restart"
+	pass "restart of every node and the gateway: same credited view (source and destination blocks, amount) and balances"
 }
 
 echo; echo "== 1. platform, per-chain fees, one address on every chain"
@@ -164,6 +208,7 @@ pass "platform, per-chain fees, balance and nonce per chain"
 
 if [ "${QUICK:-0}" = 1 ]; then
 	cross_transfer 1 2 50 3
+	[ "${RESTART:-1}" = 1 ] && restart_check
 	echo "$OUT" >"$R/balances.json"
 	echo "Quick demo complete. Final balances: $R/balances.json"
 	exit 0
@@ -226,6 +271,7 @@ pass "the genuine chain-1 nonce-2 transaction still confirms"
 echo; echo "== 5. cross-shard to oneself both ways (neighbor credit, explicit chain 1)"
 cross_transfer 1 2 50 3
 cross_transfer 2 1 20 5
+[ "${RESTART:-1}" = 1 ] && restart_check
 
 echo; echo "== 6. the same contract on two chains"
 wallet compile --source "$ROOT/examples/contracts/counter.contract" --out "$DIR/counter.pkg"

@@ -445,3 +445,53 @@ func TestUnreadableOriginDoesNotRevokeArrival(t *testing.T) {
 		t.Fatal(k.t.History)
 	}
 }
+
+// adjacent builds the gateway's view of an adjacent transfer 1 -> 2 (the
+// shapes cmd/gochainkit-shard's transfer lookup returns): hop i is verified
+// in blocks[i] when non-empty; errs and clashes mark read failures and
+// contradictions per hop; hops bounds the number of hops answered.
+func adjacent(status string, final bool, hops int, blocks, errs, clashes [2]string) TransferStatus {
+	v := TransferStatus{Origin: 1, Tx: strings.Repeat("cd", 32), Dst: 2, Amount: 50, Status: status, Final: final}
+	roles := [2]string{"sent", "credited"}
+	for i := range hops {
+		h := TransferHop{Shard: uint64(i + 1), Slot: uint64(3 + 30*i), Error: errs[i], Conflict: clashes[i]}
+		if blocks[i] != "" {
+			h.Verified, h.Found, h.Role, h.Block, h.Final = true, true, roles[i], blocks[i], final
+		}
+		v.Hops = append(v.Hops, h)
+	}
+	if status == TransferUnknown {
+		v.Dst, v.Amount, v.Hops = 0, 0, nil
+	}
+	return v
+}
+
+// TestTrackerAdjacentRollbackTimeline replays the gateway answers of
+// TestAdjacentTransferAcrossRollbacks (cmd/gochainkit-shard): read failures
+// never revoke, a replaced source block or a destination on another source
+// fork revokes the arrival and never counts as one, and the credit on the
+// new branches is a re-credit.
+func TestTrackerAdjacentRollbackTimeline(t *testing.T) {
+	no := [2]string{}
+	tr := follow(
+		adjacent(TransferInFlight, false, 2, [2]string{"X"}, no, no),
+		adjacent(TransferCredited, false, 2, [2]string{"X", "T"}, no, no),
+		adjacent(TransferIncomplete, false, 1, no, [2]string{"source unavailable"}, no),
+		adjacent(TransferIncomplete, false, 2, [2]string{"X"}, [2]string{"", "destination unavailable"}, no),
+		adjacent(TransferCredited, false, 2, [2]string{"X", "T"}, no, no),
+		adjacent(TransferIncomplete, false, 1, no, no, [2]string{"source block changed"}),
+		adjacent(TransferUnknown, false, 0, no, no, no),
+		adjacent(TransferInFlight, false, 2, [2]string{"Y"}, no, no),
+		adjacent(TransferIncomplete, false, 2, [2]string{"Y"}, no, [2]string{"", "destination references another source block"}),
+		adjacent(TransferIncomplete, false, 2, [2]string{"Y"}, [2]string{"", "message list unavailable"}, no),
+		adjacent(TransferCredited, false, 2, [2]string{"Y", "T2"}, no, no),
+		adjacent(TransferCredited, true, 2, [2]string{"Y", "T2"}, no, no),
+	)
+	want := "included,arrived,incomplete,incomplete,arrived,incomplete!revoked!arrivalRevoked,unknown,included,incomplete,arrived!recredited,final"
+	if got := strings.Join(summary(tr), ","); got != want {
+		t.Fatalf("history\n %s\nwant\n %s", got, want)
+	}
+	if tr.Stage != "final" || strings.Join(tr.History[len(tr.History)-2].Blocks, ",") != "Y,T2" {
+		t.Fatalf("%+v", tr)
+	}
+}

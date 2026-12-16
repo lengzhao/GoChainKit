@@ -4,13 +4,25 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/shard"
 	"gopkg.in/yaml.v3"
+)
+
+// Verification modes (docs/sharding/2026-12-16-architecture.md §1).
+const (
+	// VerifyFull executes every shard in parallel and confirms neighbors from
+	// the local, fully validated history. It is the default.
+	VerifyFull = "full"
+	// VerifyLocal executes only the member's shard, keeps verified neighbor
+	// headers and messages and checks references with trusted full nodes.
+	VerifyLocal = "local"
 )
 
 // Node holds the local, non-consensus settings of one member's process. Every
@@ -20,9 +32,25 @@ type Node struct {
 	P2P       string   // libp2p listen multiaddr
 	API       string   // HTTP listen host:port
 	Seeds     []string // full multiaddrs with /p2p/<peer ID>
+	// Verify is VerifyFull (default) or VerifyLocal.
+	Verify string
 	// Neighbors maps each neighbor shard onto its members' API base URLs
-	// (http://host:port); the node reads neighbor blocks from them (D10).
+	// (http://host:port); a local-verification node reads neighbor blocks
+	// from them (D10).
 	Neighbors map[uint64][]string
+	// Trusted maps each neighbor shard onto trusted full nodes' API base
+	// URLs for that shard (local verification only).
+	Trusted map[uint64][]string
+	// Follow holds a full-verification node's listen addresses and seeds of
+	// every other shard it executes without signing.
+	Follow map[uint64]Endpoint
+}
+
+// Endpoint is where one shard of a full-verification node listens.
+type Endpoint struct {
+	P2P   string   `json:"p2p"`
+	API   string   `json:"api"`
+	Seeds []string `json:"seeds"`
 }
 
 // Production policy for one shard member, sized from protocol.md §13:
@@ -68,7 +96,13 @@ func m(kv ...string) map[string]string {
 	return out
 }
 
-// Graph builds the plugin graph for member of shard id.
+// Graph builds the plugin graph for member of shard id. A plain chain or a
+// one-shard platform runs that shard only and assembles no neighbor module.
+// With several shards the default is full verification: every shard runs in
+// this process with its own ledger, pool, executor, sync and API, neighbors
+// are read from the local ledgers, and only shards whose manifest lists
+// member get a signer, producer and voter. Local verification runs the
+// member's shard against remote neighbor data and trusted full nodes.
 func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any, error) {
 	s, e := mf.Shard(id)
 	if e != nil {
@@ -77,18 +111,179 @@ func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any
 	if _, e = s.Member(member); e != nil {
 		return nil, e
 	}
-	if n.Seeds == nil {
-		n.Seeds = []string{}
+	if n.Verify == "" {
+		n.Verify = VerifyFull
+	}
+	if n.Verify != VerifyFull && n.Verify != VerifyLocal {
+		return nil, fmt.Errorf("verify mode %q: want %s or %s", n.Verify, VerifyFull, VerifyLocal)
+	}
+	if mf.ShardCount == 1 || n.Verify == VerifyLocal {
+		p, e := shardGraph(mf, id, member, n.Directory, Endpoint{n.P2P, n.API, n.Seeds})
+		if e != nil {
+			return nil, e
+		}
+		if mf.ShardCount > 1 {
+			if e := neighborGraph(p, mf, id, n.Directory, n.Neighbors, n.Trusted, false); e != nil {
+				return nil, e
+			}
+		}
+		application(p, "", []string{""})
+		return p, nil
+	}
+	if len(n.Trusted) > 0 {
+		return nil, fmt.Errorf("trusted nodes need local verification")
+	}
+	p := map[string]any{}
+	var prefixes []string
+	for j := uint64(1); j <= mf.ShardCount; j++ {
+		ep, dir, signer := Endpoint{n.P2P, n.API, n.Seeds}, n.Directory, ""
+		if j != id {
+			f, ok := n.Follow[j]
+			if !ok {
+				return nil, fmt.Errorf("full verification: no endpoints for shard %d", j)
+			}
+			ep, dir = f, filepath.Join(n.Directory, "shards", fmt.Sprint(j))
+		}
+		if sj, _ := mf.Shard(j); sj != nil {
+			if _, e := sj.Member(member); e == nil {
+				signer = member
+			}
+		}
+		sub, e := shardGraph(mf, j, signer, dir, ep)
+		if e != nil {
+			return nil, e
+		}
+		pre := shardPrefix(j)
+		if e := neighborGraph(sub, mf, j, dir, nil, nil, true); e != nil {
+			return nil, e
+		}
+		for k, v := range rename(sub, pre) {
+			p[k] = v
+		}
+		prefixes = append(prefixes, pre)
+	}
+	for k, v := range shared(mf, id, member, n.Directory) {
+		p[k] = v
+	}
+	p["neighbor-hub"] = plugin("replication/neighbor/hub", nil, nil)
+	for _, pre := range prefixes {
+		if pre != shardPrefix(id) {
+			delete(p, pre+"api-ops") // the process reports its own shard
+		}
+	}
+	if len(n.Follow) != int(mf.ShardCount)-1 {
+		return nil, fmt.Errorf("full verification: follow endpoints for %d shards, platform has %d others", len(n.Follow), mf.ShardCount-1)
+	}
+	application(p, shardPrefix(id), prefixes)
+	return p, nil
+}
+
+func shardPrefix(id uint64) string { return fmt.Sprintf("s%d-", id) }
+
+// sharedPlugins are process-wide in a full-verification graph: one keystore,
+// one p2p identity, one signature verifier.
+var sharedPlugins = []string{"verifier", "key-secret", "keys", "identity", "signer", "neighbor-hub"}
+
+func shared(mf *shard.Manifest, id uint64, member, dir string) map[string]any {
+	p, _ := shardGraph(mf, id, member, dir, Endpoint{})
+	out := map[string]any{}
+	for _, k := range sharedPlugins {
+		if v, ok := p[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// rename prefixes every plugin of a shard graph and its references to them,
+// leaving the shared plugins alone.
+func rename(sub map[string]any, pre string) map[string]any {
+	local := map[string]bool{}
+	for k := range sub {
+		local[k] = !slices.Contains(sharedPlugins, k)
+	}
+	name := func(v string) string {
+		if local[v] {
+			return pre + v
+		}
+		return v
+	}
+	out := map[string]any{}
+	for k, v := range sub {
+		if !local[k] {
+			continue
+		}
+		pl := maps.Clone(v.(map[string]any))
+		switch d := pl["deps"].(type) {
+		case map[string]string:
+			nd := map[string]string{}
+			for dk, dv := range d {
+				nd[dk] = name(dv)
+			}
+			pl["deps"] = nd
+		case map[string]any:
+			nd := map[string]any{}
+			for dk, dv := range d {
+				switch x := dv.(type) {
+				case string:
+					nd[dk] = name(x)
+				case []string:
+					l := make([]string, len(x))
+					for i, s := range x {
+						l[i] = name(s)
+					}
+					nd[dk] = l
+				default:
+					nd[dk] = dv
+				}
+			}
+			pl["deps"] = nd
+		}
+		out[pre+k] = pl
+	}
+	return out
+}
+
+// application adds the process entry: capability report of the member's
+// shard (prefix own) and one node per shard prefix.
+func application(p map[string]any, own string, prefixes []string) {
+	sources := []string{own + "ledger", own + "pool", own + "importer", own + "replication", own + "api"}
+	if _, ok := p[own+"producer"]; ok {
+		sources = append(sources, own+"producer")
+	}
+	p["capability-snapshot"] = plugin("node/capabilities", map[string]any{"names": sources}, map[string]any{"sources": sources})
+	p[own+"api-ops"].(map[string]any)["deps"].(map[string]any)["capabilities"] = "capability-snapshot"
+	var apis, networks, nodes []string
+	for _, pre := range prefixes {
+		apis, networks, nodes = append(apis, pre+"api"), append(networks, pre+"network"), append(nodes, pre+"node")
+	}
+	node := nodes[0]
+	if len(nodes) > 1 {
+		p["node"] = plugin("node/group", nil, map[string]any{"nodes": nodes})
+		node = "node"
+	}
+	p["main"] = plugin("node/application", nil, map[string]any{"capabilities": own + "api-ops", "node": node, "apis": apis, "networks": networks})
+}
+
+// shardGraph is one shard's chain: ledger, pool, execution, p2p sync and API.
+// member signs for the shard (sealer and voter); empty member follows it.
+func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep Endpoint) (map[string]any, error) {
+	s, e := mf.Shard(id)
+	if e != nil {
+		return nil, e
+	}
+	if ep.Seeds == nil {
+		ep.Seeds = []string{}
 	}
 	pol := defaultPolicy(mf)
 	network := mf.Network(id)
 	p := map[string]any{
 		"members":     plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil),
 		"verifier":    plugin("keystore/ed25519/verifier", nil, nil),
-		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "evidenceFile": filepath.Join(n.Directory, "block-evidence.jsonl")}, m("members", "members", "verifier", "verifier")),
+		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "emptyBlocks": true, "evidenceFile": filepath.Join(dir, "block-evidence.jsonl")}, m("members", "members", "verifier", "verifier")),
 		"choice":      plugin("protocol/composed/poa/choice", nil, m("members", "members", "verifier", "verifier")),
 		"protocol":    plugin("protocol/composed", map[string]any{"network": network, "genesisTime": mf.GenesisTime, "producer": hex.EncodeToString([]byte(member)), "stateCommitment": mf.StateCommitment}, m("model", "model", "rule", "rule", "choice", "choice")),
-		"backend":     plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(n.Directory, "chain.db")}, nil),
+		"backend":     plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(dir, "chain.db")}, nil),
 		"metrics":     plugin("api/metrics", nil, nil),
 		"ledger":      plugin("storage/kv", nil, m("protocol", "protocol", "backend", "backend", "observer", "metrics")),
 		"pool":        plugin("mempool/memory", map[string]any{"maxTransactions": pol.PoolTransactions, "maxBytes": pol.PoolBytes, "maxPerSender": pol.PerSender, "nonceWindow": pol.PerSender}, m("protocol", "protocol", "ledger", "ledger", "observer", "metrics")),
@@ -97,21 +292,34 @@ func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any
 		"builder":     plugin("builder/basic", map[string]any{"maxTransactionBytes": mf.Limits.MaxBlockBytes, "maxTransactions": mf.Limits.MaxBlockTransactions, "maxBuildTime": pol.BuildTime}, m("protocol", "protocol", "ledger", "ledger", "pool", "pool", "executor", "executor", "selector", "selector")),
 		"host":        plugin("node/coordinator", nil, m("protocol", "protocol", "ledger", "ledger", "builder", "builder", "executor", "executor", "pool", "pool")),
 		"key-secret":  plugin("keystore/secret/env", map[string]any{"environment": "GOCHAINKIT_KEYSTORE_PASSWORD"}, nil),
-		"keys":        plugin("keystore/encrypted-file", map[string]any{"directory": filepath.Join(n.Directory, "keys")}, m("secret", "key-secret")),
-		"signer":      plugin("keystore/signer", map[string]any{"keyID": consensusKey, "unlocked": true}, m("store", "keys")),
-		"producer":    plugin("protocol/composed/poa/sealer", map[string]any{"slotFile": filepath.Join(n.Directory, "sealer-slot.json")}, m("rule", "rule", "signer", "signer", "observer", "metrics")),
-		"voter":       plugin("protocol/composed/poa/voter", map[string]any{"lockFile": filepath.Join(n.Directory, "vote-lock.json"), "evidenceFile": filepath.Join(n.Directory, "evidence.jsonl")}, m("choice", "choice", "ledger", "ledger", "router", "router", "signer", "signer", "rules", "rule", "inputs", "protocol")),
+		"keys":        plugin("keystore/encrypted-file", map[string]any{"directory": filepath.Join(dir, "keys")}, m("secret", "key-secret")),
 		"identity":    plugin("network/identity", map[string]any{"keyID": p2pKey}, m("store", "keys")),
-		"network":     plugin("network/libp2p", map[string]any{"listen": []string{n.P2P}, "seeds": n.Seeds}, m("protocol", "protocol", "identity", "identity")),
+		"network":     plugin("network/libp2p", map[string]any{"listen": []string{ep.P2P}, "seeds": ep.Seeds}, m("protocol", "protocol", "identity", "identity")),
 		"importer":    plugin("replication/importer", nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "pool", "pool", "observer", "metrics")),
 		"router":      plugin("network/router", map[string]any{}, m("network", "network")),
 		"replication": plugin("replication/sync", map[string]any{"interval": pol.SyncInterval}, m("protocol", "protocol", "ledger", "ledger", "pool", "pool", "network", "network", "router", "router", "importer", "importer", "observer", "metrics")),
-		"consensus":   plugin("consensus/authority", map[string]any{"interval": pol.ConsensusTick}, m("protocol", "protocol", "ledger", "ledger", "builder", "builder", "importer", "importer", "replication", "replication", "producer", "producer")),
+		"consensus":   plugin("consensus/authority", map[string]any{"interval": pol.ConsensusTick}, m("protocol", "protocol", "ledger", "ledger", "builder", "builder", "importer", "importer", "replication", "replication")),
 		"api-query":   plugin("api/query", nil, m("protocol", "protocol", "ledger", "ledger", "pool", "pool")),
 		"api-model":   plugin("api/http/account", nil, m("protocol", "protocol", "query", "api-query")),
-		"api-ops":     plugin("api/http/ops", nil, map[string]any{"capabilities": "capability-snapshot", "ledger": "ledger", "pool": "pool", "network": "network", "height": "protocol", "metrics": "metrics", "storage": []string{"backend"}}),
-		"api":         plugin("api/http", map[string]any{"listen": n.API}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model"}, "observer": "metrics"}),
-		"node":        plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api", "voter"}}),
+		"api-ops":     plugin("api/http/ops", nil, map[string]any{"ledger": "ledger", "pool": "pool", "network": "network", "height": "protocol", "metrics": "metrics", "storage": []string{"backend"}}),
+		"api":         plugin("api/http", map[string]any{"listen": ep.API}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model"}, "observer": "metrics"}),
+		// Missed slots are filled by deterministic empty blocks
+		// (2026-12-16-architecture.md §2), built by every node.
+		"empty": plugin("protocol/composed/poa/empty", nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "importer", "importer", "rule", "rule")),
+		"node":  plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api", "empty"}}),
+	}
+	// Signing is separate from verification: only the shard's own members
+	// assemble its sealer and voter; everyone else validates and follows.
+	if member != "" {
+		if _, e := s.Member(member); e != nil {
+			return nil, e
+		}
+		p["signer"] = plugin("keystore/signer", map[string]any{"keyID": consensusKey, "unlocked": true}, m("store", "keys"))
+		p["producer"] = plugin("protocol/composed/poa/sealer", map[string]any{"slotFile": filepath.Join(dir, "sealer-slot.json")}, m("rule", "rule", "signer", "signer", "observer", "metrics"))
+		p["voter"] = plugin("protocol/composed/poa/voter", map[string]any{"lockFile": filepath.Join(dir, "vote-lock.json"), "evidenceFile": filepath.Join(dir, "evidence.jsonl")}, m("choice", "choice", "ledger", "ledger", "router", "router", "signer", "signer", "rules", "rule", "inputs", "protocol"))
+		p["consensus"].(map[string]any)["deps"].(map[string]string)["producer"] = "producer"
+		node := p["node"].(map[string]any)["deps"].(map[string]any)
+		node["workers"] = append(node["workers"].([]string), "voter")
 	}
 	// Shard mode (protocol.md D4–D8, cross-shard.md D9–D11): the model
 	// rejects misdirected transactions, sends cross-shard transfers to its
@@ -119,11 +327,6 @@ func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any
 	// is no claim verifier: claims are invalid under the neighbor protocol.
 	cfg := shardConfig(mf, id)
 	p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "fees": feeTable(s), "shard": map[string]any{"platform": cfg.Platform, "id": cfg.ID, "count": cfg.Count}}, m("signatures", "verifier"))
-	if mf.ShardCount > 1 {
-		if e := neighborGraph(p, mf, id, n); e != nil {
-			return nil, e
-		}
-	}
 	// Contracts (contract-vm.md): deploy and call transactions run in
 	// contract/vm against the block journal. Requests and pool entries must
 	// fit a compressed deploy package.
@@ -135,47 +338,62 @@ func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any
 		}
 		deps["contracts"], deps["journals"] = "contracts", "journals"
 		model["deps"] = deps
-		p["contracts"] = plugin("contract/vm", map[string]any{"cacheDir": filepath.Join(n.Directory, "contract-cache")}, nil)
+		p["contracts"] = plugin("contract/vm", map[string]any{"cacheDir": filepath.Join(dir, "contract-cache")}, nil)
 		p["journals"] = plugin("storage/journal", nil, nil)
 		p["api-query"].(map[string]any)["config"] = map[string]any{"maxTransactionBytes": account.MaxContractTransactionBytes}
 		p["api"].(map[string]any)["config"].(map[string]any)["maxRequestBytes"] = 5 << 20
 	}
-	sources := []string{"ledger", "pool", "importer", "replication", "producer", "api"}
-	p["capability-snapshot"] = plugin("node/capabilities", map[string]any{"names": sources}, map[string]any{"sources": sources})
-	p["main"] = plugin("node/application", nil, map[string]any{"capabilities": "api-ops", "node": "node", "apis": []string{"api"}, "networks": []string{"network"}})
 	return p, nil
 }
 
 // neighborGraph enables the neighbor-reference protocol on a shard node
 // (protocol.md D3, cross-shard.md D10): the protocol binds its layout and
 // resolves references through replication/neighbor, which verifies neighbor
-// headers with the PoA neighbor verifier, archives them in neighbor.db and
-// prefetches from the neighbors' members. The node serves its own chain and
-// that archive on the read-only /v1/shards/{id}/... routes.
-func neighborGraph(p map[string]any, mf *shard.Manifest, id uint64, n Node) error {
+// headers with the PoA neighbor verifier and archives them in neighbor.db.
+// Data comes from the neighbor shards this process executes itself (local:
+// the process hub, full verification) or from the neighbors'
+// members (endpoints), cross-checked with trusted full nodes (local
+// verification). The node serves its own chain and that archive on the
+// read-only /v1/shards/{id}/... routes.
+func neighborGraph(p map[string]any, mf *shard.Manifest, id uint64, dir string, endpoints, trusted map[uint64][]string, local bool) error {
 	layouts, raws, e := neighborIdentities(mf)
 	if e != nil {
 		return e
 	}
 	self := layouts[id-1]
 	var shards []map[string]any
-	endpoints := map[string][]string{}
+	urls, trust := map[string][]string{}, map[string][]string{}
 	for _, nb := range mf.Neighbors(id) {
-		urls := n.Neighbors[nb]
-		if len(urls) == 0 {
+		switch {
+		case local:
+		case len(endpoints[nb]) == 0:
 			return fmt.Errorf("shard %d: no API endpoints for neighbor shard %d", id, nb)
+		case len(trusted[nb]) == 0:
+			return fmt.Errorf("shard %d: local verification needs trusted full nodes for neighbor shard %d", id, nb)
+		default:
+			urls[fmt.Sprint(nb)], trust[fmt.Sprint(nb)] = endpoints[nb], trusted[nb]
 		}
-		endpoints[fmt.Sprint(nb)] = urls
-		shards = append(shards, map[string]any{"layout": layouts[nb-1], "members": mf.Shards[nb-1].Validators(), "genesis": raws[nb-1]})
+		shards = append(shards, map[string]any{"layout": layouts[nb-1], "members": mf.Shards[nb-1].Validators(), "genesis": raws[nb-1], "emptyBlocks": true})
 	}
 	proto := p["protocol"].(map[string]any)
 	proto["config"].(map[string]any)["shard"] = self
 	proto["deps"].(map[string]string)["references"] = "neighbors"
 	p["neighbor-verifier"] = plugin("protocol/composed/poa/neighbor-verifier", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "shards": shards}, m("verifier", "verifier"))
-	p["neighbor-backend"] = plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(n.Directory, "neighbor.db")}, nil)
-	p["neighbors"] = plugin("replication/neighbor", map[string]any{"layout": self, "endpoints": endpoints}, m("verifier", "neighbor-verifier", "backend", "neighbor-backend"))
+	p["neighbor-backend"] = plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(dir, "neighbor.db")}, nil)
+	cfg := map[string]any{"layout": self, "endpoints": urls}
+	deps := map[string]any{"verifier": "neighbor-verifier", "backend": "neighbor-backend"}
+	if local {
+		deps["hub"] = "neighbor-hub"
+	} else {
+		cfg["trusted"] = trust
+	}
+	p["neighbors"] = plugin("replication/neighbor", cfg, deps)
 	p["api-height"] = plugin("api/height", nil, m("protocol", "protocol", "ledger", "ledger"))
-	p["api-neighbor"] = plugin("replication/neighbor/server", map[string]any{"shard": id}, m("protocol", "protocol", "ledger", "ledger", "heights", "api-height", "neighbors", "neighbors"))
+	srv := m("protocol", "protocol", "ledger", "ledger", "heights", "api-height", "neighbors", "neighbors")
+	if local {
+		srv["hub"] = "neighbor-hub"
+	}
+	p["api-neighbor"] = plugin("replication/neighbor/server", map[string]any{"shard": id}, srv)
 	api := p["api"].(map[string]any)["deps"].(map[string]any)
 	api["modules"] = append(api["modules"].([]string), "api-neighbor")
 	node := p["node"].(map[string]any)["deps"].(map[string]any)

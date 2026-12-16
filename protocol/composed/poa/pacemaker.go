@@ -114,7 +114,8 @@ func (v *Voter) pace(ctx context.Context, head core.ID) error {
 	}
 	v.mu.Unlock()
 	due, view, e := v.deadline(p, now)
-	if e != nil || v.deps.Signer == nil {
+	if e != nil || v.deps.Signer == nil || v.deps.Rules.EmptyBlocks() {
+		// Empty blocks fill missed slots without timeout votes.
 		return nil
 	}
 	h := p.Header.Height + 1

@@ -63,6 +63,10 @@ type clusterNode struct {
 	signer signcap.Signer
 	online bool
 	group  int
+	// observer marks a non-member full node: it never signs or votes but
+	// builds empty blocks when the rule enables them.
+	observer bool
+	empty    *EmptyWorker
 	// finalized is the last finalized checkpoint observed, to check monotonicity.
 	finalized Checkpoint
 }
@@ -91,6 +95,45 @@ type cluster struct {
 	// layout and refs enable the neighbor-reference protocol.
 	layout *shardcap.Layout
 	refs   shardcap.ReferenceSource
+	// emptyBlocks enables deterministic empty blocks instead of timeout
+	// certificates; every node then runs an EmptyWorker.
+	emptyBlocks bool
+}
+
+// clusterImporter imports through the simulated replication path.
+type clusterImporter struct {
+	c *cluster
+	n *clusterNode
+}
+
+func (i clusterImporter) Protocol() core.ProtocolDescriptor { return i.n.p.Protocol() }
+func (i clusterImporter) LedgerID() *core.LedgerIdentity    { return i.n.store.LedgerID() }
+func (i clusterImporter) Import(_ context.Context, b core.Block, _ *core.ExecutionResult) error {
+	return i.c.deliver(i.n, b)
+}
+
+// observe adds a started non-member full node.
+func (c *cluster) observe() *clusterNode {
+	n := &clusterNode{index: len(c.nodes), dir: c.t.TempDir(), observer: true}
+	c.nodes = append(c.nodes, n)
+	c.start(n)
+	return n
+}
+
+// key is the signing key of n: a member's, or a fresh non-member key.
+func (c *cluster) key(n *clusterNode) ed25519.PrivateKey {
+	if n.observer {
+		return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0xee, byte(n.index)}, 16))
+	}
+	return c.keys[n.index]
+}
+
+// producer is n's producer identity.
+func (c *cluster) producer(n *clusterNode) []byte {
+	if n.observer {
+		return []byte(fmt.Sprintf("observer-%02d", n.index))
+	}
+	return []byte(c.members[n.index].ID)
 }
 
 func newCluster(t *testing.T, n int) *cluster {
@@ -147,7 +190,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.rule, e = New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Clock: c.clock}, Deps{Members: members, Verifier: &suite.Verifier{}})
+	n.rule, e = New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Clock: c.clock, EmptyBlocks: c.emptyBlocks}, Deps{Members: members, Verifier: &suite.Verifier{}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -159,7 +202,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.p, e = composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, Producer: []byte(c.members[n.index].ID), StateCommitment: "state-tree/v1", Clock: c.clock, Shard: c.layout, References: c.refs}, model, n.rule, n.choice)
+	n.p, e = composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, Producer: c.producer(n), StateCommitment: "state-tree/v1", Clock: c.clock, Shard: c.layout, References: c.refs}, model, n.rule, n.choice)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -174,7 +217,7 @@ func (c *cluster) start(n *clusterNode) {
 		t.Fatal(e)
 	}
 	keys := keystore.NewMemory()
-	if e = keys.Create(c.ctx, "consensus", c.keys[n.index]); e != nil {
+	if e = keys.Create(c.ctx, "consensus", c.key(n)); e != nil {
 		t.Fatal(e)
 	}
 	n.signer, e = custody.New(custody.Config{KeyID: "consensus"}, custody.Deps{Store: keys})
@@ -188,6 +231,12 @@ func (c *cluster) start(n *clusterNode) {
 	n.voter, e = NewVoter(VoterConfig{LockFile: filepath.Join(n.dir, "vote-lock.json"), Clock: c.clock}, VoterDeps{Choice: n.choice, Ledger: n.store, Router: nopRouter{}, Signer: n.signer, Rules: n.rule, Inputs: n.p})
 	if e != nil {
 		t.Fatal(e)
+	}
+	if c.emptyBlocks {
+		n.empty, e = NewEmptyWorker(EmptyConfig{Clock: c.clock}, EmptyDeps{Protocol: n.p, Ledger: n.store, Executor: n.exec, Importer: clusterImporter{c, n}, Rule: n.rule})
+		if e != nil {
+			t.Fatal(e)
+		}
 	}
 	n.online = true
 }
@@ -507,6 +556,10 @@ func (c *cluster) settle() {
 			}
 		}
 		c.syncAll()
+		if c.fillEmpty() {
+			progressed = true
+			c.syncAll()
+		}
 		c.vote()
 		if c.timeouts() {
 			progressed = true
@@ -516,6 +569,23 @@ func (c *cluster) settle() {
 		}
 	}
 	c.t.Fatal("cluster did not settle")
+}
+
+// fillEmpty lets every online node build the empty block of a missed slot
+// on its head; it reports whether any was imported.
+func (c *cluster) fillEmpty() bool {
+	built := false
+	for _, n := range c.nodes {
+		if !n.online || n.empty == nil {
+			continue
+		}
+		ok, e := n.empty.Step(c.ctx)
+		if e != nil {
+			c.t.Fatalf("node %02d empty block: %v", n.index, e)
+		}
+		built = built || ok
+	}
+	return built
 }
 
 // timeouts lets every online member pace its timeout for the next height

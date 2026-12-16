@@ -15,9 +15,10 @@ import (
 // selects, caches and archives them without knowing the encoding.
 
 // NeighborScore orders competing neighbor heads (consensus.md §4): justified
-// height, then view, then height; equal scores prefer the smaller block ID.
+// height, then view, then signed (non-empty) blocks since genesis, then
+// height; equal scores prefer the smaller block ID.
 type NeighborScore struct {
-	Justified, View, Height uint64
+	Justified, View, Height, Signed uint64
 }
 
 // Less reports s < o.
@@ -27,6 +28,9 @@ func (s NeighborScore) Less(o NeighborScore) bool {
 	}
 	if s.View != o.View {
 		return s.View < o.View
+	}
+	if s.Signed != o.Signed {
+		return s.Signed < o.Signed
 	}
 	return s.Height < o.Height
 }
@@ -50,7 +54,9 @@ type NeighborHeader struct {
 	// Refs maps each neighbor this block references onto the referenced
 	// block ID (protocol.md 双向校验 reads it back).
 	Refs map[uint64]core.ID
-	Raw  []byte
+	// Empty marks an unsigned deterministic empty block.
+	Empty bool
+	Raw   []byte
 }
 
 // Clone deep-copies h.
