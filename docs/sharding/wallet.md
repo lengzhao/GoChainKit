@@ -45,7 +45,7 @@
 | `call --shard k --contract a --function f [--arg type:value]... --gas g [--fee f] [--result type]` | 在链 k 调用合约；`--result` 按类型解码返回值 |
 | `submit --file f` | 提交离线签好的交易（按签名数据中的 `Shard` 路由；跨片时从签名数据中读取目的链、收款方和金额） |
 | `tx --id [--shard k]` / `receipt --id --shard k [--wait]` | 查询交易状态和回执（转账回执，或合约的 status、gasUsed、fee、refund、events、output） |
-| `track --origin k --id tx [--wait --until included\|arrived\|final]` | 按源链和原交易 ID 逐跳跟踪跨片转账（S6），见下文 |
+| `track --origin k --id tx [--wait --until included\|arrived\|final]` | 按源链和原交易 ID 跟踪跨片转账（逐笔查询），见下文 |
 
 通用参数：`--keystore`、`--key`、`--api`（网关地址）、`--wait`、`--timeout`、`--observe-timeout`、`--until`。
 
@@ -59,7 +59,7 @@
 
 **`--wait`**：等待执行链确认，并打印回执。对跨片转账，再按 `--until`（默认 `arrived`）跟踪，在 `--observe-timeout` 内输出 `transfer` 字段（同 `track`）。网关没有 S6 接口时，退回下面的余额观察。
 
-## 跨片转账跟踪（S6）
+## 跨片转账跟踪（逐笔查询）
 
 当前网关的 `GET /v1/transfers/{origin}/{tx}` 支持相邻片转账。`origin` 从 1 开始，`tx` 是 64 位十六进制交易 ID。网关从源片已有的执行回执读取消息，核对平台、源片、交易 ID 和目的片，并确认源块仍在规范链上。目的片在源槽 + K 的规范块必须沿正确方向引用该源块哈希。节点执行这个块时会处理该方向的整批入站消息，因此网关可以据此判断到账，无需向源片回发跨片回执。
 
@@ -144,23 +144,26 @@ scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_
 
 所有测试账户使用同一组密钥，在每条链上都有创世余额。报告写到 `$DEMO_DIR/reports/wallet-demo.json`。
 
-> 以下为旧版零起始编号的历史结果。
+### 验收结果（2026-12-17）
 
-2026-12-14 在本机（main 9816926 + 本分支，2 链 × 1 节点）一次跑通，10 项检查全部通过（跨片一项按修正后的“未验证观察”口径复跑）：
+版本：main 289dbdb 加本分支（只改了演示脚本和本文档）。环境：本机 macOS，2 链 × 4 个 PoA 成员，K=2 槽（2 秒一槽），开启合约。命令为 `DEMO_DIR=… FULL_CHECK=1 scripts/shard-wallet-demo.sh`。19 项检查一次全部通过：
 
 | 检查 | 结果 |
 | --- | --- |
-| 平台、费表、同一地址查询所有链 | `fees --all` 返回两链不同费表；`balance --all` 列出各链余额和 nonce |
-| 链 0 转账，不给 `--fee` | 按链 0 报价收费 1；链 0 余额减少 101，nonce 变为 1；链 1 账户不变 |
-| 离线签名后在链 1 提交 | 按平台文件中的链 1 费表报价收费 2；签名阶段不访问网络；提交后确认 |
-| 缺少 `--shard`；`--fee` 低于执行链报价 | CLI 在签名前报错（链 1 转账给 1 低于 2；链 0 跨片给 2 低于 3） |
-| 重复提交已确认交易；复用 nonce | 钱包报 `duplicate transaction`；链返回 422 |
-| 签名后改 `Shard`、删 `Shard`、改 `DstShard`；用链 1 的 ID 签链 0 的交易 | 直接发给网关，均为 4xx，由链拒绝 |
-| 链 0 的交易直接投给链 1 节点 | 421 `{"code":"wrong_shard","expected":0}` |
-| 跨片转给自己，链 0 → 链 1，50 | 链 0 收费 3、扣 53、nonce +1；链 1 余额 +50、nonce 不变；钱包输出 `observation` = balance_increase_observed、`verified` = false |
-| 跨片转给自己，链 1 → 链 0，20（显式目的链 0） | 链 1 收费 5、扣 25、nonce +1；链 0 余额 +20、nonce 不变 |
-| 同一合约部署到两条链 | 地址不同，都与钱包预先算出的一致；费用上限分别为 gas×1、gas×2，回执 fee = gasUsed × 该链 gasPrice |
-| 两链独立调用 | 链 0 `Incr(5)`、链 1 `Incr(7)`；链 0 `Fail(99)` revert；之后链 0 `Count`=5、链 1 `Count`=7；在链 1 调用链 0 的合约失败 |
+| 平台、各链费表、同一地址查询所有链 | 链 1 费率 1/3/gas 1，链 2 为 2/5/gas 2；`balance --all` 返回各链余额和 nonce |
+| 链 1 转账，不给 `--fee` | 按链 1 报价收费 1；链 2 账户不变 |
+| 离线签名后在链 2 提交 | 按平台文件中的链 2 报价收费 2，确认 |
+| 缺少 `--shard`；`--fee` 低于报价；重复提交；复用 nonce | 签名前报错；签名前报错；`duplicate transaction`；422 |
+| 签名后改或删 `Shard`、改 `DstShard`；他链 ID 签名；错投他链节点 | 链拒绝（4xx）；链拒绝；421 `wrong_shard` |
+| 链 1 → 链 2 转给自己 2⁶⁴ 最小单位 | 按交易 ID 核验到账：阶段依次为 included、arrived；链 1 扣 2⁶⁴+3、nonce +1；链 2 +2⁶⁴、nonce 不变 |
+| 同一笔跟踪到终局 | `track --until final`：stage = final，每一跳都已核验且处理块已终局 |
+| 停掉链 2 全部成员 | 单次读取为 incomplete，目的跳带读取错误，没有撤销标记；恢复后历史为 incomplete…final，处理块不变，没有撤销或重新到账 |
+| 链 2 → 链 1 转给自己 20 | 阶段依次为 included、arrived；链 2 收费 5、nonce +1；链 1 +20 |
+| 重启全部节点和网关 | 重启前已终局；重启后逐笔视图（状态、金额、目的链、各跳处理块）和各链余额、nonce 不变，仍为终局：没有重复入账，终局没有回退 |
+| 同一合约部署到两条链 | 两链得到同一个代码地址，与钱包推算的一致；费用上限分别为 gas×1、gas×2，回执 fee = gasUsed × 该链 gasPrice；同链重复部署 revert |
+| 两链独立调用 | 链 1 `Incr(5)`、链 2 `Incr(7)`；`Fail` revert 不留状态；之后两链 `Count` 分别为 5 和 7；调用没人部署过的地址失败；回执和 `tx` 查询正常 |
+| 相邻片合约调用 | 链 1 的 `Ping` 不需要第二笔交易，就在链 2 执行 `Pong(11)`；失败的目标调用记为 failed，不改状态；消息终局后与 Ping 对应 |
+| 收敛 | 所有全量副本的终局都在推进，每片对新的终局块一致 |
 
 单元测试（`go test ./cmd/gochainkit-wallet`）覆盖：
 - 同一密钥签三条链，只有指定链接受，其他链返回 `WrongShardError{Expected}`；
@@ -176,28 +179,12 @@ scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_
 
 ## 已知问题（不在钱包）
 
-- **邻片引用遇到分叉时节点退出（S5）**：在 2 链 × 4 节点上运行同一示例，前 9 项通过。部署 4.8 MB 合约前后，每条链各有 2 个成员退出：
-  - 链 0：`link 1: shard 1@21 references another branch of this shard at slot 19`；
-  - 链 1：`link 0 reference 0@20 invalid: shard 0 block … does not extend the previous reference …`。
+- **合约首调超时会让节点退出**：`contract/vm` 默认执行超时 30 s，首次调用包含 4.8 MB Wasm 的编译。本机高负载（负载平均值 70–80）时曾超时；按 D18，节点进程退出，交易池里的交易丢失。负载正常时没有复现。
 
-  即源链在槽 19、20 附近改选后，引用了旧分支的邻片块使节点直接停机，没有联动回滚。这属于 S5（跨片改选、联动回滚与恢复）。日志已附在任务卡片上。
-- **合约首调超时会让节点退出**：`contract/vm` 默认执行超时 30 s，首次调用包含 4.8 MB Wasm 的编译。本机高负载（负载平均值 70–80）时曾超时；按 D18，节点进程退出，交易池里的交易丢失。本次负载约 8 时没有复现。
-- **网关账户查询**：S1 之后，网关的 `GET /v1/accounts/{addr}` 需要 `?shard=`。钱包使用 `/v1/shards/{k}/accounts/{addr}`，两者等价。
+## 本期范围
 
-## 与目标的差距
+S6 已取消，本期只验收相邻片。以下各项**不验收、不计为通过**：
+- **多跳转发**：经过中间片的跨片转账。逐笔查询和钱包跟踪的数据结构都按逐跳设计，相邻片就是一跳；多跳场景只做过模拟回归。
+- **跨片联动回滚**：源链改选导致目的链已到账被撤销、再在新分支重新到账。钱包对撤销和重新到账的判断有模拟回归测试（见上文单元测试和 `track_test.go`），但实网上没有构造这种改选。
 
-- **多跳跟踪的模拟测试**：`track` 和跨片 `--wait` 按 S6 草稿 #59（ab135d7）的 `GET /v1/transfers/{origin}/{tx}` 实现，并用模拟视图回归测试（`track_test.go`）覆盖：
-  - 各阶段映射；
-  - 源链回滚后重新到账；
-  - 仅目的链回滚；
-  - 直接换块：同一事件标撤销和重新到账，之后重复视图不再产生事件；
-  - 旧分支只包含、未到账：新分支的到账（经过 unknown，或一次轮询直接切过去）都按首次到账报告，不标 `recredited`；
-  - 网关返回另一笔交易（origin 或 tx 不符）时报错；
-  - 跟踪预算独立于 `--timeout`；
-  - 错误的等待参数和超过 32 位的片号在任何请求前被拒，`transfer`、`submit` 不广播；
-  - 读不到不算撤销、冲突记录算撤销；
-  - 链头前进不产生事件；
-  - 命令参数和超时；
-  - 无 S6 接口时回退，以及 JSON 404 不回退。
-
-  S6（#57、#59）正式合入 main 后，再在真实多跳网络上联调，并在示例中补充多跳和重组演练。
+本期在实网上验证的回滚相关性质：读取失败不误报撤销（停掉目的链）；重启后不重复入账、终局不回退。冲突记录不误报到账、按交易核对引用，由 `track_test.go`（`TestCreditNeedsConsistentHops`、`TestTrackConflictingCreditDoesNotReachFinal`、`TestUnreadableOriginDoesNotRevokeArrival`）和节点、网关测试（`TestAdjacentTransferQuery`、`TestAdjacentTransferAcrossRollbacks`、`TestNeighborCreditAfterK`、`TestReplayAfterReopen`）覆盖。

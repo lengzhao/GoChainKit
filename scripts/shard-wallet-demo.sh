@@ -15,7 +15,11 @@
 #   5. cross-shard transfers to oneself 1 -> 2 and 2 -> 1 (S4 neighbor
 #      credit: no relay, claim or second signature; only the source chain
 #      charges and advances its nonce; the destination balance grows by the
-#      full amount; the gateway verifies the source block reference);
+#      full amount; the gateway verifies the source block reference); stages
+#      included -> arrived -> final by transaction ID; destination chain
+#      stopped: incomplete with a read error, never a revocation, final with
+#      the same blocks once back; restart of every node and the gateway:
+#      same view and balances, still final;
 #   6. Go contract: compile, deploy the same package on chains 1 and 2: one
 #      code address (= the wallet's), independent state per chain, fee = gas
 #      used × that chain's gas price; redeploying the same code reverts (no
@@ -157,11 +161,54 @@ cross_transfer() {
 	[ "$(field "$OUT" submitted.kind)" = xtransfer ] && [ "$(field "$OUT" submitted.dstShard)" = "$dst" ] && [ "$(field "$OUT" submitted.fee)" = "$fee" ] || die "$src->$dst transaction"
 	[ "$(field "$OUT" transfer.reached)" = True ] && [ "$(field "$OUT" transfer.status.status)" = credited ] && [ "$(field "$OUT" transfer.status.amount)" = "$amount" ] && [ "$(field "$OUT" transfer.status.dst)" = "$dst" ] || die "$src->$dst transfer tracking"
 	XID=$(field "$OUT" submitted.id); XSRC=$src
+	stages "$OUT" transfer.history "included,arrived" || die "$src->$dst stages (want included then arrived)"
 	bal
 	echo "Shard $src: $sb -> $(field "$OUT" $(( src - 1 )).balance) | Shard $dst: $db -> $(field "$OUT" $(( dst - 1 )).balance)"
 	[ "$(field "$OUT" $(( src - 1 )).balance)" = "$(sum_units "$sb" "-$amount" "-$fee")" ] && [ "$(field "$OUT" $(( src - 1 )).nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
 	[ "$(field "$OUT" $(( dst - 1 )).balance)" = "$(sum_units "$db" "$amount")" ] && [ "$(field "$OUT" $(( dst - 1 )).nonce)" = "$dn" ] || die "$src->$dst destination credit/nonce"
 	pass "chain $src -> chain $dst: destination balance +$amount verified by transaction, fee $fee only on chain $src, only chain $src's nonce advanced"
+}
+
+# stages <json> <path> <regex>: the comma-joined stages of a tracking
+# history must fully match regex, with no revocation or re-credit flags.
+stages() { python3 -c '
+import json, re, sys
+v = json.load(sys.stdin)
+for k in sys.argv[1].split("."):
+    v = v[k]
+got = ",".join(e["stage"] for e in v)
+flags = [e for e in v if e.get("revoked") or e.get("arrivalRevoked") or e.get("recredited")]
+print("stages:", got, "flags:", len(flags))
+sys.exit(0 if re.fullmatch(sys.argv[2], got) and not flags else 1)' "$2" "$3" <<<"$1"; }
+# track_final: follow the last cross-shard transfer to finality.
+track_final() {
+	wallet track --origin "$XSRC" --id "$XID" --wait --until final --observe-timeout "$OBSERVE_TIMEOUT"
+	[ "$(field "$OUT" stage)" = final ] && [ "$(field "$OUT" reached)" = True ] && [ "$(field "$OUT" status.final)" = True ] || die "transfer $XSRC/$XID not final"
+	python3 -c 'import json,sys; v=json.load(sys.stdin); sys.exit(0 if all(h["verified"] and h["final"] for h in v["status"]["hops"]) else 1)' <<<"$OUT" || die "a hop of $XSRC/$XID is not final"
+}
+members_of() { python3 -c 'import json,sys
+print(" ".join(n["member"] for s in json.load(open(sys.argv[1]))["shards"] if s["id"]==int(sys.argv[2]) for n in s["nodes"]))' "$NETDIR/network.json" "$1"; }
+# read_failure_check: with every member of the destination chain stopped, the
+# gateway cannot read that hop. The wallet must report incomplete with the
+# read error, not a revocation; once the chain is back the transfer is final
+# again with the same blocks and no revocation or re-credit was ever reported.
+read_failure_check() {
+	local dst=$1 before
+	wallet track --origin "$XSRC" --id "$XID"
+	before=$(python3 -c 'import json,sys; print([h.get("block") for h in json.load(sys.stdin)["status"]["hops"]])' <<<"$OUT")
+	"$NET" stop $(members_of "$dst") >/dev/null
+	wallet track --origin "$XSRC" --id "$XID"
+	[ "$(field "$OUT" stage)" = incomplete ] || die "stopped destination: stage $(field "$OUT" stage), want incomplete"
+	python3 -c 'import json,sys; v=json.load(sys.stdin); h=v["status"]["hops"]; sys.exit(0 if h[-1].get("error") and h[0]["verified"] else 1)' <<<"$OUT" || die "stopped destination: want a read error on the destination hop only"
+	stages "$OUT" history "incomplete" || die "read failure reported as a revocation"
+	"$NET" start $(members_of "$dst") >/dev/null
+	wallet track --origin "$XSRC" --id "$XID" --wait --until final --observe-timeout "$OBSERVE_TIMEOUT"
+	[ "$(field "$OUT" stage)" = final ] || die "destination back: not final"
+	# While the chain catches up the hop may still be unreadable (incomplete);
+	# what must never appear is a revocation or a re-credit.
+	stages "$OUT" history "(incomplete,)*final" || die "destination back: unexpected revocation or re-credit"
+	[ "$(python3 -c 'import json,sys; print([h.get("block") for h in json.load(sys.stdin)["status"]["hops"]])' <<<"$OUT")" = "$before" ] || die "destination back: processing blocks changed"
+	pass "destination chain $dst down: incomplete with a read error, no revocation; back up: final with the same blocks, no re-credit"
 }
 
 start_gateway() {
@@ -187,6 +234,7 @@ print(json.dumps({"status":v["status"],"amount":v.get("amount"),"dst":v.get("dst
 # transfer is kept outside the chains' own blocks, receipts and lists.
 restart_check() {
 	local before after bals
+	track_final
 	before=$(transfer_view); bal; bals=$(accounts "$OUT")
 	echo "before restart: $before"
 	grep -q '"status": "credited"' <<<"$before" || die "transfer not credited before restart"
@@ -203,7 +251,10 @@ restart_check() {
 	[ "$after" = "$before" ] || die "transfer view changed across restart"
 	for _ in $(seq 60); do bal 2>/dev/null && [ "$(accounts "$OUT")" = "$bals" ] && break; sleep 1; done
 	[ "$(accounts "$OUT")" = "$bals" ] || die "balances changed across restart"
-	pass "restart of every node and the gateway: same credited view (source and destination blocks, amount) and balances"
+	# Finality does not regress: a single read after the restart is final.
+	wallet track --origin "$XSRC" --id "$XID"
+	[ "$(field "$OUT" stage)" = final ] || die "finality regressed after restart: $(field "$OUT" stage)"
+	pass "restart of every node and the gateway: same credited view (source and destination blocks, amount) and balances, still final (no double credit, no finality regression)"
 }
 
 echo; echo "== 1. platform, per-chain fees, one address on every chain"
@@ -280,6 +331,9 @@ pass "the genuine chain-1 nonce-2 transaction still confirms"
 
 echo; echo "== 5. cross-shard to oneself both ways (neighbor credit, explicit chain 1)"
 cross_transfer 1 2 18446744073709551616 3
+track_final
+pass "chain 1 -> chain 2 transfer final: every hop's processing block finalized"
+read_failure_check 2
 cross_transfer 2 1 20 5
 [ "${RESTART:-1}" = 1 ] && restart_check
 
