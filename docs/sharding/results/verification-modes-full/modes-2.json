@@ -1,0 +1,412 @@
+{
+  "platform": "f5e5c33045c4d835a281132606825a6c829135f9ee4e171e31cb3bdfc5c8285b",
+  "at": "2026-12-17T23:41:28.96172+08:00",
+  "shards": [
+    {
+      "id": 1,
+      "height": 103,
+      "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+      "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575",
+      "sources": [
+        {
+          "node": "s1-v00",
+          "mode": "full",
+          "api": "http://127.0.0.1:42600",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        },
+        {
+          "node": "s1-v01",
+          "mode": "full",
+          "api": "http://127.0.0.1:42601",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        },
+        {
+          "node": "s1-v02",
+          "mode": "full",
+          "api": "http://127.0.0.1:42602",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        },
+        {
+          "node": "s1-v03",
+          "mode": "full",
+          "api": "http://127.0.0.1:42603",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        },
+        {
+          "node": "s2-v00",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44608",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        },
+        {
+          "node": "s2-v01",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44610",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        },
+        {
+          "node": "s2-v02",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44612",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        },
+        {
+          "node": "s2-v03",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44614",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        },
+        {
+          "node": "s3-v00",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44616",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        },
+        {
+          "node": "s3-v01",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44618",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        },
+        {
+          "node": "s3-v02",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44620",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        },
+        {
+          "node": "s3-v03",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44622",
+          "head": 104,
+          "block": "7005b17fe7f33b82a23e9c8294bf0277ba4613936297c6eab2c118a46154df91",
+          "stateRoot": "56bf65d635c5186ebec7ae71035e65213fc0335f090147858cca696a04f75575"
+        }
+      ],
+      "producers": {
+        "": 9,
+        "s1-v00": 17,
+        "s1-v01": 26,
+        "s1-v02": 26,
+        "s1-v03": 25
+      },
+      "fills": 0,
+      "empty": 9
+    },
+    {
+      "id": 2,
+      "height": 103,
+      "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+      "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d",
+      "sources": [
+        {
+          "node": "s1-v00",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44600",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        },
+        {
+          "node": "s1-v01",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44602",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        },
+        {
+          "node": "s1-v02",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44604",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        },
+        {
+          "node": "s1-v03",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44606",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        },
+        {
+          "node": "s2-v00",
+          "mode": "full",
+          "api": "http://127.0.0.1:42700",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        },
+        {
+          "node": "s2-v01",
+          "mode": "full",
+          "api": "http://127.0.0.1:42701",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        },
+        {
+          "node": "s2-v02",
+          "mode": "full",
+          "api": "http://127.0.0.1:42702",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        },
+        {
+          "node": "s2-v03",
+          "mode": "full",
+          "api": "http://127.0.0.1:42703",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        },
+        {
+          "node": "s3-v00",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44617",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        },
+        {
+          "node": "s3-v01",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44619",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        },
+        {
+          "node": "s3-v02",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44621",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        },
+        {
+          "node": "s3-v03",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44623",
+          "head": 104,
+          "block": "12694a804b113a4a647b9e76615987a7205cd72cceb1af94961429a268296d03",
+          "stateRoot": "ed80b382550625df3e8a13f9525718e79723559225c72d34c74b2ee1ed04df4d"
+        }
+      ],
+      "producers": {
+        "s2-v00": 26,
+        "s2-v01": 26,
+        "s2-v02": 26,
+        "s2-v03": 25
+      },
+      "fills": 0,
+      "empty": 0
+    },
+    {
+      "id": 3,
+      "height": 103,
+      "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+      "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66",
+      "sources": [
+        {
+          "node": "s1-v00",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44601",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        },
+        {
+          "node": "s1-v01",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44603",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        },
+        {
+          "node": "s1-v02",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44605",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        },
+        {
+          "node": "s1-v03",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44607",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        },
+        {
+          "node": "s2-v00",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44609",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        },
+        {
+          "node": "s2-v01",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44611",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        },
+        {
+          "node": "s2-v02",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44613",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        },
+        {
+          "node": "s2-v03",
+          "mode": "follower",
+          "api": "http://127.0.0.1:44615",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        },
+        {
+          "node": "s3-v00",
+          "mode": "full",
+          "api": "http://127.0.0.1:42800",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        },
+        {
+          "node": "s3-v01",
+          "mode": "full",
+          "api": "http://127.0.0.1:42801",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        },
+        {
+          "node": "s3-v02",
+          "mode": "full",
+          "api": "http://127.0.0.1:42802",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        },
+        {
+          "node": "s3-v03",
+          "mode": "full",
+          "api": "http://127.0.0.1:42803",
+          "head": 104,
+          "block": "67444ebc55f5305e10332e759e24ec7d2117ed2340a8d80d080439a719285a6e",
+          "stateRoot": "3361e2d4971350ef9ffa9cae50442ebc59fc2f5830bd6170fc6b98d4aed6ed66"
+        }
+      ],
+      "producers": {
+        "s3-v00": 26,
+        "s3-v01": 26,
+        "s3-v02": 26,
+        "s3-v03": 25
+      },
+      "fills": 0,
+      "empty": 0
+    }
+  ],
+  "locals": [],
+  "catchUp": {
+    "node": "s1-v00",
+    "seconds": 3.446732792,
+    "blocks": 106,
+    "blocksPerSecond": 30.753762010803417,
+    "avgCpuPercent": 59.05714285714286,
+    "shards": [
+      {
+        "id": 1,
+        "from": 67,
+        "target": 102,
+        "seconds": 3.446732792,
+        "blocksPerSecond": 10.15454406017094
+      },
+      {
+        "id": 2,
+        "from": 66,
+        "target": 102,
+        "seconds": 3.184428875,
+        "blocksPerSecond": 11.305009913276836
+      },
+      {
+        "id": 3,
+        "from": 67,
+        "target": 102,
+        "seconds": 3.184651792,
+        "blocksPerSecond": 10.990212521168468
+      }
+    ]
+  },
+  "checks": [
+    {
+      "name": "catch-up s1-v00",
+      "pass": true,
+      "detail": "106 missing blocks of 3 shards in 3.4s (30.8 blocks/s, avg CPU 59%)"
+    },
+    {
+      "name": "shard 1 state root",
+      "pass": true,
+      "detail": "height 103 root 56bf65d635c5186e: 12/12 nodes agree (modes [follower full])"
+    },
+    {
+      "name": "shard 1 signers",
+      "pass": true,
+      "detail": "103 blocks, producers map[:9 s1-v00:17 s1-v01:26 s1-v02:26 s1-v03:25], unsigned empty 9, outsiders 0 (\u003cnil\u003e)"
+    },
+    {
+      "name": "shard 2 state root",
+      "pass": true,
+      "detail": "height 103 root ed80b382550625df: 12/12 nodes agree (modes [follower full])"
+    },
+    {
+      "name": "shard 2 signers",
+      "pass": true,
+      "detail": "103 blocks, producers map[s2-v00:26 s2-v01:26 s2-v02:26 s2-v03:25], unsigned empty 0, outsiders 0 (\u003cnil\u003e)"
+    },
+    {
+      "name": "shard 3 state root",
+      "pass": true,
+      "detail": "height 103 root 3361e2d4971350ef: 12/12 nodes agree (modes [follower full])"
+    },
+    {
+      "name": "shard 3 signers",
+      "pass": true,
+      "detail": "103 blocks, producers map[s3-v00:26 s3-v01:26 s3-v02:26 s3-v03:25], unsigned empty 0, outsiders 0 (\u003cnil\u003e)"
+    }
+  ],
+  "pass": true
+}
