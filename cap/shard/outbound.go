@@ -306,10 +306,13 @@ const EnvelopeVersion = 3
 // Kind selects the envelope payload. Unknown kinds are invalid.
 type Kind uint16
 
-// Payload kinds: KindTransfer carries a Transfer, KindCall a Call.
+// Payload kinds: KindTransfer carries a Transfer, KindCall a Call and
+// KindStake a Transfer whose To is the candidate whose vault receives Amount
+// for voter From (validator-election.md §4).
 const (
 	KindTransfer Kind = 1
 	KindCall     Kind = 2
+	KindStake    Kind = 4
 )
 
 // MaxPayload bounds the payload of any envelope.
@@ -362,7 +365,7 @@ func (m Envelope) Validate() error {
 		return fmt.Errorf("envelope payload exceeds %d bytes", MaxPayload)
 	}
 	switch m.Kind {
-	case KindTransfer:
+	case KindTransfer, KindStake:
 		if m.Seq != 0 {
 			return fmt.Errorf("a transfer is the only message of its transaction")
 		}

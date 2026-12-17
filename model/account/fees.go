@@ -102,9 +102,9 @@ func (e *Engine) checkFee(t Transaction, rule FeeRule) error {
 		if least, err = e.gasPrice(rule).MulUint64(t.GasLimit); err != nil {
 			return fmt.Errorf("gas limit times gas price overflows")
 		}
-	case t.Kind == KindXTransfer:
+	case t.Kind == KindXTransfer, t.Kind == KindDelegate && t.DstShard != nil:
 		least = rule.CrossTransfer
-	case t.Kind == KindTransfer, t.Kind == KindCreateShard:
+	case t.Kind == KindTransfer, t.Kind == KindCreateShard, t.isVault():
 		least = rule.Transfer
 	}
 	if t.Fee.Less(least) {

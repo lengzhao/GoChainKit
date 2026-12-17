@@ -31,6 +31,8 @@ type ShardConfig struct {
 	// Governance enables stake voting over this shard's children and the
 	// execution of member changes from its parent (governance.go).
 	Governance *GovernanceConfig `json:",omitempty"`
+	// Election enables candidate vaults and term elections (vault.go).
+	Election *ElectionConfig `json:",omitempty"`
 	// Management enables the shard management contract; root shard only.
 	Management *Management `json:",omitempty"`
 }
@@ -64,6 +66,11 @@ func checkShardConfig(c Config) error {
 	if c.Network != ShardNetwork(s.Platform, s.ID) {
 		return fmt.Errorf("shard network must be %s", ShardNetwork(s.Platform, s.ID))
 	}
+	if s.Election != nil {
+		if err := s.Election.validate(); err != nil {
+			return err
+		}
+	}
 	if s.Governance != nil {
 		return s.Governance.validate()
 	}
@@ -81,6 +88,10 @@ func (e *Engine) neighbor() bool { return e.shard != nil && e.verifier == nil }
 func (e *Engine) checkKind(t Transaction) error {
 	if t.isGovernance() && (e.shard == nil || e.shard.Governance == nil) {
 		return fmt.Errorf("governance transactions are not enabled on this chain")
+	}
+	// A neighbor's account votes without elections on its own shard.
+	if t.isVault() && (e.shard == nil || e.shard.Election == nil && !(t.Kind == KindDelegate && t.DstShard != nil)) {
+		return fmt.Errorf("vault transactions are not enabled on this chain")
 	}
 	if e.shard == nil {
 		if t.Kind != KindTransfer && !t.isContract() {
@@ -534,10 +545,14 @@ func (e *Engine) admitRules(t Transaction, next model.ExecutionContext) error {
 		return err
 	}
 	b, err := e.block(next)
-	if err != nil || b == nil || t.Kind != KindXTransfer {
+	if err != nil || b == nil || t.Kind != KindXTransfer && !(t.Kind == KindDelegate && t.DstShard != nil) {
 		return err
 	}
-	m, err := b.Layout.Route(b.Slot, shardcap.KindTransfer, [shardcap.HashSize]byte{}, *t.DstShard, shardcap.Transfer{To: t.To, Amount: t.Amount}.Encode())
+	kind := shardcap.KindTransfer
+	if t.Kind == KindDelegate {
+		kind = shardcap.KindStake
+	}
+	m, err := b.Layout.Route(b.Slot, kind, [shardcap.HashSize]byte{}, *t.DstShard, shardcap.Transfer{To: t.To, Amount: t.Amount}.Encode())
 	if err == nil && m.NextHop != m.Dst {
 		err = fmt.Errorf("shard %d is not a neighbor of shard %d", m.Dst, e.shard.ID)
 	}

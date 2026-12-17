@@ -92,6 +92,11 @@ type Transaction struct {
 	Vote *Vote `json:",omitempty"`
 	// Create is the payload of KindCreateShard (management.go).
 	Create *CreateShard `json:",omitempty"`
+	// Candidate, Shares and Ticket are the payloads of KindCandidate,
+	// KindUnbond and KindRedeem (vault.go).
+	Candidate *Candidate       `json:",omitempty"`
+	Shares    *assetcap.Shares `json:",omitempty"`
+	Ticket    uint64           `json:",omitempty"`
 }
 type transaction struct {
 	value Transaction
@@ -129,6 +134,12 @@ func (t Transaction) checkShards() error {
 		}
 		return nil
 	}
+	if t.Kind == KindDelegate && t.DstShard != nil {
+		if t.Shard == nil || *t.DstShard == *t.Shard {
+			return fmt.Errorf("cross-shard delegation needs source and another destination shard")
+		}
+		return nil
+	}
 	if t.Kind != KindXTransfer {
 		if t.DstShard != nil {
 			return fmt.Errorf("destination shard only allowed for cross-shard transfers")
@@ -158,6 +169,11 @@ func (t Transaction) clone() Transaction {
 	t.Claim = cloneClaim(t.Claim)
 	t.Vote = t.Vote.clone()
 	t.Create = t.Create.clone()
+	t.Candidate = t.Candidate.clone()
+	if t.Shares != nil {
+		v := *t.Shares
+		t.Shares = &v
+	}
 	t.Code = bytes.Clone(t.Code)
 	t.Input = bytes.Clone(t.Input)
 	return t
@@ -175,7 +191,7 @@ func (t Transaction) SigningPayload() ([]byte, error) {
 		}
 		return nil, checkClaimShape(t)
 	}
-	if t.Kind != KindTransfer && t.Kind != KindXTransfer && t.Kind != KindCreateShard && !t.isContract() && !t.isGovernance() || t.Claim != nil || t.Vote != nil && t.Kind != KindVote {
+	if t.Kind != KindTransfer && t.Kind != KindXTransfer && t.Kind != KindCreateShard && !t.isContract() && !t.isGovernance() && !t.isVault() || t.Claim != nil || t.Vote != nil && t.Kind != KindVote {
 		return nil, fmt.Errorf("invalid account transaction kind")
 	}
 	if t.Nonce == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
@@ -348,6 +364,9 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 	}
 	if g := e.governance(); g != nil {
 		version += "+governance/" + g.binding()
+	}
+	if c := e.election(); c != nil {
+		version += "+election/" + c.binding()
 	}
 	if e.shard != nil && e.shard.Management != nil {
 		version += "+management/" + e.shard.Management.binding()
@@ -537,6 +556,13 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 			receipt, fee, err = e.contracts.execute(ctx, e, journal, env, tx, t, &gas, rule, bc)
 		case t.isGovernance():
 			receipt, fee, err = e.govern(ctx, st, tx, t, rule, b, quota)
+		case t.isVault():
+			var moved assetcap.Amount
+			if receipt, fee, moved, err = e.vaultOp(ctx, st, tx, t, rule, b, quota); err == nil {
+				if flow.out, err = flow.out.Add(moved); err != nil {
+					err = &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("outflow total overflow")}
+				}
+			}
 		case t.Kind == KindCreateShard:
 			var burned assetcap.Amount
 			if receipt, fee, burned, err = e.createShard(ctx, st, tx, t, rule, b); err == nil {

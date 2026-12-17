@@ -163,7 +163,12 @@ func (t Transaction) checkShape() error {
 	if (t.Kind == KindCreateShard) != (t.Create != nil) {
 		return fmt.Errorf("creation payload only on shard creation requests")
 	}
+	if !t.isVault() && (t.Candidate != nil || t.Shares != nil || t.Ticket != 0) {
+		return fmt.Errorf("vault payload only on vault transactions")
+	}
 	switch {
+	case t.isVault():
+		return t.checkVaultShape()
 	case t.isGovernance():
 		return t.checkGovernanceShape()
 	case t.Kind == KindCreateShard:
