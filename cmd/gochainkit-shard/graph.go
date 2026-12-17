@@ -278,7 +278,7 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 	pol := defaultPolicy(mf)
 	network := mf.Network(id)
 	p := map[string]any{
-		"members":     plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil),
+		"members":     membersPlugin(mf, s),
 		"verifier":    plugin("keystore/ed25519/verifier", nil, nil),
 		"rule":        plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "emptyBlocks": true, "evidenceFile": filepath.Join(dir, "block-evidence.jsonl")}, m("members", "members", "verifier", "verifier")),
 		"choice":      plugin("protocol/composed/poa/choice", nil, m("members", "members", "verifier", "verifier")),
@@ -326,7 +326,15 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 	// neighbors and credits theirs from each block's neighbor input. There
 	// is no claim verifier: claims are invalid under the neighbor protocol.
 	cfg := shardConfig(mf, id)
-	p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "fees": feeTable(s), "shard": map[string]any{"platform": cfg.Platform, "id": cfg.ID, "count": cfg.Count}}, m("signatures", "verifier"))
+	p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "fees": feeTable(s), "shard": map[string]any{"platform": cfg.Platform, "id": cfg.ID, "count": cfg.Count, "governance": cfg.Governance}}, m("signatures", "verifier"))
+	// Governed members read the state after each block's parent from the
+	// ledger, which itself depends on the protocol: a node resource binds
+	// them once both exist.
+	if mf.Governance != nil {
+		p["members-binding"] = plugin("protocol/composed/poa/members-binding", nil, m("members", "members", "ledger", "ledger"))
+		node := p["node"].(map[string]any)["deps"].(map[string]any)
+		node["resources"] = append([]string{"members-binding"}, node["resources"].([]string)...)
+	}
 	// Contracts (contract-vm.md): deploy and call transactions run in
 	// contract/vm against the block journal. Requests and pool entries must
 	// fit a compressed deploy package.

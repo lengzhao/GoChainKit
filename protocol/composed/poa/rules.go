@@ -302,7 +302,13 @@ func (r *Rules) Expected(ctx context.Context, parent composed.Envelope, h compos
 		return valcap.Member{}, nil, e
 	}
 	m := s.Members[Proposer(h.Height, h.View, len(s.Members))]
-	return m, ConsensusV2{Height: h.Height, View: h.View, MemberSet: setID(s.ID)}.Encode(), nil
+	c := ConsensusV2{Height: h.Height, View: h.View, MemberSet: setID(s.ID)}
+	// The first block of a new set announces it (governed.go). Validated
+	// parents always carry a v2 field; bare fixtures announce nothing.
+	if pc, e := DecodeConsensusV2(parent.Header.Consensus); e == nil && pc.MemberSet != c.MemberSet {
+		c.Announce = s.Members
+	}
+	return m, c.Encode(), nil
 }
 
 // verifyTimeout checks the signatures of a fill block's certificate: a

@@ -62,7 +62,22 @@ type Manifest struct {
 	StateCommitment string    `yaml:"stateCommitment" json:"stateCommitment"`
 	Limits          Limits    `yaml:"limits" json:"limits"`
 	Contracts       Contracts `yaml:"contracts,omitempty" json:"contracts"`
-	Shards          []Shard   `yaml:"shards" json:"shards"`
+	// Governance enables stake voting over children and member recovery
+	// (2026-12-16-architecture.md §4); nil keeps static member sets.
+	Governance *Governance `yaml:"governance,omitempty" json:"governance,omitempty"`
+	Shards     []Shard     `yaml:"shards" json:"shards"`
+}
+
+// Governance configures stake voting on every shard. A parent's stakers
+// replace the members of a child whose referenced blocks end a streak of
+// FaultSlots fault empty blocks; the child switches ActivationDelay slots
+// after the deciding vote. RootMinStake is the root shard's stake threshold
+// (at least MinStake); the root's own members are never governed.
+type Governance struct {
+	MinStake        uint64 `yaml:"minStake" json:"minStake"`
+	RootMinStake    uint64 `yaml:"rootMinStake" json:"rootMinStake"`
+	FaultSlots      uint64 `yaml:"faultSlots" json:"faultSlots"`
+	ActivationDelay uint64 `yaml:"activationDelay" json:"activationDelay"`
 }
 type Limits struct {
 	MaxBlockTransactions int `yaml:"maxBlockTransactions" json:"maxBlockTransactions"`
@@ -275,6 +290,15 @@ func (m *Manifest) Validate() error {
 	n := len(m.Shards[0].Members)
 	if n == 0 {
 		return fail("shards need members")
+	}
+	if g := m.Governance; g != nil {
+		k := uint64(m.DelaySeconds / m.SlotSeconds)
+		if g.MinStake == 0 || g.RootMinStake < g.MinStake || g.FaultSlots == 0 || g.ActivationDelay <= k {
+			return fail("governance needs positive minStake and faultSlots, rootMinStake >= minStake and activationDelay above K=%d slots", k)
+		}
+		if n > shardcap.MaxMembers {
+			return fail("governed shards have at most %d members", shardcap.MaxMembers)
+		}
 	}
 	if m.Quorum <= 2*n/3 || m.Quorum > n {
 		return fail("quorum must be in (2n/3, n] for n=%d", n)

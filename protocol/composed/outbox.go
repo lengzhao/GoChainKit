@@ -162,16 +162,29 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 		return nil, fmt.Errorf("shard header needs %d links", shardcap.Directions)
 	}
 	var lists [shardcap.Directions][]shardcap.Envelope
+	faults := map[uint64]uint64{}
 	for d, link := range h.Links {
 		edge := l.Edge(slot, d)
 		// Genesis blocks send nothing; validateLinks checked the structure.
 		if edge.State != shardcap.Referencing || link == nil || edge.Target == l.Activation[edge.Neighbor-1] {
+			if edge.State == shardcap.Referencing && link != nil {
+				faults[edge.Neighbor] = 0
+			}
 			continue
 		}
 		if p.cfg.References == nil {
 			return nil, fmt.Errorf("shard %d@%d: %w: no reference source", edge.Neighbor, edge.Target, shardcap.ErrUnavailable)
 		}
 		ref := core.ID(string(link.Ref))
+		// The fault streak of the referenced block lets the model govern a
+		// child that stopped producing (2026-12-16-architecture.md §4).
+		if hs, ok := p.cfg.References.(shardcap.HeaderSource); ok {
+			nh, e := hs.Header(ctx, edge.Neighbor, ref)
+			if e != nil {
+				return nil, fmt.Errorf("shard %d block %x header: %w", edge.Neighbor, link.Ref, e)
+			}
+			faults[edge.Neighbor] = nh.Faults
+		}
 		items, e := p.cfg.References.List(ctx, edge.Neighbor, ref)
 		if e != nil {
 			return nil, fmt.Errorf("shard %d block %x list: %w", edge.Neighbor, link.Ref, e)
@@ -193,7 +206,7 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 	if len(in.Forwards) != 0 {
 		return nil, fmt.Errorf("slot %d: %d messages need forwarding, which this protocol version does not perform", slot, len(in.Forwards))
 	}
-	return &shardcap.Block{Layout: l, Slot: slot, Credits: in.Credits}, nil
+	return &shardcap.Block{Layout: l, Slot: slot, Credits: in.Credits, Faults: faults}, nil
 }
 
 // NextReady reports whether the next block on parent has every neighbor

@@ -177,6 +177,7 @@ func runInit(ctx context.Context, args []string) error {
 	locals := f.Int("local", 0, "members per shard (the last ones) running local verification against the full members; the rest verify every shard")
 	followP2P := f.Int("follow-p2p-port", 29600, "first P2P port of followed shards on full nodes")
 	followAPI := f.Int("follow-api-port", 28600, "first API port of followed shards on full nodes")
+	gov := f.String("governance", "", "enable stake governance as minStake:rootMinStake:faultSlots:activationDelay (slots; activationDelay > K)")
 	var fees feeFlags
 	f.Var(&fees, "fee", "initial fees of one chain as shard:transfer:crossTransfer:gasPrice, repeatable (default: no minimum)")
 	if e := f.Parse(args); e != nil {
@@ -199,6 +200,17 @@ func runInit(ctx context.Context, args []string) error {
 			return fmt.Errorf("--fee for shard %d: platform has %d shards", s, *shards)
 		}
 	}
+	var governance *shard.Governance
+	if *gov != "" {
+		var g shard.Governance
+		if n, e := fmt.Sscanf(*gov, "%d:%d:%d:%d", &g.MinStake, &g.RootMinStake, &g.FaultSlots, &g.ActivationDelay); e != nil || n != 4 {
+			return fmt.Errorf("--governance must be minStake:rootMinStake:faultSlots:activationDelay")
+		}
+		if *slot <= 0 || g.MinStake == 0 || g.RootMinStake < g.MinStake || g.FaultSlots == 0 || g.ActivationDelay <= uint64(*refDelay / *slot) {
+			return fmt.Errorf("--governance needs positive stakes and fault slots, rootMinStake >= minStake and activationDelay above K")
+		}
+		governance = &g
+	}
 	if e := requirePassword(ctx); e != nil {
 		return e
 	}
@@ -213,6 +225,7 @@ func runInit(ctx context.Context, args []string) error {
 	if *contracts {
 		mf.Contracts.Runtime = shard.ContractRuntime
 	}
+	mf.Governance = governance
 	layout := Layout{Manifest: filepath.Join(root, "platform.yaml")}
 	faucetDir := filepath.Join(root, "faucet")
 	if *accounts < 0 || *accounts > 4096 || *accounts > 0 && *balance == 0 {

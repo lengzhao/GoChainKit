@@ -66,7 +66,11 @@ type clusterNode struct {
 	// observer marks a non-member full node: it never signs or votes but
 	// builds empty blocks when the rule enables them.
 	observer bool
-	empty    *EmptyWorker
+	// id and priv override an observer's producer identity and key, for a
+	// node a member change may name later.
+	id    []byte
+	priv  ed25519.PrivateKey
+	empty *EmptyWorker
 	// finalized is the last finalized checkpoint observed, to check monotonicity.
 	finalized Checkpoint
 }
@@ -98,6 +102,9 @@ type cluster struct {
 	// emptyBlocks enables deterministic empty blocks instead of timeout
 	// certificates; every node then runs an EmptyWorker.
 	emptyBlocks bool
+	// governed reads the member set from chain state (Governed) instead of
+	// the static genesis set.
+	governed bool
 }
 
 // clusterImporter imports through the simulated replication path.
@@ -120,8 +127,36 @@ func (c *cluster) observe() *clusterNode {
 	return n
 }
 
+// join adds a started full node with its own producer identity and key,
+// outside the current member set.
+func (c *cluster) join(id string, key ed25519.PrivateKey) *clusterNode {
+	n := &clusterNode{index: len(c.nodes), dir: c.t.TempDir(), observer: true, id: []byte(id), priv: key}
+	c.nodes = append(c.nodes, n)
+	c.start(n)
+	return n
+}
+
+// provider is the membership every node of the cluster uses.
+func (c *cluster) provider() valcap.Provider {
+	if c.governed {
+		g, e := NewGoverned(GovernedConfig{Members: c.members})
+		if e != nil {
+			c.t.Fatal(e)
+		}
+		return g
+	}
+	m, e := NewMembers(MembersConfig{Members: c.members})
+	if e != nil {
+		c.t.Fatal(e)
+	}
+	return m
+}
+
 // key is the signing key of n: a member's, or a fresh non-member key.
 func (c *cluster) key(n *clusterNode) ed25519.PrivateKey {
+	if n.priv != nil {
+		return n.priv
+	}
 	if n.observer {
 		return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0xee, byte(n.index)}, 16))
 	}
@@ -130,6 +165,9 @@ func (c *cluster) key(n *clusterNode) ed25519.PrivateKey {
 
 // producer is n's producer identity.
 func (c *cluster) producer(n *clusterNode) []byte {
+	if n.id != nil {
+		return n.id
+	}
 	if n.observer {
 		return []byte(fmt.Sprintf("observer-%02d", n.index))
 	}
@@ -186,10 +224,8 @@ func (c *cluster) clock() time.Time { return time.Unix(c.now, 0) }
 // voting lock all persist across restarts.
 func (c *cluster) start(n *clusterNode) {
 	t := c.t
-	members, e := NewMembers(MembersConfig{Members: c.members})
-	if e != nil {
-		t.Fatal(e)
-	}
+	members := c.provider()
+	var e error
 	n.rule, e = New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Clock: c.clock, EmptyBlocks: c.emptyBlocks}, Deps{Members: members, Verifier: &suite.Verifier{}})
 	if e != nil {
 		t.Fatal(e)
@@ -209,6 +245,11 @@ func (c *cluster) start(n *clusterNode) {
 	n.store, e = storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(n.dir, "chain.db")), Protocol: n.p})
 	if e != nil {
 		t.Fatal(e)
+	}
+	if g, ok := members.(*Governed); ok {
+		if e = g.Bind(n.store); e != nil {
+			t.Fatal(e)
+		}
 	}
 	if e = n.store.Start(c.ctx); e != nil {
 		t.Fatal(e)

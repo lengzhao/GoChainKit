@@ -320,3 +320,59 @@ func TestRootOnlyNetworkUsesShardOne(t *testing.T) {
 	}
 	assemble(t, filepath.Join(out, "nodes", "s1-v00", "node.yaml"), mf, 1)
 }
+
+// --governance puts stake voting into the manifest: every shard's model runs
+// it (the root with its own threshold), members follow chain state and the
+// assembled nodes bind them to their ledger.
+func TestInitGovernance(t *testing.T) {
+	t.Setenv(passwordEnv, "test-password")
+	ctx := context.Background()
+	out := filepath.Join(t.TempDir(), "gov")
+	if e := runInit(ctx, []string{"--out", out, "--shards", "3", "--validators", "4", "--accounts", "1", "--delay-seconds", "6", "--governance", "100:1000:30:10", "--local", "1", "--genesis-time", "1700000000", "--p2p-port", "29500", "--api-port", "28500", "--follow-p2p-port", "39500", "--follow-api-port", "38500"}); e != nil {
+		t.Fatal(e)
+	}
+	mf, e := shard.Load(filepath.Join(out, "platform.yaml"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if g := mf.Governance; g == nil || *g != (shard.Governance{MinStake: 100, RootMinStake: 1000, FaultSlots: 30, ActivationDelay: 10}) {
+		t.Fatalf("governance %+v", mf.Governance)
+	}
+	if c := shardConfig(mf, 1).Governance; c.MinStake != 1000 {
+		t.Fatalf("root threshold %+v", c)
+	}
+	if c := shardConfig(mf, 3).Governance; c.MinStake != 100 || c.ActivationDelay != 10 {
+		t.Fatalf("shard 3 governance %+v", c)
+	}
+	// Full verification binds every shard's members under its prefix; the
+	// last member of each shard verifies locally and binds its own only.
+	for _, c := range []struct {
+		id      uint64
+		member  string
+		binding []string
+	}{{1, "v00", []string{"s1-members-binding", "s2-members-binding", "s3-members-binding"}}, {3, "v00", []string{"s3-members-binding"}}, {3, "v03", []string{"\nmembers-binding:"}}} {
+		cfg := filepath.Join(out, "nodes", "s"+itoa(int(c.id))+"-"+c.member, "node.yaml")
+		data, e := os.ReadFile(cfg)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if !strings.Contains(string(data), "governed-members") {
+			t.Fatalf("shard %d %s config lacks governed members:\n%s", c.id, c.member, data)
+		}
+		for _, b := range c.binding {
+			if !strings.Contains(string(data), b) {
+				t.Fatalf("shard %d %s config lacks %q", c.id, c.member, b)
+			}
+		}
+		assemble(t, cfg, mf, c.id)
+	}
+	for i, bad := range []string{"100:99:30:10", "0:100:30:10", "100:100:0:10", "100:100:30:3", "1:2:3"} {
+		dir := filepath.Join(t.TempDir(), "bad")
+		if e := runInit(ctx, []string{"--out", dir, "--shards", "2", "--validators", "1", "--accounts", "1", "--delay-seconds", "6", "--governance", bad}); e == nil {
+			t.Fatalf("case %d %q accepted", i, bad)
+		}
+		if _, e := os.Stat(dir); e == nil {
+			t.Fatalf("case %d left output behind", i)
+		}
+	}
+}

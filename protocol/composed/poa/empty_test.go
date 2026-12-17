@@ -247,6 +247,22 @@ type treeNet struct {
 // the user holds balance on every shard; each shard gets observers
 // non-member full nodes.
 func newTreeNet(t *testing.T, ids []uint64, k, balance uint64, observers int) *treeNet {
+	return newTreeNetWith(t, treeSpec{ids: ids, k: k, balance: balance, observers: observers})
+}
+
+// treeSpec configures a treeNet. With governance every shard's members
+// follow its state (Governed) and the model runs stake voting; funded
+// accounts get balance on every shard besides the user.
+type treeSpec struct {
+	ids        []uint64
+	k, balance uint64
+	observers  int
+	governance *account.GovernanceConfig
+	funded     []assetcap.Allocation
+}
+
+func newTreeNetWith(t *testing.T, spec treeSpec) *treeNet {
+	ids, k, balance, observers := spec.ids, spec.k, spec.balance, spec.observers
 	ctx := context.Background()
 	n := &treeNet{t: t, ctx: ctx, k: k, ids: ids, platform: sha256.Sum256([]byte("empty block platform")), layouts: map[uint64]*shardcap.Layout{},
 		shards: map[uint64]*cluster{}, syncs: map[uint64]*neighbor.Sync{}, vs: map[uint64]*NeighborVerifier{}, user: xsUser(0, 'e'), nonces: map[uint64]uint64{}}
@@ -266,19 +282,20 @@ func newTreeNet(t *testing.T, ids []uint64, k, balance uint64, observers int) *t
 		}
 		c := newClusterSpec(t, 4, byte(id))
 		c.emptyBlocks = true
+		c.governed = spec.governance != nil
 		c.network = account.ShardNetwork(n.platform[:], id)
-		alloc := []assetcap.Allocation{{Address: n.user.addr, Amount: balance}}
+		alloc := append([]assetcap.Allocation{{Address: n.user.addr, Amount: balance}}, spec.funded...)
 		self := id
 		c.model = func() (cmodel.Engine, error) {
 			return account.New(account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc,
-				Shard: &account.ShardConfig{Platform: n.platform[:], ID: self, Count: top}})
+				Shard: &account.ShardConfig{Platform: n.platform[:], ID: self, Count: top, Governance: spec.governance}})
 		}
 		c.layout = l
 		engine, e := c.model()
 		if e != nil {
 			t.Fatal(e)
 		}
-		members, _ := NewMembers(MembersConfig{Members: c.members})
+		members := c.provider()
 		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, EmptyBlocks: true}, Deps{Members: members, Verifier: &suite.Verifier{}})
 		choice, _ := NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
 		p, e := composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, StateCommitment: "state-tree/v1", Shard: l}, engine, rule, choice)
