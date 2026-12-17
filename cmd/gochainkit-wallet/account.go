@@ -54,7 +54,7 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   fees       fee table entry of --shard k, or of every chain with --all
   transfer   sign and submit a transfer on --shard (--to --amount [--fee] [--dst-shard d for cross-shard])
   compile    compile Go contract source into a package (--source --out)
-  deploy     sign and submit a contract deployment on --shard (--package --gas [--fee] [--salt hex])
+  deploy     sign and submit a contract deployment on --shard (--package --gas [--fee])
   call       sign and submit a contract call on --shard (--contract --function [--arg type:value]... --gas [--fee])
   submit     submit a transaction signed with --offline (--file, - for stdin)
   tx         transaction status (--id [--shard])
@@ -465,24 +465,19 @@ func (w *Wallet) Transfer(to assetcap.Address, amount, fee, nonce uint64, dst *u
 	return account.Transaction{Kind: account.KindXTransfer, DstShard: account.ShardID(*dst), Nonce: nonce, To: to, Amount: amount, Fee: fee}
 }
 
-// Deploy builds a deployment of pkg on chain shard and returns the contract
-// address that chain derives (vm deployment v1 over the chain's network,
-// sender, nonce, salt and package digest). Addresses carry no shard: the
-// same package deployed on two chains yields two independent contracts.
-func (w *Wallet) Deploy(p *Platform, shard uint64, pkg []byte, salt []byte, gas, fee, nonce uint64) (account.Transaction, assetcap.Address, error) {
+// Deploy builds a deployment of pkg on chain shard and returns its code
+// address: it depends on the package alone, so the same package has the same
+// address on every chain, each chain with its own state, and deploys once
+// per chain.
+func (w *Wallet) Deploy(p *Platform, shard uint64, pkg []byte, gas, fee, nonce uint64) (account.Transaction, assetcap.Address, error) {
 	if shard == 0 || shard > uint64(len(p.Shards)) {
 		return account.Transaction{}, assetcap.Address{}, fmt.Errorf("shard %d not in platform", shard)
-	}
-	if len(salt) != 0 && len(salt) != 32 {
-		return account.Transaction{}, assetcap.Address{}, errors.New("--salt must be 32 bytes")
 	}
 	code, e := account.CompressCode(pkg)
 	if e != nil {
 		return account.Transaction{}, assetcap.Address{}, e
 	}
-	var s32 [32]byte
-	copy(s32[:], salt)
-	id, e := contract.Address(pkg, account.Deployment(p.Shards[shard-1].Network, w.Addr, nonce, s32))
+	id, e := contract.Address(pkg)
 	if e != nil {
 		return account.Transaction{}, assetcap.Address{}, e
 	}
@@ -490,7 +485,7 @@ func (w *Wallet) Deploy(p *Platform, shard uint64, pkg []byte, salt []byte, gas,
 	if e != nil {
 		return account.Transaction{}, assetcap.Address{}, e
 	}
-	return account.Transaction{Kind: account.KindDeploy, Nonce: nonce, Code: code, Salt: bytes.Clone(salt), GasLimit: gas, Fee: fee}, addr, nil
+	return account.Transaction{Kind: account.KindDeploy, Nonce: nonce, Code: code, GasLimit: gas, Fee: fee}, addr, nil
 }
 
 // Call builds a call of function on contract with typed args.
@@ -572,7 +567,6 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	shardFlag := f.Uint64("shard", 0, "executing chain (required for balance, transfer, deploy, call, receipt; never defaults to 0)")
 	dstFlag := f.Uint64("dst-shard", 0, "destination chain of a cross-shard transfer (only when given)")
 	all := f.Bool("all", false, "balance on every chain")
-	saltHex := f.String("salt", "", "32-byte hex deployment salt (deploy; default none)")
 	if e := f.Parse(args[1:]); e != nil {
 		return e
 	}
@@ -791,11 +785,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			if e != nil {
 				return e
 			}
-			salt, e := hex.DecodeString(*saltHex)
-			if e != nil {
-				return fmt.Errorf("--salt: %w", e)
-			}
-			if t, deployed, e = w.Deploy(p, shard, pkg, salt, *gas, 0, n); e != nil {
+			if t, deployed, e = w.Deploy(p, shard, pkg, *gas, 0, n); e != nil {
 				return e
 			}
 		case "call":

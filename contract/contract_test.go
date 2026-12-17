@@ -61,31 +61,40 @@ func Relay(a string, n int64) (int64, error) { return contractapi.CallAs[int64](
 `
 
 var (
-	compileOnce sync.Once
-	pkg         []byte
-	compileErr  error
+	compileMu sync.Mutex
+	compiled  = map[string][]byte{}
 )
 
-// counterPackage compiles once per test binary; compilation is off-chain.
-func counterPackage(t *testing.T) []byte {
+// compile builds each source once per test binary; compilation is off-chain.
+func compile(t *testing.T, source string) []byte {
 	t.Helper()
-	compileOnce.Do(func() {
-		dir, err := osMkdirTemp()
-		if err != nil {
-			compileErr = err
-			return
-		}
-		pkg, compileErr = contract.Compile(context.Background(), counterSource, dir)
-	})
-	if compileErr != nil {
-		t.Fatal(compileErr)
+	compileMu.Lock()
+	defer compileMu.Unlock()
+	if p, ok := compiled[source]; ok {
+		return p
 	}
-	return pkg
+	dir, err := osMkdirTemp()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := contract.Compile(context.Background(), source, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled[source] = p
+	return p
+}
+
+func counterPackage(t *testing.T) []byte { return compile(t, counterSource) }
+
+// peerPackage is the counter with other code bytes, hence another address.
+func peerPackage(t *testing.T) []byte {
+	return compile(t, counterSource+"\nfunc Peer() bool { return true }\n")
 }
 
 func open(t *testing.T) *contract.Runtime {
 	t.Helper()
-	rt, err := contract.Open(context.Background(), contract.Config{CacheDir: t.TempDir(), MaxGas: 5_000_000})
+	rt, err := contract.Open(context.Background(), contract.Config{CacheDir: t.TempDir(), MaxGas: 5_000_000, Timeout: testTimeout})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -162,10 +171,6 @@ func input(t *testing.T, fn string, args ...any) []byte {
 	return in
 }
 
-func deployInput(nonce uint64) capcontract.Deployment {
-	return capcontract.Deployment{Network: "gck-test/shard-0", Sender: "alice", Nonce: nonce}
-}
-
 func call(t *testing.T, rt *contract.Runtime, h *host, address core.ID, budget uint64, fn string, args ...any) capcontract.Result {
 	t.Helper()
 	res, err := rt.Execute(context.Background(), capcontract.Request{Caller: "alice", Contract: address, Input: input(t, fn, args...), Budget: budget}, h)
@@ -192,7 +197,7 @@ func TestDeployCallCommitAndReopen(t *testing.T) {
 	rt := open(t)
 	state := map[string][]byte{}
 	h := newHost(t, state, 7)
-	address, err := rt.Deploy(ctx, h.j, counterPackage(t), deployInput(0))
+	address, err := rt.Deploy(ctx, h.j, counterPackage(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +242,7 @@ func TestFailuresRollBackInvocation(t *testing.T) {
 	ctx := context.Background()
 	rt := open(t)
 	h := newHost(t, map[string][]byte{}, 1)
-	address, err := rt.Deploy(ctx, h.j, counterPackage(t), deployInput(0))
+	address, err := rt.Deploy(ctx, h.j, counterPackage(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,7 +273,7 @@ func TestFailuresRollBackInvocation(t *testing.T) {
 	if r := call(t, rt, h, address, 2_000_000, "Relay", string(address), int64(4)); r.Status != capcontract.Revert {
 		t.Fatalf("reentrant relay: %+v", r)
 	}
-	peer, err := rt.Deploy(ctx, h.j, counterPackage(t), deployInput(1))
+	peer, err := rt.Deploy(ctx, h.j, peerPackage(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -301,7 +306,7 @@ func TestFailuresRollBackInvocation(t *testing.T) {
 func TestLocalFaultLeavesJournalUnchanged(t *testing.T) {
 	rt := open(t)
 	h := newHost(t, map[string][]byte{}, 1)
-	address, err := rt.Deploy(context.Background(), h.j, counterPackage(t), deployInput(0))
+	address, err := rt.Deploy(context.Background(), h.j, counterPackage(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -322,26 +327,21 @@ func TestDeployRejections(t *testing.T) {
 	rt := open(t)
 	h := newHost(t, map[string][]byte{}, 1)
 	p := counterPackage(t)
-	if _, err := rt.Deploy(ctx, h.j, p, deployInput(0)); err != nil {
+	if _, err := rt.Deploy(ctx, h.j, p); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := rt.Deploy(ctx, h.j, p, deployInput(0)); !errors.Is(err, contract.ErrRejected) {
+	// One package has one address per chain: no second instance, upgrade or
+	// replacement.
+	if _, err := rt.Deploy(ctx, h.j, p); !errors.Is(err, contract.ErrRejected) {
 		t.Fatalf("redeploy: %v", err)
-	}
-	other, err := rt.Deploy(ctx, h.j, p, deployInput(1))
-	if err != nil || other == "" {
-		t.Fatalf("second instance: %q %v", other, err)
 	}
 	tampered := bytes.Clone(p)
 	tampered[len(tampered)-1] ^= 1
 	before, _ := h.j.Changes(ctx)
 	for name, bad := range map[string][]byte{"tampered": tampered, "truncated": p[:40], "empty": nil} {
-		if _, err := rt.Deploy(ctx, h.j, bad, deployInput(2)); !errors.Is(err, contract.ErrRejected) {
+		if _, err := rt.Deploy(ctx, h.j, bad); !errors.Is(err, contract.ErrRejected) {
 			t.Fatalf("%s: %v", name, err)
 		}
-	}
-	if _, err := rt.Deploy(ctx, h.j, p, capcontract.Deployment{Sender: "alice"}); !errors.Is(err, contract.ErrRejected) {
-		t.Fatalf("missing chain ID: %v", err)
 	}
 	after, _ := h.j.Changes(ctx)
 	if !reflect.DeepEqual(before, after) {
@@ -362,11 +362,11 @@ func TestReplayIsDeterministic(t *testing.T) {
 		ctx := context.Background()
 		rt := open(t)
 		h := newHost(t, map[string][]byte{}, 42)
-		address, err := rt.Deploy(ctx, h.j, counterPackage(t), deployInput(0))
+		address, err := rt.Deploy(ctx, h.j, counterPackage(t))
 		if err != nil {
 			t.Fatal(err)
 		}
-		peer, err := rt.Deploy(ctx, h.j, counterPackage(t), deployInput(1))
+		peer, err := rt.Deploy(ctx, h.j, peerPackage(t))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -397,7 +397,7 @@ func TestPluginAssembly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rt.Identity() != contract.RuntimeID+"/maxGas=1000000/memoryMB=64/maxCallDepth=8" || len(result.Instances) != 1 {
+	if rt.Identity() != contract.RuntimeID+"/crosschain=v1/maxGas=1000000/memoryMB=64/maxCallDepth=8" || len(result.Instances) != 1 {
 		t.Fatalf("identity %q", rt.Identity())
 	}
 	if err := rt.(*contract.Runtime).Stop(context.Background()); err != nil {
@@ -407,19 +407,29 @@ func TestPluginAssembly(t *testing.T) {
 
 func osMkdirTemp() (string, error) { return os.MkdirTemp("", "contract-compile-") }
 
-func TestAddressMatchesDeploy(t *testing.T) {
-	rt := open(t)
-	h := newHost(t, map[string][]byte{}, 1)
-	want, err := contract.Address(counterPackage(t), deployInput(3))
+// TestAddressIsCode checks the code address rule: the address is a function
+// of the package alone, identical on every chain, and different code gets a
+// different address.
+func TestAddressIsCode(t *testing.T) {
+	want, err := contract.Address(counterPackage(t))
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := rt.Deploy(context.Background(), h.j, counterPackage(t), deployInput(3))
-	if err != nil || got != want {
-		t.Fatalf("Deploy = %q %v, Address = %q", got, err, want)
+	for height := range uint64(3) {
+		rt := open(t) // another node or chain: own cache, own state
+		h := newHost(t, map[string][]byte{}, height+1)
+		got, err := rt.Deploy(context.Background(), h.j, counterPackage(t))
+		if err != nil || got != want {
+			t.Fatalf("Deploy = %q %v, Address = %q", got, err, want)
+		}
 	}
-	other, _ := contract.Address(counterPackage(t), capcontract.Deployment{Network: "gck-test/shard-1", Sender: "alice", Nonce: 3})
-	if other == want {
-		t.Fatal("address must bind the network (chain and shard)")
+	other, err := contract.Address(peerPackage(t))
+	if err != nil || other == want {
+		t.Fatalf("other code: %q %v", other, err)
 	}
 }
+
+// testTimeout is the local wall-clock guard of test runtimes: under -race on
+// a loaded host, compiling a fresh 4.8 MB module alone can take most of the
+// 30 s default. It is not a consensus parameter.
+const testTimeout = "5m"

@@ -119,7 +119,8 @@ func Open(ctx context.Context, c Config) (*Runtime, error) {
 		"binding":   node("deployment/validator", nil, nil),
 		"meters":    node("gas/meters", nil, nil),
 		"contracts": node(codePlugin, map[string]any{"directory": cacheDir}, nil),
-		"runner":    node("runner/wazero", map[string]any{"timeout": timeout.String(), "memoryMB": c.MemoryMB, "engine": c.Engine}, nil),
+		"wasm":      node("runner/wazero", map[string]any{"timeout": timeout.String(), "memoryMB": c.MemoryMB, "engine": c.Engine}, nil),
+		"runner":    node(runnerPlugin, nil, map[string]any{"inner": "wasm"}),
 		"kernel": node("execution/default",
 			map[string]any{"maxCallDepth": c.MaxCallDepth, "maxGasLimit": c.MaxGas, "enableGasMetering": true, "executionTimeout": timeout.String()},
 			map[string]any{"contracts": "contracts", "runner": "runner", "meters": "meters", "validator": "validator", "binding": "binding"}),
@@ -130,7 +131,7 @@ func Open(ctx context.Context, c Config) (*Runtime, error) {
 	}
 	// The consensus parameters are part of the identity, so chains binding it
 	// cannot mix nodes that would execute the same call differently.
-	id := capcontract.RuntimeID(fmt.Sprintf("%s/maxGas=%d/memoryMB=%d/maxCallDepth=%d", RuntimeID, c.MaxGas, c.MemoryMB, c.MaxCallDepth))
+	id := capcontract.RuntimeID(fmt.Sprintf("%s/crosschain=v1/maxGas=%d/memoryMB=%d/maxCallDepth=%d", RuntimeID, c.MaxGas, c.MemoryMB, c.MaxCallDepth))
 	r := &Runtime{exec: exec, maxGas: c.MaxGas, identity: id, vm: vm}
 	r.code, _ = instance[*codeStore](vm.Result, "contracts")
 	r.validator, _ = instance[cappolicy.ArtifactValidator](vm.Result, "validator")

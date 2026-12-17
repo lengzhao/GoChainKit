@@ -258,7 +258,7 @@ func TestChoiceOrdering(t *testing.T) {
 	}
 	viewed := func(e composed.Envelope, v uint64) composed.Envelope { e.Header.View = v; return e }
 	score := func(e composed.Envelope) []byte {
-		s, err := ch.Score(ctx, nil, e, encodeScore(0, 0, e.Header.Height-1))
+		s, err := ch.Score(ctx, nil, e, encodeScore(0, 0, e.Header.Height-1, e.Header.Height-1))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -282,7 +282,7 @@ func TestChoiceOrdering(t *testing.T) {
 	if p, _ := ch.Prefer(ctx, nil, rebuilt, viewed(env(131, 4, 9), 0), score(rebuilt), score(viewed(env(131, 4, 9), 0))); !p {
 		t.Fatal("justified late branch must win over the fill branch (CV-14)")
 	}
-	if _, e := ch.Score(ctx, nil, env(9, 3, 1), encodeScore(0, 2, 8)); e == nil {
+	if _, e := ch.Score(ctx, nil, env(9, 3, 1), encodeScore(0, 2, 8, 8)); e == nil {
 		t.Fatal("view decreasing below the parent accepted")
 	}
 	a, b := env(9, 3, 3), env(9, 3, 4)
@@ -294,7 +294,7 @@ func TestChoiceOrdering(t *testing.T) {
 	if _, e := ch.Score(ctx, nil, a, nil); e == nil {
 		t.Fatal("missing parent score accepted")
 	}
-	if _, e := ch.Score(ctx, nil, composed.Envelope{Header: composed.Header{Height: 3}}, encodeScore(0, 0, 2)); e == nil {
+	if _, e := ch.Score(ctx, nil, composed.Envelope{Header: composed.Header{Height: 3}}, encodeScore(0, 0, 2, 2)); e == nil {
 		t.Fatal("missing finality field accepted")
 	}
 	if id, e := ch.Finalized(ctx, nil, composed.Envelope{}); e != nil || id != "" {

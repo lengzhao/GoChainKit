@@ -12,7 +12,8 @@
 //     when the parent is the source's direct child.
 //
 // Fork choice prefers the highest justified checkpoint, then the view, then
-// height, then the smaller ID. Storage refuses to reorganize below a finalized block. Without
+// more signed (non-empty) blocks, then height, then the smaller ID: a normal
+// block beats the empty blocks of its branch's competitor. Storage refuses to reorganize below a finalized block. Without
 // voters the choice degrades to height-first selection and never finalizes
 // beyond genesis.
 package poa
@@ -189,8 +190,8 @@ func NewChoice(_ ChoiceConfig, d ChoiceDeps) (*Choice, error) {
 	if d.Members == nil || d.Verifier == nil || d.Members.Identity() == "" {
 		return nil, fmt.Errorf("PoA choice: members and verifier required")
 	}
-	h := sha256.Sum256(append([]byte("gochainkit/poa/finality-choice/v2\x00"), []byte(d.Members.Identity())...))
-	return &Choice{deps: d, id: "justified-view-height-id/authority-finality/v2/" + hex.EncodeToString(h[:]), certs: map[string]map[string]Certificate{}}, nil
+	h := sha256.Sum256(append([]byte("gochainkit/poa/finality-choice/v3\x00"), []byte(d.Members.Identity())...))
+	return &Choice{deps: d, id: "justified-view-height-signed-id/authority-finality/v3/" + hex.EncodeToString(h[:]), certs: map[string]map[string]Certificate{}}, nil
 }
 
 func (c *Choice) ID() string { return c.id }
@@ -211,19 +212,27 @@ type anchorBlock core.ID
 
 func (a anchorBlock) ID() core.ID { return core.ID(a) }
 
-// The score is (justified height, view, height) (consensus.md §4): a fill
-// block's higher view beats a late normal block unless the latter's branch
-// is justified higher, and a rebuilt branch wins even when shorter.
-func encodeScore(justified, view, height uint64) []byte {
+// The score is (justified height, view, signed, height) (consensus.md §4):
+// a fill block's higher view beats a late normal block unless the latter's
+// branch is justified higher, and a rebuilt branch wins even when shorter.
+// Signed counts the non-empty blocks since genesis: the branch with more
+// producer signatures wins, so a late normal block replaces the unfinalized
+// empty block of its slot even after empty blocks were stacked on it
+// (2026-12-16-architecture.md §2). Empty blocks only lengthen a branch,
+// which decides between equally signed ones.
+type score struct{ justified, view, height, signed uint64 }
+
+func encodeScore(justified, view, height, signed uint64) []byte {
 	out := binary.BigEndian.AppendUint64(nil, justified)
 	out = binary.BigEndian.AppendUint64(out, view)
-	return binary.BigEndian.AppendUint64(out, height)
+	out = binary.BigEndian.AppendUint64(out, height)
+	return binary.BigEndian.AppendUint64(out, signed)
 }
-func decodeScore(s []byte) (justified, view, height uint64, e error) {
-	if len(s) != 24 {
-		return 0, 0, 0, fmt.Errorf("invalid finality score")
+func decodeScore(s []byte) (score, error) {
+	if len(s) != 32 {
+		return score{}, fmt.Errorf("invalid finality score")
 	}
-	return binary.BigEndian.Uint64(s), binary.BigEndian.Uint64(s[8:]), binary.BigEndian.Uint64(s[16:]), nil
+	return score{binary.BigEndian.Uint64(s), binary.BigEndian.Uint64(s[8:]), binary.BigEndian.Uint64(s[16:]), binary.BigEndian.Uint64(s[24:])}, nil
 }
 
 func (c *Choice) Score(ctx context.Context, _ core.ChainStore, b composed.Envelope, parent []byte) ([]byte, error) {
@@ -234,36 +243,44 @@ func (c *Choice) Score(ctx context.Context, _ core.ChainStore, b composed.Envelo
 	if e != nil {
 		return nil, e
 	}
+	var signed uint64
 	if b.Header.Height > 0 {
-		if _, v, h, e := decodeScore(parent); e != nil || h != b.Header.Height-1 || v > b.Header.View {
+		p, e := decodeScore(parent)
+		if e != nil || p.height != b.Header.Height-1 || p.view > b.Header.View || p.signed > p.height {
 			return nil, fmt.Errorf("invalid parent score")
 		}
+		signed = p.signed
+		if !composed.IsEmpty(b) {
+			signed++
+		}
 	}
-	return encodeScore(f.Justified.Height, b.Header.View, b.Header.Height), nil
+	return encodeScore(f.Justified.Height, b.Header.View, b.Header.Height, signed), nil
 }
 
 func (c *Choice) Prefer(ctx context.Context, _ core.ChainStore, a, b composed.Envelope, x, y []byte) (bool, error) {
 	if e := ctx.Err(); e != nil {
 		return false, e
 	}
-	aj, av, ah, e := decodeScore(x)
+	sa, e := decodeScore(x)
 	if e != nil {
 		return false, e
 	}
-	bj, bv, bh, e := decodeScore(y)
+	sb, e := decodeScore(y)
 	if e != nil {
 		return false, e
 	}
-	if ah != a.Header.Height || bh != b.Header.Height || av != a.Header.View || bv != b.Header.View {
+	if sa.height != a.Header.Height || sb.height != b.Header.Height || sa.view != a.Header.View || sb.view != b.Header.View {
 		return false, fmt.Errorf("invalid height score")
 	}
 	switch {
-	case aj != bj:
-		return bj > aj, nil
-	case av != bv:
-		return bv > av, nil
-	case bh != ah:
-		return bh > ah, nil
+	case sa.justified != sb.justified:
+		return sb.justified > sa.justified, nil
+	case sa.view != sb.view:
+		return sb.view > sa.view, nil
+	case sa.signed != sb.signed:
+		return sb.signed > sa.signed, nil
+	case sa.height != sb.height:
+		return sb.height > sa.height, nil
 	}
 	return bytes.Compare([]byte(b.ID()), []byte(a.ID())) < 0, nil
 }
@@ -290,6 +307,9 @@ func (c *Choice) ValidateFinality(ctx context.Context, parent, b composed.Envelo
 	f, e := HeaderFinality(b)
 	if e != nil {
 		return e
+	}
+	if f.Certificate != nil && composed.IsEmpty(b) {
+		return fmt.Errorf("empty block carries a finality certificate")
 	}
 	want, e := next(parent, f.Certificate)
 	if e != nil {
@@ -336,6 +356,21 @@ func (c *Choice) Certificate(ctx context.Context, parent composed.Envelope) ([]b
 	}
 	return json.Marshal(f)
 }
+
+// EmptyFinality is an empty block's field: the parent's state carried
+// over, without certificate (composed.EmptyChoice).
+func (c *Choice) EmptyFinality(ctx context.Context, parent composed.Envelope) ([]byte, error) {
+	if e := ctx.Err(); e != nil {
+		return nil, e
+	}
+	f, e := next(parent, nil)
+	if e != nil {
+		return nil, e
+	}
+	return json.Marshal(f)
+}
+
+var _ composed.EmptyChoice = (*Choice)(nil)
 
 // AddCertificate offers a verified certificate to future proposals. Entries
 // at or below keepAbove are dropped to bound the pool.

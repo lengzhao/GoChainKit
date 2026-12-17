@@ -1,0 +1,53 @@
+{
+  "platformId": "44715335c597934022831c5a16c0b7a26857a369acc73577c6add9bc7bf8c130",
+  "shard": 3,
+  "members": 4,
+  "slotSeconds": 2,
+  "host": {
+    "os": "darwin",
+    "arch": "arm64",
+    "cpus": 10,
+    "go": "go1.27.3"
+  },
+  "targetRate": 20,
+  "accounts": 6,
+  "transferFee": 0,
+  "started": "2026-12-16T15:37:45.519251+08:00",
+  "ended": "2026-12-16T15:38:45.520176+08:00",
+  "window": [
+    "2026-12-16T15:37:50.519251+08:00",
+    "2026-12-16T15:38:45.520176+08:00"
+  ],
+  "windowSlots": 27,
+  "windowHeights": [
+    78,
+    104
+  ],
+  "submitted": 1200,
+  "submitErrors": 0,
+  "submitRatePerS": 19.9997213824269,
+  "finalized": 1082,
+  "finalizedTps": 19.67245321435082,
+  "blocks": 27,
+  "emptyBlocks": 0,
+  "maxBlockTransactions": 42,
+  "meanBlockTransactions": 40.074074074074076,
+  "duplicates": 0,
+  "foreignTransactions": 0,
+  "finalityLatencyMs": {
+    "p50": 5200,
+    "p95": 6101,
+    "p99": 6300,
+    "max": 6504
+  },
+  "inclusionLatencyMs": {
+    "p50": 1200,
+    "p95": 2100,
+    "p99": 2300,
+    "max": 2505
+  },
+  "backlogAtWindowEnd": 108,
+  "unfinalizedAfterSettle": 0,
+  "failureRate": 0,
+  "finalizedHeight": 107
+}

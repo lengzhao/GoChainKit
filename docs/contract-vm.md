@@ -42,7 +42,7 @@ contracts:
 | `contract/deploy/<address>` | vm deployment v1 部署记录 JSON |
 | `contract/state/<address>/<key>` | 合约对象状态 |
 
-地址由 vm 的 `DeriveAddress(ChainID, Sender, Nonce, Salt, manifest)` 计算，不读时钟。`Deploy` 接收 `cap/contract.Deployment{Network, Sender, Nonce, Salt}`，`contract.Address(pkg, Deployment)` 可在部署前离线算出同一地址。按 [旧分片协议](sharding/protocol-v1.md) D3/D7，`ChainID` 取该分片的 `Network` 字符串（各分片互不相同），因此不同分片不会派生出相同地址；分片归属由钱包搜索 Salt 满足，链上只校验。
+地址只由代码决定：vm 的 `DeriveAddress` 使用固定输入 `{ChainID: "gochainkit/contract-code/v1", Sender: "code", Nonce: 0, Salt: 0}`，因此只哈希产物 manifest 摘要（覆盖 Wasm、ABI 与 gas profile）。链、分片、部署者、nonce 与初始状态都不参与。`Deploy(ctx, journal, pkg)` 与离线的 `contract.Address(pkg)` 得到同一地址。同一链上同一代码只能部署一次，无升级或替换。分片规则见 [sharding/contracts.md](sharding/contracts.md)。
 
 `cacheDir` 只存按 manifest 摘要校验过的可执行文件。删掉或换一台机器后，第一次调用会从链状态里的产物包重新生成，所以链上结果不依赖本机路径。
 
@@ -95,12 +95,12 @@ api:       {config: {maxRequestBytes: 5242880}}
 
 ### 交易格式
 
-按分片协议 D4 使用 `Kind` 区分，在 `Transaction` 上增加可选字段 `Code`、`Salt`、`Input`、`GasLimit`。其他种类的编码、签名和交易 ID 不变（新字段 `omitempty`，显式写 0 值视为非规范编码并拒绝）：
+按分片协议 D4 使用 `Kind` 区分，在 `Transaction` 上增加可选字段 `Code`、`Input`、`GasLimit`。其他种类的编码、签名和交易 ID 不变（新字段 `omitempty`，显式写 0 值视为非规范编码并拒绝）：
 
 | 种类 | `Kind` | 字段要求 |
 | --- | --- | --- |
 | 转账 / 跨片转账 | 0 / 2 | 与原来相同；不得带合约字段 |
-| 部署 | 3（`KindDeploy`） | `Code` = `CompressCode(产物包)`（DEFLATE，解压后 ≤ 32 MiB，压缩后 ≤ 2 MiB）；`Salt` 为空或 32 字节；`To` 为零；`Amount` = 0 |
+| 部署 | 3（`KindDeploy`） | `Code` = `CompressCode(产物包)`（DEFLATE，解压后 ≤ 32 MiB，压缩后 ≤ 2 MiB）；`To` 为零；`Amount` = 0 |
 | 调用 | 4（`KindCall`） | `To` = 合约 32 字节地址（vm 地址 `contract_<hex64>`，用 `ContractAddress` / `ContractID` 互转）；`Input` = `contract.EncodeCall(...)`，≤ 128 KiB；`Amount` = 0 |
 
 合约交易都要求 `GasLimit > 0`、`GasLimit ≤ maxGas`，并且 `Fee ≥ GasLimit × gasPrice`。`Fee` 是这笔交易最多支付的费用（对应分片协议 D19 的“费用上限”）。合约交易编码上限 `MaxContractTransactionBytes` = 3 MiB（其他种类仍是 4 KiB，claim 1 MiB）。产物包 4.8 MB，压缩后约 1.33 MB，这就是分片协议待定 P2 的处理方式：部署交易直接携带压缩正文，不另开正文路由。
@@ -114,14 +114,14 @@ api:       {config: {maxRequestBytes: 5242880}}
 3. 扣除 `Fee`、nonce 加 1。这一步在 checkpoint 之外，失败也保留。
 4. 开 checkpoint，计固有 Gas，再执行：
    - 调用：`callGas + byteGas × len(Input)`，剩余的 Gas 作为 Runtime 预算。
-   - 部署：先计 `deployGas + byteGas × len(Code)`；解压后再加 `storeByteGas × len(产物包)`；然后调用 `Deploy`，地址 = vm deployment v1（网络、发送方 hex、本笔 nonce、Salt、产物摘要）。
+   - 部署：先计 `deployGas + byteGas × len(Code)`；解压后再加 `storeByteGas × len(产物包)`；然后调用 `Deploy`，地址 = 代码地址（只由产物摘要决定）。
    - 固有 Gas 超过 `GasLimit`：OutOfGas。解压失败、产物被拒绝（`ErrRejected`）：Revert。
 5. Success 时保留状态并收下事件；Revert / OutOfGas 时回滚 checkpoint，状态与事件一起丢弃。
 6. 结算：收费 = `gasUsed × gasPrice`，计入区块手续费 Effect（有 Economics 时记给出块者，PoA 下按现状不记账，即销毁，对应待定 P4），退款 = `Fee − 收费` 退回发送方。OutOfGas 时 `gasUsed = GasLimit`。
 
 本地故障（存储、取消、超时、Journal 限额等）直接让整块执行返回 error，不产生回执，也不会部分提交。
 
-分片链（配置了 `Shard`）上按 D6 校验路由：发送方必须属于本分片；调用的 `To` 必须属于本分片（无状态校验，交易池、构块、导入都拒绝）；部署地址要解码产物后才知道，所以在执行时检查，不属于本分片时整笔交易判为 Rejected（包含它的区块非法）。钱包按 D7 搜索 `Salt` 让地址落在本分片。合约手续费与转账手续费一样计入 `shard/supply` 的 burned。
+分片链（配置了 `Shard`）上交易由签名的 `Shard` 选链，地址不隐含分片：同一代码地址在各片各有独立状态。相邻片合约调用见 [sharding/contracts.md](sharding/contracts.md)。合约手续费与转账手续费一样计入 `shard/supply` 的 burned。
 
 嵌套调用：vm 中任一子调用失败会让整棵调用树失败，调用方无法捕获，所以子调用失败等于整笔交易回滚，包括调用方此前的写入、其他子调用已成功的写入和事件。同一块里其他交易不受影响。
 
@@ -158,7 +158,7 @@ api:       {config: {maxRequestBytes: 5242880}}
 - Revert、Runtime OutOfGas、固有 Gas 不足、未部署、未知函数、嵌套失败：不留合约状态、不发事件、照扣费并推进 nonce，同块转账不受影响；嵌套成功的对照用例两边都提交；删除写入能提交
 - 产物损坏、非 DEFLATE、Gas 不足的部署：不写 `contract/` 任何 key
 - 余额不足、nonce 空洞、超出 blockGas 延后；nonce 已用拒绝；交易池准入同样按预留判断；格式错误和未启用合约时拒绝
-- Salt 改变地址；地址双向映射
+- 代码地址与部署者、nonce、链无关；同链重复部署回滚；地址双向映射
 - 分片链：部署地址不在本分片时拒绝，在本分片时成功；调用外片合约被拒绝；合约手续费计入 supply burned
 - 从创世用新运行时（空缓存）重放三块，结果、回执、状态逐字一致；在第一块后换新运行时继续，结果一致
 - 转账编码和执行结果与未启用合约时完全相同；Gas 参数不同则模型版本不同
@@ -167,7 +167,7 @@ api:       {config: {maxRequestBytes: 5242880}}
 
 ## 已知限制（交给后续任务）
 
-- 分片协议 D4 的签名域（`cap/signer`）和 `Shard` 字段尚未引入，交易仍按 `Network` 签名；合约字段沿用独立的 `Code`/`Salt`/`Input` 而不是单一 `Payload`。替换签名格式时一并调整。
+- 分片协议 D4 的签名域（`cap/signer`）和 `Shard` 字段尚未引入，交易仍按 `Network` 签名；合约字段沿用独立的 `Code`/`Input` 而不是单一 `Payload`。替换签名格式时一并调整。
 - Journal 的资源上限（条目数、字节数）仍以本地故障返回。`blockGas` 按默认 Journal 限额（64 MiB）设定，正常不会触达；调大 `blockGas` 时要同步调大 Journal 限额。
 - wazero 内存上限触发时 vm 报 PROCESS_FAILURE，目前按本地故障处理，偏保守；如果要改成确定性失败，需要 vm 区分这类错误码。
 - vm 的交易失败判定函数未导出，本包镜像了同一规则。vm 导出后应直接复用。
