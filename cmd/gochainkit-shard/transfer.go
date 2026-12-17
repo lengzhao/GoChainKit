@@ -182,6 +182,9 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 	}
 	dstHeight := dst.Slot - dstShard.Activation
 	u := g.by[m.Dst]
+	// A lagging replica cannot rule out execution on a caught-up peer.
+	var pendingAt string
+	var reachedHeight bool
 	start := int(u.next.Load())
 	for i := range u.nodes {
 		d, e := neighbor.NewClient(u.nodes[(start+i)%len(u.nodes)], g.http)
@@ -193,11 +196,10 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 			continue
 		}
 		if target == "" {
-			dst.Error = ""
-			dst.Final = false
-			s.Status = api.TransferInFlight
-			return
+			pendingAt = dst.At
+			continue
 		}
+		reachedHeight = true
 		block, e := readHeader(ctx, d, m.Dst, target)
 		if e != nil || block.Header.Height != dstHeight || len(block.Header.Links) != sc.Directions {
 			dst.Final = false
@@ -237,6 +239,10 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 		dst.Verified, dst.Found = true, true
 		s.Status, s.Final = api.TransferCredited, s.Hops[0].Final && dst.Final
 		return
+	}
+	if pendingAt != "" && !reachedHeight {
+		dst.At, dst.Error, dst.Final = pendingAt, "", false
+		s.Status = api.TransferInFlight
 	}
 }
 

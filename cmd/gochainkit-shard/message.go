@@ -120,6 +120,9 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 		return
 	}
 	dstHeight := dst.Slot - dstShard.Activation
+	// A lagging replica cannot rule out execution on a caught-up peer.
+	var pendingAt string
+	var reachedHeight bool
 	start := int(u.next.Load())
 	for i := range u.nodes {
 		node := u.nodes[(start+i)%len(u.nodes)]
@@ -132,10 +135,10 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 			continue
 		}
 		if target == "" {
-			dst.Error, dst.Final = "", false
-			s.Status = api.MessagePending
-			return
+			pendingAt = dst.At
+			continue
 		}
+		reachedHeight = true
 		block, e := readHeader(ctx, d, m.Dst, target)
 		if e != nil || block.Header.Height != dstHeight || len(block.Header.Links) != sc.Directions {
 			dst.Final = false
@@ -181,6 +184,10 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 		}
 		s.Final = src.Final && dst.Final
 		return
+	}
+	if pendingAt != "" && !reachedHeight {
+		dst.At, dst.Error, dst.Final = pendingAt, "", false
+		s.Status = api.MessagePending
 	}
 }
 

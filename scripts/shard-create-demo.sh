@@ -26,7 +26,7 @@
 # (model/account management_test.go) assert each reason.
 # Report: $DIR/reports/create-demo.json. Environment: DEMO_DIR, SHARDS (1),
 # PARENT (1), VALIDATORS (4), LOCALS (0), CONTRACTS (0), PUBLICITY (15 slots),
-# EXTRA (30 slots), P2P_PORT/API_PORT, FOLLOW_P2P/FOLLOW_API, GATEWAY_LISTEN,
+# EXTRA (30 slots), DELAY_SECONDS (4), P2P_PORT/API_PORT, FOLLOW_P2P/FOLLOW_API, GATEWAY_LISTEN,
 # KEEP=1 leaves the network running. 3 -> 4 with both verification modes and
 # contracts: SHARDS=3 PARENT=2 LOCALS=1 CONTRACTS=1 EXTRA=90.
 set -euo pipefail
@@ -43,6 +43,7 @@ LOCALS=${LOCALS:-0}
 CONTRACTS=${CONTRACTS:-0}
 PUBLICITY=${PUBLICITY:-15}
 EXTRA=${EXTRA:-30}
+DELAY_SECONDS=${DELAY_SECONDS:-4}
 GATEWAY_LISTEN=${GATEWAY_LISTEN:-127.0.0.1:28998}
 GATEWAY="http://$GATEWAY_LISTEN"
 export GOCHAINKIT_KEYSTORE_PASSWORD=${GOCHAINKIT_KEYSTORE_PASSWORD:-development-only-change-me}
@@ -109,10 +110,10 @@ create_fails() { # pattern args...
 echo "== build"
 (cd "$ROOT" && go build -o "$BIN/" ./cmd/gochainkit ./cmd/gochainkit-shard ./cmd/gochainkit-wallet)
 
-echo "== network: $SHARDS initial shard(s) x $VALIDATORS ($LOCALS local), K=2 (4 s), publicity $PUBLICITY slots, contracts $CONTRACTS"
+echo "== network: $SHARDS initial shard(s) x $VALIDATORS ($LOCALS local), neighbor delay ${DELAY_SECONDS}s, publicity $PUBLICITY slots, contracts $CONTRACTS"
 extra_init=()
 [ "$CONTRACTS" = 1 ] && extra_init+=(--contracts)
-"$NET" init --shards "$SHARDS" --validators "$VALIDATORS" --local "$LOCALS" --accounts 2 --genesis-delay 6s --delay-seconds 4 \
+"$NET" init --shards "$SHARDS" --validators "$VALIDATORS" --local "$LOCALS" --accounts 2 --genesis-delay 6s --delay-seconds "$DELAY_SECONDS" \
 	--publicity-slots "$PUBLICITY" --create-fee 1000 --p2p-port "${P2P_PORT:-29700}" --api-port "${API_PORT:-28700}" \
 	--follow-p2p-port "${FOLLOW_P2P:-29600}" --follow-api-port "${FOLLOW_API:-28600}" ${extra_init[@]+"${extra_init[@]}"}
 "$NET" start
@@ -201,7 +202,7 @@ wallet transfer --shard "$PARENT" --dst-shard "$CHILD" --key "$A" --to "$AADDR" 
 wallet balance --all --key "$A" >"$R/balances-after.json"
 [ "$(row_of "$CHILD" balance <"$R/balances-after.json")" = 50 ] || die "shard $CHILD credit"
 X=$(cat "$R/xtransfer.json")
-[ "$(field "$X" transfer.reached)" = True ] && [ "$(field "$X" transfer.status.status)" = credited ] && [ "$(field "$X" transfer.status.hops.1.height)" -lt "$(field "$X" transfer.status.hops.1.slot)" ] || die "gateway tracking of the credit on shard $CHILD"
+[ "$(field "$X" transfer.reached)" = True ] && [ "$(field "$X" transfer.status.status)" = credited ] && [ "$(( $(field "$X" transfer.status.hops.1.height) + ACT ))" -eq "$(field "$X" transfer.status.hops.1.slot)" ] || die "gateway tracking of the credit on shard $CHILD"
 heights=""
 for s in $(python3 -c 'import json,sys; print(" ".join(str(x["id"]) for x in json.load(open(sys.argv[1]))["shards"]))' "$NETDIR/network.json"); do
 	for i in $(seq 0 $(( $(members_of "$s") - 1 ))); do heights+=" $s/$i:$(height "$(shard_api "$s" "$i")")"; done
@@ -236,7 +237,7 @@ if [ "$CONTRACTS" = 1 ]; then
 			sleep 1
 		done
 		M=$(cat "$report")
-		[ "$(field "$M" status)" = success ] && [ "$(field "$M" dst)" = "$target" ] && [ "$(field "$M" hops.$hop.height)" -lt "$(field "$M" hops.$hop.slot)" ] || die "gateway message tracking: $M"
+		[ "$(field "$M" status)" = success ] && [ "$(field "$M" dst)" = "$target" ] && [ "$(( $(field "$M" hops.$hop.height) + ACT ))" -eq "$(field "$M" hops.$hop.slot)" ] || die "gateway message tracking: $M"
 		OUT=$(wallet call --shard "$target" --key "$A" --contract "$PP" --function Pongs --gas 2000000 --result int64 --wait --timeout 5m)
 		[ "$(field "$OUT" receipt.result)" = 11 ] || die "chain $target did not execute Pong(11)"
 		pass "Ping on chain $source executed Pong(11) on chain $target; gateway message query reports success at new shard local height $(field "$M" hops.$hop.height) (slot $(field "$M" hops.$hop.slot))"

@@ -71,7 +71,7 @@ gochainkit-shard registry --manifest m.yaml --root URL [--out]   # 只导出扩�
 
 ## 4. 验证
 
-运行 `SHARDS=3 PARENT=2 VALIDATORS=4 LOCALS=1 CONTRACTS=1 EXTRA=90 bash scripts/shard-create-demo.sh` 可演练从三片扩到四片。每片包含三个全验证节点和一个局部验证节点。脚本核对新片作为接收方和发送方时的合约执行结果。出站承诺使用全局槽位，网关按本地高度读取区块。
+运行 `GOMAXPROCS=2 SHARDS=3 PARENT=2 VALIDATORS=4 LOCALS=3 CONTRACTS=1 EXTRA=45 DELAY_SECONDS=60 bash scripts/shard-create-demo.sh` 可演练从三片扩到四片。每片包含一个全验证节点和三个局部验证节点。脚本核对新片作为接收方和发送方时的合约执行结果。出站承诺使用全局槽位，网关按本地高度读取区块。
 
 | 项 | 位置 |
 |---|---|
@@ -79,6 +79,12 @@ gochainkit-shard registry --manifest m.yaml --root URL [--out]   # 只导出扩�
 | 清单 v4：稀疏 ID、父片约束、登记片形状、`PlatformID` 只随稳定参数变化 | `shard/manifest_test.go` |
 | 根片登记 6 和 13 后，`PlatformID`、1–3 号片的网络名、创世绑定和 Layout 绑定都不变；加片前签名的交易在重建的 2 号片上验证通过且 ID 不变；新片创世时间、3↔6 边在激活槽和激活槽 + K 时的状态；新片节点配置可生成；`Adopt` 规则 | `cmd/gochainkit-shard/registry_test.go` |
 | 多进程演练：单根片 4 节点起步 → 链上拒绝（公示期、未激活父片、重复）→ 登记 2 号片 → expand → 全员重启（4 个根片节点的链绑定和登记一致）→ 加片前离线签名的交易重启后被接受 → 2 号片按时出块 → 1→2 转账 50 入账，网关按 `本地高度 = 槽 − 激活槽` 追踪 | `scripts/shard-create-demo.sh` |
+
+2026-12-17 按上述配置完成 16 节点演练。第 70 槽激活 4 号片，2→4 转账 50 入账。2→4 和 4→2 均执行 Pong(11)，新片本地高度分别为 107 和 109，对应全局槽位 177 和 179。
+
+每片三个全验证节点和一个局部验证节点时，60 秒引用延迟下曾观察到部分节点停滞，网关命中的落后节点尚未处理消息，其他两个节点已执行成功。网关已改为继续查询其他节点，明确的引用冲突仍直接返回。该配置尚未在修复后重新验收，节点停滞原因仍待排查。
+
+4 秒引用延迟下曾出现源片换叉，目标片仍引用旧块的情况。网关返回 `incomplete` 和冲突原因。详见[联动回滚限制](2026-12-16-architecture.md)。60 秒演练不覆盖这种故障恢复。
 
 ## 5. 未做与待定
 

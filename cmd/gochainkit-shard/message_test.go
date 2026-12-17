@@ -26,7 +26,7 @@ func TestAdjacentMessageQuery(t *testing.T) {
 		final        bool
 		seq          string
 	}{
-		{"unknown", "unknown", false, "1"}, {"noseq", "unknown", false, "2"}, {"pending", "pending", false, "1"}, {"fork", "incomplete", false, "1"},
+		{"lagging", "success", false, "1"}, {"unknown", "unknown", false, "1"}, {"noseq", "unknown", false, "2"}, {"pending", "pending", false, "1"}, {"fork", "incomplete", false, "1"},
 		{"badOrigin", "incomplete", false, "1"}, {"badStatus", "incomplete", false, "1"}, {"shortGas", "incomplete", false, "1"},
 		{"revert", "incomplete", false, "1"}, {"badRoot", "incomplete", false, "1"}, {"badGas", "incomplete", false, "1"}, {"badSlot", "incomplete", false, "1"}, {"offline", "incomplete", false, "1"}, {"success", "success", false, "1"}, {"failed", "failed", false, "1"}, {"final", "success", true, "1"}, {"first", "success", false, "0"},
 		{"created", "success", false, "1"},
@@ -75,7 +75,7 @@ func TestAdjacentMessageQuery(t *testing.T) {
 				want, _ = sc.DecodeEnvelope(msgs[1])
 			}
 			wantID := want.ID()
-			node := func(id uint64, b composed.Envelope) string {
+			node := func(id uint64, b composed.Envelope, behind bool) string {
 				head := block(b.Header.Height + 1)
 				head.Header.Parent = []byte(b.ID())
 				if tc.mode == "final" || id == 1 {
@@ -122,7 +122,7 @@ func TestAdjacentMessageQuery(t *testing.T) {
 						enc.Encode(map[string]any{"found": true, "status": status, "gasUsed": gas, "origin": origin, "slot": slot})
 					case strings.Contains(r.URL.Path, "/heights/"):
 						v := neighbor.Candidate{Height: b.Header.Height, Head: head.ID(), HeadHeight: head.Header.Height, IDs: []core.ID{b.ID()}}
-						if id == 2 && tc.mode == "pending" {
+						if id == 2 && (tc.mode == "pending" || behind) {
 							v.IDs = nil
 							v.HeadHeight = b.Header.Height - 1
 						}
@@ -139,7 +139,11 @@ func TestAdjacentMessageQuery(t *testing.T) {
 				t.Cleanup(server.Close)
 				return server.URL
 			}
-			g, err := NewGateway(mf, [][]string{{node(1, src)}, {node(2, dst)}}, http.DefaultClient)
+			peers := []string{node(2, dst, false)}
+			if tc.mode == "lagging" {
+				peers = append([]string{node(2, dst, true)}, peers...)
+			}
+			g, err := NewGateway(mf, [][]string{{node(1, src, false)}, peers}, http.DefaultClient)
 			if err != nil {
 				t.Fatal(err)
 			}
