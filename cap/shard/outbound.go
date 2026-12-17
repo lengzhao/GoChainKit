@@ -288,6 +288,13 @@ type Block struct {
 	// referenced block (NeighborHeader.Faults). Neighbors missing here are
 	// not referenced or their headers are not available to the builder.
 	Faults map[uint64]uint64
+	// Producer is the member ID that signed the block, nil for an empty
+	// block (Empty) and for drafts that are not built yet; View is the
+	// header's view. Elections reward producers and count the slots an
+	// empty block took from the scheduled member (validator-election.md §5).
+	Producer []byte
+	View     uint64
+	Empty    bool
 }
 
 // BlockContext is implemented by execution contexts of sharded blocks. Models

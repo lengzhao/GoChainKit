@@ -517,6 +517,10 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		if err = e.promoteMembers(ctx, st, b.Slot-activation(b)); err != nil {
 			return model.Transition{}, err
 		}
+		// Term elections and duty run on the state after the previous slot.
+		if err = e.termStep(ctx, st, b); err != nil {
+			return model.Transition{}, err
+		}
 	}
 	if flow.in, err = e.consume(ctx, st, journal, env, bc); err != nil {
 		return model.Transition{}, err

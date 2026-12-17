@@ -202,7 +202,8 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 	if len(in.Forwards) != 0 {
 		return nil, fmt.Errorf("slot %d: %d messages need forwarding, which this protocol version does not perform", slot, len(in.Forwards))
 	}
-	return &shardcap.Block{Layout: l, Slot: slot, Credits: in.Credits, Faults: faults}, nil
+	return &shardcap.Block{Layout: l, Slot: slot, Credits: in.Credits, Faults: faults,
+		Producer: bytes.Clone(h.Producer), View: h.View, Empty: IsEmpty(Envelope{Header: h})}, nil
 }
 
 // NextReady reports whether the next block on parent has every neighbor

@@ -59,13 +59,15 @@ type ElectionConfig struct {
 	// MinSelfStake is the least currency value of a candidate's own active
 	// shares to register and to be elected; delegations never replace it.
 	MinSelfStake assetcap.Amount `json:"minSelfStake"`
+	// Rewards are the block reward and duty rules (election.go).
+	Rewards ElectionRewards `json:"rewards"`
 }
 
 func (c *ElectionConfig) validate() error {
 	if c.TermSlots < 2 || c.Seats == 0 || c.Seats > shardcap.MaxMembers || c.MinSelfStake.IsZero() {
 		return fmt.Errorf("election needs termSlots >= 2, 1..%d seats and a positive minSelfStake", shardcap.MaxMembers)
 	}
-	return nil
+	return c.Rewards.validate()
 }
 
 func (c *ElectionConfig) binding() string {
