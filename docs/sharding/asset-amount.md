@@ -47,9 +47,9 @@ Go 没有内置的 `uint128`。建议由统一资产类型封装高低两个 `ui
 
 ## 4. 影响范围与切换
 
-以下列出后续实现需要同步审查的位置。本文不授权升级现有网络。
+以下列出格式切换涉及的边界，具体实现见第 6 节。现有网络的迁移方式待定。
 
-- [资产接口](../../cap/asset/asset.go)和[账户模型](../../model/account/account.go)目前有 uint64 金额。现有账户值为 8 字节余额加 8 字节 nonce。若沿用当前字段顺序，新格式为 16 字节余额加 8 字节 nonce，共 24 字节，状态根会变化。
+- [资产接口](../../cap/asset/asset.go)和[账户模型](../../model/account/account.go)已切换至 uint128 金额。旧账户值为 8 字节余额加 8 字节 nonce。新格式为 16 字节余额加 8 字节 nonce，共 24 字节，状态根会变化。
 - [跨片消息](../../cap/shard/shard.go)和[出站编码](../../cap/shard/outbound.go)需统一更新金额长度、偏移、消息标识、承诺和校验向量。源片扣款、在途和目标片入账传递完全相同的本金整数，不做二次换算。
 - 交易签名域、链身份、创世分配、清单费表、治理门槛、合约资产接口、回执、存储快照、钱包、网关和测试工具应随版本共同切换。普通单链仍可省略分片 ID。
 - 新旧编码不得混签、混解或跨版本接收消息。旧金额的实际单位必须先核实，再决定保留最小单位还是按比例换算。不能默认将旧整数乘 10¹⁸。迁移方式、启用版本和发行上限另行确认。
@@ -125,4 +125,3 @@ go test ./model/account -run 'TestLargeBalances|TestAmountCanonicalSigning|TestL
 go test ./cap/shard -run TestEnvelopeEncodingVector  # 80 字节载荷向量，拒绝 72 字节旧载荷
 make ci                                         # fmt、build、vet、race 全量和规则检查
 ```
-

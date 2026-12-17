@@ -76,9 +76,9 @@ echo "== build"
 (cd "$ROOT" && go build -o "$BIN/" ./cmd/gochainkit ./cmd/gochainkit-shard ./cmd/gochainkit-wallet)
 
 echo "== network: $SHARDS shards × $VALIDATORS members, contracts on, neighbor delay ${DELAY_SECONDS:-4}s"
-"$NET" init --shards "$SHARDS" --validators "$VALIDATORS" --accounts 2 --contracts --genesis-delay 6s \
+"$NET" init --shards "$SHARDS" --validators "$VALIDATORS" --accounts 2 --balance 100coin --contracts --genesis-delay 6s \
 	--delay-seconds "${DELAY_SECONDS:-4}" --fee 1:1:3:1 --fee 2:2:5:2 \
-	--p2p-port "${P2P_PORT:-29600}" --api-port "${API_PORT:-28600}"
+	--p2p-port "${P2P_PORT:-19600}" --api-port "${API_PORT:-18600}"
 "$NET" start
 "$BIN/gochainkit-shard" gateway --network "$NETDIR/network.json" --listen "$GATEWAY_LISTEN" >"$R/gateway.log" 2>&1 &
 gw=$!
@@ -146,6 +146,9 @@ A=$(account_of 0 key); AADDR=$(account_of 0 address)   # one key, funded on ever
 B=$(account_of 1 address)
 bal() { wallet balance --all --key "$A" >/dev/null; }   # sets $OUT to every chain's account
 
+# Shell arithmetic truncates uint128 balances to signed machine integers.
+sum_units() { python3 -c 'import sys; print(sum(map(int, sys.argv[1:])))' "$@"; }
+
 cross_transfer() {
 	local src=$1 dst=$2 amount=$3 fee=$4
 	bal; sb=$(field "$OUT" $(( src - 1 )).balance); sn=$(field "$OUT" $(( src - 1 )).nonce); db=$(field "$OUT" $(( dst - 1 )).balance); dn=$(field "$OUT" $(( dst - 1 )).nonce)
@@ -156,8 +159,8 @@ cross_transfer() {
 	XID=$(field "$OUT" submitted.id); XSRC=$src
 	bal
 	echo "Shard $src: $sb -> $(field "$OUT" $(( src - 1 )).balance) | Shard $dst: $db -> $(field "$OUT" $(( dst - 1 )).balance)"
-	[ "$(field "$OUT" $(( src - 1 )).balance)" = $((sb - amount - fee)) ] && [ "$(field "$OUT" $(( src - 1 )).nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
-	[ "$(field "$OUT" $(( dst - 1 )).balance)" = $((db + amount)) ] && [ "$(field "$OUT" $(( dst - 1 )).nonce)" = "$dn" ] || die "$src->$dst destination credit/nonce"
+	[ "$(field "$OUT" $(( src - 1 )).balance)" = "$(sum_units "$sb" "-$amount" "-$fee")" ] && [ "$(field "$OUT" $(( src - 1 )).nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
+	[ "$(field "$OUT" $(( dst - 1 )).balance)" = "$(sum_units "$db" "$amount")" ] && [ "$(field "$OUT" $(( dst - 1 )).nonce)" = "$dn" ] || die "$src->$dst destination credit/nonce"
 	pass "chain $src -> chain $dst: destination balance +$amount verified by transaction, fee $fee only on chain $src, only chain $src's nonce advanced"
 }
 
@@ -214,7 +217,7 @@ before0=$(field "$OUT" 0.balance); before1=$(field "$OUT" 1.balance)
 pass "platform, per-chain fees, balance and nonce per chain"
 
 if [ "${QUICK:-0}" = 1 ]; then
-	cross_transfer 1 2 50 3
+	cross_transfer 1 2 18446744073709551616 3
 	[ "${RESTART:-1}" = 1 ] && restart_check
 	echo "$OUT" >"$R/balances.json"
 	echo "Quick demo complete. Final balances: $R/balances.json"
@@ -225,7 +228,7 @@ echo; echo "== 2. transfer on chain 1, priced by chain 1 (no --fee)"
 wallet transfer --shard 1 --key "$A" --to "$B" --amount 100 --wait
 [ "$(field "$OUT" submitted.fee)" = 1 ] && [ "$(field "$OUT" receipt.transfer)" = True ] || die "chain 1 quote / receipt"
 wallet balance --all --key "$A"
-[ "$(field "$OUT" 0.balance)" = $((before0 - 101)) ] && [ "$(field "$OUT" 0.nonce)" = 1 ] || die "chain 1 balance/nonce"
+[ "$(field "$OUT" 0.balance)" = "$(sum_units "$before0" -101)" ] && [ "$(field "$OUT" 0.nonce)" = 1 ] || die "chain 1 balance/nonce"
 [ "$(field "$OUT" 1.balance)" = "$before1" ] && [ "$(field "$OUT" 1.nonce)" = 0 ] || die "chain 2 changed"
 pass "transfer on chain 1 at chain 1's fee 1; chain 2 account untouched"
 
@@ -276,7 +279,7 @@ wallet submit --file "$DIR/c0-n2.json" --wait
 pass "the genuine chain-1 nonce-2 transaction still confirms"
 
 echo; echo "== 5. cross-shard to oneself both ways (neighbor credit, explicit chain 1)"
-cross_transfer 1 2 50 3
+cross_transfer 1 2 18446744073709551616 3
 cross_transfer 2 1 20 5
 [ "${RESTART:-1}" = 1 ] && restart_check
 
@@ -364,8 +367,16 @@ for _ in $(seq 300); do
 	sleep 1
 done
 show <"$R/message.json"
-[ "$(field "$(cat "$R/message.json")" final)" = True ] || die "cross-shard message did not finalize"
-pass "message finality reported separately: final=$(field "$(cat "$R/message.json")" final)"
+python3 - "$R/message.json" "$ping" "contract_$PP" <<'PYMSG'
+import json, sys
+with open(sys.argv[1]) as f:
+    msg = json.load(f)
+if not (msg.get("final") is True and msg.get("origin") == 1 and msg.get("tx") == sys.argv[2]
+        and msg.get("seq") == 0 and msg.get("dst") == 2 and msg.get("contract") == sys.argv[3]
+        and msg.get("status") == "success" and (msg.get("result") or {}).get("status") == "success"):
+    sys.exit("FAIL expected successful finalized Ping on shard 2")
+PYMSG
+pass "finalized message matches Ping and successful target execution"
 
 if [ "${FULL_CHECK:-0}" = 1 ]; then
 	python3 "$ROOT/scripts/shardnet-convergence.py" "$NETDIR/network.json" | tee "$R/convergence.txt"
