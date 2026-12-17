@@ -332,7 +332,7 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 	// Governed members read the state after each block's parent from the
 	// ledger, which itself depends on the protocol: a node resource binds
 	// them once both exist.
-	if mf.Governance != nil {
+	if governed(mf) {
 		p["members-binding"] = plugin("protocol/composed/poa/members-binding", nil, m("members", "members", "ledger", "ledger"))
 		node := p["node"].(map[string]any)["deps"].(map[string]any)
 		node["resources"] = append([]string{"members-binding"}, node["resources"].([]string)...)

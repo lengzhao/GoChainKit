@@ -35,6 +35,8 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	signcap "github.com/lengzhao/GoChainKit/cap/signer"
+	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
@@ -42,6 +44,7 @@ import (
 	signer "github.com/lengzhao/GoChainKit/keystore/signer"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
+	"github.com/lengzhao/GoChainKit/shard"
 )
 
 const accountUsage = `usage: gochainkit-wallet account <command> [flags]
@@ -60,6 +63,19 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   track      cross-shard transfer by origin chain and transaction ID, hop by hop
              (--origin k --id tx [--wait --until included|arrived|final])
   receipt    receipt of a confirmed transaction (--id --shard)
+
+  candidate  register the key as a block-producer candidate on --shard with a
+             self-stake (--member-id --signer-key hex --amount)
+  delegate   stake --amount into --candidate's vault on --shard, or from a
+             neighbor with --dst-shard d (the principal moves to d)
+  unbond     request withdrawal of --shares from --candidate's vault on --shard;
+             the shares stop voting at once and unlock one term later
+  redeem     redeem matured withdrawal --ticket n of --candidate on --shard
+  resign     end the key's candidacy on --shard
+  election   candidates, vaults, duty and governed members of --shard
+             (--term n for a locked term snapshot, --message id for a vote)
+  holding    shares and withdrawal tickets of the key (or --address) in
+             --candidate's vault on --shard
 
 Fees are quoted by the executing chain: without --fee the wallet pays the
 chain's minimum (contracts: gas × the chain's gas price); an explicit --fee
@@ -118,6 +134,13 @@ func (p *Platform) Quote(shard uint64, t account.Transaction) (assetcap.Amount, 
 		return f.Transfer, nil
 	case account.KindXTransfer:
 		return f.CrossTransfer, nil
+	case account.KindDelegate:
+		if t.DstShard != nil {
+			return f.CrossTransfer, nil
+		}
+		return f.Transfer, nil
+	case account.KindCandidate, account.KindUnbond, account.KindRedeem, account.KindResign:
+		return f.Transfer, nil
 	case account.KindDeploy, account.KindCall:
 		q, err := f.gasPrice().MulUint64(t.GasLimit)
 		if err != nil {
@@ -473,7 +496,11 @@ func (w *Wallet) Sign(ctx context.Context, p *Platform, shard uint64, t account.
 	if e != nil {
 		return Signed{}, e
 	}
-	kinds := map[uint8]string{account.KindTransfer: "transfer", account.KindXTransfer: "xtransfer", account.KindDeploy: "deploy", account.KindCall: "call"}
+	if t.Kind == account.KindDelegate && t.DstShard != nil && !shardcap.Adjacent(shard, *t.DstShard) {
+		return Signed{}, fmt.Errorf("cross-shard delegation requires a destination adjacent to shard %d", shard)
+	}
+	kinds := map[uint8]string{account.KindTransfer: "transfer", account.KindXTransfer: "xtransfer", account.KindDeploy: "deploy", account.KindCall: "call",
+		account.KindCandidate: "candidate", account.KindDelegate: "delegate", account.KindUnbond: "unbond", account.KindRedeem: "redeem", account.KindResign: "resign"}
 	return Signed{ID: hex.EncodeToString([]byte(tx.ID())), Shard: shard, DstShard: t.DstShard, Kind: kinds[t.Kind], Nonce: t.Nonce, Fee: t.Fee, Amount: t.Amount, Data: base64.StdEncoding.EncodeToString(data)}, nil
 }
 
@@ -589,6 +616,13 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	shardFlag := f.Uint64("shard", 0, "executing chain (required for balance, transfer, deploy, call, receipt; never defaults to 0)")
 	dstFlag := f.Uint64("dst-shard", 0, "destination chain of a cross-shard transfer (only when given)")
 	all := f.Bool("all", false, "balance on every chain")
+	candidateFlag := f.String("candidate", "", "candidate address (delegate, unbond, redeem, holding)")
+	memberID := f.String("member-id", "", "block-signing member ID of a candidate (candidate)")
+	signerKey := f.String("signer-key", "", "hex ed25519 public key that signs the candidate's blocks (candidate)")
+	sharesFlag := f.String("shares", "", "share units to unbond (unbond)")
+	ticket := f.Uint64("ticket", 0, "withdrawal ticket number (redeem)")
+	term := f.Uint64("term", 0, "term snapshot to read (election)")
+	message := f.String("message", "", "inbound vote message ID (election)")
 	if e := f.Parse(args[1:]); e != nil {
 		return e
 	}
@@ -613,8 +647,8 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	if *observe <= 0 || *timeout <= 0 {
 		return errors.New("--timeout and --observe-timeout must be positive")
 	}
-	if hasDst && command != "transfer" {
-		return errors.New("--dst-shard applies to transfers only")
+	if hasDst && command != "transfer" && command != "delegate" {
+		return errors.New("--dst-shard applies to transfers and delegations only")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
@@ -753,7 +787,46 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			return e
 		}
 		return print(map[string]any{"package": *out, "bytes": len(pkg)})
-	case "transfer", "deploy", "call":
+	case "election", "holding":
+		p, e := platform()
+		if e != nil {
+			return e
+		}
+		s, e := p.shard("shard", hasShard, *shardFlag)
+		if e != nil {
+			return e
+		}
+		path := fmt.Sprintf("/v1/shards/%d/election", s)
+		switch {
+		case command == "holding":
+			c, e := wallet.ParseAddress(*candidateFlag)
+			if e != nil {
+				return fmt.Errorf("--candidate: %w", e)
+			}
+			a := assetcap.Address{}
+			if *address != "" {
+				if a, e = wallet.ParseAddress(*address); e != nil {
+					return e
+				}
+			} else {
+				w, e := key()
+				if e != nil {
+					return e
+				}
+				a = w.Addr
+			}
+			path += fmt.Sprintf("/vaults/%x/holders/%x", c[:], a[:])
+		case given["term"]:
+			path += fmt.Sprintf("/terms/%d", *term)
+		case *message != "":
+			path += "/messages/" + *message
+		}
+		var out json.RawMessage
+		if e := gw.do(ctx, "GET", path, nil, &out); e != nil {
+			return e
+		}
+		return print(out)
+	case "transfer", "deploy", "call", "candidate", "delegate", "unbond", "redeem", "resign":
 		p, e := platform()
 		if e != nil {
 			return e
@@ -788,7 +861,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			}
 			n = st.Nonce + 1
 		}
-		if command != "transfer" && *gas == 0 {
+		if (command == "deploy" || command == "call") && *gas == 0 {
 			return errors.New("--gas required")
 		}
 		var t account.Transaction
@@ -825,6 +898,10 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 				values = append(values, v)
 			}
 			if t, e = w.Call(c, *function, values, *gas, assetcap.Amount{}, n); e != nil {
+				return e
+			}
+		default:
+			if t, e = stakeTransaction(command, n, dst, amount.Amount, *candidateFlag, *memberID, *signerKey, *sharesFlag, *ticket); e != nil {
 				return e
 			}
 		}
@@ -1075,4 +1152,49 @@ func (p *Platform) network(s uint64) string {
 		return ps.Network
 	}
 	return ""
+}
+
+// stakeTransaction builds a vault transaction (validator-election.md).
+func stakeTransaction(command string, nonce uint64, dst *uint64, amount assetcap.Amount, candidate, memberID, signerKey, shares string, ticket uint64) (account.Transaction, error) {
+	t := account.Transaction{Nonce: nonce}
+	needCandidate := func() error {
+		c, e := wallet.ParseAddress(candidate)
+		if e != nil {
+			return fmt.Errorf("--candidate: %w", e)
+		}
+		t.To = c
+		return nil
+	}
+	switch command {
+	case "candidate":
+		key, e := hex.DecodeString(signerKey)
+		if e != nil || len(key) != ed25519.PublicKeySize || memberID == "" || amount.IsZero() {
+			return t, errors.New("candidate needs --member-id, --signer-key (hex ed25519 public key) and --amount")
+		}
+		t.Kind, t.Amount = account.KindCandidate, amount
+		t.Candidate = &account.Candidate{Member: valcap.Member{ID: core.ID(memberID), Key: signcap.PublicKey{Algorithm: shard.KeyAlgorithm, Bytes: key}}}
+	case "delegate":
+		if amount.IsZero() {
+			return t, errors.New("--amount required")
+		}
+		t.Kind, t.Amount, t.DstShard = account.KindDelegate, amount, dst
+		return t, needCandidate()
+	case "unbond":
+		q, e := assetcap.ParseAmount(shares)
+		if e != nil || q.IsZero() {
+			return t, errors.New("--shares must be a positive count of share units")
+		}
+		s := assetcap.SharesOf(q)
+		t.Kind, t.Shares = account.KindUnbond, &s
+		return t, needCandidate()
+	case "redeem":
+		if ticket == 0 {
+			return t, errors.New("--ticket required")
+		}
+		t.Kind, t.Ticket = account.KindRedeem, ticket
+		return t, needCandidate()
+	case "resign":
+		t.Kind = account.KindResign
+	}
+	return t, nil
 }

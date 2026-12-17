@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/contract"
@@ -59,13 +60,30 @@ func shardConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
 			c.Governance.MinStake = g.RootMinStake
 		}
 	}
+	if el := mf.Election; el != nil {
+		c.Election = &account.ElectionConfig{TermSlots: el.TermSlots, Seats: el.Seats, MinSelfStake: el.MinSelfStake,
+			Rewards: account.ElectionRewards{Reward: el.Reward, DutyRecover: el.DutyRecover}}
+		if id == account.RootShard {
+			c.Election.MinSelfStake = el.RootMinSelfStake
+		}
+		if el.DutyDecay != 0 {
+			c.Election.Rewards.DutyDecay = assetcap.Ratio{Num: el.DutyDecay, Den: 1000}
+		}
+		for _, p := range el.Penalties {
+			c.Election.Rewards.Penalties = append(c.Election.Rewards.Penalties, account.Penalty{Streak: p.Streak, Ratio: assetcap.Ratio{Num: p.PerMillion, Den: 1_000_000}})
+		}
+	}
 	return c
 }
+
+// governed reports whether shard member sets follow chain state: parent
+// recovery votes or term elections.
+func governed(mf *shard.Manifest) bool { return mf.Governance != nil || mf.Election != nil }
 
 // membersPlugin is the PoA membership a shard node assembles: governed by
 // chain state under manifest governance, else the static genesis set.
 func membersPlugin(mf *shard.Manifest, s *shard.Shard) map[string]any {
-	if mf.Governance != nil {
+	if governed(mf) {
 		return plugin("protocol/composed/poa/governed-members", map[string]any{"members": s.Validators()}, nil)
 	}
 	return plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil)
@@ -73,7 +91,7 @@ func membersPlugin(mf *shard.Manifest, s *shard.Shard) map[string]any {
 
 // membersProvider builds the provider membersPlugin configures.
 func membersProvider(mf *shard.Manifest, s *shard.Shard) (valcap.Provider, error) {
-	if mf.Governance != nil {
+	if governed(mf) {
 		return poa.NewGoverned(poa.GovernedConfig{Members: s.Validators()})
 	}
 	return poa.NewMembers(poa.MembersConfig{Members: s.Validators()})

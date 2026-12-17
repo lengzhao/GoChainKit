@@ -548,7 +548,7 @@ func TestChainFlagsByPresence(t *testing.T) {
 		if err == nil || out != "" {
 			t.Fatalf("%v: accepted (%q)", args, out)
 		}
-		if !strings.Contains(err.Error(), "invalid value") && !strings.Contains(err.Error(), "positive") && !strings.Contains(err.Error(), "transfers only") {
+		if !strings.Contains(err.Error(), "invalid value") && !strings.Contains(err.Error(), "positive") && !strings.Contains(err.Error(), "transfers and delegations only") {
 			t.Fatalf("%v: unexpected error %v", args, err)
 		}
 	}
@@ -741,5 +741,65 @@ func TestQuoteRejectsUnknownShard(t *testing.T) {
 	f.platform.Shards[0].Fees.GasPrice = assetcap.AmountFromParts(2, 0)
 	if _, err := f.platform.Quote(1, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err == nil {
 		t.Fatal("gas × price overflow quoted")
+	}
+}
+
+// Vault commands sign the payload the chain expects and pay the executing
+// chain's transfer minimum, or its cross-shard minimum for a neighbor vote.
+func TestStakeCommands(t *testing.T) {
+	f := newFixture(t, 2)
+	f.platform.Shards[0].Fees = ChainFees{Transfer: assetcap.Units(1), CrossTransfer: assetcap.Units(3)}
+	f.platform.Shards[1].Fees = ChainFees{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(5)}
+	dir, _ := keystoreWith(t, "dora")
+	stub := &gatewayStub{f: f, status: "pending"}
+	srv := httptest.NewServer(stub)
+	defer srv.Close()
+	platformFile := filepath.Join(t.TempDir(), "platform.json")
+	run := func(args ...string) (string, error) {
+		var out bytes.Buffer
+		err := runAccount(append(args, "--api", srv.URL, "--keystore", dir, "--key", "dora"), &out, strings.NewReader(""))
+		return out.String(), err
+	}
+	if _, err := run("platform", "--out", platformFile); err != nil {
+		t.Fatal(err)
+	}
+	cand := hex.EncodeToString(bytes.Repeat([]byte{5}, 32))
+	signer := hex.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	for _, c := range []struct {
+		args  []string
+		kind  string
+		fee   uint64
+		check func(map[string]any) bool
+	}{
+		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--signer-key", signer, "--amount", "100"}, "candidate", 1,
+			func(m map[string]any) bool { return m["Candidate"] != nil && m["Amount"] == "100" }},
+		{[]string{"delegate", "--shard", "2", "--candidate", cand, "--amount", "7"}, "delegate", 2,
+			func(m map[string]any) bool { return m["DstShard"] == nil && m["Amount"] == "7" }},
+		{[]string{"delegate", "--shard", "2", "--dst-shard", "1", "--candidate", cand, "--amount", "7"}, "delegate", 5,
+			func(m map[string]any) bool { return m["DstShard"] == float64(1) }},
+		{[]string{"unbond", "--shard", "1", "--candidate", cand, "--shares", "70000"}, "unbond", 1,
+			func(m map[string]any) bool { return m["Shares"] == "70000" }},
+		{[]string{"redeem", "--shard", "1", "--candidate", cand, "--ticket", "3"}, "redeem", 1,
+			func(m map[string]any) bool { return m["Ticket"] == float64(3) }},
+		{[]string{"resign", "--shard", "1"}, "resign", 1, func(map[string]any) bool { return true }},
+	} {
+		out, err := run(append(c.args, "--offline", "--platform", platformFile, "--nonce", "1")...)
+		var s Signed
+		if err == nil {
+			err = json.Unmarshal([]byte(out), &s)
+		}
+		if err != nil || s.Kind != c.kind || s.Fee != assetcap.Units(c.fee) || !c.check(mustTx(t, s)) {
+			t.Fatalf("%v: %+v %v", c.args, s, err)
+		}
+	}
+	for _, args := range [][]string{
+		{"candidate", "--shard", "1", "--member-id", "x", "--signer-key", "zz", "--amount", "1"},
+		{"unbond", "--shard", "1", "--candidate", cand, "--shares", "0"},
+		{"redeem", "--shard", "1", "--candidate", cand},
+		{"delegate", "--shard", "1", "--amount", "1"},
+	} {
+		if _, err := run(append(args, "--offline", "--platform", platformFile, "--nonce", "1")...); err == nil {
+			t.Fatalf("%v accepted", args)
+		}
 	}
 }

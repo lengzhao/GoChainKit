@@ -74,6 +74,9 @@ type Manifest struct {
 	// Governance enables stake voting over children and member recovery
 	// (2026-12-16-architecture.md §4); nil keeps static member sets.
 	Governance *Governance `yaml:"governance,omitempty" json:"governance,omitempty"`
+	// Election enables candidate vaults and term elections on every shard
+	// (validator-election.md); nil keeps member sets as they are.
+	Election *Election `yaml:"election,omitempty" json:"election,omitempty"`
 	// Management holds the root management contract's rules (分片管理).
 	Management Management `yaml:"management,omitempty" json:"management"`
 	// Shards is the dynamic topology, ascending by ID: the initial shards
@@ -106,6 +109,32 @@ type Governance struct {
 	FaultSlots      uint64          `yaml:"faultSlots" json:"faultSlots"`
 	ActivationDelay uint64          `yaml:"activationDelay" json:"activationDelay"`
 }
+
+// Election configures candidate vaults and term elections on every shard.
+// Terms last TermSlots; the next term's Seats members are locked at the
+// midpoint. Candidates need MinSelfStake of their own (RootMinSelfStake on
+// the root). Reward, duty and penalty values are not final
+// (validator-election.md §7); zero values disable them.
+type Election struct {
+	TermSlots        uint64          `yaml:"termSlots" json:"termSlots"`
+	Seats            uint64          `yaml:"seats" json:"seats"`
+	MinSelfStake     assetcap.Amount `yaml:"minSelfStake" json:"minSelfStake"`
+	RootMinSelfStake assetcap.Amount `yaml:"rootMinSelfStake" json:"rootMinSelfStake"`
+	Reward           assetcap.Amount `yaml:"reward,omitempty" json:"reward"`
+	// DutyDecay is the factor kept per absence in per mille (950 = 95%);
+	// DutyRecover the points of 10,000 regained per normal block.
+	DutyDecay   uint64            `yaml:"dutyDecay,omitempty" json:"dutyDecay"`
+	DutyRecover uint64            `yaml:"dutyRecover,omitempty" json:"dutyRecover"`
+	Penalties   []ElectionPenalty `yaml:"penalties,omitempty" json:"penalties,omitempty"`
+}
+
+// ElectionPenalty takes PerMillion parts per million of a vault when an
+// absence run reaches Streak.
+type ElectionPenalty struct {
+	Streak     uint64 `yaml:"streak" json:"streak"`
+	PerMillion uint64 `yaml:"perMillion" json:"perMillion"`
+}
+
 type Limits struct {
 	MaxBlockTransactions int `yaml:"maxBlockTransactions" json:"maxBlockTransactions"`
 	MaxBlockBytes        int `yaml:"maxBlockBytes" json:"maxBlockBytes"`
@@ -343,6 +372,23 @@ func (m *Manifest) Validate() error {
 		}
 		if n > shardcap.MaxMembers {
 			return fail("governed shards have at most %d members", shardcap.MaxMembers)
+		}
+	}
+	if el := m.Election; el != nil {
+		k := uint64(m.DelaySeconds / m.SlotSeconds)
+		if el.TermSlots/2 <= k || el.Seats == 0 || el.Seats > shardcap.MaxMembers || el.MinSelfStake.IsZero() || el.RootMinSelfStake.Less(el.MinSelfStake) {
+			return fail("election needs termSlots/2 above K=%d, 1..%d seats, positive minSelfStake and rootMinSelfStake >= minSelfStake", k, shardcap.MaxMembers)
+		}
+		if el.DutyDecay > 1000 || el.DutyRecover > 10_000 {
+			return fail("election dutyDecay is per mille (<= 1000) and dutyRecover at most 10000")
+		}
+		for i, p := range el.Penalties {
+			if p.Streak == 0 || i > 0 && p.Streak <= el.Penalties[i-1].Streak || p.PerMillion > 1_000_000 || i >= 8 {
+				return fail("election penalties need at most 8 increasing streaks and perMillion <= 1000000")
+			}
+		}
+		if n > shardcap.MaxMembers {
+			return fail("elected shards have at most %d genesis members", shardcap.MaxMembers)
 		}
 	}
 	if m.Quorum <= 2*n/3 || m.Quorum > n {

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
@@ -45,6 +46,13 @@ func (r *Routes) Routes() []httpcap.Route {
 	routes := []httpcap.Route{{Pattern: "GET /v1/accounts/{address}", Handler: http.HandlerFunc(r.read)}}
 	if _, ok := r.engine.(query.CallReader); ok {
 		routes = append(routes, httpcap.Route{Pattern: "GET /v1/messages/{id}", Handler: http.HandlerFunc(r.message)})
+	}
+	if el, ok := r.engine.(electionReader); ok && el.ElectionEnabled() {
+		routes = append(routes,
+			httpcap.Route{Pattern: "GET /v1/election", Handler: http.HandlerFunc(r.election)},
+			httpcap.Route{Pattern: "GET /v1/election/terms/{term}", Handler: http.HandlerFunc(r.term)},
+			httpcap.Route{Pattern: "GET /v1/election/vaults/{candidate}/holders/{owner}", Handler: http.HandlerFunc(r.holding)},
+			httpcap.Route{Pattern: "GET /v1/election/messages/{id}", Handler: http.HandlerFunc(r.vote)})
 	}
 	if _, ok := r.engine.(registryReader); ok {
 		routes = append(routes, httpcap.Route{Pattern: "GET /v1/shards/registry", Handler: http.HandlerFunc(r.registry)})
@@ -145,6 +153,89 @@ func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 		Balance assetcap.Amount `json:"balance"`
 		Nonce   uint64          `json:"nonce,string"`
 	}{wire.Hex(anchor), wire.Hex(id), value.Balance, value.Nonce})
+}
+
+// electionReader is implemented by account engines with candidate vaults
+// and term elections (model/account election.go).
+type electionReader interface {
+	ElectionEnabled() bool
+	Election(context.Context, core.StateReader) (any, error)
+	ElectionTerm(context.Context, core.StateReader, uint64) (any, bool, error)
+	ElectionHolding(ctx context.Context, s core.StateReader, candidate, owner assetcap.Address) (any, error)
+	ElectionMessage(context.Context, core.StateReader, [32]byte) (any, bool, error)
+}
+
+// atState runs read on the requested state (default head) and writes
+// {"at": anchor, field: value}, or 404 when found is false.
+func (r *Routes) atState(w http.ResponseWriter, req *http.Request, field string, read func(core.StateReader) (any, bool, error)) {
+	at, err := wire.At(req, 4096)
+	if err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	if err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	value, found, readErr := read(s)
+	if err = errors.Join(readErr, s.Close()); err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	wire.WriteJSON(w, 200, map[string]any{"at": wire.Hex(anchor), "found": found, field: value})
+}
+
+func pathAddress(req *http.Request, name string) (assetcap.Address, bool) {
+	id, err := wire.ParseID(req.PathValue(name), 32)
+	var a assetcap.Address
+	if err != nil || len(id) != 32 {
+		return a, false
+	}
+	copy(a[:], []byte(id))
+	return a, true
+}
+
+func (r *Routes) election(w http.ResponseWriter, req *http.Request) {
+	el := r.engine.(electionReader)
+	r.atState(w, req, "election", func(s core.StateReader) (any, bool, error) {
+		v, err := el.Election(req.Context(), s)
+		return v, err == nil, err
+	})
+}
+
+func (r *Routes) term(w http.ResponseWriter, req *http.Request) {
+	n, err := strconv.ParseUint(req.PathValue("term"), 10, 64)
+	if err != nil {
+		wire.WriteError(w, api.ErrInvalidInput)
+		return
+	}
+	el := r.engine.(electionReader)
+	r.atState(w, req, "term", func(s core.StateReader) (any, bool, error) { return el.ElectionTerm(req.Context(), s, n) })
+}
+
+func (r *Routes) holding(w http.ResponseWriter, req *http.Request) {
+	c, ok1 := pathAddress(req, "candidate")
+	o, ok2 := pathAddress(req, "owner")
+	if !ok1 || !ok2 {
+		wire.WriteError(w, api.ErrInvalidInput)
+		return
+	}
+	el := r.engine.(electionReader)
+	r.atState(w, req, "holding", func(s core.StateReader) (any, bool, error) {
+		v, err := el.ElectionHolding(req.Context(), s, c, o)
+		return v, err == nil, err
+	})
+}
+
+func (r *Routes) vote(w http.ResponseWriter, req *http.Request) {
+	id, ok := pathAddress(req, "id")
+	if !ok {
+		wire.WriteError(w, api.ErrInvalidInput)
+		return
+	}
+	el := r.engine.(electionReader)
+	r.atState(w, req, "result", func(s core.StateReader) (any, bool, error) { return el.ElectionMessage(req.Context(), s, id) })
 }
 
 var _ httpcap.RouteProvider = (*Routes)(nil)
