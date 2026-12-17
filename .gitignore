@@ -34,3 +34,6 @@ go.work.sum
 
 # Default local node database
 /data/
+
+# Locally built wallet CLI
+/gochainkit-wallet
