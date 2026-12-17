@@ -84,6 +84,7 @@ func TestAuthorityFinalityOverNetwork(t *testing.T) {
 		return f.Finalized
 	}
 	seen := map[uint64]string{}
+	arrived := map[core.ID]uint64{} // slot at which a head was first seen
 	check := func() {
 		for _, n := range live() {
 			f := finalized(n)
@@ -122,15 +123,33 @@ func TestAuthorityFinalityOverNetwork(t *testing.T) {
 			// (race, loaded CI) proposer has not produced yet: with a quorum,
 			// wait for every due height, except an offline proposer's, which
 			// is filled one slot later under a timeout certificate.
+			//
+			// A restarted member may also have signed a fill block in a
+			// higher view that lost to the justified normal block (consensus.md
+			// §4, CV-14). Its sealer record then refuses every position of the
+			// chain's lower view (§3.5), so like an offline proposer its height
+			// is filled under a timeout certificate once the deadline passes.
 			slot := uint64(now.Load() - authorityGenesis)
 			due := poa.Proposer(h.Header.Height+1, h.Header.View, len(nodes))
-			if len(ns) >= poa.Quorum(len(nodes)) && h.Header.Height < slot && (online[due] || h.Header.Height+1 < slot) {
+			producing := online[due]
+			if producing {
+				if view, _ := nodes[due].sealer.Signed(); view > h.Header.View {
+					producing = false
+				}
+			}
+			// The fill's deadline runs from the later of the head's arrival
+			// and the next height's slot (consensus.md §3.2), so a head that
+			// arrived while catching up a backlog gets a full slot first.
+			if _, ok := arrived[h.ID()]; !ok {
+				arrived[h.ID()] = slot
+			}
+			if len(ns) >= poa.Quorum(len(nodes)) && h.Header.Height < slot && (producing || max(arrived[h.ID()], h.Header.Height+1) < slot) {
 				stable = 0
 				return false
 			}
-			// An offline proposer's height is filled by proposer(h+1, v+1).
-			next := poa.Proposer(h.Header.Height+1, h.Header.View, len(nodes))
-			if !online[next] {
+			// A missing proposer's height is filled by proposer(h+1, v+1).
+			next := due
+			if !producing {
 				next = poa.Proposer(h.Header.Height+1, h.Header.View+1, len(nodes))
 			}
 			if len(ns) >= poa.Quorum(len(nodes)) && online[next] && !nodes[next].choice.Certified(core.ID(h.ID())) {
