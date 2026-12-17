@@ -495,3 +495,33 @@ func TestTrackerAdjacentRollbackTimeline(t *testing.T) {
 		t.Fatalf("%+v", tr)
 	}
 }
+
+func TestCreditNeedsConsistentHops(t *testing.T) {
+	for name, change := range map[string]func(*TransferHop){
+		"conflict":         func(h *TransferHop) { h.Conflict = "destination references another source block" },
+		"unreadable":       func(h *TransferHop) { h.Error = "offline" },
+		"unverified":       func(h *TransferHop) { h.Verified = false },
+		"notFinal":         func(h *TransferHop) { h.Final = false },
+		"missingBlock":     func(h *TransferHop) { h.Block = "" },
+		"wrongDestination": func(h *TransferHop) { h.Shard = 9 },
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := adjacent(TransferCredited, true, 2, [2]string{"A", "B"}, [2]string{}, [2]string{})
+			change(&v.Hops[1])
+			if got := v.Stage(); got != TransferIncomplete {
+				t.Fatalf("contradictory credit reported as %s", got)
+			}
+		})
+	}
+}
+
+func TestTrackConflictingCreditDoesNotReachFinal(t *testing.T) {
+	v := adjacent(TransferCredited, true, 2, [2]string{"A", "B"}, [2]string{}, [2]string{"", "destination references another source block"})
+	stub := &gatewayStub{f: newFixture(t, 2), transfers: []TransferStatus{v}}
+	dir, _ := keystoreWith(t, "alice")
+	out, err := runWith(t, stub, dir, "alice", "track", "--origin", "1", "--id", v.Tx, "--wait", "--until", "final", "--observe-timeout", "100ms")
+	var tr Tracking
+	if err != nil || json.Unmarshal([]byte(out), &tr) != nil || tr.Reached || tr.Stage != TransferIncomplete || tr.Status.Final || tr.Status.Status != TransferIncomplete || len(tr.Status.Hops) != 2 || tr.Status.Hops[1].Verified || tr.Status.Hops[1].Conflict == "" {
+		t.Fatalf("conflicting credit: %s %v", out, err)
+	}
+}

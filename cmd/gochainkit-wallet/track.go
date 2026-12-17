@@ -42,6 +42,15 @@ type TransferStatus transferapi.TransferStatus
 func (s TransferStatus) Stage() string {
 	switch s.Status {
 	case TransferCredited:
+		// A summary cannot override contradictory evidence from a shard.
+		if len(s.Hops) < 2 || s.Hops[0].Shard != s.Origin || s.Hops[len(s.Hops)-1].Shard != s.Dst {
+			return TransferIncomplete
+		}
+		for _, h := range s.Hops {
+			if !h.Verified || !h.Found || h.Block == "" || h.Error != "" || h.Conflict != "" || (s.Final && !h.Final) {
+				return TransferIncomplete
+			}
+		}
 		if s.Final {
 			return "final"
 		}
@@ -89,6 +98,15 @@ func (g *Gateway) Transfer(ctx context.Context, origin uint64, tx string) (Trans
 	// status (or finality) as this one's.
 	if out.Origin != origin || !strings.EqualFold(out.Tx, tx) {
 		return TransferStatus{}, fmt.Errorf("gateway answered transfer %d/%s for %d/%s", out.Origin, out.Tx, origin, tx)
+	}
+	if out.Status == TransferCredited && out.Stage() == TransferIncomplete {
+		out.Status, out.Final = TransferIncomplete, false
+		for i := range out.Hops {
+			h := &out.Hops[i]
+			if h.Error != "" || h.Conflict != "" || !h.Found || h.Block == "" {
+				h.Verified, h.Final = false, false
+			}
+		}
 	}
 	return out, nil
 }
