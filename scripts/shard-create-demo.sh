@@ -222,21 +222,27 @@ if [ "$CONTRACTS" = 1 ]; then
 	done
 	OUT=$(wallet call --shard "$CHILD" --key "$A" --contract "$PP" --function Shard --gas 2000000 --result uint64 --wait --timeout 5m)
 	[ "$(field "$OUT" receipt.result)" = "$CHILD" ] || die "crosschain.ShardID on chain $CHILD"
-	OUT=$(wallet call --shard "$PARENT" --key "$A" --contract "$PP" --function Ping --arg "uint64:$CHILD" --arg int64:11 --gas 2000000 --wait --timeout 5m)
-	[ "$(field "$OUT" receipt.contract.status)" = success ] || die "Ping on chain $PARENT"
-	ping=$(field "$OUT" submitted.id)
-	for _ in $(seq 300); do
-		curl -fsS "$GATEWAY/v1/messages/$PARENT/$ping/0" >"$R/message.json" 2>/dev/null || true
-		st=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$R/message.json" 2>/dev/null || true)
-		[ "$st" = success ] && break
-		case "$st" in failed) die "message failed: $(cat "$R/message.json")" ;; esac
-		sleep 1
-	done
-	M=$(cat "$R/message.json")
-	[ "$(field "$M" status)" = success ] && [ "$(field "$M" dst)" = "$CHILD" ] && [ "$(field "$M" hops.1.height)" -lt "$(field "$M" hops.1.slot)" ] || die "gateway message tracking: $M"
-	OUT=$(wallet call --shard "$CHILD" --key "$A" --contract "$PP" --function Pongs --gas 2000000 --result int64 --wait --timeout 5m)
-	[ "$(field "$OUT" receipt.result)" = 11 ] || die "chain $CHILD did not execute Pong(11)"
-	pass "Ping on chain $PARENT executed Pong(11) on new chain $CHILD; gateway message query reports success at local height $(field "$M" hops.1.height) (slot $(field "$M" hops.1.slot))"
+	# Exercise the activation offset in both the target and source outbox.
+	check_ping() {
+		local source=$1 target=$2 hop=$3 report=$4 OUT ping st M
+		OUT=$(wallet call --shard "$source" --key "$A" --contract "$PP" --function Ping --arg "uint64:$target" --arg int64:11 --gas 2000000 --wait --timeout 5m)
+		[ "$(field "$OUT" receipt.contract.status)" = success ] || die "Ping on chain $source"
+		ping=$(field "$OUT" submitted.id)
+		for _ in $(seq 300); do
+			curl -fsS "$GATEWAY/v1/messages/$source/$ping/0" >"$report" 2>/dev/null || true
+			st=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$report" 2>/dev/null || true)
+			[ "$st" = success ] && break
+			case "$st" in failed) die "message failed: $(cat "$report")" ;; esac
+			sleep 1
+		done
+		M=$(cat "$report")
+		[ "$(field "$M" status)" = success ] && [ "$(field "$M" dst)" = "$target" ] && [ "$(field "$M" hops.$hop.height)" -lt "$(field "$M" hops.$hop.slot)" ] || die "gateway message tracking: $M"
+		OUT=$(wallet call --shard "$target" --key "$A" --contract "$PP" --function Pongs --gas 2000000 --result int64 --wait --timeout 5m)
+		[ "$(field "$OUT" receipt.result)" = 11 ] || die "chain $target did not execute Pong(11)"
+		pass "Ping on chain $source executed Pong(11) on chain $target; gateway message query reports success at new shard local height $(field "$M" hops.$hop.height) (slot $(field "$M" hops.$hop.slot))"
+	}
+	check_ping "$PARENT" "$CHILD" 1 "$R/message.json"
+	check_ping "$CHILD" "$PARENT" 0 "$R/reverse-message.json"
 fi
 
 printf '{"platform":"%s","rootChain":"%s","shards":%s,"child":%s,"activation":%s,"steps":[%s]}\n' "$PLATFORM" "$CHAIN1" "$SHARDS" "$CHILD" "$ACT" "$(IFS=,; echo "${steps[*]}")" >"$R/create-demo.json"

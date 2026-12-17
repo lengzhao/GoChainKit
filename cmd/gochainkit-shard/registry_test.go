@@ -40,8 +40,11 @@ type growFixture struct {
 	nonce uint64
 }
 
-func newGrowFixture(t *testing.T) *growFixture {
+func newGrowFixture(t *testing.T, governed bool) *growFixture {
 	mf := layoutManifest(3)
+	if governed {
+		mf.Governance = &shard.Governance{MinStake: 10, RootMinStake: 100, FaultSlots: 10, ActivationDelay: mf.Delay() + 1}
+	}
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	addr := account.Transaction{PublicKey: key.Public().(ed25519.PublicKey)}.Sender()
 	mf.Shards[0].Allocations = []shard.Allocation{{Address: shard.HexAddress(addr), Amount: 1 << 40}}
@@ -143,7 +146,16 @@ func (f *growFixture) adopt() *shard.Manifest {
 // their IDs. IDs are sparse (4, 5, 7–12 absent), the new chains start at
 // their activation slots and neighbors see the edge appear there.
 func TestRootCreatesShardWithoutChangingIdentities(t *testing.T) {
-	f := newGrowFixture(t)
+	t.Run("static", func(t *testing.T) { checkGrowth(t, false) })
+	t.Run("governed", func(t *testing.T) { checkGrowth(t, true) })
+}
+
+func checkGrowth(t *testing.T, governed bool) {
+	f := newGrowFixture(t, governed)
+	rootCfg := shardConfig(f.mf, 1)
+	if rootCfg.Management == nil || (rootCfg.Governance != nil) != governed {
+		t.Fatal("root lost management or governance configuration")
+	}
 	ctx := context.Background()
 	before, e := Bindings(f.mf)
 	if e != nil {
@@ -273,7 +285,7 @@ func TestRootCreatesShardWithoutChangingIdentities(t *testing.T) {
 // TestAdoptRules: adoption is idempotent, refuses conflicting or unknown
 // registrations and never changes the platform.
 func TestAdoptRules(t *testing.T) {
-	f := newGrowFixture(t)
+	f := newGrowFixture(t, false)
 	if _, e := f.create(100, 1, false, 300); e == nil {
 		t.Fatal("shard 2 created twice")
 	}
