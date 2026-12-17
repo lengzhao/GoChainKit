@@ -27,7 +27,8 @@ import (
 // the rest are reserves in order. Unbonding after the lock never rewrites
 // the locked set.
 //
-// Duty: on a normal block the producing candidate's factor F recovers by
+// Duty applies while a governed set is active (never under the genesis set):
+// on a normal block the producing candidate's factor F recovers by
 // DutyRecover up to D and its vault receives Reward (no shares minted). An
 // empty block counts one absence for the member the schedule assigned to its
 // slot: F becomes floor(F·DutyDecay) and, when the consecutive absences reach
@@ -293,18 +294,16 @@ func proposerIndex(height, view uint64, n int) int {
 // duty applies the reward or absence of block b at local height h.
 func (e *Engine) duty(ctx context.Context, st store, b *shardcap.Block, h, term uint64) error {
 	r := e.election().Rewards
-	var member []byte
-	if !b.Empty {
-		member = b.Producer
-	} else {
-		g, err := shardcap.ReadGoverned(ctx, st.Get)
-		if err != nil {
-			return err
-		}
-		_, ms := g.At(h)
-		if len(ms) == 0 {
-			return nil // genesis set: no candidates to hold to account
-		}
+	g, err := shardcap.ReadGoverned(ctx, st.Get)
+	if err != nil {
+		return err
+	}
+	_, ms := g.At(h)
+	if len(ms) == 0 {
+		return nil // genesis set: neither rewards nor duty before the first governed term
+	}
+	member := b.Producer
+	if b.Empty {
 		member = []byte(ms[proposerIndex(h, b.View, len(ms))].ID)
 	}
 	if len(member) == 0 {

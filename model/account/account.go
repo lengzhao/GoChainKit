@@ -744,6 +744,18 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 			}
 		}
 	}
+	if t.isVault() && t.Nonce == a.Nonce+1 {
+		// Dry-run the next nonce against head so a premature redemption or a
+		// vote for a resigned candidate is refused at once, not dropped by
+		// the builder after the sender waited.
+		if b, err := e.block(execution); err == nil && b != nil {
+			rule, _ := e.feesAt(execution)
+			_, _, _, err := e.vaultOp(ctx, viewStore{view.New(s)}, tx, t, rule, b, b.Layout.Quota())
+			if d, ok := err.(*core.TransactionError); ok && d.Disposition == core.TransactionRejected {
+				return core.Admission{}, err
+			}
+		}
+	}
 	out := core.Admission{Sender: string(sender[:]), Gap: t.Nonce - a.Nonce - 1}
 	cost, _ := t.cost()
 	out.Deferred = out.Gap != 0 || a.Balance.Less(cost)

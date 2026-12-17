@@ -29,6 +29,10 @@ type ElectionView struct {
 	Candidates []CandidateView   `json:"candidates"`
 	VaultTotal assetcap.Amount   `json:"vaultTotal"`
 	Flow       ElectionFlow      `json:"flow"`
+	// Supply is the shard's cumulative cross-shard and fee flow: with Flow,
+	// Σ balances + VaultTotal + Burned + Out − In − Rewarded + Slashed sums
+	// to the genesis allocations over all shards.
+	Supply Supply `json:"supply"`
 }
 
 // ElectionEnabled reports whether this engine runs elections.
@@ -73,7 +77,10 @@ func (e *Engine) Election(ctx context.Context, s core.StateReader) (any, error) 
 	if out.VaultTotal, err = readAmount(ctx, st, vaultTotalKey); err != nil {
 		return nil, err
 	}
-	out.Flow, err = readFlow(ctx, st)
+	if out.Flow, err = readFlow(ctx, st); err != nil {
+		return nil, err
+	}
+	out.Supply, err = ReadSupply(ctx, s)
 	return out, err
 }
 

@@ -119,3 +119,18 @@
 | 金库边界 | 多笔撤销、极小额、全额赎回、全损、极限乘除和重启重放结果一致 |
 
 旧治理账户直接记录质押本币，新方案需要按金库记录份额与撤销批次。落地前应单独确定版本绑定与迁移方案，不能把已有质押余额直接解释为份额。
+
+## 8. 实现状态（2026-12-17，分支 codex/stake-election）
+
+| 部分 | 实现位置 | 说明 |
+| --- | --- | --- |
+| 金库与份额 | `model/account/vault.go` | KindCandidate/Delegate/Unbond/Redeem/Resign（10–14）；每候选人独立 B/T/P；撤销生成编号票据，解锁槽 = 执行槽 + TermSlots |
+| 相邻片投票 | `vault.go`、`cap/shard` KindStake(4) | 源片扣本金发信封；目标片（含空块）按净值铸份额，失败记入投票人目标片余额，结果按消息 ID 记录一次 |
+| 选举与换届 | `model/account/election.go` | 中点所在块在自身交易前锁定下一届，写入治理成员待生效集，届首高度生效；人数不足或已有父片紧急变更待生效时沿用当前成员 |
+| 奖惩 | `election.go` | 仅在治理成员集（非创世集）任内生效；正常块奖励入出块人金库并恢复系数；空块按排班计缺席，按档位每轮缺席各扣一次 |
+| 清单与工具 | `shard/manifest.go`、`gochainkit-shard init --election/--election-duty`、`/v1/election*`、钱包 candidate/delegate/unbond/redeem/resign/election/holding | |
+| 演练 | `scripts/shard-election-drill.sh` | 2 片 × 5 成员全验证多进程 |
+
+守恒：全平台 Σ余额 + Σ金库 B + Σ旧治理质押 + Burned + Out − In − Rewarded + Slashed = Σ创世分配。
+
+仍未定稿或未实现：奖励来源（当前为新增发行）、处罚去向（当前从供应中移除）、试算参数、候补递补（连续缺席 120 次）、撤销延长至任期结束、紧急改选与定期换届的纪元衔接（父片按自身计数发纪元，子片换届后父片的紧急变更会因纪元不连续被忽略）、快照须已终局方可授权换届（当前随分支状态生效，靠半届间隔保证）、双签证据、旧治理质押迁移。

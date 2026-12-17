@@ -422,3 +422,27 @@ func (c *govChain) commit(st viewStore) {
 	maps.Copy(next, w)
 	c.state = next
 }
+
+// The pool refuses vault transactions that would fail at the next block.
+func TestVaultAdmission(t *testing.T) {
+	c := electEngine(t, 2, &testElection, "alice", "bob")
+	alice := c.addr("alice")
+	c.ok(c.tx("alice", registerTx("alice", 1_000)))
+	c.ok(c.tx("alice", unbondTx(alice, u(1_000))))
+	ctx := context.Background()
+	early := c.tx("alice", redeemTx(alice, 1))
+	if _, err := c.e.CheckAdmission(ctx, c.state, early, c.env); err == nil || !strings.Contains(err.Error(), "unlocks at slot") {
+		t.Fatalf("early redemption admitted: %v", err)
+	}
+	c.nonce["alice"]--
+	ok := c.tx("bob", delegateTx(alice, 5))
+	if _, err := c.e.CheckAdmission(ctx, c.state, ok, c.env); err != nil {
+		t.Fatal(err)
+	}
+	// A later nonce waits for its predecessor instead of being judged now.
+	c.nonce["bob"]++
+	later := c.tx("bob", unbondTx(alice, u(1)))
+	if a, err := c.e.CheckAdmission(ctx, c.state, later, c.env); err != nil || !a.Deferred {
+		t.Fatalf("later nonce: %+v %v", a, err)
+	}
+}
