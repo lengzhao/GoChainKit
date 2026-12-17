@@ -246,5 +246,10 @@ if [ "$CONTRACTS" = 1 ]; then
 	check_ping "$CHILD" "$PARENT" 0 "$R/reverse-message.json"
 fi
 
+if [ "${FULL_CHECK:-0}" = 1 ]; then
+	python3 "$ROOT/scripts/shardnet-convergence.py" "$NETDIR/network.json" | tee "$R/convergence.txt"
+	pass "all full replicas advanced finality and agreed on a new finalized block per shard"
+fi
+
 printf '{"platform":"%s","rootChain":"%s","shards":%s,"child":%s,"activation":%s,"steps":[%s]}\n' "$PLATFORM" "$CHAIN1" "$SHARDS" "$CHILD" "$ACT" "$(IFS=,; echo "${steps[*]}")" >"$R/create-demo.json"
 echo "Create demo complete: $R/create-demo.json"

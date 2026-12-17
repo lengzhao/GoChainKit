@@ -89,10 +89,14 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			// Seeds: the other members of the same shard, plus every
+			// Seeds: the other members, one reverse dial to a follower, plus every
 			// member of the other shard it follows as a full node.
-			if c := strings.Count(string(cfg), "/p2p/"); c != 3+4 || n.Verify != VerifyFull || len(n.Follow) != 1 {
+			if c := strings.Count(string(cfg), "/p2p/"); c != 3+1+4 || n.Verify != VerifyFull || len(n.Follow) != 1 {
 				t.Fatalf("%s has %d seeds", n.Member, c)
+			}
+			other := layout.Shards[2-sl.ID].Nodes[i]
+			if len(other.Follow) != 1 || other.Follow[0].Shard != sl.ID || !strings.Contains(string(cfg), other.Follow[0].P2P+"/p2p/"+other.PeerID) {
+				t.Fatalf("%s lacks a reverse seed to the listener for shard %d", n.Member, sl.ID)
 			}
 			if !strings.Contains(string(cfg), mf.Network(sl.ID)) || !strings.Contains(string(cfg), "unlocked: true") || !strings.Contains(string(cfg), "maxTransactions: 4000") {
 				t.Fatalf("%s config:\n%s", n.Member, cfg)

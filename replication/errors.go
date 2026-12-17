@@ -114,3 +114,31 @@ func onlyExpected(e error, leaf func(error) bool) bool {
 	}
 	return leaf(e)
 }
+
+// Keep indexed ancestry available during seal, candidate and block checks.
+// A full verifier otherwise decodes up to 2*K-1 bodies per back reference.
+func (s supervisedChain) LedgerHeight(ctx context.Context, id core.ID) (uint64, error) {
+	idx, ok := s.ChainStore.(chaincap.AncestorIndex)
+	if !ok {
+		return 0, chaincap.ErrNoHeightIndex
+	}
+	h, e := idx.LedgerHeight(ctx, id)
+	return h, indexLookupError(e)
+}
+func (s supervisedChain) AncestorAt(ctx context.Context, id core.ID, height uint64) (core.ID, error) {
+	idx, ok := s.ChainStore.(chaincap.AncestorIndex)
+	if !ok {
+		return "", chaincap.ErrNoHeightIndex
+	}
+	a, e := idx.AncestorAt(ctx, id, height)
+	return a, indexLookupError(e)
+}
+func indexLookupError(e error) error {
+	if onlyExpected(e, func(err error) bool { return err == chaincap.ErrNoHeightIndex }) {
+		return chaincap.ErrNoHeightIndex
+	}
+	if e == nil || onlyExpected(e, func(err error) bool { return err == core.ErrNotFound }) {
+		return e
+	}
+	return localService(e)
+}

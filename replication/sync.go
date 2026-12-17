@@ -59,9 +59,11 @@ type chainSync struct {
 	runContext   context.Context
 	handlers     sync.WaitGroup
 	// Canonical index cache, guarded by mu; see canonicalIndex.
-	chainHead core.ID
-	chainIDs  []core.ID
-	chainPos  map[core.ID]int
+	locatorHead core.ID
+	locator     [][]byte // immutable once published under mu, anchored at locatorHead
+	chainHead   core.ID
+	chainIDs    []core.ID
+	chainPos    map[core.ID]int
 	// Latest canonical height claimed by each peer, guarded by mu. Kept only
 	// with an Observer and pruned to connected peers every round.
 	peerHeights map[string]uint64
@@ -234,6 +236,7 @@ func (p *chainSync) message() syncMessage { return syncMessage{Descriptor: p.Rul
 // (genesis is 0, the head is height()).
 type canonicalChain interface {
 	height() uint64
+	tip() core.ID
 	at(ctx context.Context, h uint64) (core.ID, error)
 	// position returns the height of id if it is on this chain.
 	position(ctx context.Context, id core.ID) (uint64, bool, error)
@@ -245,6 +248,7 @@ type cachedChain struct {
 	pos map[core.ID]int
 }
 
+func (c cachedChain) tip() core.ID                                    { return c.ids[len(c.ids)-1] }
 func (c cachedChain) height() uint64                                  { return uint64(len(c.ids) - 1) }
 func (c cachedChain) at(_ context.Context, h uint64) (core.ID, error) { return c.ids[h], nil }
 func (c cachedChain) position(_ context.Context, id core.ID) (uint64, bool, error) {
@@ -261,13 +265,14 @@ type indexedChain struct {
 	top   uint64
 }
 
+func (c indexedChain) tip() core.ID   { return c.head }
 func (c indexedChain) height() uint64 { return c.top }
 func (c indexedChain) at(ctx context.Context, h uint64) (core.ID, error) {
 	return c.index.AncestorAt(ctx, c.head, h)
 }
 func (c indexedChain) position(ctx context.Context, id core.ID) (uint64, bool, error) {
 	h, e := c.index.LedgerHeight(ctx, id)
-	if errors.Is(e, core.ErrNotFound) || e == nil && h > c.top {
+	if onlyExpected(e, func(err error) bool { return err == core.ErrNotFound }) || e == nil && h > c.top {
 		return 0, false, nil
 	}
 	if e != nil {
@@ -290,7 +295,7 @@ func (p *chainSync) canonical(ctx context.Context) (canonicalChain, error) {
 		if e == nil {
 			return indexedChain{index, head, top}, nil
 		}
-		if !errors.Is(e, chaincap.ErrNoHeightIndex) {
+		if !onlyExpected(e, func(err error) bool { return err == chaincap.ErrNoHeightIndex }) {
 			return nil, e
 		}
 	}
@@ -401,6 +406,12 @@ func (p *chainSync) handle(ctx context.Context, peer string, raw []byte) (out []
 	// shared locator, or above the requester's cursor when it is canonical here.
 	start := uint64(0)
 	for _, loc := range req.Locator {
+		// Most peers already share this tip. No older locator or cursor
+		// can improve on it, and there is no need to look up their heights.
+		if core.ID(loc) == chain.tip() {
+			start = chain.height() + 1
+			break
+		}
 		i, ok, e := chain.position(ctx, core.ID(loc))
 		if e != nil {
 			return nil, localService(e)
@@ -409,12 +420,13 @@ func (p *chainSync) handle(ctx context.Context, peer string, raw []byte) (out []
 			start = i + 1
 		}
 	}
-	if len(req.Cursor) > 0 {
+	if start <= chain.height() && len(req.Cursor) > 0 {
 		i, ok, e := chain.position(ctx, core.ID(req.Cursor))
 		if e != nil {
 			return nil, localService(e)
 		}
-		if ok {
+		// Another peer may already have advanced our requester past this cursor.
+		if ok && i+1 > start {
 			start = i + 1
 		}
 	}
@@ -459,20 +471,30 @@ func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([
 	req := p.message()
 	req.Cursor = cursor
 	if e == nil {
-		// Exponentially spaced locators from the head, then genesis.
-		top := chain.height()
-		for j, step := uint64(0), uint64(1); j <= top && e == nil; j, step = j+step, step*2 {
-			var id core.ID
-			if id, e = chain.at(ctx, top-j); e == nil {
-				req.Locator = append(req.Locator, []byte(id))
+		if p.locator == nil || p.locatorHead != chain.tip() {
+			// Rebuild once per tip, including an equal-height reorg. Never
+			// mutate a locator after releasing mu: marshaling occurs outside it.
+			locator := [][]byte{[]byte(chain.tip())}
+			top := chain.height()
+			for j := uint64(1); j < top && e == nil; j = j*2 + 1 {
+				var id core.ID
+				id, e = chain.at(ctx, top-j)
+				if e == nil {
+					locator = append(locator, []byte(id))
+				}
+			}
+			if e == nil && top > 0 {
+				var genesis core.ID
+				genesis, e = chain.at(ctx, 0)
+				if e == nil {
+					locator = append(locator, []byte(genesis))
+				}
+			}
+			if e == nil {
+				p.locatorHead, p.locator = chain.tip(), locator
 			}
 		}
-		if e == nil {
-			var genesis core.ID
-			if genesis, e = chain.at(ctx, 0); e == nil {
-				req.Locator = append(req.Locator, []byte(genesis))
-			}
-		}
+		req.Locator = p.locator
 		if e == nil {
 			req.Transactions, e = p.pendingBytes(ctx, peer, 2<<20)
 		}
@@ -513,6 +535,11 @@ func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([
 			return cursor, e
 		}
 		if e = p.Importer.Import(replicationcap.WithPeer(ctx, peer), b, nil); e != nil && !onlyExpected(e, func(e error) bool { return e == core.ErrAlreadyCommitted }) {
+			// If the side parent was pruned, retry from our canonical
+			// locators instead of requesting the same orphan forever.
+			if onlyExpected(e, func(err error) bool { return err == core.ErrNotFound }) {
+				return nil, e
+			}
 			return cursor, e
 		}
 		cursor = []byte(b.ID())

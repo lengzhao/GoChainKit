@@ -356,7 +356,8 @@ func ancestorAt(ctx context.Context, history core.ChainStore, id core.ID, top, h
 	}
 	if index, ok := history.(chaincap.AncestorIndex); ok {
 		a, e := index.AncestorAt(ctx, id, height)
-		if !errors.Is(e, chaincap.ErrNoHeightIndex) {
+		// Do not hide a joined storage failure by falling back to a walk.
+		if e != chaincap.ErrNoHeightIndex {
 			return a, e
 		}
 	}

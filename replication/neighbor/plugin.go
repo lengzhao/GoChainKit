@@ -54,6 +54,7 @@ type ServiceDeps struct {
 // prefetches in Run and answers the protocol's ReferenceSource queries.
 // Before Start every query is ErrUnavailable.
 type Service struct {
+	hub       *Hub
 	cfg       Config
 	v         shardcap.NeighborVerifier
 	backend   storagecap.Backend
@@ -90,7 +91,7 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 	if cfg.Timeout, e = duration(c.Timeout, 3*time.Second); e != nil {
 		return nil, e
 	}
-	s := &Service{cfg: cfg, v: d.Verifier, backend: d.Backend, started: make(chan struct{})}
+	s := &Service{hub: d.Hub, cfg: cfg, v: d.Verifier, backend: d.Backend, started: make(chan struct{})}
 	known := map[uint64]bool{}
 	for _, p := range cfg.Neighbors {
 		known[p.Shard] = true
@@ -195,7 +196,7 @@ func (p hubProvider) Height(ctx context.Context, _ uint64, h uint64) (Candidate,
 	if e != nil {
 		return Candidate{}, e
 	}
-	return l.Height(ctx, h)
+	return l.localCandidate(ctx, h)
 }
 
 func (p hubProvider) Block(ctx context.Context, _ uint64, id core.ID) ([]byte, error) {
@@ -320,7 +321,24 @@ func (s *Service) Reference(ctx context.Context, shard uint64, slot uint64) (cor
 	if e != nil {
 		return "", fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
 	}
-	return y.Reference(ctx, shard, slot)
+	id, e := y.Reference(ctx, shard, slot)
+	if e != nil || s.hub == nil {
+		return id, e
+	}
+	// Full nodes prefetch asynchronously. A tip change may already be
+	// committed locally while the archive still names a displaced empty.
+	l, e := s.hub.get(shard)
+	if e != nil {
+		return "", e
+	}
+	h, ok := y.header(shard, id)
+	if !ok {
+		return "", ErrUnavailable
+	}
+	if e = l.checkDraft(ctx, h, s.cfg.Delay); e != nil {
+		return "", e
+	}
+	return id, nil
 }
 
 func (s *Service) VerifyReference(ctx context.Context, shard uint64, slot uint64, id, prev core.ID) error {

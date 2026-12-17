@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	querycap "github.com/lengzhao/GoChainKit/cap/query"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
@@ -90,4 +91,56 @@ func (l *Local) Outbox(ctx context.Context, id core.ID, nextHop uint64) ([][]byt
 	}
 	items, e := l.codec.NeighborList(ctx, l.chain, b, nextHop)
 	return items, notFound(e)
+}
+
+// localCandidate is for the full-verification hub. Its shards use local
+// heights starting at genesis zero (activation affects global slots only).
+// Reading the anchored index avoids decoding the entire current block,
+// including multi-megabyte deployments, on each prefetch and draft.
+func (l *Local) localCandidate(ctx context.Context, height uint64) (Candidate, error) {
+	idx, ok := l.chain.(chaincap.AncestorIndex)
+	if !ok {
+		return l.Height(ctx, height)
+	}
+	head, e := l.chain.Head(ctx)
+	if e != nil {
+		return Candidate{}, e
+	}
+	top, e := idx.LedgerHeight(ctx, head)
+	if e == chaincap.ErrNoHeightIndex {
+		return l.Height(ctx, height)
+	}
+	if e != nil {
+		return Candidate{}, e
+	}
+	out := Candidate{Height: height, Head: head, HeadHeight: top}
+	if height == top {
+		out.IDs = []core.ID{head}
+	} else if height < top {
+		id, e := idx.AncestorAt(ctx, head, height)
+		if e != nil {
+			return Candidate{}, e
+		}
+		out.IDs = []core.ID{id}
+	}
+	return out, nil
+}
+
+// checkDraft is local proposal scheduling only. Never apply it to imports
+// or recovery, where requiring a successor would change block validity.
+// With K >= 2, height+1 is strictly earlier than the slot being built.
+// Waiting for that successor on empty tips gives a delayed normal block
+// a chance to arrive without requiring signatures from an offline shard.
+func (l *Local) checkDraft(ctx context.Context, h Header, delay uint64) error {
+	c, e := l.localCandidate(ctx, h.Height)
+	if e != nil {
+		return fmt.Errorf("%w: local height %d: %v", ErrUnavailable, h.Height, e)
+	}
+	if len(c.IDs) != 1 || c.IDs[0] != h.ID {
+		return fmt.Errorf("%w: local branch changed at height %d", ErrUnavailable, h.Height)
+	}
+	if delay > 1 && h.Empty && c.HeadHeight == h.Height {
+		return fmt.Errorf("%w: waiting for successor of empty tip at height %d", ErrUnavailable, h.Height)
+	}
+	return nil
 }

@@ -364,7 +364,13 @@ for _ in $(seq 300); do
 	sleep 1
 done
 show <"$R/message.json"
+[ "$(field "$(cat "$R/message.json")" final)" = True ] || die "cross-shard message did not finalize"
 pass "message finality reported separately: final=$(field "$(cat "$R/message.json")" final)"
+
+if [ "${FULL_CHECK:-0}" = 1 ]; then
+	python3 "$ROOT/scripts/shardnet-convergence.py" "$NETDIR/network.json" | tee "$R/convergence.txt"
+	pass "all full replicas advanced finality and agreed on a new finalized block per shard"
+fi
 
 printf '{"shards":%s,"validators":%s,"steps":[%s]}\n' "$SHARDS" "$VALIDATORS" "$(IFS=,; echo "${steps[*]}")" >"$R/wallet-demo.json"
 echo; echo "all wallet checks passed; report $R/wallet-demo.json"

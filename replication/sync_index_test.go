@@ -78,8 +78,24 @@ func TestSyncServesFromLedgerHeightIndex(t *testing.T) {
 			t.Fatalf("%s: indexed page differs from walk", c.name)
 		}
 	}
+	// Back references must resolve on the supplied branch, even if the
+	// canonical head has switched since the parent was selected.
+	history := supervisedChain{indexed.Ledger}
+	reads = 0
+	if ancestor, err := history.AncestorAt(ctx, mainBlocks[39].ID(), 30); err != nil || ancestor != mainBlocks[29].ID() || reads != 0 {
+		t.Fatalf("side ancestor %x, %d body reads: %v", ancestor, reads, err)
+	}
 	altHead, _ := alt.ledger.Head(ctx)
 	mid, _ := local.AncestorAt(ctx, altHead, 30)
+	// Another peer may already have supplied the rest of this page.
+	for _, server := range []*chainSync{indexed, walk} {
+		if n := len(page(server, altHead, mid).Blocks); n != 0 {
+			t.Fatalf("older cursor replayed %d shared blocks", n)
+		}
+		if n := len(page(server, genesis, mid).Blocks); n != 15 {
+			t.Fatalf("newer cursor ignored: %d blocks", n)
+		}
+	}
 	a, b := page(indexed, mid, ""), page(walk, mid, "")
 	if !reflect.DeepEqual(a, b) || len(a.Blocks) != 15 || string(a.Cursor) != string(altHead) {
 		t.Fatalf("page above canonical locator: %d blocks", len(a.Blocks))

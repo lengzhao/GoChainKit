@@ -488,7 +488,7 @@ func (f *feeFlags) Set(v string) error {
 // also execute every other shard on follow ports allocated once and kept in
 // the layout; the last Locals members verify locally against the neighbors'
 // members and two full nodes of their own shard. Seeds are the other members
-// of the shard (for a followed shard: its members). overwrite replaces
+// of the shard, plus a share of its followers. overwrite replaces
 // existing configs (expand).
 func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 	host := "127.0.0.1"
@@ -530,6 +530,18 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 			slices.SortFunc(n.Follow, func(a, b FollowLayout) int { return cmp.Compare(a.Shard, b.Shard) })
 		}
 	}
+	// Followers can start before any member is listening. If every outbound
+	// dial then backs off together, they can build a competing empty chain.
+	// Also dial each follower from one member, spreading the work evenly.
+	// Always use the listener for this shard, not the follower's own chain.
+	followers := make(map[uint64][]string)
+	for _, group := range layout.Shards {
+		for _, peer := range group.Nodes {
+			for _, f := range peer.Follow {
+				followers[f.Shard] = append(followers[f.Shard], f.P2P+"/p2p/"+peer.PeerID)
+			}
+		}
+	}
 	for s := range layout.Shards {
 		sl := &layout.Shards[s]
 		sl.Network = mf.Network(sl.ID)
@@ -539,6 +551,10 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 				if j != i {
 					seeds = append(seeds, peer.P2P+"/p2p/"+peer.PeerID)
 				}
+			}
+			// Preserve the transport's 64-seed limit and all member seeds.
+			for j := i; j < len(followers[sl.ID]) && len(seeds) < 64; j += len(sl.Nodes) {
+				seeds = append(seeds, followers[sl.ID][j])
 			}
 			node := Node{Directory: n.Directory, P2P: n.P2P, API: strings.TrimPrefix(n.API, "http://"), Seeds: seeds, Verify: n.Verify}
 			switch {

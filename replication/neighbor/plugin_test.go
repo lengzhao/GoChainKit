@@ -85,3 +85,72 @@ func TestServiceLazyStartAndPrefetch(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+type draftLedger struct {
+	core.ChainStore
+	top    uint64
+	target core.ID
+}
+
+func (l *draftLedger) Head(context.Context) (core.ID, error) {
+	if l.top == 42 {
+		return l.target, nil
+	}
+	return "tip", nil
+}
+func (l *draftLedger) LedgerHeight(context.Context, core.ID) (uint64, error) { return l.top, nil }
+func (l *draftLedger) AncestorAt(_ context.Context, anchor core.ID, height uint64) (core.ID, error) {
+	if anchor != "tip" || height != 42 {
+		return "", core.ErrNotFound
+	}
+	return l.target, nil
+}
+
+func TestFullDraftRejectsStaleEmptyReference(t *testing.T) {
+	ledger := &draftLedger{top: 42, target: "empty"}
+	l := &Local{chain: ledger}
+	h := Header{Height: 42, ID: "empty", Empty: true}
+	check := func(delay uint64, ready bool) {
+		t.Helper()
+		err := l.checkDraft(context.Background(), h, delay)
+		if (err == nil) != ready || err != nil && !errors.Is(err, ErrUnavailable) {
+			t.Fatalf("ledger=%+v header=%+v K=%d: %v", ledger, h, delay, err)
+		}
+	}
+	check(2, false)
+	check(1, true) // never require the very slot being built
+	ledger.top++
+	check(2, true) // a successor may itself be empty
+	ledger.target = "signed"
+	check(2, false) // archive still returns the old hash
+	h.ID, h.Empty = "signed", false
+	ledger.top--
+	check(2, true)
+}
+
+// Reproduce a slot-42 switch while the neighbor archive is a poll behind
+// the in-process ledger. A proposal at 44 must not sign the displaced hash.
+func TestFullDraftWaitsForArchiveAfterSameHeightSwitch(t *testing.T) {
+	ctx := context.Background()
+	f := newFixture(42)
+	archive := f.sync(t, nil, f.honest("local"))
+	if err := archive.Prefetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	old := f.a.canon[42]
+	replacement := f.a.add(f.a.canon[41], msgs(42), blockOpt{view: 1, salt: "replacement", canonical: true})
+	ledger := &draftLedger{top: 42, target: replacement}
+	svc := Service{cfg: Config{Delay: 2}, sync: archive, hub: &Hub{shards: map[uint64]*Local{nbr: {chain: ledger}}}}
+	if id, err := svc.Reference(ctx, nbr, 42); id != "" || !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("signed stale reference %x: %v", id, err)
+	}
+	if err := archive.Prefetch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if id, err := svc.Reference(ctx, nbr, 42); err != nil || id != replacement {
+		t.Fatalf("did not resume on replacement %x: %v", id, err)
+	}
+	if err := svc.VerifyReference(ctx, nbr, 42, old, f.a.canon[41]); !errors.Is(err, ErrNotCanonical) {
+		t.Fatalf("accepted stale reference: %v", err)
+	}
+}

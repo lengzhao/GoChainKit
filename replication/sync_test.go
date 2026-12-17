@@ -548,3 +548,54 @@ func TestSyncCarriesBlockAboveThePageBudgetAlone(t *testing.T) {
 		t.Fatal("large block accepted beside other items")
 	}
 }
+
+// A peer cursor can point into a side branch pruned since the previous
+// page. The next request must restart at a surviving common ancestor.
+type prunedImporter struct {
+	replicationcap.BlockImporter
+	have    map[core.ID]bool
+	parents map[core.ID]core.ID
+}
+
+func (i prunedImporter) Import(_ context.Context, b core.Block, _ *core.ExecutionResult) error {
+	if !i.have[i.parents[b.ID()]] {
+		return core.ErrNotFound
+	}
+	i.have[b.ID()] = true
+	return nil
+}
+
+func TestSyncRecoversAfterCursorParentPruned(t *testing.T) {
+	parents := map[core.ID]core.ID{"side": "genesis", "tip": "side"}
+	rules := sizedProtocol{linearProtocol{parents: parents}, nil}
+	head, local, reads := core.ID("tip"), core.ID("genesis"), 0
+	server := &chainSync{SyncDeps: SyncDeps{Rules: rules, Ledger: countingLedger{head: &head, reads: &reads}, Pool: powTestPool{}}}
+	imp := prunedImporter{parents: parents, have: map[core.ID]bool{"genesis": true}}
+	client := &chainSync{SyncDeps: SyncDeps{Rules: rules, Ledger: countingLedger{head: &local, reads: &reads}, Pool: powTestPool{}, Router: pageRouter{server: server}, Importer: imp}}
+	cursor, err := client.syncPeer(context.Background(), "server", []byte("side"))
+	if !errors.Is(err, core.ErrNotFound) {
+		t.Fatal(err)
+	}
+	cursor, err = client.syncPeer(context.Background(), "server", cursor)
+	if err != nil || string(cursor) != "tip" || !imp.have["tip"] {
+		t.Fatalf("stuck at %q after retry: %v", cursor, err)
+	}
+}
+
+func TestSyncLocatorFollowsEqualHeightReorg(t *testing.T) {
+	parents := map[core.ID]core.ID{"old": "genesis", "new": "genesis"}
+	rules := sizedProtocol{linearProtocol{parents: parents}, nil}
+	head, local, reads := core.ID("new"), core.ID("old"), 0
+	server := &chainSync{SyncDeps: SyncDeps{Rules: rules, Ledger: countingLedger{head: &head, reads: &reads}, Pool: powTestPool{}}}
+	var imported []core.ID
+	client := &chainSync{SyncDeps: SyncDeps{Rules: rules, Ledger: countingLedger{head: &local, reads: &reads}, Pool: powTestPool{}, Router: pageRouter{server: server}, Importer: recordingImporter{ids: &imported}}}
+	for _, tip := range []core.ID{"old", "new", "new"} {
+		local = tip
+		if _, err := client.syncPeer(context.Background(), "server", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(imported) != 1 || imported[0] != "new" {
+		t.Fatalf("stale branch locator: imported %v", imported)
+	}
+}

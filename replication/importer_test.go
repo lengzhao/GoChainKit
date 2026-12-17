@@ -388,3 +388,31 @@ func TestCommitDependencyDoesNotHideStorageFailure(t *testing.T) {
 		t.Fatal("commit must distinguish dependency changes from local failures")
 	}
 }
+
+type failingAncestorIndex struct{ historyLookupFault }
+
+func (l failingAncestorIndex) LedgerHeight(context.Context, core.ID) (uint64, error) {
+	return 0, l.failure
+}
+func (l failingAncestorIndex) AncestorAt(context.Context, core.ID, uint64) (core.ID, error) {
+	return "", l.failure
+}
+
+func TestSupervisedIndexFallbackAndFaults(t *testing.T) {
+	ctx := context.Background()
+	if _, err := (supervisedChain{historyLookupFault{}}).AncestorAt(ctx, "anchor", 1); err != chaincap.ErrNoHeightIndex {
+		t.Fatal(err)
+	}
+	fault := errors.New("failed to read link")
+	for _, sentinel := range []error{chaincap.ErrNoHeightIndex, core.ErrNotFound} {
+		h := supervisedChain{failingAncestorIndex{historyLookupFault{failure: errors.Join(sentinel, fault)}}}
+		_, a := h.AncestorAt(ctx, "anchor", 1)
+		_, b := h.LedgerHeight(ctx, "anchor")
+		for _, e := range []error{a, b} {
+			var local *replicationcap.LocalServiceError
+			if !errors.As(e, &local) || !errors.Is(e, fault) {
+				t.Fatal(e)
+			}
+		}
+	}
+}
