@@ -17,10 +17,12 @@ func ConfigFor(l *shardcap.Layout) (Config, error) {
 	if e := l.Validate(); e != nil {
 		return Config{}, e
 	}
-	c := Config{Self: l.Shard, SelfActivation: l.Activation[l.Shard-1], Delay: l.Delay}
+	c := Config{Self: l.Shard, SelfActivation: l.Chains[l.Shard].Activation, Delay: l.Delay}
 	for d := range shardcap.Directions {
-		if n, ok := shardcap.Neighbor(l.Shard, d); ok && n <= uint64(len(l.Activation)) {
-			c.Neighbors = append(c.Neighbors, Peer{Shard: n, Activation: l.Activation[n-1]})
+		if n, ok := shardcap.Neighbor(l.Shard, d); ok {
+			if a, ok := l.Activation(n); ok {
+				c.Neighbors = append(c.Neighbors, Peer{Shard: n, Activation: a})
+			}
 		}
 	}
 	return c, nil

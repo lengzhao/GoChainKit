@@ -276,10 +276,11 @@ func newTreeNetWith(t *testing.T, spec treeSpec) *treeNet {
 	genesis := map[uint64]core.ID{}
 	raws := map[uint64][]byte{}
 	for _, id := range ids {
-		l := &shardcap.Layout{Platform: n.platform, Shard: id, Delay: k, PairMessages: 8, Activation: slices.Clone(activation), Genesis: make([]core.ID, top)}
-		for i := range l.Genesis {
-			l.Genesis[i] = core.ID(bytes.Repeat([]byte{0xff}, 32))
+		placeholder := make([]core.ID, top)
+		for i := range placeholder {
+			placeholder[i] = core.ID(bytes.Repeat([]byte{0xff}, 32))
 		}
+		l := &shardcap.Layout{Platform: n.platform, Shard: id, Delay: k, PairMessages: 8, Chains: shardcap.Table(activation, placeholder)}
 		c := newClusterSpec(t, 4, byte(id))
 		c.emptyBlocks = true
 		c.governed = spec.governance != nil
@@ -288,7 +289,7 @@ func newTreeNetWith(t *testing.T, spec treeSpec) *treeNet {
 		self := id
 		c.model = func() (cmodel.Engine, error) {
 			return account.New(account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc,
-				Shard: &account.ShardConfig{Platform: n.platform[:], ID: self, Count: top, Governance: spec.governance}})
+				Shard: &account.ShardConfig{Platform: n.platform[:], ID: self, Governance: spec.governance}})
 		}
 		c.layout = l
 		engine, e := c.model()
@@ -314,7 +315,9 @@ func newTreeNetWith(t *testing.T, spec treeSpec) *treeNet {
 	}
 	for _, l := range n.layouts {
 		for id, g := range genesis {
-			l.Genesis[id-1] = g
+			c := l.Chains[id]
+			c.Genesis = g
+			l.Chains[id] = c
 		}
 	}
 	for _, id := range ids {

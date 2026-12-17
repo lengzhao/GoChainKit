@@ -25,13 +25,15 @@ const (
 
 // ShardConfig places the engine in a sharded platform (protocol.md D2/D5).
 type ShardConfig struct {
-	// Platform is the 32-byte PlatformID.
+	// Platform is the 32-byte PlatformID: the stable platform identity,
+	// independent of which shards exist (topology is dynamic, see Layout).
 	Platform []byte
 	ID       uint64
-	Count    uint64
 	// Governance enables stake voting over this shard's children and the
 	// execution of member changes from its parent (governance.go).
 	Governance *GovernanceConfig `json:",omitempty"`
+	// Management enables the shard management contract; root shard only.
+	Management *Management `json:",omitempty"`
 }
 
 // ShardNetwork is the composed network name of shard id (protocol.md D2).
@@ -49,8 +51,16 @@ func checkShardConfig(c Config) error {
 		return nil
 	}
 	s := c.Shard
-	if len(s.Platform) != shardcap.HashSize || s.ID == 0 || s.ID > s.Count {
+	if len(s.Platform) != shardcap.HashSize || s.ID == 0 {
 		return fmt.Errorf("invalid shard configuration")
+	}
+	if s.Management != nil {
+		if s.ID != RootShard {
+			return fmt.Errorf("only the root shard hosts the management contract")
+		}
+		if err := s.Management.validate(); err != nil {
+			return err
+		}
 	}
 	if c.Network != ShardNetwork(s.Platform, s.ID) {
 		return fmt.Errorf("shard network must be %s", ShardNetwork(s.Platform, s.ID))
@@ -86,12 +96,17 @@ func (e *Engine) checkKind(t Transaction) error {
 		return fmt.Errorf("transaction shard required on a sharded platform")
 	}
 	shard := *t.Shard
-	self, count := e.shard.ID, e.shard.Count
-	if shard == 0 || shard > count {
-		return fmt.Errorf("transaction for unknown shard %d", shard)
+	// Which shards exist is dynamic: routing checks the destination against
+	// the block's activation table (Layout.Route).
+	self := e.shard.ID
+	if shard == 0 {
+		return fmt.Errorf("shard 0 is reserved for single chains")
 	}
-	if t.DstShard != nil && (*t.DstShard == 0 || *t.DstShard > count) {
-		return fmt.Errorf("transaction to unknown shard %d", *t.DstShard)
+	if t.DstShard != nil && *t.DstShard == 0 {
+		return fmt.Errorf("transaction to shard 0")
+	}
+	if err := e.checkManagementKind(t); err != nil {
+		return err
 	}
 	if t.Kind == KindClaim && e.verifier == nil {
 		return fmt.Errorf("claims are not part of the neighbor protocol: blocks credit inbound transfers themselves")
@@ -103,7 +118,7 @@ func (e *Engine) checkKind(t Transaction) error {
 			return fmt.Errorf("claim shard %d is not its destination %d", shard, dst)
 		}
 		for i, m := range msgs {
-			if m.Dst != dst || m.Src != src || m.Src == dst || m.Src == 0 || m.Src > count {
+			if m.Dst != dst || m.Src != src || m.Src == dst || m.Src == 0 {
 				return fmt.Errorf("claim messages need one foreign source and one destination shard")
 			}
 			if m.Seq != msgs[0].Seq+uint64(i) {

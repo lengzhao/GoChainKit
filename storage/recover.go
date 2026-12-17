@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
+	"time"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
@@ -66,7 +68,7 @@ func (s *KVStore) verifyOpened(ctx context.Context, database capstorage.Database
 				block, e = reader.Block(ctx, head)
 			}
 			if e == nil {
-				e = s.p.ValidateBlock(ctx, reader, parent, block, result)
+				e = validateHead(ctx, s.p, reader, parent, block, result)
 			}
 			if e == nil {
 				var snap core.StateReader
@@ -90,6 +92,49 @@ func (s *KVStore) verifyOpened(ctx context.Context, database capstorage.Database
 		}
 	}
 	return e
+}
+
+// headRetry is how often start-up revalidates a head whose external
+// dependencies cannot be confirmed yet, and headWait how long it waits.
+var headRetry, headWait = time.Second, 2 * time.Minute
+
+// A retry is safe only when all causes are dependency failures. A
+// successful retry would otherwise hide a concurrent storage fault.
+func onlyDependency(err error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		causes := e.Unwrap()
+		for _, cause := range causes {
+			if !onlyDependency(cause) {
+				return false
+			}
+		}
+		return len(causes) > 0
+	case interface{ Unwrap() error }:
+		return onlyDependency(e.Unwrap())
+	default:
+		return errors.Is(err, chaincap.ErrDependency)
+	}
+}
+
+// validateHead revalidates the recovered head. A head whose external
+// dependencies are not confirmed yet (chain.ErrDependency, e.g. a
+// local-verification shard node whose trusted full nodes restart with it)
+// is retried for up to headWait instead of failing the start at once; any
+// other error, or a dependency still unconfirmed after headWait, is final.
+func validateHead(ctx context.Context, p core.LedgerProtocol, chain core.ChainStore, parent, block core.Block, result core.ExecutionResult) error {
+	deadline := time.Now().Add(headWait)
+	for {
+		e := p.ValidateBlock(ctx, chain, parent, block, result)
+		if !onlyDependency(e) || !time.Now().Before(deadline) {
+			return e
+		}
+		select {
+		case <-ctx.Done():
+			return errors.Join(e, ctx.Err())
+		case <-time.After(headRetry):
+		}
+	}
 }
 
 // verifyState hash-checks every tree node of one block's state and recomputes

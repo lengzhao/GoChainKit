@@ -1,6 +1,7 @@
 package account
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/lengzhao/GoChainKit/api"
@@ -44,6 +45,9 @@ func (r *Routes) Routes() []httpcap.Route {
 	if _, ok := r.engine.(query.CallReader); ok {
 		routes = append(routes, httpcap.Route{Pattern: "GET /v1/messages/{id}", Handler: http.HandlerFunc(r.message)})
 	}
+	if _, ok := r.engine.(registryReader); ok {
+		routes = append(routes, httpcap.Route{Pattern: "GET /v1/shards/registry", Handler: http.HandlerFunc(r.registry)})
+	}
 	return routes
 }
 
@@ -78,6 +82,36 @@ func (r *Routes) message(w http.ResponseWriter, req *http.Request) {
 		Found bool   `json:"found"`
 		query.CallResult
 	}{wire.Hex(anchor), wire.Hex(id), found, result})
+}
+
+// registryReader is implemented by account engines hosting the root shard
+// management contract (model/account management.go).
+type registryReader interface {
+	ShardRegistry(context.Context, core.StateReader) (any, error)
+}
+
+// registry returns the shards the root management contract registered at
+// the requested state (default head).
+func (r *Routes) registry(w http.ResponseWriter, req *http.Request) {
+	at, err := wire.At(req, 4096)
+	if err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	if err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	value, readErr := r.engine.(registryReader).ShardRegistry(req.Context(), s)
+	if err = errors.Join(readErr, s.Close()); err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	wire.WriteJSON(w, 200, struct {
+		At     string `json:"at"`
+		Shards any    `json:"shards"`
+	}{wire.Hex(anchor), value})
 }
 func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 	id, err := wire.ParseID(req.PathValue("address"), 32)

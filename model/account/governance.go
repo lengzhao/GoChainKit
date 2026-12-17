@@ -362,4 +362,4 @@ func IssuedEpoch(ctx context.Context, s core.StateReader, child uint64) (uint64,
 
 // activation is the global slot at which the executing shard started: the
 // boundary between global slots and local heights of member changes.
-func activation(b *shardcap.Block) uint64 { return b.Layout.Activation[b.Layout.Shard-1] }
+func activation(b *shardcap.Block) uint64 { return b.Layout.Chains[b.Layout.Shard].Activation }

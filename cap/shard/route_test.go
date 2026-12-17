@@ -64,7 +64,7 @@ func TestRouteAndQuota(t *testing.T) {
 	}
 	// Shard 6 activates at slot 500: unreachable before.
 	late := tree7(4, 30)
-	late.Activation[6] = 500
+	activate(late, 7, 500)
 	if _, e := late.Route(499, KindTransfer, fill(9), 7, pay); e == nil {
 		t.Fatal("inactive destination accepted")
 	}
@@ -177,7 +177,7 @@ type order struct {
 func newNet(t *testing.T, n int, k, pairs uint64, fund map[[32]byte]uint64) *net {
 	w := &net{t: t, fee: 1, outs: map[Hop][Directions][]Envelope{}, hops: map[[HashSize]byte][]Hop{}}
 	for i := range n {
-		l := &Layout{Platform: fill(0xaa), Shard: uint64(i + 1), Delay: k, PairMessages: pairs, Activation: make([]uint64, n), Genesis: genesisIDs(n)}
+		l := &Layout{Platform: fill(0xaa), Shard: uint64(i + 1), Delay: k, PairMessages: pairs, Chains: Table(make([]uint64, n), genesisIDs(n))}
 		w.layouts = append(w.layouts, l)
 		b := map[[32]byte]uint64{}
 		for a, v := range fund {
@@ -430,7 +430,7 @@ func TestRouteActivation(t *testing.T) {
 	// Shard 4 activates at 150, in flight for a transfer 7@100 → 4@220
 	// (7→3→1→2→4): shard 2 must not forward it at 190, inbound or outbound.
 	late := tree7(2, 30)
-	late.Activation[3] = 150
+	activate(late, 4, 150)
 	msg := envelope(7, 4, 2, 1)
 	if _, e := late.Inbound(190, list(Parent, msg), nil); e == nil || !strings.Contains(e.Error(), "origin slot 100") {
 		t.Fatalf("in-flight activation inbound: %v", e)
@@ -449,7 +449,7 @@ func TestRouteActivation(t *testing.T) {
 		t.Fatal(e)
 	}
 	src := tree7(7, 30)
-	src.Activation[3] = 150
+	activate(src, 4, 150)
 	if _, e := src.Route(149, KindTransfer, fill(9), 4, msg.Payload); e == nil {
 		t.Fatal("route to a shard before it activates")
 	}
@@ -464,7 +464,7 @@ func TestFourHopTransferLateLeaf(t *testing.T) {
 	a := fill(0x33)
 	w := newNet(t, 7, 30, 16, map[[32]byte]uint64{a: 1000})
 	for _, l := range w.layouts {
-		l.Activation[5] = 150
+		activate(l, 6, 150)
 	}
 	for slot := uint64(0); slot <= 230; slot++ {
 		if slot == 100 {

@@ -3,6 +3,8 @@ package storage
 import (
 	"context"
 	"errors"
+	"fmt"
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/testbackend"
@@ -11,6 +13,7 @@ import (
 	"runtime"
 	"sync"
 	"testing"
+	"time"
 )
 
 type baseProtocol interface{ core.Protocol }
@@ -154,4 +157,99 @@ func TestRecoveryPublishesAfterValidation(t *testing.T) {
 	if _, e := s.Head(ctx); e != nil {
 		t.Fatal(e)
 	}
+}
+
+// dependencyProtocol reports the head's external dependencies unconfirmed
+// for the first pending validations (a neighbor source still starting).
+type dependencyProtocol struct {
+	baseProtocol
+	mu      sync.Mutex
+	failure error
+	pending int
+	calls   int
+}
+
+func (p *dependencyProtocol) ValidateBlock(ctx context.Context, chain core.ChainStore, parent, b core.Block, r core.ExecutionResult) error {
+	p.mu.Lock()
+	p.calls++
+	wait := p.calls <= p.pending
+	p.mu.Unlock()
+	if wait {
+		if p.failure != nil {
+			return p.failure
+		}
+		return fmt.Errorf("neighbor down: %w", chaincap.ErrDependency)
+	}
+	return p.baseProtocol.ValidateBlock(ctx, chain, parent, b, r)
+}
+
+func TestRecoveryWaitsForHeadDependencies(t *testing.T) {
+	old := headRetry
+	headRetry = 10 * time.Millisecond
+	t.Cleanup(func() { headRetry = old })
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "chain.db")
+	s := openStore(t, path)
+	parent, b, r := candidate(t, s)
+	if e := s.Commit(ctx, parent, b, r); e != nil {
+		t.Fatal(e)
+	}
+	s.Stop(ctx)
+	// Retrying a mixed failure could mask a one-shot disk fault.
+	disk := errors.New("disk read failed")
+	for _, failure := range []error{
+		errors.Join(chaincap.ErrDependency, disk),
+		fmt.Errorf("verify: %w", errors.Join(disk, fmt.Errorf("neighbor: %w", chaincap.ErrDependency))),
+	} {
+		p := &dependencyProtocol{baseProtocol: mustProtocol("dev"), pending: 1, failure: failure}
+		s, _ = NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})
+		if e := s.Start(ctx); !errors.Is(e, disk) || !errors.Is(e, chaincap.ErrDependency) || p.calls != 1 {
+			t.Fatalf("mixed failure: %v, calls %d", e, p.calls)
+		}
+		if _, e := s.Head(ctx); !errors.Is(e, core.ErrClosed) {
+			t.Fatal("published after disk fault", e)
+		}
+	}
+	// The dependency becomes available: start succeeds after waiting.
+	p := &dependencyProtocol{baseProtocol: mustProtocol("dev"), pending: 3}
+	s, _ = NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})
+	if e := s.Start(ctx); e != nil {
+		t.Fatal(e)
+	}
+	if head, e := s.Head(ctx); e != nil || head != b.ID() || p.calls != 4 {
+		t.Fatal(head, e, p.calls)
+	}
+	s.Stop(ctx)
+	// It never does: start fails after headWait, or earlier with the
+	// caller; nothing is published.
+	oldWait := headWait
+	headWait = 100 * time.Millisecond
+	t.Cleanup(func() { headWait = oldWait })
+	p = &dependencyProtocol{baseProtocol: mustProtocol("dev"), pending: 1 << 30}
+	s, _ = NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})
+	if e := s.Start(ctx); !errors.Is(e, chaincap.ErrDependency) || p.calls < 2 {
+		t.Fatal("start without the dependency:", e, p.calls)
+	}
+	if _, e := s.Head(ctx); !errors.Is(e, core.ErrClosed) {
+		t.Fatal("database published without its head dependency", e)
+	}
+	headWait = time.Minute
+	p = &dependencyProtocol{baseProtocol: mustProtocol("dev"), pending: 1 << 30}
+	s, _ = NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})
+	cctx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	if e := s.Start(cctx); !errors.Is(e, chaincap.ErrDependency) {
+		t.Fatal("start cancelled while waiting:", e)
+	}
+	// An invalid head stays fatal at once.
+	s, _ = NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, path), Protocol: invalidHead{mustProtocol("dev")}})
+	if e := s.Start(ctx); e == nil || errors.Is(e, chaincap.ErrDependency) {
+		t.Fatal("invalid head:", e)
+	}
+}
+
+type invalidHead struct{ baseProtocol }
+
+func (invalidHead) ValidateBlock(context.Context, core.ChainStore, core.Block, core.Block, core.ExecutionResult) error {
+	return errors.New("invalid head")
 }

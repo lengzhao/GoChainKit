@@ -75,7 +75,7 @@ func newPlatform(t *testing.T, n int) *platform {
 	for s := range uint64(xsShards) {
 		c := newClusterSpec(t, n, byte(s+1))
 		c.network = account.ShardNetwork(p.id, s+1)
-		cfg := account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc[s], Shard: &account.ShardConfig{Platform: p.id, ID: s + 1, Count: xsShards}, Verifier: lazy}
+		cfg := account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc[s], Shard: &account.ShardConfig{Platform: p.id, ID: s + 1}, Verifier: lazy}
 		c.model = func() (cmodel.Engine, error) { return account.New(cfg) }
 		engine, e := c.model()
 		if e != nil {

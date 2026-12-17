@@ -94,8 +94,8 @@ func runIsolation(ctx context.Context, args []string) error {
 	if d.mf, e = shard.Load(d.layout.Manifest); e != nil {
 		return e
 	}
-	if d.mf.ShardCount < 2 {
-		return fmt.Errorf("isolation needs at least 2 shards, platform has %d", d.mf.ShardCount)
+	if uint64(len(d.mf.Shards)) < 2 {
+		return fmt.Errorf("isolation needs at least 2 shards, platform has %d", uint64(len(d.mf.Shards)))
 	}
 	d.rep = &IsolationReport{Platform: d.layout.PlatformID, Started: time.Now(), Stopped: []uint64{}}
 	for _, s := range strings.Split(*stoppedFlag, ",") {
@@ -103,7 +103,7 @@ func runIsolation(ctx context.Context, args []string) error {
 			continue
 		}
 		v, e := strconv.ParseUint(s, 10, 64)
-		if e != nil || v == 0 || v > d.mf.ShardCount {
+		if e != nil || v == 0 || v > uint64(len(d.mf.Shards)) {
 			return fmt.Errorf("bad --stopped %q", s)
 		}
 		d.stopped[uint64(v)] = true
@@ -144,7 +144,7 @@ func maxHeight(m map[string]uint64) uint64 {
 }
 
 func (d *isolation) run(ctx context.Context, window time.Duration) {
-	n := d.mf.ShardCount
+	n := uint64(len(d.mf.Shards))
 	chains := map[string]uint64{}
 	start := make([]map[string]uint64, n)
 	for s := uint64(1); s <= n; s++ {
@@ -234,7 +234,7 @@ func (d *isolation) checkGatewayList(ctx context.Context) {
 		d.check("gateway shard list", false, "%v", e)
 		return
 	}
-	ok := len(list.Shards) == int(d.mf.ShardCount)
+	ok := len(list.Shards) == int(uint64(len(d.mf.Shards)))
 	var parts []string
 	for _, st := range list.Shards {
 		if st.Reachable == d.stopped[st.ID] {
@@ -328,7 +328,7 @@ func (d *isolation) status(ctx context.Context, url string) (int, map[string]any
 
 func (d *isolation) liveShards() []uint64 {
 	var out []uint64
-	for s := uint64(1); s <= d.mf.ShardCount; s++ {
+	for s := uint64(1); s <= uint64(len(d.mf.Shards)); s++ {
 		if !d.stopped[s] {
 			out = append(out, s)
 		}
@@ -352,7 +352,7 @@ func (d *isolation) checkMisdirected(ctx context.Context) {
 		return
 	}
 	b := live[0]
-	a := b%d.mf.ShardCount + 1
+	a := b%uint64(len(d.mf.Shards)) + 1
 	nodeB := d.layout.Shards[b-1].Nodes[0].API
 	apiA := ""
 	if !d.stopped[a] {
