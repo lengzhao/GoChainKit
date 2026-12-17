@@ -23,7 +23,8 @@ func TestAdjacentTransferQuery(t *testing.T) {
 		final        bool
 	}{
 		{"unknown", "unknown", false}, {"pending", "in_flight", false}, {"fork", "incomplete", false}, {"badTx", "incomplete", false}, {"offline", "incomplete", false}, {"arrived", "credited", false}, {"final", "credited", true},
-		{"notCarried", "incomplete", false}, {"listOffline", "incomplete", false}, {"badList", "incomplete", false}, {"dstListOffline", "credited", false},
+		{"badHead", "incomplete", false}, {"badCheckpointParent", "incomplete", false},
+		{"badParent", "incomplete", false}, {"badFinal", "incomplete", false}, {"notCarried", "incomplete", false}, {"listOffline", "incomplete", false}, {"badList", "incomplete", false}, {"dstListOffline", "credited", false},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindTransfer, Origin: 1, NextHop: 2, Dst: 2, Platform: mf.PlatformID(), Payload: sc.Transfer{Amount: 42}.Encode()}
@@ -51,8 +52,22 @@ func TestAdjacentTransferQuery(t *testing.T) {
 			}
 			node := func(id uint64, b composed.Envelope) string {
 				head := block(b.Header.Height + 1)
+				head.Header.Parent = []byte(b.ID())
 				if tc.mode == "final" || id == 1 {
 					head.Header.Finality, _ = json.Marshal(poa.Finality{Finalized: poa.Checkpoint{Height: b.Header.Height, ID: []byte(b.ID())}})
+				}
+				if id == 2 {
+					switch tc.mode {
+					case "badHead":
+						head.Header.Height = b.Header.Height
+					case "badCheckpointParent":
+						head.Header.Height++
+						head.Header.Finality, _ = json.Marshal(poa.Finality{Finalized: poa.Checkpoint{Height: b.Header.Height + 1, ID: make([]byte, 32)}})
+					case "badParent":
+						head.Header.Parent[0] ^= 1
+					case "badFinal":
+						head.Header.Finality, _ = json.Marshal(poa.Finality{Finalized: poa.Checkpoint{Height: b.Header.Height, ID: make([]byte, 32)}})
+					}
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					enc := json.NewEncoder(w)

@@ -108,6 +108,9 @@ func (w *simWorld) node(id uint64) http.Handler {
 				return
 			}
 			head := simBlock(c.head, 0xee)
+			if parent, ok := c.byHeight[c.head-1]; ok {
+				head.Header.Parent = []byte(parent.ID())
+			}
 			if c.final != 0 {
 				head.Header.Finality, _ = json.Marshal(poa.Finality{Finalized: poa.Checkpoint{Height: c.final, ID: []byte(c.byHeight[c.final].ID())}})
 			}

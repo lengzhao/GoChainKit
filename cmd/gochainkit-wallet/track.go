@@ -139,10 +139,6 @@ func (k *tracker) observe(now time.Time, s TransferStatus) {
 	stage, blocks := s.Stage(), s.blocks()
 	k.t.Status, k.t.Stage = s, stage
 	key := stage + fmt.Sprint(blocks)
-	if key == k.last {
-		return
-	}
-	k.last = key
 	ev := TrackEvent{At: now, Stage: stage, Status: s.Status, Blocks: blocks}
 	for i, b := range k.best {
 		if b == "" {
@@ -164,6 +160,11 @@ func (k *tracker) observe(now time.Time, s TransferStatus) {
 			break
 		}
 	}
+	// The same verified prefix may first reflect an outage and then a proven conflict.
+	if key == k.last && !ev.Revoked {
+		return
+	}
+	k.last = key
 	if ev.Revoked {
 		ev.Note = "an earlier verified hop is no longer on its shard's canonical chain"
 		if k.arrived {

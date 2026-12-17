@@ -297,6 +297,9 @@ func receiptMessages(data []byte) ([]shardcap.Envelope, error) {
 	if err != nil {
 		return nil, err
 	}
+	if len(r.Messages) > 0 && r.Status != StatusSuccess {
+		return nil, errors.New("unsuccessful receipt contains outbound messages")
+	}
 	out := make([]shardcap.Envelope, 0, len(r.Messages))
 	for _, raw := range r.Messages {
 		m, err := shardcap.DecodeEnvelope(raw)

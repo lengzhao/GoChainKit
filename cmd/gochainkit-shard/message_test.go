@@ -26,22 +26,33 @@ func TestAdjacentMessageQuery(t *testing.T) {
 		seq          string
 	}{
 		{"unknown", "unknown", false, "1"}, {"noseq", "unknown", false, "2"}, {"pending", "pending", false, "1"}, {"fork", "incomplete", false, "1"},
-		{"offline", "incomplete", false, "1"}, {"success", "success", false, "1"}, {"failed", "failed", false, "1"}, {"final", "success", true, "1"}, {"first", "success", false, "0"},
+		{"badOrigin", "incomplete", false, "1"}, {"badStatus", "incomplete", false, "1"}, {"shortGas", "incomplete", false, "1"},
+		{"revert", "incomplete", false, "1"}, {"badRoot", "incomplete", false, "1"}, {"badGas", "incomplete", false, "1"}, {"badSlot", "incomplete", false, "1"}, {"offline", "incomplete", false, "1"}, {"success", "success", false, "1"}, {"failed", "failed", false, "1"}, {"final", "success", true, "1"}, {"first", "success", false, "0"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
+			var envs []sc.Envelope
 			var msgs [][]byte
 			for seq := range uint32(2) {
 				m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindCall, Origin: 1, NextHop: 2, Dst: 2, Seq: seq, Platform: mf.PlatformID(), Payload: sc.Call{Contract: [32]byte{5}, Gas: 9, Input: []byte("{}")}.Encode()}
 				for i := range m.OriginTx {
 					m.OriginTx[i] = 0xab
 				}
+				envs = append(envs, m)
 				msgs = append(msgs, m.Encode())
 			}
-			receipt, _ := json.Marshal(account.Receipt{Status: account.StatusSuccess, Messages: msgs})
+			rs := account.StatusSuccess
+			if tc.mode == "revert" {
+				rs = account.StatusRevert
+			}
+			receipt, _ := json.Marshal(account.Receipt{Status: rs, Messages: msgs})
 			block := func(height uint64) composed.Envelope {
 				return composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Height: height, Links: make([]*composed.Link, sc.Directions)}}
 			}
 			src := block(3)
+			src.Header.Links[sc.Left] = &composed.Link{Out: sc.OutRoot(mf.PlatformID(), 1, 3, 2, envs)}
+			if tc.mode == "badRoot" {
+				src.Header.Links[sc.Left].Out[0] ^= 1
+			}
 			dst := block(3 + mf.Delay())
 			dst.Header.Links[sc.Parent] = &composed.Link{Ref: []byte(src.ID())}
 			if tc.mode == "fork" {
@@ -54,6 +65,7 @@ func TestAdjacentMessageQuery(t *testing.T) {
 			wantID := want.ID()
 			node := func(id uint64, b composed.Envelope) string {
 				head := block(b.Header.Height + 1)
+				head.Header.Parent = []byte(b.ID())
 				if tc.mode == "final" || id == 1 {
 					head.Header.Finality, _ = json.Marshal(poa.Finality{Finalized: poa.Checkpoint{Height: b.Header.Height, ID: []byte(b.ID())}})
 				}
@@ -68,6 +80,8 @@ func TestAdjacentMessageQuery(t *testing.T) {
 							return
 						}
 						enc.Encode(map[string]any{"id": tx, "blockId": fmt.Sprintf("%x", src.ID()), "data": receipt})
+					case strings.Contains(r.URL.Path, "/outbox/"):
+						enc.Encode(neighbor.Page{Block: src.ID(), NextHop: 2, Pages: 1, Count: uint32(len(msgs)), Items: msgs})
 					case strings.HasPrefix(r.URL.Path, "/v1/messages/"):
 						if r.URL.Path != "/v1/messages/"+hex.EncodeToString(wantID[:]) || r.URL.Query().Get("at") != fmt.Sprintf("%x", b.ID()) {
 							enc.Encode(map[string]any{"found": false})
@@ -77,7 +91,23 @@ func TestAdjacentMessageQuery(t *testing.T) {
 						if tc.mode == "failed" {
 							status = account.CallOutOfGas
 						}
-						enc.Encode(map[string]any{"found": true, "status": status, "gasUsed": 9})
+						gas, slot, origin := 9, b.Header.Height, 1
+						switch tc.mode {
+						case "badOrigin":
+							origin++
+						case "badStatus":
+							status = "bogus"
+						case "shortGas":
+							status = account.CallOutOfGas
+							gas--
+						}
+						if tc.mode == "badGas" {
+							gas++
+						}
+						if tc.mode == "badSlot" {
+							slot++
+						}
+						enc.Encode(map[string]any{"found": true, "status": status, "gasUsed": gas, "origin": origin, "slot": slot})
 					case strings.Contains(r.URL.Path, "/heights/"):
 						v := neighbor.Candidate{Height: b.Header.Height, Head: head.ID(), HeadHeight: head.Header.Height, IDs: []core.ID{b.ID()}}
 						if id == 2 && tc.mode == "pending" {

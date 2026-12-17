@@ -64,11 +64,34 @@ func canonical(ctx context.Context, c *neighbor.Client, h *api.TransferHop, heig
 		return "", false
 	}
 	id := v.IDs[0]
-	if head, e := readHeader(ctx, c, h.Shard, v.Head); e == nil && head.Header.Height == v.HeadHeight {
-		if f, e := poa.HeaderFinality(head); e == nil {
-			fin := f.Finalized
-			h.Final = len(fin.ID) == sc.HashSize && fin.Height <= v.HeadHeight && (fin.Height > height || fin.Height == height && bytes.Equal(fin.ID, []byte(id)))
+	head, e := readHeader(ctx, c, h.Shard, v.Head)
+	if e != nil || head.Header.Height != v.HeadHeight {
+		return "", false
+	}
+	// Reject contradictions visible in the head and its immediate parent.
+	matches := func(at uint64, hash core.ID) bool {
+		if at > v.HeadHeight {
+			return false
 		}
+		switch v.HeadHeight - at {
+		case 0:
+			return hash == v.Head
+		case 1:
+			return hash == core.ID(head.Header.Parent)
+		}
+		return true
+	}
+	h.Final = false
+	if !matches(height, id) {
+		return "", false
+	}
+	if len(head.Header.Finality) > 0 {
+		f, err := poa.HeaderFinality(head)
+		fin := f.Finalized
+		if err != nil || len(fin.ID) != sc.HashSize || !matches(fin.Height, core.ID(fin.ID)) || fin.Height == height && core.ID(fin.ID) != id {
+			return "", false
+		}
+		h.Final = fin.Height >= height
 	}
 	return id, true
 }

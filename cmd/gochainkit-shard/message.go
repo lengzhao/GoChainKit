@@ -141,14 +141,22 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 			dst.Final, dst.Conflict = false, "destination references another source block"
 			return
 		}
+		if err := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, m, g.mf.EdgeLimit(s.Origin, m.Dst)); err != nil {
+			dst.Error, dst.Final = "source outbox not verified", false
+			continue
+		}
 		// The consuming block's own state holds the result.
 		at := hex.EncodeToString([]byte(target))
 		var res struct {
-			Found bool `json:"found"`
+			Origin uint64
+			Slot   uint64
+			Found  bool `json:"found"`
 			api.CallResult
 		}
 		reply, e := g.get(ctx, node, "/v1/messages/"+s.ID+"?at="+at)
-		if e != nil || reply.status != 200 || json.Unmarshal(reply.body, &res) != nil || !res.Found {
+		if e != nil || reply.status != 200 || json.Unmarshal(reply.body, &res) != nil || !res.Found || res.Origin != s.Origin || res.Slot != dst.Slot ||
+			!slices.Contains([]string{account.CallSuccess, account.CallFailed, account.CallOutOfGas}, res.Status) ||
+			res.GasUsed > call.Gas || res.Status == account.CallOutOfGas && res.GasUsed != call.Gas {
 			dst.Error, dst.Final = "result unavailable at the consuming block", false
 			continue
 		}
