@@ -98,6 +98,25 @@ func (s *KVStore) verifyOpened(ctx context.Context, database capstorage.Database
 // dependencies cannot be confirmed yet, and headWait how long it waits.
 var headRetry, headWait = time.Second, 2 * time.Minute
 
+// A retry is safe only when all causes are dependency failures. A
+// successful retry would otherwise hide a concurrent storage fault.
+func onlyDependency(err error) bool {
+	switch e := err.(type) {
+	case interface{ Unwrap() []error }:
+		causes := e.Unwrap()
+		for _, cause := range causes {
+			if !onlyDependency(cause) {
+				return false
+			}
+		}
+		return len(causes) > 0
+	case interface{ Unwrap() error }:
+		return onlyDependency(e.Unwrap())
+	default:
+		return errors.Is(err, chaincap.ErrDependency)
+	}
+}
+
 // validateHead revalidates the recovered head. A head whose external
 // dependencies are not confirmed yet (chain.ErrDependency, e.g. a
 // local-verification shard node whose trusted full nodes restart with it)
@@ -107,7 +126,7 @@ func validateHead(ctx context.Context, p core.LedgerProtocol, chain core.ChainSt
 	deadline := time.Now().Add(headWait)
 	for {
 		e := p.ValidateBlock(ctx, chain, parent, block, result)
-		if !errors.Is(e, chaincap.ErrDependency) || !time.Now().Before(deadline) {
+		if !onlyDependency(e) || !time.Now().Before(deadline) {
 			return e
 		}
 		select {

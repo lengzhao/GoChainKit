@@ -164,6 +164,7 @@ func TestRecoveryPublishesAfterValidation(t *testing.T) {
 type dependencyProtocol struct {
 	baseProtocol
 	mu      sync.Mutex
+	failure error
 	pending int
 	calls   int
 }
@@ -174,6 +175,9 @@ func (p *dependencyProtocol) ValidateBlock(ctx context.Context, chain core.Chain
 	wait := p.calls <= p.pending
 	p.mu.Unlock()
 	if wait {
+		if p.failure != nil {
+			return p.failure
+		}
 		return fmt.Errorf("neighbor down: %w", chaincap.ErrDependency)
 	}
 	return p.baseProtocol.ValidateBlock(ctx, chain, parent, b, r)
@@ -191,6 +195,21 @@ func TestRecoveryWaitsForHeadDependencies(t *testing.T) {
 		t.Fatal(e)
 	}
 	s.Stop(ctx)
+	// Retrying a mixed failure could mask a one-shot disk fault.
+	disk := errors.New("disk read failed")
+	for _, failure := range []error{
+		errors.Join(chaincap.ErrDependency, disk),
+		fmt.Errorf("verify: %w", errors.Join(disk, fmt.Errorf("neighbor: %w", chaincap.ErrDependency))),
+	} {
+		p := &dependencyProtocol{baseProtocol: mustProtocol("dev"), pending: 1, failure: failure}
+		s, _ = NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})
+		if e := s.Start(ctx); !errors.Is(e, disk) || !errors.Is(e, chaincap.ErrDependency) || p.calls != 1 {
+			t.Fatalf("mixed failure: %v, calls %d", e, p.calls)
+		}
+		if _, e := s.Head(ctx); !errors.Is(e, core.ErrClosed) {
+			t.Fatal("published after disk fault", e)
+		}
+	}
 	// The dependency becomes available: start succeeds after waiting.
 	p := &dependencyProtocol{baseProtocol: mustProtocol("dev"), pending: 3}
 	s, _ = NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})
