@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"testing"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -19,13 +21,12 @@ import (
 	storage "github.com/lengzhao/GoChainKit/storage"
 	transactions "github.com/lengzhao/GoChainKit/storage/archive"
 	"github.com/lengzhao/GoChainKit/storage/backend"
-	"testing"
 )
 
 func TestReferenceCoordinatorFreezesAndCommits(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{5}, 32))
-	engine, e := account.New(account.Config{Signatures: gcked.Verifier{}, Network: "host-ref", Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key[32:]), Amount: 10}}})
+	engine, e := account.New(account.Config{Signatures: gcked.Verifier{}, Network: "host-ref", Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key[32:]), Amount: assetcap.Units(10)}}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -52,7 +53,7 @@ func TestReferenceCoordinatorFreezesAndCommits(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	tx := accountTx(t, engine, key, account.Transaction{Nonce: 1, Amount: 3, To: assetcap.Address{3}})
+	tx := accountTx(t, engine, key, account.Transaction{Nonce: 1, Amount: assetcap.Units(3), To: assetcap.Address{3}})
 	if e = pool.Add(ctx, tx); e != nil {
 		t.Fatal(e)
 	}

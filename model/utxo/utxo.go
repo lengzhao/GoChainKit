@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/utxo"
@@ -17,7 +19,6 @@ import (
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
-	"sort"
 )
 
 type Outpoint = query.UTXOOutpoint
@@ -59,7 +60,7 @@ func (t Transaction) payload() ([]byte, error) {
 			return nil, fmt.Errorf("zero output")
 		}
 		var err error
-		total, err = asset.Add(total, o.Amount)
+		total, err = asset.AddUint64(total, o.Amount)
 		if err != nil {
 			return nil, err
 		}
@@ -160,11 +161,14 @@ func New(c Config) (*Engine, error) {
 	}
 	var supply uint64
 	for _, a := range c.Allocations {
-		if a.Amount == 0 {
+		v, err := asset.Uint64(a.Amount)
+		if err != nil {
+			return nil, err
+		}
+		if v == 0 {
 			return nil, fmt.Errorf("zero allocation")
 		}
-		var err error
-		supply, err = asset.Add(supply, a.Amount)
+		supply, err = asset.AddUint64(supply, v)
 		if err != nil {
 			return nil, err
 		}
@@ -219,7 +223,8 @@ func (e *Engine) Genesis(ctx context.Context) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for i, a := range e.allocations {
 		k := outputKey(Outpoint{TransactionID: e.genesisID, Index: uint32(i)})
-		out[k] = encode(Output{To: a.Address, Amount: a.Amount})
+		v, _ := a.Amount.Uint64() // checked by New
+		out[k] = encode(Output{To: a.Address, Amount: v})
 		out[ownerKey(a.Address, k)] = []byte{1}
 	}
 	return out, nil
@@ -335,7 +340,7 @@ func (e *Engine) execute(ctx context.Context, parent core.StateReader, txs []cor
 				state.Delete(maturityKey(k))
 				deleted[maturityKey(k)] = true
 			}
-			inputs, err = asset.Add(inputs, coin.Amount)
+			inputs, err = asset.AddUint64(inputs, coin.Amount)
 			if err != nil {
 				return reject(core.TransactionRejected, "input amount overflow")
 			}
@@ -357,7 +362,7 @@ func (e *Engine) execute(ctx context.Context, parent core.StateReader, txs []cor
 		}
 		points, _ := Outpoints(tx)
 		for i, coin := range t.Outputs {
-			outputs, err = asset.Add(outputs, coin.Amount)
+			outputs, err = asset.AddUint64(outputs, coin.Amount)
 			if err != nil {
 				return reject(core.TransactionRejected, "output amount overflow")
 			}
@@ -379,7 +384,7 @@ func (e *Engine) execute(ctx context.Context, parent core.StateReader, txs []cor
 		if outputs > inputs {
 			return reject(core.TransactionRejected, "outputs exceed inputs")
 		}
-		fees, err = asset.Add(fees, inputs-outputs)
+		fees, err = asset.AddUint64(fees, inputs-outputs)
 		if err != nil {
 			return reject(core.TransactionRejected, "fee total overflow")
 		}
@@ -389,7 +394,7 @@ func (e *Engine) execute(ctx context.Context, parent core.StateReader, txs []cor
 		out.Deletes = append(out.Deletes, k)
 	}
 	sort.Strings(out.Deletes)
-	out.Effects = []model.Effect{asset.Fee(fees)}
+	out.Effects = []model.Effect{asset.Fee(assetcap.Units(fees))}
 	return out, nil
 }
 func (e *Engine) Credit(ctx context.Context, parent core.StateReader, mint assetcap.Mint) (model.Transition, error) {
@@ -402,7 +407,11 @@ func (e *Engine) CreditAtHeight(ctx context.Context, parent core.StateReader, mi
 	if err := ctx.Err(); err != nil {
 		return model.Transition{}, err
 	}
-	if mint.ID == "" || mint.Amount == 0 {
+	amount, err := asset.Uint64(mint.Amount)
+	if err != nil {
+		return model.Transition{}, err
+	}
+	if mint.ID == "" || amount == 0 {
 		return model.Transition{}, fmt.Errorf("invalid mint")
 	}
 	hash := sha256.Sum256(append([]byte("gochainkit/utxo/mint/v1\x00"), []byte(mint.ID)...))
@@ -422,7 +431,7 @@ func (e *Engine) CreditAtHeight(ctx context.Context, parent core.StateReader, mi
 	if height > ^uint64(0)-e.maturity {
 		return model.Transition{}, fmt.Errorf("coinbase maturity overflow")
 	}
-	writes := map[string][]byte{k: encode(Output{To: mint.To, Amount: mint.Amount}), ownerKey(mint.To, k): []byte{1}, marker: []byte{1}}
+	writes := map[string][]byte{k: encode(Output{To: mint.To, Amount: amount}), ownerKey(mint.To, k): []byte{1}, marker: []byte{1}}
 	if e.maturity != 0 {
 		writes[maturityKey(k)] = binary.BigEndian.AppendUint64(binary.BigEndian.AppendUint64(nil, height), height+e.maturity)
 	}

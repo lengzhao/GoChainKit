@@ -12,13 +12,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 )
 
 // view builds a gateway view of a 3-hop transfer 0 -> 1 -> 2 (slots 100,
 // 130, 160) whose hops i < len(blocks) are verified in blocks[i]; at is the
 // snapshot each shard answered from.
 func view(status string, final bool, at string, blocks ...string) TransferStatus {
-	v := TransferStatus{Origin: 1, Tx: strings.Repeat("ab", 32), Dst: 3, Amount: 40, Status: status, Final: final}
+	v := TransferStatus{Origin: 1, Tx: strings.Repeat("ab", 32), Dst: 3, Amount: assetcap.Units(40), Status: status, Final: final}
 	roles := []string{"sent", "forwarded", "credited"}
 	for i := range 3 {
 		h := TransferHop{Shard: uint64(i + 1), Slot: uint64(100 + 30*i), At: at}
@@ -28,7 +30,7 @@ func view(status string, final bool, at string, blocks ...string) TransferStatus
 		v.Hops = append(v.Hops, h)
 	}
 	if status == TransferUnknown {
-		v.Dst, v.Amount, v.Hops = 0, 0, v.Hops[:1]
+		v.Dst, v.Amount, v.Hops = 0, assetcap.Units(0), v.Hops[:1]
 	}
 	return v
 }
@@ -451,7 +453,7 @@ func TestUnreadableOriginDoesNotRevokeArrival(t *testing.T) {
 // in blocks[i] when non-empty; errs and clashes mark read failures and
 // contradictions per hop; hops bounds the number of hops answered.
 func adjacent(status string, final bool, hops int, blocks, errs, clashes [2]string) TransferStatus {
-	v := TransferStatus{Origin: 1, Tx: strings.Repeat("cd", 32), Dst: 2, Amount: 50, Status: status, Final: final}
+	v := TransferStatus{Origin: 1, Tx: strings.Repeat("cd", 32), Dst: 2, Amount: assetcap.Units(50), Status: status, Final: final}
 	roles := [2]string{"sent", "credited"}
 	for i := range hops {
 		h := TransferHop{Shard: uint64(i + 1), Slot: uint64(3 + 30*i), Error: errs[i], Conflict: clashes[i]}
@@ -461,7 +463,7 @@ func adjacent(status string, final bool, hops int, blocks, errs, clashes [2]stri
 		v.Hops = append(v.Hops, h)
 	}
 	if status == TransferUnknown {
-		v.Dst, v.Amount, v.Hops = 0, 0, nil
+		v.Dst, v.Amount, v.Hops = 0, assetcap.Units(0), nil
 	}
 	return v
 }

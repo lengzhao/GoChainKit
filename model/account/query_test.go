@@ -3,16 +3,17 @@ package account
 import (
 	"context"
 	"errors"
+	"testing"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/internal/modeltest"
-	"testing"
 )
 
 func TestReadAccountSnapshot(t *testing.T) {
 	address := assetcap.Address{1}
-	state := modeltest.Reader{key(address): encodeAccount(1<<54, 17)}
+	state := modeltest.Reader{key(address): encodeAccount(assetcap.AmountFromParts(1<<54, 3), 17)}
 	got, err := ReadAccount(context.Background(), state, address)
-	if err != nil || got.Balance != 1<<54 || got.Nonce != 17 {
+	if err != nil || got.Balance != assetcap.AmountFromParts(1<<54, 3) || got.Nonce != 17 {
 		t.Fatal(got, err)
 	}
 	got, err = ReadAccount(context.Background(), state, assetcap.Address{2})

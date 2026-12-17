@@ -4,6 +4,7 @@ package asset
 
 import (
 	"context"
+
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -12,12 +13,12 @@ type Address [32]byte
 
 type Allocation struct {
 	Address Address
-	Amount  uint64
+	Amount  Amount
 }
 type Mint struct {
 	ID     core.ID
 	To     Address
-	Amount uint64
+	Amount Amount
 }
 type Currency interface {
 	model.Engine
@@ -31,7 +32,7 @@ type HeightCurrency interface {
 	CreditAtHeight(context.Context, core.StateReader, Mint, uint64) (model.Transition, error)
 }
 
-const FeeEffect = "asset/fees/v1"
+const FeeEffect = "asset/fees/v2"
 
 // Escrow is an optional asset adapter for custody/locking rules such as staking.
 // Callers must authenticate ownership and authorize release before invoking it;
@@ -44,7 +45,7 @@ type Escrow interface {
 type Lock struct {
 	ID     core.ID
 	Owner  Address
-	Amount uint64
+	Amount Amount
 }
 type Release struct {
 	ID core.ID

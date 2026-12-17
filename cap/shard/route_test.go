@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 )
 
 func TestPathAndHops(t *testing.T) {
@@ -45,7 +47,7 @@ func TestPathAndHops(t *testing.T) {
 
 func TestRouteAndQuota(t *testing.T) {
 	l := tree7(4, 30)
-	pay := Transfer{From: fill(1), To: fill(1), Amount: 5}.Encode()
+	pay := Transfer{From: fill(1), To: fill(1), Amount: assetcap.Units(5)}.Encode()
 	m, e := l.Route(100, KindTransfer, fill(9), 7, pay)
 	if e != nil || m.Origin != 4 || m.Dst != 7 || m.NextHop != 2 || m.OriginTx != fill(9) {
 		t.Fatalf("route %+v %v", m, e)
@@ -225,14 +227,14 @@ func (w *net) step(slot uint64) {
 		}
 		for _, m := range in.Credits {
 			tr, _ := DecodeTransfer(m.Payload)
-			w.bal[s][tr.To] += tr.Amount
-			w.in[s] += tr.Amount
+			w.bal[s][tr.To] += u64(tr.Amount)
+			w.in[s] += u64(tr.Amount)
 			w.mark(s, slot, m)
 		}
 		for _, m := range in.Forwards {
 			tr, _ := DecodeTransfer(m.Payload)
-			w.in[s] += tr.Amount
-			w.out[s] += tr.Amount
+			w.in[s] += u64(tr.Amount)
+			w.out[s] += u64(tr.Amount)
 			w.mark(s, slot, m)
 		}
 		emit := in.Forwards
@@ -245,7 +247,7 @@ func (w *net) step(slot uint64) {
 			w.nextTx++
 			var tx [HashSize]byte
 			copy(tx[:], fmt.Appendf(nil, "%d", w.nextTx))
-			m, err := l.Route(slot, KindTransfer, tx, o.dst, Transfer{From: o.from, To: o.to, Amount: o.amount}.Encode())
+			m, err := l.Route(slot, KindTransfer, tx, o.dst, Transfer{From: o.from, To: o.to, Amount: assetcap.Units(o.amount)}.Encode())
 			if err != nil {
 				w.t.Fatal(err)
 			}
@@ -475,4 +477,13 @@ func TestFourHopTransferLateLeaf(t *testing.T) {
 	if w.bal[6][a] != 1100 || w.bal[3][a] != 899 || w.bal[0][a] != 1000 {
 		t.Fatalf("balances 3=%d 0=%d 6=%d", w.bal[3][a], w.bal[0][a], w.bal[6][a])
 	}
+}
+
+// u64 narrows a test amount; fixtures stay below 2^64.
+func u64(a assetcap.Amount) uint64 {
+	v, ok := a.Uint64()
+	if !ok {
+		panic("test amount above 2^64")
+	}
+	return v
 }

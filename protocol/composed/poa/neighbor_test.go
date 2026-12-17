@@ -118,7 +118,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		c.network = account.ShardNetwork(platform[:], s+1)
 		var alloc []assetcap.Allocation
 		if b := spec.balances[s]; b != 0 {
-			alloc = []assetcap.Allocation{{Address: net.user.addr, Amount: b}}
+			alloc = []assetcap.Allocation{{Address: net.user.addr, Amount: assetcap.Units(b)}}
 		}
 		self, fees := s+1, spec.fees[s]
 		c.model = func() (cmodel.Engine, error) {
@@ -211,7 +211,7 @@ func (n *neighborNet) open(s int, online bool) *neighbor.Sync {
 // the same address on shard 2.
 func (n *neighborNet) transfer() {
 	n.user.nonce++
-	n.submit(0, account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(1), DstShard: account.ShardID(2), Nonce: n.user.nonce, To: n.user.addr, Amount: 1, Fee: 1})
+	n.submit(0, account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(1), DstShard: account.ShardID(2), Nonce: n.user.nonce, To: n.user.addr, Amount: assetcap.Units(1), Fee: assetcap.Units(1)})
 }
 
 // submit signs raw with the user's key for shard s and pools it there.

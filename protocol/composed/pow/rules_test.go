@@ -3,13 +3,15 @@ package pow
 import (
 	"bytes"
 	"context"
+	"math/big"
+	"testing"
+	"time"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	storage "github.com/lengzhao/GoChainKit/storage"
-	"math/big"
-	"testing"
-	"time"
 )
 
 func TestHistoricalDifficultyTimeAndRetarget(t *testing.T) {
@@ -110,7 +112,7 @@ func TestHistoricalDifficultyTimeAndRetarget(t *testing.T) {
 	}
 }
 func TestRetargetBoundsRewardsAndBinding(t *testing.T) {
-	r, _ := New(Config{RetargetInterval: 4, TargetSpacing: 10, InitialReward: 50, HalvingInterval: 4})
+	r, _ := New(Config{RetargetInterval: 4, TargetSpacing: 10, InitialReward: assetcap.Units(50), HalvingInterval: 4})
 	h := composed.Header{Height: 3, Timestamp: 1000000003, Consensus: EncodeProof(Proof{Bits: r.cfg.InitialBits, EpochStart: 1000000000})}
 	parent := composed.Envelope{Header: h}
 	next := composed.Header{Height: 4, Timestamp: 1000000004}
@@ -128,16 +130,16 @@ func TestRetargetBoundsRewardsAndBinding(t *testing.T) {
 	if e != nil || proof.Bits != r.cfg.LimitBits {
 		t.Fatal("upper clamp/limit failed", e)
 	}
-	if reward, _ := r.Reward(3); reward != 50 {
+	if reward, _ := r.Reward(3); reward != assetcap.Units(50) {
 		t.Fatal(reward)
 	}
-	if reward, _ := r.Reward(4); reward != 25 {
+	if reward, _ := r.Reward(4); reward != assetcap.Units(25) {
 		t.Fatal(reward)
 	}
-	if reward, _ := r.Reward(256); reward != 0 {
+	if reward, _ := r.Reward(256); reward != assetcap.Units(0) {
 		t.Fatal(reward)
 	}
-	changed, _ := New(Config{RetargetInterval: 4, TargetSpacing: 11, InitialReward: 50, HalvingInterval: 4})
+	changed, _ := New(Config{RetargetInterval: 4, TargetSpacing: 11, InitialReward: assetcap.Units(50), HalvingInterval: 4})
 	if changed.ID() == r.ID() {
 		t.Fatal("semantic configuration not bound")
 	}

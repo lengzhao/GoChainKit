@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+
 	_ "github.com/lengzhao/GoChainKit/api"
 	_ "github.com/lengzhao/GoChainKit/api/height"
 	apihttp "github.com/lengzhao/GoChainKit/api/http"
@@ -42,6 +43,15 @@ import (
 	_ "github.com/lengzhao/GoChainKit/model/evm/adapter"
 	"github.com/lengzhao/GoChainKit/model/utxo"
 
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"testing"
+	"time"
+
 	_ "github.com/lengzhao/GoChainKit/network"
 	_ "github.com/lengzhao/GoChainKit/network/identity"
 	_ "github.com/lengzhao/GoChainKit/network/router"
@@ -63,14 +73,6 @@ import (
 	_ "github.com/lengzhao/GoChainKit/storage/journal"
 	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/pluginkit/config"
-	"io"
-	"net/http"
-	"os"
-	"path/filepath"
-	"runtime"
-	"sync"
-	"testing"
-	"time"
 )
 
 var apiClient = &http.Client{Timeout: 3 * time.Second}
@@ -288,8 +290,8 @@ func TestAPIModelTransfersAndSnapshots(t *testing.T) {
 			plugin("api")["config"] = map[string]any{"listen": "127.0.0.1:0"}
 			plugin("consensus")["config"] = map[string]any{"interval": "20ms"}
 			network := "composed-" + name
-			plugin("model")["config"] = map[string]any{"Allocations": []assetcap.Allocation{{Address: sender, Amount: supply}}}
-			plugin("rule")["config"] = map[string]any{"retargetInterval": 2016, "targetSpacing": 10, "initialReward": 50}
+			plugin("model")["config"] = map[string]any{"Allocations": []assetcap.Allocation{{Address: sender, Amount: assetcap.Units(supply)}}}
+			plugin("rule")["config"] = map[string]any{"retargetInterval": 2016, "targetSpacing": 10, "initialReward": "50"}
 			url, result, stop := startAPIGraph(t, graph)
 			p, e := build.RequireByID[core.Protocol](result, "protocol", "protocol")
 			if e != nil {
@@ -303,7 +305,7 @@ func TestAPIModelTransfersAndSnapshots(t *testing.T) {
 				if initial["balance"] != "18014398509481984" || initial["nonce"] != "0" {
 					t.Fatal("precision lost", initial)
 				}
-				tx = accountTx(t, p.(modelcap.Provider).ExecutionModel().(*account.Engine), key, account.Transaction{Nonce: 1, To: recipient, Amount: 25})
+				tx = accountTx(t, p.(modelcap.Provider).ExecutionModel().(*account.Engine), key, account.Transaction{Nonce: 1, To: recipient, Amount: assetcap.Units(25)})
 			} else {
 				engine := p.(modelcap.Provider).ExecutionModel().(*utxo.Engine)
 				oldPoint = engine.GenesisOutpoints()[0]

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"math/bits"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -427,18 +429,18 @@ func DecodeEnvelope(data []byte) (Envelope, error) {
 // Transfer is the KindTransfer payload: credit Amount to To on Dst.
 type Transfer struct {
 	From, To [32]byte
-	Amount   uint64
+	Amount   assetcap.Amount
 }
 
 // TransferSize is the encoded Transfer length.
-const TransferSize = 32 + 32 + 8
+const TransferSize = 32 + 32 + assetcap.AmountSize
 
-// Encode is From ‖ To ‖ u64 Amount.
+// Encode is From ‖ To ‖ u128 Amount (16 bytes, big-endian).
 func (t Transfer) Encode() []byte {
 	out := make([]byte, 0, TransferSize)
 	out = append(out, t.From[:]...)
 	out = append(out, t.To[:]...)
-	return binary.BigEndian.AppendUint64(out, t.Amount)
+	return t.Amount.Append(out)
 }
 
 // DecodeTransfer inverts Encode.
@@ -449,8 +451,8 @@ func DecodeTransfer(data []byte) (Transfer, error) {
 	var t Transfer
 	copy(t.From[:], data)
 	copy(t.To[:], data[32:])
-	t.Amount = binary.BigEndian.Uint64(data[64:])
-	if t.Amount == 0 {
+	t.Amount, _ = assetcap.AmountFromBytes(data[64:])
+	if t.Amount.IsZero() {
 		return Transfer{}, fmt.Errorf("transfer amount must be positive")
 	}
 	return t, nil

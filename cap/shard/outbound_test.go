@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -39,13 +41,13 @@ func tree7(self uint64, k uint64) *Layout {
 
 func envelope(origin, dst, next uint64, amount uint64) Envelope {
 	return Envelope{Version: EnvelopeVersion, Kind: KindTransfer, Platform: fill(0xaa), Origin: origin, OriginTx: fill(byte(amount)), Dst: dst, NextHop: next,
-		Payload: Transfer{From: fill(1), To: fill(1), Amount: amount}.Encode()}
+		Payload: Transfer{From: fill(1), To: fill(1), Amount: assetcap.Units(amount)}.Encode()}
 }
 
 func TestEnvelopeEncodingVector(t *testing.T) {
-	m := Envelope{Version: 3, Kind: KindTransfer, Platform: fill(0xaa), Origin: 4, OriginTx: fill(7), Dst: 7, NextHop: 2, Payload: Transfer{From: fill(1), To: fill(2), Amount: 100}.Encode()}
+	m := Envelope{Version: 3, Kind: KindTransfer, Platform: fill(0xaa), Origin: 4, OriginTx: fill(7), Dst: 7, NextHop: 2, Payload: Transfer{From: fill(1), To: fill(2), Amount: assetcap.Units(100)}.Encode()}
 	enc := m.Encode()
-	if len(enc) != envelopeHeader+TransferSize || hex.EncodeToString(enc[:3]) != "030001" || hex.EncodeToString(enc[75:99]) != "000000000000000000000007000000000000000200000048" {
+	if len(enc) != envelopeHeader+TransferSize || hex.EncodeToString(enc[:3]) != "030001" || hex.EncodeToString(enc[75:99]) != "000000000000000000000007000000000000000200000050" {
 		t.Fatalf("encoding %x", enc)
 	}
 	back, e := DecodeEnvelope(enc)
@@ -63,8 +65,10 @@ func TestEnvelopeEncodingVector(t *testing.T) {
 		"unknown kind": func(m *Envelope) { m.Kind = 9 },
 		"zero amount":  func(m *Envelope) { m.Payload = Transfer{From: fill(1)}.Encode() },
 		"short":        func(m *Envelope) { m.Payload = m.Payload[:71] },
-		"huge":         func(m *Envelope) { m.Payload = make([]byte, MaxPayload+1) },
-		"loop":         func(m *Envelope) { m.Dst = m.Origin },
+		// A 64-bit amount payload (72 bytes) of the old format.
+		"legacy u64": func(m *Envelope) { m.Payload = m.Payload[:72] },
+		"huge":       func(m *Envelope) { m.Payload = make([]byte, MaxPayload+1) },
+		"loop":       func(m *Envelope) { m.Dst = m.Origin },
 	} {
 		v := m
 		v.Payload = bytes.Clone(m.Payload)
@@ -279,7 +283,7 @@ func TestLayoutValidate(t *testing.T) {
 }
 
 const (
-	oneMessageVector = "e8bd6cdde827323326fe603826059bab71a524e1d0f8633cf36615562bfd7937"
+	oneMessageVector = "f25f9baa923f1d85ef56323a7768dfef6761017bcf8127650d9908ece02e3af4"
 	emptyListVector  = "77783c9a91d75d033badcfd578f076dfd47390185c16c43f0f08457add4787cc"
 )
 
@@ -333,7 +337,7 @@ func TestCallEnvelope(t *testing.T) {
 	if other.ID() == m.ID() {
 		t.Fatal("seq must enter the message ID")
 	}
-	tr := Envelope{Version: EnvelopeVersion, Kind: KindTransfer, Origin: 2, Dst: 4, NextHop: 4, Seq: 1, Payload: Transfer{Amount: 1}.Encode()}
+	tr := Envelope{Version: EnvelopeVersion, Kind: KindTransfer, Origin: 2, Dst: 4, NextHop: 4, Seq: 1, Payload: Transfer{Amount: assetcap.Units(1)}.Encode()}
 	if tr.Validate() == nil {
 		t.Fatal("transfer with seq accepted")
 	}

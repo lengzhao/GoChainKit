@@ -43,11 +43,11 @@ type growFixture struct {
 func newGrowFixture(t *testing.T, governed bool) *growFixture {
 	mf := layoutManifest(3)
 	if governed {
-		mf.Governance = &shard.Governance{MinStake: 10, RootMinStake: 100, FaultSlots: 10, ActivationDelay: mf.Delay() + 1}
+		mf.Governance = &shard.Governance{MinStake: assetcap.Units(10), RootMinStake: assetcap.Units(100), FaultSlots: 10, ActivationDelay: mf.Delay() + 1}
 	}
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	addr := account.Transaction{PublicKey: key.Public().(ed25519.PublicKey)}.Sender()
-	mf.Shards[0].Allocations = []shard.Allocation{{Address: shard.HexAddress(addr), Amount: 1 << 40}}
+	mf.Shards[0].Allocations = []shard.Allocation{{Address: shard.HexAddress(addr), Amount: assetcap.Units(1 << 40)}}
 	mf.Management.PublicitySlots = 100
 	if e := mf.Validate(); e != nil {
 		t.Fatal(e)
@@ -164,7 +164,7 @@ func checkGrowth(t *testing.T, governed bool) {
 	beforeLayouts, _ := Layouts(f.mf)
 	// A transfer signed on shard 2 before the topology grows.
 	shard2 := f.engine(f.mf, 2)
-	old := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(2), Nonce: 1, To: assetcap.Address{9}, Amount: 1}
+	old := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(2), Nonce: 1, To: assetcap.Address{9}, Amount: assetcap.Units(1)}
 	if e = old.Sign(ctx, gcked.Key(f.key), shard2.Chain()); e != nil {
 		t.Fatal(e)
 	}

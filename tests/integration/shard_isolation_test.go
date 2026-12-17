@@ -61,7 +61,7 @@ func TestShardIsolationAndRouting(t *testing.T) {
 	}
 	senders := [2]ed25519.PrivateKey{sameKey(), sameKey()}
 	for s := range uint64(2) {
-		mf.Shards[s].Allocations = []shard.Allocation{{Address: shard.HexAddress(asset.AddressOf(senders[s][32:])), Amount: 1000 * uint64(s+1)}}
+		mf.Shards[s].Allocations = []shard.Allocation{{Address: shard.HexAddress(asset.AddressOf(senders[s][32:])), Amount: assetcap.Units(1000 * uint64(s+1))}}
 	}
 	mf.Normalize()
 	if e := mf.Validate(); e != nil {
@@ -132,7 +132,7 @@ func TestShardIsolationAndRouting(t *testing.T) {
 	// holds an independent account on each chain.
 	api := func(s int) string { return nodes[s].api.Addresses()[0] }
 	signed := func(s uint64, nonce uint64) (account.Transaction, core.Transaction) {
-		raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s + 1), Nonce: nonce, To: isolationRecipient, Amount: 5}
+		raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s + 1), Nonce: nonce, To: isolationRecipient, Amount: assetcap.Units(5)}
 		if e := raw.Sign(ctx, suite.Key(senders[s]), chain(int(s))); e != nil {
 			t.Fatal(e)
 		}

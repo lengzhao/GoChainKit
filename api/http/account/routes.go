@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -12,7 +14,6 @@ import (
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	"github.com/lengzhao/GoChainKit/core"
-	"net/http"
 )
 
 type Config struct{}
@@ -139,10 +140,10 @@ func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	wire.WriteJSON(w, 200, struct {
-		At      string `json:"at"`
-		Address string `json:"address"`
-		Balance uint64 `json:"balance,string"`
-		Nonce   uint64 `json:"nonce,string"`
+		At      string          `json:"at"`
+		Address string          `json:"address"`
+		Balance assetcap.Amount `json:"balance"`
+		Nonce   uint64          `json:"nonce,string"`
 	}{wire.Hex(anchor), wire.Hex(id), value.Balance, value.Nonce})
 }
 

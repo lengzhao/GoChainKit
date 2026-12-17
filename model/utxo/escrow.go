@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
@@ -26,7 +27,11 @@ func (e *Engine) Lock(ctx context.Context, parent core.StateReader, lock assetca
 	if err := ctx.Err(); err != nil {
 		return model.Transition{}, err
 	}
-	if lock.ID == "" || lock.Amount == 0 {
+	amount, err := asset.Uint64(lock.Amount)
+	if err != nil {
+		return model.Transition{}, err
+	}
+	if lock.ID == "" || amount == 0 {
 		return model.Transition{}, fmt.Errorf("invalid escrow")
 	}
 	state := view.New(parent)
@@ -46,7 +51,7 @@ func (e *Engine) Lock(ctx context.Context, parent core.StateReader, lock assetca
 	out := model.Transition{Writes: map[string][]byte{}}
 	var selected uint64
 	errEnough := errors.New("escrow selection complete")
-	err := state.Scan(ctx, outputPrefix, func(key string, value []byte) error {
+	err = state.Scan(ctx, outputPrefix, func(key string, value []byte) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -57,12 +62,12 @@ func (e *Engine) Lock(ctx context.Context, parent core.StateReader, lock assetca
 		if coin.To != lock.Owner {
 			return nil
 		}
-		selected, err = asset.Add(selected, coin.Amount)
+		selected, err = asset.AddUint64(selected, coin.Amount)
 		if err != nil {
 			return err
 		}
 		out.Deletes = append(out.Deletes, key, ownerKey(coin.To, key))
-		if selected >= lock.Amount {
+		if selected >= amount {
 			return errEnough
 		}
 		return nil
@@ -70,20 +75,20 @@ func (e *Engine) Lock(ctx context.Context, parent core.StateReader, lock assetca
 	if err != nil && !errors.Is(err, errEnough) {
 		return model.Transition{}, err
 	}
-	if selected < lock.Amount {
+	if selected < amount {
 		return model.Transition{}, fmt.Errorf("insufficient escrow funds")
 	}
-	if selected > lock.Amount {
+	if selected > amount {
 		changeKey := outputKey(systemOutpoint("gochainkit/utxo/escrow-change/v1\x00", lock.ID))
 		if exists, err := state.Has(ctx, changeKey); err != nil {
 			return model.Transition{}, err
 		} else if exists {
 			return model.Transition{}, fmt.Errorf("escrow change collision")
 		}
-		out.Writes[changeKey] = encode(Output{To: lock.Owner, Amount: selected - lock.Amount})
+		out.Writes[changeKey] = encode(Output{To: lock.Owner, Amount: selected - amount})
 		out.Writes[ownerKey(lock.Owner, changeKey)] = []byte{1}
 	}
-	out.Writes[k] = binary.BigEndian.AppendUint64(append([]byte(nil), lock.Owner[:]...), lock.Amount)
+	out.Writes[k] = binary.BigEndian.AppendUint64(append([]byte(nil), lock.Owner[:]...), amount)
 	return out, nil
 }
 func (e *Engine) Release(ctx context.Context, parent core.StateReader, release assetcap.Release) (model.Transition, error) {

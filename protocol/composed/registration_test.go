@@ -62,7 +62,7 @@ func TestComposedModelsAssembleFromConfig(t *testing.T) {
 			}
 			cfg := fmt.Sprintf(`model: {use: model/%s, config: {}%s}
 verifier: {use: keystore/ed25519/verifier}
-rule: {use: protocol/composed/pow, config: {retargetInterval: 4, targetSpacing: 10, initialReward: 50}}
+rule: {use: protocol/composed/pow, config: {retargetInterval: 4, targetSpacing: 10, initialReward: "50"}}
 protocol:
   use: protocol/composed/pow-protocol
   config: {network: composition, genesisTime: 1700000000, producer: '0300000000000000000000000000000000000000000000000000000000000000'}

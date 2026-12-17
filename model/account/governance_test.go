@@ -18,7 +18,7 @@ import (
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 )
 
-var testGovernance = GovernanceConfig{MinStake: 100, FaultSlots: 5, ActivationDelay: 6}
+var testGovernance = GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 5, ActivationDelay: 6}
 
 type govChain struct {
 	t     *testing.T
@@ -43,7 +43,7 @@ func govEngine(t *testing.T, id uint64, g GovernanceConfig, names ...string) *go
 	var alloc []assetcap.Allocation
 	for _, n := range names {
 		c.keys[n] = staker(n)
-		alloc = append(alloc, assetcap.Allocation{Address: addrOf(c.keys[n]), Amount: 1_000})
+		alloc = append(alloc, assetcap.Allocation{Address: addrOf(c.keys[n]), Amount: assetcap.Units(1_000)})
 	}
 	c.e = bound(t, Config{Network: ShardNetwork(neighborPlatform[:], id), Allocations: alloc, Signatures: gcked.Verifier{},
 		Shard: &ShardConfig{Platform: neighborPlatform[:], ID: id, Governance: &g}})
@@ -56,7 +56,7 @@ func govEngine(t *testing.T, id uint64, g GovernanceConfig, names ...string) *go
 func (c *govChain) tx(name string, raw Transaction) core.Transaction {
 	c.t.Helper()
 	c.nonce[name]++
-	raw.Nonce, raw.Fee = c.nonce[name], 1
+	raw.Nonce, raw.Fee = c.nonce[name], assetcap.Units(1)
 	return signed(c.t, c.e, c.keys[name], raw)
 }
 
@@ -105,9 +105,11 @@ func newSet(tag string, n int) []valcap.Member {
 	return out
 }
 
-func stake(amount uint64) Transaction { return Transaction{Kind: KindStake, Amount: amount} }
+func stake(amount uint64) Transaction {
+	return Transaction{Kind: KindStake, Amount: assetcap.Units(amount)}
+}
 func unstake(amount uint64) Transaction {
-	return Transaction{Kind: KindUnstake, Amount: amount}
+	return Transaction{Kind: KindUnstake, Amount: assetcap.Units(amount)}
 }
 func vote(child, epoch uint64, ms []valcap.Member) Transaction {
 	return Transaction{Kind: KindVote, DstShard: ShardID(child), Vote: &Vote{Epoch: epoch, Members: ms}}
@@ -126,7 +128,7 @@ func TestStakeAndUnstake(t *testing.T) {
 	}
 	s, total, _ := ReadStake(ctx, c.state, addrOf(c.keys["a"]))
 	a, _ := ReadAccount(ctx, c.state, addrOf(c.keys["a"]))
-	if s != 400 || total != 400 || a.Balance != 1_000-401 {
+	if s != assetcap.Units(400) || total != assetcap.Units(400) || a.Balance != assetcap.Units(1_000-401) {
 		t.Fatalf("stake %d total %d balance %d", s, total, a.Balance)
 	}
 	if _, err := c.run(0, c.tx("a", unstake(350))); !is(err, core.TransactionRejected) {
@@ -140,13 +142,13 @@ func TestStakeAndUnstake(t *testing.T) {
 	}
 	s, total, _ = ReadStake(ctx, c.state, addrOf(c.keys["a"]))
 	a, _ = ReadAccount(ctx, c.state, addrOf(c.keys["a"]))
-	if s != 0 || total != 0 || a.Balance != 1_000-2 {
+	if s != assetcap.Units(0) || total != assetcap.Units(0) || a.Balance != assetcap.Units(1_000-2) {
 		t.Fatalf("after unstake: stake %d total %d balance %d", s, total, a.Balance)
 	}
 	// Plain chains and shards without governance reject the kinds.
-	plain := testEngine(t, "plain", assetcap.Allocation{Address: addrOf(c.keys["a"]), Amount: 10})
-	if _, err := sign(plain, c.keys["a"], Transaction{Kind: KindStake, Nonce: 1, Amount: 5}); err == nil {
-		if err = plain.ValidateTransaction(ctx, signed(t, plain, c.keys["a"], Transaction{Kind: KindStake, Nonce: 1, Amount: 5})); err == nil {
+	plain := testEngine(t, "plain", assetcap.Allocation{Address: addrOf(c.keys["a"]), Amount: assetcap.Units(10)})
+	if _, err := sign(plain, c.keys["a"], Transaction{Kind: KindStake, Nonce: 1, Amount: assetcap.Units(5)}); err == nil {
+		if err = plain.ValidateTransaction(ctx, signed(t, plain, c.keys["a"], Transaction{Kind: KindStake, Nonce: 1, Amount: assetcap.Units(5)})); err == nil {
 			t.Fatal("plain chain accepted a stake")
 		}
 	}
@@ -172,7 +174,7 @@ func TestVoteTallyAndDoubleVote(t *testing.T) {
 		t.Fatalf("vote for a future epoch: %v", err)
 	}
 	grand := vote(8, 1, set)
-	grand.Nonce, grand.Fee = 9, 1
+	grand.Nonce, grand.Fee = 9, assetcap.Units(1)
 	if _, err := sign(c.e, c.keys["a"], grand); err == nil || !strings.Contains(err.Error(), "child") {
 		t.Fatal("signed a vote for a grandchild")
 	}
@@ -232,7 +234,7 @@ func TestVoteMovedStakeCountsOnce(t *testing.T) {
 	}
 	// a withdraws, hands its coins to d, d stakes 400 and votes: without
 	// recount 800 of 1,000 would pass.
-	if _, err := c.run(5, c.tx("a", unstake(400)), c.tx("a", Transaction{To: addrOf(c.keys["d"]), Amount: 500})); err != nil {
+	if _, err := c.run(5, c.tx("a", unstake(400)), c.tx("a", Transaction{To: addrOf(c.keys["d"]), Amount: assetcap.Units(500)})); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.run(5, c.tx("d", stake(400))); err != nil {
@@ -336,15 +338,15 @@ func TestGovernanceTransactionEncoding(t *testing.T) {
 	}
 	// Votes carry no amount; stakes no vote; nothing names a destination.
 	bad := []Transaction{
-		{Kind: KindVote, DstShard: ShardID(4), Amount: 1, Vote: &Vote{Epoch: 1, Members: newSet("x", 1)}},
-		{Kind: KindStake, Amount: 1, Vote: &Vote{Epoch: 1, Members: newSet("x", 1)}},
-		{Kind: KindStake, Amount: 1, DstShard: ShardID(4)},
+		{Kind: KindVote, DstShard: ShardID(4), Amount: assetcap.Units(1), Vote: &Vote{Epoch: 1, Members: newSet("x", 1)}},
+		{Kind: KindStake, Amount: assetcap.Units(1), Vote: &Vote{Epoch: 1, Members: newSet("x", 1)}},
+		{Kind: KindStake, Amount: assetcap.Units(1), DstShard: ShardID(4)},
 		{Kind: KindVote, DstShard: ShardID(4), Vote: &Vote{Epoch: 0, Members: newSet("x", 1)}},
 		{Kind: KindVote, DstShard: ShardID(4), Vote: &Vote{Epoch: 1, Members: newSet("x", 17)}},
-		{Kind: KindTransfer, To: assetcap.Address{1}, Amount: 1, Vote: &Vote{Epoch: 1, Members: newSet("x", 1)}},
+		{Kind: KindTransfer, To: assetcap.Address{1}, Amount: assetcap.Units(1), Vote: &Vote{Epoch: 1, Members: newSet("x", 1)}},
 	}
 	for i, raw := range bad {
-		raw.Nonce, raw.Fee = 1, 1
+		raw.Nonce, raw.Fee = 1, assetcap.Units(1)
 		if _, err := sign(c.e, c.keys["a"], raw); err == nil {
 			t.Fatalf("case %d signed", i)
 		}

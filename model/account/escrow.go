@@ -2,12 +2,11 @@ package account
 
 import (
 	"context"
-	"encoding/binary"
 	"fmt"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
@@ -17,7 +16,7 @@ func (e *Engine) Lock(ctx context.Context, parent core.StateReader, lock assetca
 	if err := ctx.Err(); err != nil {
 		return model.Transition{}, err
 	}
-	if lock.ID == "" || lock.Amount == 0 {
+	if lock.ID == "" || lock.Amount.IsZero() {
 		return model.Transition{}, fmt.Errorf("invalid escrow")
 	}
 	state := view.New(parent)
@@ -36,11 +35,13 @@ func (e *Engine) Lock(ctx context.Context, parent core.StateReader, lock assetca
 	if err != nil {
 		return model.Transition{}, err
 	}
-	if balance < lock.Amount {
+	left, err := balance.Sub(lock.Amount)
+	if err != nil {
 		return model.Transition{}, fmt.Errorf("insufficient escrow funds")
 	}
-	record := binary.BigEndian.AppendUint64(append([]byte(nil), lock.Owner[:]...), lock.Amount)
-	return model.Transition{Writes: map[string][]byte{key(lock.Owner): encodeAccount(balance-lock.Amount, nonce), k: record}}, nil
+	// Owner ‖ 16-byte amount.
+	record := lock.Amount.Append(append([]byte(nil), lock.Owner[:]...))
+	return model.Transition{Writes: map[string][]byte{key(lock.Owner): encodeAccount(left, nonce), k: record}}, nil
 }
 func (e *Engine) Release(ctx context.Context, parent core.StateReader, release assetcap.Release) (model.Transition, error) {
 	if err := ctx.Err(); err != nil {
@@ -58,18 +59,18 @@ func (e *Engine) Release(ctx context.Context, parent core.StateReader, release a
 	if !exists {
 		return model.Transition{}, core.ErrNotFound
 	}
-	if len(record) != 40 {
+	if len(record) != 32+assetcap.AmountSize {
 		return model.Transition{}, fmt.Errorf("corrupt escrow")
 	}
-	amount := binary.BigEndian.Uint64(record[32:])
-	if amount == 0 {
+	amount, _ := assetcap.AmountFromBytes(record[32:])
+	if amount.IsZero() {
 		return model.Transition{}, fmt.Errorf("corrupt empty escrow")
 	}
 	balance, nonce, err := read(ctx, state, release.To)
 	if err != nil {
 		return model.Transition{}, err
 	}
-	balance, err = asset.Add(balance, amount)
+	balance, err = balance.Add(amount)
 	if err != nil {
 		return model.Transition{}, err
 	}

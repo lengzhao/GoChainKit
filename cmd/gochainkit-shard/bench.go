@@ -35,16 +35,16 @@ import (
 // execution invalidates its whole block (model/account), so every included
 // transfer succeeded. Empty blocks, claims and other transactions add nothing.
 type BenchReport struct {
-	Platform    string    `json:"platformId"`
-	Shard       uint64    `json:"shard"`
-	Members     int       `json:"members"`
-	SlotSeconds int64     `json:"slotSeconds"`
-	Host        BenchHost `json:"host"`
-	Rate        float64   `json:"targetRate"`
-	Accounts    int       `json:"accounts"`
-	TransferFee uint64    `json:"transferFee"`
-	Started     time.Time `json:"started"`
-	Ended       time.Time `json:"ended"`
+	Platform    string          `json:"platformId"`
+	Shard       uint64          `json:"shard"`
+	Members     int             `json:"members"`
+	SlotSeconds int64           `json:"slotSeconds"`
+	Host        BenchHost       `json:"host"`
+	Rate        float64         `json:"targetRate"`
+	Accounts    int             `json:"accounts"`
+	TransferFee assetcap.Amount `json:"transferFee"`
+	Started     time.Time       `json:"started"`
+	Ended       time.Time       `json:"ended"`
 	// Window is the stable measurement window: blocks whose slot starts in
 	// [Started+warmup, Ended) are counted.
 	Window      [2]time.Time `json:"window"`
@@ -306,7 +306,7 @@ func runBench(ctx context.Context, args []string) error {
 					// Accounts are per chain: any address is a valid recipient.
 					var to assetcap.Address
 					_, _ = rand.Read(to[:])
-					raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(sh.ID), Nonce: s.nonce + 1, To: to, Amount: 1, Fee: fee}
+					raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(sh.ID), Nonce: s.nonce + 1, To: to, Amount: assetcap.Units(1), Fee: fee}
 					if e := raw.Sign(load, gcked.Key(s.key), chain); e != nil {
 						note(e)
 						return

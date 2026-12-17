@@ -94,11 +94,11 @@ type GasSchedule struct {
 	BlockGas uint64 `json:"blockGas"`
 	// GasPrice is the fixed price of one gas unit; it is never zero, so
 	// failing transactions always cost their sender.
-	GasPrice     uint64 `json:"gasPrice"`
-	CallGas      uint64 `json:"callGas"`
-	DeployGas    uint64 `json:"deployGas"`
-	ByteGas      uint64 `json:"byteGas"`
-	StoreByteGas uint64 `json:"storeByteGas"`
+	GasPrice     assetcap.Amount `json:"gasPrice"`
+	CallGas      uint64          `json:"callGas"`
+	DeployGas    uint64          `json:"deployGas"`
+	ByteGas      uint64          `json:"byteGas"`
+	StoreByteGas uint64          `json:"storeByteGas"`
 	// CrossGas bounds the total gas of the calls one block sends to one
 	// neighbor, and that a block accepts from one neighbor (crosschain.go).
 	CrossGas uint64 `json:"crossGas"`
@@ -106,11 +106,14 @@ type GasSchedule struct {
 
 // DefaultGasSchedule fits the reference 4.8 MB Go contract (about 10.2M gas to
 // deploy) and three such deployments per block within default journal limits.
-var DefaultGasSchedule = GasSchedule{MaxGas: 20_000_000, BlockGas: 30_000_000, GasPrice: 1, CallGas: 21_000, DeployGas: 100_000, ByteGas: 4, StoreByteGas: 1, CrossGas: 10_000_000}
+var DefaultGasSchedule = GasSchedule{MaxGas: 20_000_000, BlockGas: 30_000_000, GasPrice: assetcap.Units(1), CallGas: 21_000, DeployGas: 100_000, ByteGas: 4, StoreByteGas: 1, CrossGas: 10_000_000}
 
 func (g GasSchedule) withDefaults() GasSchedule {
 	d := DefaultGasSchedule
-	for _, f := range []struct{ v, d *uint64 }{{&g.MaxGas, &d.MaxGas}, {&g.BlockGas, &d.BlockGas}, {&g.GasPrice, &d.GasPrice}, {&g.CallGas, &d.CallGas}, {&g.DeployGas, &d.DeployGas}, {&g.ByteGas, &d.ByteGas}, {&g.StoreByteGas, &d.StoreByteGas}, {&g.CrossGas, &d.CrossGas}} {
+	if g.GasPrice.IsZero() {
+		g.GasPrice = d.GasPrice
+	}
+	for _, f := range []struct{ v, d *uint64 }{{&g.MaxGas, &d.MaxGas}, {&g.BlockGas, &d.BlockGas}, {&g.CallGas, &d.CallGas}, {&g.DeployGas, &d.DeployGas}, {&g.ByteGas, &d.ByteGas}, {&g.StoreByteGas, &d.StoreByteGas}, {&g.CrossGas, &d.CrossGas}} {
 		if *f.v == 0 {
 			*f.v = *f.d
 		}
@@ -164,21 +167,21 @@ func (t Transaction) checkShape() error {
 	case t.isGovernance():
 		return t.checkGovernanceShape()
 	case t.Kind == KindCreateShard:
-		if t.Amount == 0 || t.To != (assetcap.Address{}) || len(t.Code) != 0 || len(t.Input) != 0 || t.GasLimit != 0 {
+		if t.Amount.IsZero() || t.To != (assetcap.Address{}) || len(t.Code) != 0 || len(t.Input) != 0 || t.GasLimit != 0 {
 			return fmt.Errorf("invalid shard creation request")
 		}
 		if err := t.Create.checkShape(); err != nil {
 			return err
 		}
 	case !t.isContract():
-		if t.Amount == 0 || len(t.Code) != 0 || len(t.Input) != 0 || t.GasLimit != 0 {
+		if t.Amount.IsZero() || len(t.Code) != 0 || len(t.Input) != 0 || t.GasLimit != 0 {
 			return fmt.Errorf("invalid account transfer")
 		}
 	case t.Kind == KindDeploy && (len(t.Code) == 0 || len(t.Input) != 0 || t.To != (assetcap.Address{})):
 		return fmt.Errorf("invalid deploy transaction")
 	case t.Kind == KindCall && (len(t.Input) == 0 || len(t.Code) != 0 || t.To == (assetcap.Address{})):
 		return fmt.Errorf("invalid call transaction")
-	case t.Amount != 0 || t.GasLimit == 0 || t.Fee == 0:
+	case !t.Amount.IsZero() || t.GasLimit == 0 || t.Fee.IsZero():
 		return fmt.Errorf("contract transactions need gas and fee and move no amount")
 	}
 	_, err := t.cost()
@@ -188,21 +191,21 @@ func (t Transaction) checkShape() error {
 // cost is the balance a transaction needs: Amount+Fee (a contract
 // transaction's whole Fee is reserved).
 // Unstaking pays its fee from the balance and moves no balance out.
-func (t Transaction) cost() (uint64, error) {
+func (t Transaction) cost() (assetcap.Amount, error) {
 	if t.Kind == KindUnstake {
 		return t.Fee, nil
 	}
-	return asset.Add(t.Amount, t.Fee)
+	return t.Amount.Add(t.Fee)
 }
 
 // validate applies the stateless contract rules; price is the gas price when
 // it does not depend on the height, else 0 and execution checks the fee.
-func (c *contracts) validate(t Transaction, price uint64) error {
-	hi, lo := bits.Mul64(t.GasLimit, price)
+func (c *contracts) validate(t Transaction, price assetcap.Amount) error {
+	least, err := price.MulUint64(t.GasLimit)
 	switch {
 	case t.GasLimit > c.gas.MaxGas:
 		return fmt.Errorf("gas limit above %d", c.gas.MaxGas)
-	case hi != 0 || t.Fee < lo:
+	case err != nil || t.Fee.Less(least):
 		return fmt.Errorf("fee below gas limit times gas price %d", price)
 	case len(t.Code) > MaxCodeBytes:
 		return fmt.Errorf("deploy code too large")
@@ -279,13 +282,13 @@ const (
 
 // Receipt is the canonical receipt of a contract transaction.
 type Receipt struct {
-	Status   string         `json:"status"`
-	GasUsed  uint64         `json:"gasUsed"`
-	Fee      uint64         `json:"fee"`
-	Refund   uint64         `json:"refund"`
-	Contract string         `json:"contract,omitempty"`
-	Output   []byte         `json:"output,omitempty"`
-	Events   []ReceiptEvent `json:"events,omitempty"`
+	Status   string          `json:"status"`
+	GasUsed  uint64          `json:"gasUsed"`
+	Fee      assetcap.Amount `json:"fee"`
+	Refund   assetcap.Amount `json:"refund"`
+	Contract string          `json:"contract,omitempty"`
+	Output   []byte          `json:"output,omitempty"`
+	Events   []ReceiptEvent  `json:"events,omitempty"`
 	// Messages are the encoded envelopes a successful call sends, in Seq
 	// order (crosschain.go).
 	Messages [][]byte `json:"messages,omitempty"`
@@ -317,18 +320,18 @@ func SenderID(address assetcap.Address) core.ID { return core.ID(hex.EncodeToStr
 
 // execute applies one contract transaction on j. blockGas accumulates the
 // GasLimit of the block's contract transactions.
-func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, env model.ExecutionContext, tx core.Transaction, t Transaction, blockGas *uint64, rule FeeRule, bc *blockCross) ([]byte, uint64, error) {
+func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, env model.ExecutionContext, tx core.Transaction, t Transaction, blockGas *uint64, rule FeeRule, bc *blockCross) ([]byte, assetcap.Amount, error) {
 	if err := e.checkFee(t, rule); err != nil {
-		return nil, 0, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
+		return nil, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 	}
 	price := e.gasPrice(rule)
 	sender := asset.AddressOf(t.PublicKey)
 	balance, nonce, err := read(ctx, j, sender)
 	if err != nil {
-		return nil, 0, err
+		return nil, assetcap.Amount{}, err
 	}
-	reject := func(disposition core.TransactionDisposition, cause string) ([]byte, uint64, error) {
-		return nil, 0, &core.TransactionError{TransactionID: tx.ID(), Disposition: disposition, Cause: fmt.Errorf("%s", cause)}
+	reject := func(disposition core.TransactionDisposition, cause string) ([]byte, assetcap.Amount, error) {
+		return nil, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: disposition, Cause: fmt.Errorf("%s", cause)}
 	}
 	if nonce == ^uint64(0) || t.Nonce <= nonce {
 		return reject(core.TransactionRejected, "nonce already consumed")
@@ -337,20 +340,21 @@ func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, 
 		return reject(core.TransactionDeferred, "nonce predecessor missing")
 	}
 	reserve := t.Fee
-	if balance < reserve {
+	left, err := balance.Sub(reserve)
+	if err != nil {
 		return reject(core.TransactionDeferred, "insufficient balance for gas")
 	}
 	if *blockGas+t.GasLimit > c.gas.BlockGas {
 		return reject(core.TransactionDeferred, "block gas limit reached")
 	}
 	*blockGas += t.GasLimit
-	if err := j.Set(ctx, key(sender), encodeAccount(balance-reserve, t.Nonce)); err != nil {
-		return nil, 0, err
+	if err := j.Set(ctx, key(sender), encodeAccount(left, t.Nonce)); err != nil {
+		return nil, assetcap.Amount{}, err
 	}
 
 	cp, err := j.Checkpoint(ctx)
 	if err != nil {
-		return nil, 0, err
+		return nil, assetcap.Amount{}, err
 	}
 	h := &host{state: j, env: env}
 	if bc != nil {
@@ -363,44 +367,49 @@ func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, 
 		err = c.call(ctx, h, sender, t, &r)
 	}
 	if err != nil {
-		return nil, 0, errors.Join(err, j.Revert(ctx, cp))
+		return nil, assetcap.Amount{}, errors.Join(err, j.Revert(ctx, cp))
 	}
 	if r.Status != StatusSuccess {
 		if err := j.Revert(ctx, cp); err != nil {
-			return nil, 0, err
+			return nil, assetcap.Amount{}, err
 		}
 		r.Contract, r.Output = "", nil
 	} else {
 		if err := j.Release(ctx, cp); err != nil {
-			return nil, 0, err
+			return nil, assetcap.Amount{}, err
 		}
 		r.Events = h.events
 		if h.x != nil {
 			if r.Messages, err = h.x.commit(tx); err != nil {
-				return nil, 0, err
+				return nil, assetcap.Amount{}, err
 			}
 		}
 	}
 
 	// Settle after execution: contracts cannot move native balances, but the
 	// balance is re-read so settlement never depends on that assumption.
-	r.Fee = r.GasUsed * price // <= GasLimit*price <= t.Fee
-	r.Refund = reserve - r.Fee
-	if r.Refund > 0 {
+	// GasUsed <= GasLimit and GasLimit*price <= Fee, so neither step fails.
+	if r.Fee, err = price.MulUint64(r.GasUsed); err != nil {
+		return nil, assetcap.Amount{}, err
+	}
+	if r.Refund, err = reserve.Sub(r.Fee); err != nil {
+		return nil, assetcap.Amount{}, err
+	}
+	if !r.Refund.IsZero() {
 		balance, nonce, err := read(ctx, j, sender)
 		if err != nil {
-			return nil, 0, err
+			return nil, assetcap.Amount{}, err
 		}
-		if balance, err = asset.Add(balance, r.Refund); err != nil {
-			return nil, 0, err
+		if balance, err = balance.Add(r.Refund); err != nil {
+			return nil, assetcap.Amount{}, err
 		}
 		if err := j.Set(ctx, key(sender), encodeAccount(balance, nonce)); err != nil {
-			return nil, 0, err
+			return nil, assetcap.Amount{}, err
 		}
 	}
 	data, err := json.Marshal(r)
 	if err != nil {
-		return nil, 0, err
+		return nil, assetcap.Amount{}, err
 	}
 	return data, r.Fee, nil
 }

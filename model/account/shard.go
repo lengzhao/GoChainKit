@@ -12,7 +12,6 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
@@ -135,7 +134,7 @@ func (e *Engine) checkKind(t Transaction) error {
 // checkClaimShape is the stateless part of claim validity: claims are unsigned
 // and carry nothing but the claim payload.
 func checkClaimShape(t Transaction) error {
-	if t.Nonce != 0 || t.Amount != 0 || t.Fee != 0 || t.To != (assetcap.Address{}) || len(t.PublicKey) != 0 || len(t.Signature) != 0 {
+	if t.Nonce != 0 || !t.Amount.IsZero() || !t.Fee.IsZero() || t.To != (assetcap.Address{}) || len(t.PublicKey) != 0 || len(t.Signature) != 0 {
 		return fmt.Errorf("invalid claim transaction")
 	}
 	c := t.Claim
@@ -243,38 +242,38 @@ func (e *Engine) verifyClaim(ctx context.Context, tx core.Transaction, c *shardc
 }
 
 // executeClaim credits a verified, in-order claim and advances the inbox.
-func (e *Engine) executeClaim(ctx context.Context, state store, tx core.Transaction, t Transaction) (uint64, error) {
+func (e *Engine) executeClaim(ctx context.Context, state store, tx core.Transaction, t Transaction) (assetcap.Amount, error) {
 	c := t.Claim
 	src := c.Messages[0].Src
 	next, err := readSeq(ctx, state, inboxKey(src))
 	if err != nil {
-		return 0, err
+		return assetcap.Amount{}, err
 	}
 	gap, err := order(tx, c, next)
 	if err != nil {
-		return 0, err
+		return assetcap.Amount{}, err
 	}
 	// Verify before deferring so a forged future claim is dropped, not kept.
 	if err = e.verifyClaim(ctx, tx, c); err != nil {
-		return 0, err
+		return assetcap.Amount{}, err
 	}
 	if gap != 0 {
-		return 0, claimError(tx, core.TransactionDeferred, "claim from shard %d waits for seq %d", src, next)
+		return assetcap.Amount{}, claimError(tx, core.TransactionDeferred, "claim from shard %d waits for seq %d", src, next)
 	}
-	var total uint64
+	var total assetcap.Amount
 	for _, m := range c.Messages {
 		balance, nonce, err := read(ctx, state, m.To)
 		if err != nil {
-			return 0, err
+			return assetcap.Amount{}, err
 		}
-		if balance, err = asset.Add(balance, m.Amount); err != nil {
-			return 0, claimError(tx, core.TransactionRejected, "recipient balance overflow")
+		if balance, err = balance.Add(m.Amount); err != nil {
+			return assetcap.Amount{}, claimError(tx, core.TransactionRejected, "recipient balance overflow")
 		}
-		if total, err = asset.Add(total, m.Amount); err != nil {
-			return 0, claimError(tx, core.TransactionRejected, "claim total overflow")
+		if total, err = total.Add(m.Amount); err != nil {
+			return assetcap.Amount{}, claimError(tx, core.TransactionRejected, "claim total overflow")
 		}
 		if err := state.Set(ctx, key(m.To), encodeAccount(balance, nonce)); err != nil {
-			return 0, err
+			return assetcap.Amount{}, err
 		}
 	}
 	return total, state.Set(ctx, inboxKey(src), binary.BigEndian.AppendUint64(nil, next+uint64(len(c.Messages))))
@@ -301,11 +300,12 @@ func (e *Engine) admitClaim(ctx context.Context, s core.StateReader, tx core.Tra
 // Supply is a shard's cumulative cross-shard and fee flow since genesis.
 // Platform-wide: Σ balances + Σ stake + Σ Burned + Σ Out − Σ In = Σ genesis
 // allocations, where Σ stake is each shard's total stake (ReadStake).
+// Each total is a 16-byte amount.
 type Supply struct {
-	Out, In, Burned uint64
+	Out, In, Burned assetcap.Amount
 }
 
-type supplyFlow struct{ out, in, burned uint64 }
+type supplyFlow struct{ out, in, burned assetcap.Amount }
 
 func addSupply(ctx context.Context, state store, f supplyFlow) error {
 	if f == (supplyFlow{}) {
@@ -321,19 +321,28 @@ func addSupply(ctx context.Context, state store, f supplyFlow) error {
 			return err
 		}
 	}
-	// Totals are bounded by the 2^63 genesis supply, so additions cannot wrap.
-	s.Out += f.out
-	s.In += f.in
-	s.Burned += f.burned
-	out := binary.BigEndian.AppendUint64(nil, s.Out)
-	out = binary.BigEndian.AppendUint64(out, s.In)
-	return state.Set(ctx, supplyKey, binary.BigEndian.AppendUint64(out, s.Burned))
+	// Cumulative flows are checked: a long-lived shard whose total would
+	// pass 2^128-1 fails the block instead of wrapping.
+	if s.Out, err = s.Out.Add(f.out); err != nil {
+		return fmt.Errorf("shard outflow total: %w", err)
+	}
+	if s.In, err = s.In.Add(f.in); err != nil {
+		return fmt.Errorf("shard inflow total: %w", err)
+	}
+	if s.Burned, err = s.Burned.Add(f.burned); err != nil {
+		return fmt.Errorf("shard burned total: %w", err)
+	}
+	return state.Set(ctx, supplyKey, s.Burned.Append(s.In.Append(s.Out.Bytes())))
 }
 func decodeSupply(data []byte) (Supply, error) {
-	if len(data) != 24 {
+	const n = assetcap.AmountSize
+	if len(data) != 3*n {
 		return Supply{}, fmt.Errorf("corrupt shard supply")
 	}
-	return Supply{binary.BigEndian.Uint64(data), binary.BigEndian.Uint64(data[8:]), binary.BigEndian.Uint64(data[16:])}, nil
+	out, _ := assetcap.AmountFromBytes(data[:n])
+	in, _ := assetcap.AmountFromBytes(data[n : 2*n])
+	burned, _ := assetcap.AmountFromBytes(data[2*n:])
+	return Supply{out, in, burned}, nil
 }
 
 func getSeq(ctx context.Context, s core.StateReader, k string) (uint64, error) {
@@ -471,24 +480,24 @@ func (e *Engine) block(env model.ExecutionContext) (*shardcap.Block, error) {
 }
 
 // creditTransfer adds an inbound transfer to its recipient.
-func (e *Engine) creditTransfer(ctx context.Context, st store, m shardcap.Envelope) (uint64, error) {
+func (e *Engine) creditTransfer(ctx context.Context, st store, m shardcap.Envelope) (assetcap.Amount, error) {
 	t, err := shardcap.DecodeTransfer(m.Payload)
 	if err != nil {
-		return 0, err
+		return assetcap.Amount{}, err
 	}
 	balance, nonce, err := read(ctx, st, t.To)
 	if err != nil {
-		return 0, err
+		return assetcap.Amount{}, err
 	}
-	// Platform supply is below 2^63, so the sum cannot wrap on a valid
-	// history; an overflow means corrupt input.
-	if balance, err = asset.Add(balance, t.Amount); err != nil {
-		return 0, fmt.Errorf("inbound credit overflows the recipient balance")
+	// The platform supply fits one amount, so the sum cannot overflow on a
+	// valid history; an overflow means corrupt input.
+	if balance, err = balance.Add(t.Amount); err != nil {
+		return assetcap.Amount{}, fmt.Errorf("inbound credit overflows the recipient balance")
 	}
 	return t.Amount, st.Set(ctx, key(t.To), encodeAccount(balance, nonce))
 }
 
-func addAmount(a, b uint64) (uint64, error) { return asset.Add(a, b) }
+func addAmount(a, b assetcap.Amount) (assetcap.Amount, error) { return a.Add(b) }
 
 // route builds the first-hop envelope of cross-shard transfer t. Until
 // multi-hop forwarding is executed (S6) the destination must be a live

@@ -25,7 +25,7 @@ const (
 // (4 members each), with the management contract enabled.
 func rootEngine(t *testing.T, change func(*Management), allocations ...assetcap.Allocation) *Engine {
 	t.Helper()
-	m := &Management{CreateFee: testCreateFee, PublicitySlots: testPublicity, Members: 4, PairMessages: 2, MaxInbound: 4000, MaxShards: 1 << 16,
+	m := &Management{CreateFee: assetcap.Units(testCreateFee), PublicitySlots: testPublicity, Members: 4, PairMessages: 2, MaxInbound: 4000, MaxShards: 1 << 16,
 		Initial: map[uint64]uint64{1: 0, 2: 0, 3: 0}, Keys: [][]byte{memberKey(1, 0)}}
 	if change != nil {
 		change(m)
@@ -57,7 +57,7 @@ func createReq(parent uint64, right bool, activation uint64, nonce uint64) Trans
 	if right {
 		child++
 	}
-	return Transaction{Kind: KindCreateShard, Shard: ShardID(RootShard), Nonce: nonce, Amount: testCreateFee, Fee: 1,
+	return Transaction{Kind: KindCreateShard, Shard: ShardID(RootShard), Nonce: nonce, Amount: assetcap.Units(testCreateFee), Fee: assetcap.Units(1),
 		Create: &CreateShard{Parent: parent, Right: right, Activation: activation, Members: creationMembers(child, 4)}}
 }
 
@@ -73,7 +73,7 @@ type mgmtFixture struct {
 func newMgmt(t *testing.T, change func(*Management)) *mgmtFixture {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, 32))
 	addr := Transaction{}.withKey(key).Sender()
-	e := rootEngine(t, change, assetcap.Allocation{Address: addr, Amount: 100 * testCreateFee})
+	e := rootEngine(t, change, assetcap.Allocation{Address: addr, Amount: assetcap.Units(100 * testCreateFee)})
 	g, err := e.Genesis(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -128,14 +128,14 @@ func TestCreateShardRegisters(t *testing.T) {
 	}
 	ctx := context.Background()
 	state := modeltest.Reader(f.state)
-	if a, _ := ReadAccount(ctx, state, f.addr); a.Balance != 100*testCreateFee-testCreateFee-1 || a.Nonce != 1 {
+	if a, _ := ReadAccount(ctx, state, f.addr); a.Balance != assetcap.Units(100*testCreateFee-testCreateFee-1) || a.Nonce != 1 {
 		t.Fatalf("requester %+v", a)
 	}
-	if s, _ := ReadSupply(ctx, state); s.Burned != testCreateFee+1 || s.Out != 0 {
+	if s, _ := ReadSupply(ctx, state); s.Burned != assetcap.Units(testCreateFee+1) || s.Out != assetcap.Units(0) {
 		t.Fatalf("supply %+v", s)
 	}
 	regs := f.registrations()
-	if len(regs) != 1 || regs[0].ID != 6 || regs[0].Parent != 3 || regs[0].Activation != 150 || regs[0].Slot != 100 || regs[0].Burned != testCreateFee ||
+	if len(regs) != 1 || regs[0].ID != 6 || regs[0].Parent != 3 || regs[0].Activation != 150 || regs[0].Slot != 100 || regs[0].Burned != assetcap.Units(testCreateFee) ||
 		regs[0].Requester != f.addr || len(regs[0].Members) != 4 || !bytes.Equal(regs[0].Members[2].Key, memberKey(6, 2)) {
 		t.Fatalf("registrations %+v", regs)
 	}
@@ -157,7 +157,7 @@ func TestCreateShardRejects(t *testing.T) {
 		"overflow max":         {req: func(r *Transaction) { r.Create.Parent, r.Create.Right = ^uint64(0), true }, want: "overflow"},
 		"publicity":            {req: func(r *Transaction) { r.Create.Activation = 100 + testPublicity - 1 }, want: "publicity"},
 		"publicity overflow":   {change: func(m *Management) { m.PublicitySlots = ^uint64(0) }, want: "publicity"},
-		"low fee":              {req: func(r *Transaction) { r.Amount = testCreateFee - 1 }, want: "creation amount"},
+		"low fee":              {req: func(r *Transaction) { r.Amount = assetcap.Units(testCreateFee - 1) }, want: "creation amount"},
 		"member count":         {req: func(r *Transaction) { r.Create.Members = r.Create.Members[:3] }, want: "need 4 members"},
 		"initial key":          {req: func(r *Transaction) { r.Create.Members[1].Key = memberKey(1, 0) }, want: "already used"},
 		"capacity":             {change: func(m *Management) { m.MaxInbound = 10 }, want: "inbound capacity"},
@@ -225,7 +225,7 @@ func TestCreateShardAuthority(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, 32))
 	addr := Transaction{}.withKey(key).Sender()
-	child, env := neighborEngine(t, 3, 100, nil, assetcap.Allocation{Address: addr, Amount: 100 * testCreateFee})
+	child, env := neighborEngine(t, 3, 100, nil, assetcap.Allocation{Address: addr, Amount: assetcap.Units(100 * testCreateFee)})
 	raw := createReq(3, false, 200, 1)
 	raw.Shard = ShardID(3)
 	tx, err := sign(child, key, raw)
@@ -258,9 +258,9 @@ func TestCreateShardAuthority(t *testing.T) {
 	}
 	// Shape: payload only on its kind; no recipient.
 	for name, r := range map[string]Transaction{
-		"payload on transfer": {Shard: ShardID(1), Nonce: 1, Amount: 5, Create: createReq(3, false, 200, 1).Create},
-		"missing payload":     {Kind: KindCreateShard, Shard: ShardID(1), Nonce: 1, Amount: 5},
-		"recipient":           {Kind: KindCreateShard, Shard: ShardID(1), Nonce: 1, Amount: 5, To: addr, Create: createReq(3, false, 200, 1).Create},
+		"payload on transfer": {Shard: ShardID(1), Nonce: 1, Amount: assetcap.Units(5), Create: createReq(3, false, 200, 1).Create},
+		"missing payload":     {Kind: KindCreateShard, Shard: ShardID(1), Nonce: 1, Amount: assetcap.Units(5)},
+		"recipient":           {Kind: KindCreateShard, Shard: ShardID(1), Nonce: 1, Amount: assetcap.Units(5), To: addr, Create: createReq(3, false, 200, 1).Create},
 	} {
 		r.PublicKey = key.Public().(ed25519.PublicKey)
 		if _, err := r.SigningPayload(); err == nil {
@@ -291,7 +291,7 @@ func TestCreateShardChildIDs(t *testing.T) {
 // consensus identity.
 func TestManagementBindsRootGenesis(t *testing.T) {
 	a := rootEngine(t, nil).Protocol().Version
-	if b := rootEngine(t, func(m *Management) { m.CreateFee++ }).Protocol().Version; a == b {
+	if b := rootEngine(t, func(m *Management) { m.CreateFee, _ = m.CreateFee.Add(assetcap.Units(1)) }).Protocol().Version; a == b {
 		t.Fatal("create fee outside the binding")
 	}
 	if b := rootEngine(t, nil).Protocol().Version; a != b {

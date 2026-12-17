@@ -29,8 +29,10 @@ import (
 const KeyAlgorithm = "ed25519/gck-domain-v1"
 
 // Version is the only accepted manifest version. Version 3 used a dense
-// shardCount and bound every shard into the platform ID.
-const Version = 4
+// shardCount and bound every shard into the platform ID; version 4 used
+// 64-bit amounts. Version 5 amounts (allocations, fees, stakes) are uint128
+// counts of the smallest unit, 10^18 per coin (docs/sharding/asset-amount.md).
+const Version = 5
 
 // TopologyBinaryTree: parent floor(i/2), children 2i and 2i+1.
 const TopologyBinaryTree = shardcap.TopologyBinaryTree
@@ -50,10 +52,10 @@ const (
 	DefaultMaxBlockTxs     = 4000
 	DefaultMaxBlockBytes   = 3 << 20
 	DefaultMaxClaimMsgs    = 256
-	maxTotalSupply         = uint64(1) << 63
 	// DefaultPublicitySeconds is the shard-creation notice period (24 h).
 	DefaultPublicitySeconds = 24 * 3600
-	// DefaultCreateFee is the amount burned by a shard-creation request.
+	// DefaultCreateFee is the amount, in smallest units, burned by a
+	// shard-creation request.
 	DefaultCreateFee = 1_000_000
 )
 
@@ -85,7 +87,7 @@ type Manifest struct {
 // They are platform constants, part of PlatformID.
 type Management struct {
 	// CreateFee is the minimum amount a creation request burns.
-	CreateFee uint64 `yaml:"createFee,omitempty" json:"createFee"`
+	CreateFee assetcap.Amount `yaml:"createFee,omitempty" json:"createFee"`
 	// PublicitySlots is the minimum notice between the root block that
 	// registers a shard and its activation slot.
 	PublicitySlots uint64 `yaml:"publicitySlots,omitempty" json:"publicitySlots"`
@@ -99,10 +101,10 @@ type Management struct {
 // after the deciding vote. RootMinStake is the root shard's stake threshold
 // (at least MinStake); the root's own members are never governed.
 type Governance struct {
-	MinStake        uint64 `yaml:"minStake" json:"minStake"`
-	RootMinStake    uint64 `yaml:"rootMinStake" json:"rootMinStake"`
-	FaultSlots      uint64 `yaml:"faultSlots" json:"faultSlots"`
-	ActivationDelay uint64 `yaml:"activationDelay" json:"activationDelay"`
+	MinStake        assetcap.Amount `yaml:"minStake" json:"minStake"`
+	RootMinStake    assetcap.Amount `yaml:"rootMinStake" json:"rootMinStake"`
+	FaultSlots      uint64          `yaml:"faultSlots" json:"faultSlots"`
+	ActivationDelay uint64          `yaml:"activationDelay" json:"activationDelay"`
 }
 type Limits struct {
 	MaxBlockTransactions int `yaml:"maxBlockTransactions" json:"maxBlockTransactions"`
@@ -142,9 +144,9 @@ type Shard struct {
 
 // Fees are one chain's minimum fees; zero means no minimum.
 type Fees struct {
-	Transfer      uint64 `yaml:"transfer,omitempty" json:"transfer"`
-	CrossTransfer uint64 `yaml:"crossTransfer,omitempty" json:"crossTransfer"`
-	GasPrice      uint64 `yaml:"gasPrice,omitempty" json:"gasPrice"`
+	Transfer      assetcap.Amount `yaml:"transfer,omitempty" json:"transfer"`
+	CrossTransfer assetcap.Amount `yaml:"crossTransfer,omitempty" json:"crossTransfer"`
+	GasPrice      assetcap.Amount `yaml:"gasPrice,omitempty" json:"gasPrice"`
 }
 
 // FeeRule is one fee table version, effective from local height From.
@@ -193,8 +195,8 @@ func (b *Bytes) UnmarshalText(t []byte) error {
 }
 
 type Allocation struct {
-	Address HexAddress `yaml:"address" json:"address"`
-	Amount  uint64     `yaml:"amount" json:"amount"`
+	Address HexAddress      `yaml:"address" json:"address"`
+	Amount  assetcap.Amount `yaml:"amount" json:"amount"`
 }
 
 // HexAddress is a 32-byte account address written as 64 hex digits.
@@ -270,8 +272,8 @@ func (m *Manifest) Normalize() {
 	if m.Limits.MaxInboundMessages == 0 {
 		m.Limits.MaxInboundMessages = DefaultMaxInbound
 	}
-	if m.Management.CreateFee == 0 {
-		m.Management.CreateFee = DefaultCreateFee
+	if m.Management.CreateFee.IsZero() {
+		m.Management.CreateFee = assetcap.Units(DefaultCreateFee)
 	}
 	if m.Management.PublicitySlots == 0 && m.SlotSeconds > 0 {
 		m.Management.PublicitySlots = uint64(DefaultPublicitySeconds / m.SlotSeconds)
@@ -313,7 +315,7 @@ func (m *Manifest) Validate() error {
 	if m.Limits.MaxBlockTransactions <= 0 || m.Limits.MaxBlockBytes <= 0 || m.Limits.MaxClaimMessages <= 0 || m.Limits.PairMessages <= 0 || m.Limits.MaxInboundMessages <= 0 {
 		return fail("limits must be positive")
 	}
-	if m.Management.CreateFee == 0 || m.Management.PublicitySlots == 0 {
+	if m.Management.CreateFee.IsZero() || m.Management.PublicitySlots == 0 {
 		return fail("management createFee and publicitySlots must be positive")
 	}
 	for i, s := range m.Shards {
@@ -336,7 +338,7 @@ func (m *Manifest) Validate() error {
 	}
 	if g := m.Governance; g != nil {
 		k := uint64(m.DelaySeconds / m.SlotSeconds)
-		if g.MinStake == 0 || g.RootMinStake < g.MinStake || g.FaultSlots == 0 || g.ActivationDelay <= k {
+		if g.MinStake.IsZero() || g.RootMinStake.Less(g.MinStake) || g.FaultSlots == 0 || g.ActivationDelay <= k {
 			return fail("governance needs positive minStake and faultSlots, rootMinStake >= minStake and activationDelay above K=%d slots", k)
 		}
 		if n > shardcap.MaxMembers {
@@ -347,7 +349,7 @@ func (m *Manifest) Validate() error {
 		return fail("quorum must be in (2n/3, n] for n=%d", n)
 	}
 	ids, keys := map[string]bool{}, map[string]bool{}
-	var total uint64
+	var total assetcap.Amount
 	for _, s := range m.Shards {
 		// Shards activating after slot 0 come from the root management
 		// contract: they start empty with the platform's creation fees.
@@ -373,17 +375,19 @@ func (m *Manifest) Validate() error {
 		// chains, once per chain; every allocation counts toward the supply.
 		funded := map[HexAddress]bool{}
 		for _, a := range s.Allocations {
-			if a.Amount == 0 {
+			if a.Amount.IsZero() {
 				return fail("zero allocation in shard %d", s.ID)
 			}
 			if funded[a.Address] {
 				return fail("address %x allocated twice in shard %d", a.Address[:], s.ID)
 			}
 			funded[a.Address] = true
-			if a.Amount > maxTotalSupply-total {
-				return fail("total allocation exceeds 2^63")
+			// The protocol issuance cap is not decided yet; the platform
+			// total must at least fit one amount field.
+			var e error
+			if total, e = total.Add(a.Amount); e != nil {
+				return fail("total allocation exceeds 2^128-1 smallest units")
 			}
-			total += a.Amount
 		}
 	}
 	return nil
@@ -401,7 +405,7 @@ func (m *Manifest) PlatformID() [32]byte {
 	if e != nil {
 		panic(e) // only plain fields
 	}
-	return sha256.Sum256(append([]byte("gochainkit/shard/platform/v4\x00"), data...))
+	return sha256.Sum256(append([]byte("gochainkit/shard/platform/v5\x00"), data...))
 }
 
 // Network is the shard's composed network name (D2), also the VM ChainID.

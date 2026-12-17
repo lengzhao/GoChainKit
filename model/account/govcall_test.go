@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
@@ -25,7 +27,7 @@ import (
 // call and ignore a replayed change. Calls keep running before and after the
 // new members take over, and a second change must continue the epochs.
 func TestGovernanceWithContractMessages(t *testing.T) {
-	gov := &account.GovernanceConfig{MinStake: 100, FaultSlots: 4, ActivationDelay: 5}
+	gov := &account.GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 4, ActivationDelay: 5}
 	src, dst := newShardWith(t, 2, account.GasSchedule{}, gov), newShardWith(t, 4, account.GasSchedule{}, gov)
 	pkg := compile(t, pingSource)
 	address, err := contract.Address(pkg)
@@ -37,7 +39,7 @@ func TestGovernanceWithContractMessages(t *testing.T) {
 			t.Fatalf("shard %d deploy %+v", c.id, rs[0])
 		}
 	}
-	staked, err := src.try(nil, src.sign(account.Transaction{Kind: account.KindStake, Amount: 500, Fee: 1}))
+	staked, err := src.try(nil, src.sign(account.Transaction{Kind: account.KindStake, Amount: assetcap.Units(500), Fee: assetcap.Units(1)}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +47,7 @@ func TestGovernanceWithContractMessages(t *testing.T) {
 
 	set := memberSet("call-gov", 4)
 	vote := func(epoch uint64, ms []valcap.Member) core.Transaction {
-		return src.sign(account.Transaction{Kind: account.KindVote, DstShard: account.ShardID(4), Vote: &account.Vote{Epoch: epoch, Members: ms}, Fee: 1})
+		return src.sign(account.Transaction{Kind: account.KindVote, DstShard: account.ShardID(4), Vote: &account.Vote{Epoch: epoch, Members: ms}, Fee: assetcap.Units(1)})
 	}
 	// A healthy child cannot be voted on; the call alone goes through.
 	if _, err := src.try(nil, vote(1, set)); err == nil {

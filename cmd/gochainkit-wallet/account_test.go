@@ -137,7 +137,7 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 	var other assetcap.Address
 	other[0] = 0xa1
 	for s := range uint64(3) {
-		signed, err := w.Sign(ctx, f.platform, s+1, w.Transfer(other, 10, 1, 1, nil))
+		signed, err := w.Sign(ctx, f.platform, s+1, w.Transfer(other, assetcap.Units(10), assetcap.Units(1), 1, nil))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -175,10 +175,10 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 
 	// Cross-shard to oneself: DstShard is signed; changing it fails.
 	dst := uint64(3)
-	if _, err := w.Sign(ctx, f.platform, 2, w.Transfer(w.Addr, 5, 1, 2, &dst)); err == nil {
+	if _, err := w.Sign(ctx, f.platform, 2, w.Transfer(w.Addr, assetcap.Units(5), assetcap.Units(1), 2, &dst)); err == nil {
 		t.Fatal("signed sibling transfer")
 	}
-	xs, err := w.Sign(ctx, f.platform, 1, w.Transfer(w.Addr, 5, 1, 2, &dst))
+	xs, err := w.Sign(ctx, f.platform, 1, w.Transfer(w.Addr, assetcap.Units(5), assetcap.Units(1), 2, &dst))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,14 +199,14 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 	swapped := *f.platform
 	swapped.Shards = append([]PlatformShard(nil), f.platform.Shards...)
 	swapped.Shards[1].Chain = f.platform.Shards[0].Chain
-	bad, err := w.Sign(ctx, &swapped, 2, w.Transfer(other, 10, 1, 1, nil))
+	bad, err := w.Sign(ctx, &swapped, 2, w.Transfer(other, assetcap.Units(10), assetcap.Units(1), 1, nil))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err = f.engines[1].DecodeTransaction(decodeSigned(t, bad)); err == nil || errors.As(err, new(*account.WrongShardError)) {
 		t.Fatal("signature under chain 1's ID accepted on chain 2:", err)
 	}
-	if _, err = w.Sign(ctx, f.platform, 4, w.Transfer(other, 1, 0, 1, nil)); err == nil {
+	if _, err = w.Sign(ctx, f.platform, 4, w.Transfer(other, assetcap.Units(1), assetcap.Units(0), 1, nil)); err == nil {
 		t.Fatal("signed for a shard outside the platform")
 	}
 }
@@ -237,7 +237,7 @@ func TestDeployOnEachChain(t *testing.T) {
 	want, _ := account.ContractAddress(id)
 	for s := range uint64(2) {
 		for nonce := uint64(1); nonce <= 2; nonce++ {
-			tx, addr, err := w.Deploy(f.platform, s+1, pkg, 1_000_000, 1_000_000, nonce)
+			tx, addr, err := w.Deploy(f.platform, s+1, pkg, 1_000_000, assetcap.Units(1_000_000), nonce)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -250,7 +250,7 @@ func TestDeployOnEachChain(t *testing.T) {
 			}
 		}
 	}
-	call, err := w.Call(assetcap.Address{9}, "Incr", []any{int64(5)}, 50_000, 50_000, 2)
+	call, err := w.Call(assetcap.Address{9}, "Incr", []any{int64(5)}, 50_000, assetcap.Units(50_000), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -372,7 +372,8 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			switch g.creditMode {
 			case "", "unrelated": // this transfer, or another of the same amount
-				g.credits[*tx.DstShard] += tx.Amount
+				v, _ := tx.Amount.Uint64()
+				g.credits[*tx.DstShard] += v
 			case "none", "spent": // in flight; or credited and spent at once
 			}
 		}
@@ -431,7 +432,7 @@ func TestCLIExplicitChains(t *testing.T) {
 		t.Fatal(err)
 	}
 	var rows []AccountState
-	if err = json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 2 || rows[1].Shard != 2 || rows[1].Balance != 101 {
+	if err = json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 2 || rows[1].Shard != 2 || rows[1].Balance != assetcap.Units(101) {
 		t.Fatal(out, err)
 	}
 	if out, err = run("balance", "--shard", "1"); err != nil || !strings.Contains(out, `"balance": "100"`) {
@@ -576,8 +577,8 @@ func mustTx(t *testing.T, s Signed) map[string]any {
 // priced as chain 1. A cross-shard transfer reports the full amount arriving.
 func TestFeesQuotedByExecutingChain(t *testing.T) {
 	f := newFixture(t, 2)
-	f.platform.Shards[0].Fees = ChainFees{Transfer: 1, CrossTransfer: 3, GasPrice: 1}
-	f.platform.Shards[1].Fees = ChainFees{Transfer: 2, CrossTransfer: 5, GasPrice: 2}
+	f.platform.Shards[0].Fees = ChainFees{Transfer: assetcap.Units(1), CrossTransfer: assetcap.Units(3), GasPrice: assetcap.Units(1)}
+	f.platform.Shards[1].Fees = ChainFees{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(5), GasPrice: assetcap.Units(2)}
 	dir, _ := keystoreWith(t, "dora")
 	stub := &gatewayStub{f: f, status: "pending"}
 	srv := httptest.NewServer(stub)
@@ -589,10 +590,10 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 		return out.String(), err
 	}
 	out, err := run("platform", "--out", platformFile)
-	if err != nil || !strings.Contains(out, `"crossTransfer": 5`) {
+	if err != nil || !strings.Contains(out, `"crossTransfer": "5"`) {
 		t.Fatal(out, err)
 	}
-	if out, err = run("fees", "--shard", "1"); err != nil || !strings.Contains(out, `"crossTransfer": 3`) {
+	if out, err = run("fees", "--shard", "1"); err != nil || !strings.Contains(out, `"crossTransfer": "3"`) {
 		t.Fatal(out, err)
 	}
 	if _, err = run("fees"); err == nil {
@@ -620,7 +621,7 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 		{[]string{"transfer", "--shard", "2", "--to", to, "--amount", "9", "--fee", "7"}, 7},
 	} {
 		s, err := sign(c.args...)
-		if err != nil || s.Fee != c.fee || mustTx(t, s)["Fee"] != float64(c.fee) {
+		if err != nil || s.Fee != assetcap.Units(c.fee) || mustTx(t, s)["Fee"] != fmt.Sprint(c.fee) {
 			t.Fatalf("%v: fee %d (want %d) %v", c.args, s.Fee, c.fee, err)
 		}
 	}
@@ -664,7 +665,7 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 		}
 		src, d := res.Submitted.Shard, res.Destination
 		want := map[uint64]uint64{1: 3, 2: 5}[src]
-		if d.Observation != BalanceIncreaseObserved || d.Verified || d.Amount != 40 || d.Increase != "40" || res.Submitted.Fee != want || fmt.Sprint(d.Shard) != dir[1] || d.To != who.Address {
+		if d.Observation != BalanceIncreaseObserved || d.Verified || d.Amount != assetcap.Units(40) || d.Increase != "40" || res.Submitted.Fee != assetcap.Units(want) || fmt.Sprint(d.Shard) != dir[1] || d.To != who.Address {
 			t.Fatalf("%v: %s", dir, out)
 		}
 		if strings.Contains(out, "credited") {
@@ -717,8 +718,8 @@ func TestDestinationObservationNeverClaimsArrival(t *testing.T) {
 		}
 	}
 	// A balance that fell is reported as a negative change.
-	o := newObservation(1, assetcap.Address{1}, 10, 100)
-	o.sample(90)
+	o := newObservation(1, assetcap.Address{1}, assetcap.Units(10), assetcap.Units(100))
+	o.sample(assetcap.Units(90))
 	if o.Increase != "-10" || o.Observation != NoIncreaseObserved || o.Verified {
 		t.Fatalf("%+v", o)
 	}
@@ -733,10 +734,11 @@ func TestQuoteRejectsUnknownShard(t *testing.T) {
 			t.Fatalf("shard %d quoted", s)
 		}
 	}
-	if q, err := f.platform.Quote(1, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err != nil || q != ^uint64(0) {
+	if q, err := f.platform.Quote(1, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err != nil || q != assetcap.Units(^uint64(0)) {
 		t.Fatal(q, err)
 	}
-	f.platform.Shards[0].Fees.GasPrice = 2
+	// 128-bit fees: a 64-bit gas limit overflows only with a price of 2^65 or more.
+	f.platform.Shards[0].Fees.GasPrice = assetcap.AmountFromParts(2, 0)
 	if _, err := f.platform.Quote(1, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err == nil {
 		t.Fatal("gas × price overflow quoted")
 	}

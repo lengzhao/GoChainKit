@@ -123,7 +123,7 @@ func (c *CreateShard) checkShape() error {
 // genesis (activation slot per ID) and Keys every initial member key, so
 // that created shards never reuse one.
 type Management struct {
-	CreateFee      uint64
+	CreateFee      assetcap.Amount
 	PublicitySlots uint64
 	// Members is the required member count of a created shard.
 	Members int
@@ -135,7 +135,7 @@ type Management struct {
 }
 
 func (m *Management) validate() error {
-	if m.CreateFee == 0 || m.PublicitySlots == 0 || m.Members <= 0 || m.Members > MaxShardMembers || m.PairMessages == 0 || m.MaxInbound == 0 || m.MaxShards == 0 {
+	if m.CreateFee.IsZero() || m.PublicitySlots == 0 || m.Members <= 0 || m.Members > MaxShardMembers || m.PairMessages == 0 || m.MaxInbound == 0 || m.MaxShards == 0 {
 		return fmt.Errorf("invalid shard management configuration")
 	}
 	t := map[uint64]shardcap.Chain{}
@@ -154,7 +154,7 @@ func (m *Management) binding() string {
 	keys := slices.Clone(m.Keys)
 	slices.SortFunc(keys, bytes.Compare)
 	h := sha256.New()
-	fmt.Fprintf(h, "%d/%d/%d/%d/%d/%d/", m.CreateFee, m.PublicitySlots, m.Members, m.PairMessages, m.MaxInbound, m.MaxShards)
+	fmt.Fprintf(h, "%s/%d/%d/%d/%d/%d/", m.CreateFee, m.PublicitySlots, m.Members, m.PairMessages, m.MaxInbound, m.MaxShards)
 	for _, id := range ids {
 		fmt.Fprintf(h, "%d@%d,", id, m.Initial[id])
 	}
@@ -170,7 +170,7 @@ type Registration struct {
 	Activation uint64
 	Members    []ShardMember
 	Requester  assetcap.Address
-	Burned     uint64
+	Burned     assetcap.Amount
 	// Slot is the root slot of the registering block; Tx its transaction.
 	Slot uint64
 	Tx   []byte
@@ -240,9 +240,9 @@ func (e *Engine) checkManagementKind(t Transaction) error {
 }
 
 // createShard executes one creation request on the root at global slot.
-func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction, t Transaction, rule FeeRule, b *shardcap.Block) ([]byte, uint64, uint64, error) {
-	reject := func(d core.TransactionDisposition, f string, a ...any) ([]byte, uint64, uint64, error) {
-		return nil, 0, 0, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
+func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction, t Transaction, rule FeeRule, b *shardcap.Block) ([]byte, assetcap.Amount, assetcap.Amount, error) {
+	reject := func(d core.TransactionDisposition, f string, a ...any) ([]byte, assetcap.Amount, assetcap.Amount, error) {
+		return nil, assetcap.Amount{}, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
 	}
 	if b == nil {
 		return reject(core.TransactionRejected, "shard creation outside a sharded root block")
@@ -250,7 +250,7 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 	sender := asset.AddressOf(t.PublicKey)
 	balance, nonce, err := read(ctx, st, sender)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, assetcap.Amount{}, assetcap.Amount{}, err
 	}
 	if nonce == ^uint64(0) || t.Nonce <= nonce {
 		return reject(core.TransactionRejected, "nonce already consumed")
@@ -265,28 +265,29 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 		return reject(core.TransactionRejected, "%w", err)
 	}
 	cost, _ := t.cost()
-	if balance < cost {
+	left, err := balance.Sub(cost)
+	if err != nil {
 		return reject(core.TransactionDeferred, "insufficient balance")
 	}
 	c := t.Create
 	id, _ := c.Child()
 	topo, err := readTopology(ctx, st)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, assetcap.Amount{}, assetcap.Amount{}, err
 	}
 	topo[id] = c.Activation
 	r := Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Members: c.clone().Members, Requester: sender, Burned: t.Amount, Slot: b.Slot, Tx: []byte(tx.ID())}
 	data, err := json.Marshal(r)
 	if err != nil {
-		return nil, 0, 0, err
+		return nil, assetcap.Amount{}, assetcap.Amount{}, err
 	}
-	writes := map[string][]byte{key(sender): encodeAccount(balance-cost, t.Nonce), registryKey(id): data, topologyKey: encodeTopology(topo)}
+	writes := map[string][]byte{key(sender): encodeAccount(left, t.Nonce), registryKey(id): data, topologyKey: encodeTopology(topo)}
 	for _, mem := range c.Members {
 		writes[memberKeyIndex+string(mem.Key)] = binary.BigEndian.AppendUint64(nil, id)
 	}
 	for _, k := range slices.Sorted(maps.Keys(writes)) {
 		if err := st.Set(ctx, k, writes[k]); err != nil {
-			return nil, 0, 0, err
+			return nil, assetcap.Amount{}, assetcap.Amount{}, err
 		}
 	}
 	// Fee and creation amount are both burned.
@@ -297,13 +298,13 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 var ErrShardExists = errors.New("shard already exists or is scheduled")
 
 // checkCreate applies the stateful creation rules at global slot.
-func (e *Engine) checkCreate(ctx context.Context, g getter, amount uint64, c *CreateShard, slot uint64) error {
+func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amount, c *CreateShard, slot uint64) error {
 	m := e.shard.Management
 	if c == nil {
 		return fmt.Errorf("shard creation payload required")
 	}
-	if amount < m.CreateFee {
-		return fmt.Errorf("creation amount %d below the platform's %d", amount, m.CreateFee)
+	if amount.Less(m.CreateFee) {
+		return fmt.Errorf("creation amount %s below the platform's %s", amount, m.CreateFee)
 	}
 	id, err := c.Child()
 	if err != nil {

@@ -5,12 +5,13 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	"sort"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
-	"sort"
 )
 
 // Execute runs model semantics independently of consensus proof production.
@@ -76,7 +77,7 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 		}
 		var to assetcap.Address
 		copy(to[:], v.Header.Producer)
-		if amount > 0 {
+		if !amount.IsZero() {
 			data := append([]byte("gochainkit/composed/mint/v1\x00"), p.binding...)
 			data = append(data, v.Header.Parent...)
 			data = binary.BigEndian.AppendUint64(data, v.Header.Height)

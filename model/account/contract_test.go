@@ -141,7 +141,7 @@ func newEngine(t *testing.T, gas account.GasSchedule) *account.Engine {
 		t.Fatal(err)
 	}
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
-	e, err := newBoundEngine(account.Config{Network: network, Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key.Public().(ed25519.PublicKey)), Amount: funds}},
+	e, err := newBoundEngine(account.Config{Network: network, Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key.Public().(ed25519.PublicKey)), Amount: assetcap.Units(funds)}},
 		Contracts: &account.ContractConfig{Runtime: rt, Journals: journals, Gas: gas}})
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +185,7 @@ func (c *chain) deployPackage(pkg []byte, limit uint64) core.Transaction {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	return c.sign(account.Transaction{Kind: account.KindDeploy, Code: code, GasLimit: limit, Fee: limit})
+	return c.sign(account.Transaction{Kind: account.KindDeploy, Code: code, GasLimit: limit, Fee: assetcap.Units(limit)})
 }
 
 func (c *chain) call(address core.ID, limit uint64, fn string, args ...any) core.Transaction {
@@ -199,7 +199,7 @@ func (c *chain) call(address core.ID, limit uint64, fn string, args ...any) core
 		c.t.Fatal(err)
 	}
 	// Fee above GasLimit*GasPrice: the surplus is refunded with unused gas.
-	return c.sign(account.Transaction{Kind: account.KindCall, To: to, Input: in, GasLimit: limit, Fee: limit + 7})
+	return c.sign(account.Transaction{Kind: account.KindCall, To: to, Input: in, GasLimit: limit, Fee: assetcap.Units(limit + 7)})
 }
 
 // address names the code address of pkg.
@@ -269,7 +269,16 @@ func fee(t *testing.T, out model.Transition) uint64 {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return f
+	return u64(f)
+}
+
+// u64 narrows a test amount; these fixtures stay far below 2^64.
+func u64(a assetcap.Amount) uint64 {
+	v, ok := a.Uint64()
+	if !ok {
+		panic("test amount above 2^64")
+	}
+	return v
 }
 
 func (c *chain) account() account.Account {
@@ -313,10 +322,10 @@ func checkFees(t *testing.T, rs []*account.Receipt, blockFee uint64) uint64 {
 		if r == nil {
 			continue
 		}
-		if r.Fee != r.GasUsed*account.DefaultGasSchedule.GasPrice || r.Fee+r.Refund == 0 {
+		if u64(r.Fee) != r.GasUsed*u64(account.DefaultGasSchedule.GasPrice) || u64(r.Fee)+u64(r.Refund) == 0 {
 			t.Fatalf("fee rule violated: %+v", r)
 		}
-		sum += r.Fee
+		sum += u64(r.Fee)
 	}
 	if sum != blockFee {
 		t.Fatalf("block fee %d, receipts sum %d", blockFee, sum)
@@ -343,7 +352,7 @@ func TestDeployAndCallInSameBlock(t *testing.T) {
 		t.Fatalf("Height = %d", got)
 	}
 	spent := checkFees(t, rs, blockFee)
-	if a := c.account(); a.Nonce != 3 || a.Balance != funds-spent {
+	if a := c.account(); a.Nonce != 3 || u64(a.Balance) != funds-spent {
 		t.Fatalf("account %+v, spent %d", a, spent)
 	}
 	if c.count(address) != 5 {
@@ -376,13 +385,13 @@ func TestFailuresRollBackStateAndEvents(t *testing.T) {
 	snapshot := contractKeys()
 
 	txs := []core.Transaction{
-		c.call(address, 1_000_000, "Fail", int64(99)),                       // revert
-		c.call(address, 200_000, "Burn"),                                    // runtime out of gas
-		c.call(address, 2_000_000, "Nested", string(peer)),                  // nested failure
-		c.call(address, 21_000, "Count"),                                    // intrinsic out of gas
-		c.call(account.ContractID(assetcap.Address{1}), 1_000_000, "Count"), // not deployed
-		c.call(address, 1_000_000, "Missing"),                               // unknown function
-		c.sign(account.Transaction{To: c.sender, Amount: 1, Fee: 2}),        // transfer in between
+		c.call(address, 1_000_000, "Fail", int64(99)),                                                // revert
+		c.call(address, 200_000, "Burn"),                                                             // runtime out of gas
+		c.call(address, 2_000_000, "Nested", string(peer)),                                           // nested failure
+		c.call(address, 21_000, "Count"),                                                             // intrinsic out of gas
+		c.call(account.ContractID(assetcap.Address{1}), 1_000_000, "Count"),                          // not deployed
+		c.call(address, 1_000_000, "Missing"),                                                        // unknown function
+		c.sign(account.Transaction{To: c.sender, Amount: assetcap.Units(1), Fee: assetcap.Units(2)}), // transfer in between
 	}
 	rs, blockFee := c.block(txs...)
 	want := []string{account.StatusRevert, account.StatusOutOfGas, account.StatusRevert, account.StatusOutOfGas, account.StatusRevert, account.StatusRevert}
@@ -391,10 +400,10 @@ func TestFailuresRollBackStateAndEvents(t *testing.T) {
 		if r.Status != status || len(r.Events) != 0 || r.Output != nil || r.Contract != "" {
 			t.Fatalf("tx %d: %+v, want %s", i, r, status)
 		}
-		if status == account.StatusOutOfGas && r.Refund != 7 { // only the fee surplus above the limit
+		if status == account.StatusOutOfGas && r.Refund != assetcap.Units(7) { // only the fee surplus above the limit
 			t.Fatalf("tx %d: out of gas must use the whole limit: %+v", i, r)
 		}
-		if r.Fee == 0 {
+		if r.Fee == assetcap.Units(0) {
 			t.Fatalf("tx %d: failure must still pay gas", i)
 		}
 	}
@@ -402,7 +411,7 @@ func TestFailuresRollBackStateAndEvents(t *testing.T) {
 		t.Fatal("transfer receipt changed")
 	}
 	spent := checkFees(t, rs[:6], blockFee-2) + 2
-	if a := c.account(); a.Nonce != before.Nonce+7 || a.Balance != before.Balance-spent {
+	if a := c.account(); a.Nonce != before.Nonce+7 || u64(a.Balance) != u64(before.Balance)-spent {
 		t.Fatalf("account %+v, before %+v, spent %d", a, before, spent)
 	}
 	if !reflect.DeepEqual(contractKeys(), snapshot) {
@@ -431,8 +440,8 @@ func TestDeployFailures(t *testing.T) {
 	bad[len(bad)/2] ^= 0xff
 	garbage := []byte("not deflate")
 	rs, blockFee := c.block(
-		c.sign(account.Transaction{Kind: account.KindDeploy, Code: garbage, GasLimit: 1_000_000, Fee: 1_000_000}),
-		c.sign(account.Transaction{Kind: account.KindDeploy, Code: bad, GasLimit: 15_000_000, Fee: 15_000_000}),
+		c.sign(account.Transaction{Kind: account.KindDeploy, Code: garbage, GasLimit: 1_000_000, Fee: assetcap.Units(1_000_000)}),
+		c.sign(account.Transaction{Kind: account.KindDeploy, Code: bad, GasLimit: 15_000_000, Fee: assetcap.Units(15_000_000)}),
 		c.deploy(5_000_000), // below intrinsic gas
 	)
 	for i, status := range []string{account.StatusRevert, account.StatusRevert, account.StatusOutOfGas} {
@@ -473,7 +482,7 @@ func TestDispositions(t *testing.T) {
 
 	// Reservation above balance, nonce gap and block gas are deferred.
 	rich := c.call(address, 20_000_000, "Count")
-	rich = resign(t, c, rich, func(tx *account.Transaction) { tx.Fee = funds * 2 })
+	rich = resign(t, c, rich, func(tx *account.Transaction) { tx.Fee = assetcap.Units(funds * 2) })
 	if _, err := execute(t, c.engine, c.state, 9, rich); disposition(err) != core.TransactionDeferred {
 		t.Fatalf("unaffordable gas: %v", err)
 	}
@@ -502,15 +511,15 @@ func TestDispositions(t *testing.T) {
 	in, _ := contract.EncodeCall("Count")
 	to, _ := account.ContractAddress(address)
 	for name, tx := range map[string]account.Transaction{
-		"amount":       {Kind: account.KindCall, To: to, Input: in, GasLimit: 1, Fee: 1, Amount: 1},
+		"amount":       {Kind: account.KindCall, To: to, Input: in, GasLimit: 1, Fee: assetcap.Units(1), Amount: assetcap.Units(1)},
 		"no fee":       {Kind: account.KindCall, To: to, Input: in, GasLimit: 1},
-		"no gas":       {Kind: account.KindCall, To: to, Input: in, Fee: 1},
-		"both":         {Kind: account.KindDeploy, Code: []byte{1}, Input: in, GasLimit: 1, Fee: 1},
-		"call no to":   {Kind: account.KindCall, Input: in, GasLimit: 1, Fee: 1},
-		"deploy to":    {Kind: account.KindDeploy, To: to, Code: []byte{1}, GasLimit: 1, Fee: 1},
-		"transfer gas": {To: c.sender, Amount: 1, GasLimit: 1},
-		"call code":    {Kind: account.KindCall, To: to, Input: in, Code: []byte{1}, GasLimit: 1, Fee: 1},
-		"bad kind":     {Kind: 9, To: to, Input: in, GasLimit: 1, Fee: 1},
+		"no gas":       {Kind: account.KindCall, To: to, Input: in, Fee: assetcap.Units(1)},
+		"both":         {Kind: account.KindDeploy, Code: []byte{1}, Input: in, GasLimit: 1, Fee: assetcap.Units(1)},
+		"call no to":   {Kind: account.KindCall, Input: in, GasLimit: 1, Fee: assetcap.Units(1)},
+		"deploy to":    {Kind: account.KindDeploy, To: to, Code: []byte{1}, GasLimit: 1, Fee: assetcap.Units(1)},
+		"transfer gas": {To: c.sender, Amount: assetcap.Units(1), GasLimit: 1},
+		"call code":    {Kind: account.KindCall, To: to, Input: in, Code: []byte{1}, GasLimit: 1, Fee: assetcap.Units(1)},
+		"bad kind":     {Kind: 9, To: to, Input: in, GasLimit: 1, Fee: assetcap.Units(1)},
 	} {
 		tx.Nonce = 9
 		if err := tx.Sign(context.Background(), gcked.Key(c.key), c.engine.Chain()); err == nil {
@@ -519,8 +528,8 @@ func TestDispositions(t *testing.T) {
 	}
 	max := account.DefaultGasSchedule.MaxGas
 	for name, tx := range map[string]account.Transaction{
-		"above max gas":   {Kind: account.KindCall, To: to, Input: in, GasLimit: max + 1, Fee: max + 1},
-		"fee below limit": {Kind: account.KindCall, To: to, Input: in, GasLimit: 1000, Fee: 999},
+		"above max gas":   {Kind: account.KindCall, To: to, Input: in, GasLimit: max + 1, Fee: assetcap.Units(max + 1)},
+		"fee below limit": {Kind: account.KindCall, To: to, Input: in, GasLimit: 1000, Fee: assetcap.Units(999)},
 	} {
 		tx.Nonce, tx.Shard = 9, account.ShardID(0)
 		if err := tx.Sign(context.Background(), gcked.Key(c.key), c.engine.Chain()); err != nil {
@@ -618,7 +627,7 @@ func TestDeployCodeAddress(t *testing.T) {
 	if rs[0].Status != account.StatusRevert || rs[0].Contract != "" {
 		t.Fatalf("second deployment of the same code: %+v", rs[0])
 	}
-	if after := c.account(); after.Nonce != before.Nonce+1 || after.Balance >= before.Balance {
+	if after := c.account(); after.Nonce != before.Nonce+1 || !after.Balance.Less(before.Balance) {
 		t.Fatalf("rejected redeploy must still consume nonce and fee: %+v -> %+v", before, after)
 	}
 	if back, err := account.ContractAddress(want); err != nil || account.ContractID(back) != want {
@@ -634,7 +643,7 @@ func TestDeployCodeAddress(t *testing.T) {
 // Transfers keep their encoding and results whether contracts are enabled.
 func TestTransfersUnchangedByContracts(t *testing.T) {
 	c := newChain(t)
-	tx := c.sign(account.Transaction{To: assetcap.Address{1}, Amount: 5, Fee: 1})
+	tx := c.sign(account.Transaction{To: assetcap.Address{1}, Amount: assetcap.Units(5), Fee: assetcap.Units(1)})
 	v, _ := account.Unwrap(tx)
 	data, _ := json.Marshal(v)
 	for _, field := range []string{"Code", "Input", "GasLimit"} {
@@ -642,7 +651,7 @@ func TestTransfersUnchangedByContracts(t *testing.T) {
 			t.Fatalf("transfer encoding has %s", field)
 		}
 	}
-	plain, err := newBoundEngine(account.Config{Network: network, Allocations: []assetcap.Allocation{{Address: c.sender, Amount: funds}}})
+	plain, err := newBoundEngine(account.Config{Network: network, Allocations: []assetcap.Allocation{{Address: c.sender, Amount: assetcap.Units(funds)}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -684,9 +693,9 @@ func TestCodecAndBinding(t *testing.T) {
 		}
 	}
 	// Explicit zero contract fields are non-canonical for transfers.
-	transfer := c.sign(account.Transaction{To: c.sender, Amount: 1})
+	transfer := c.sign(account.Transaction{To: c.sender, Amount: assetcap.Units(1)})
 	data, _ = c.engine.EncodeTransaction(transfer)
-	padded := bytes.Replace(data, []byte(`"Fee":0,`), []byte(`"Fee":0,"GasLimit":0,`), 1)
+	padded := bytes.Replace(data, []byte(`"Fee":"0",`), []byte(`"Fee":"0","GasLimit":0,`), 1)
 	if _, err := c.engine.DecodeTransaction(padded); err == nil {
 		t.Fatal("non-canonical transfer accepted")
 	}
@@ -695,7 +704,7 @@ func TestCodecAndBinding(t *testing.T) {
 	plain, _ := newBoundEngine(account.Config{Network: network})
 	other := newEngine(t, account.GasSchedule{CallGas: 30_000})
 	versions := map[string]bool{plain.Protocol().Version: true, c.engine.Protocol().Version: true, other.Protocol().Version: true}
-	if len(versions) != 3 || plain.Protocol().Version != "2" {
+	if len(versions) != 3 || plain.Protocol().Version != "3" {
 		t.Fatalf("versions %v", versions)
 	}
 }
@@ -722,7 +731,7 @@ func TestShardedContractRouting(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = rt.Stop(context.Background()) })
 	journals, _ := journal.New(journal.Config{})
-	e, err := newBoundEngine(account.Config{Network: net, Allocations: []assetcap.Allocation{{Address: sender, Amount: funds}},
+	e, err := newBoundEngine(account.Config{Network: net, Allocations: []assetcap.Allocation{{Address: sender, Amount: assetcap.Units(funds)}},
 		Shard: &account.ShardConfig{Platform: platform, ID: 1}, Verifier: rejectSources{},
 		Contracts: &account.ContractConfig{Runtime: rt, Journals: journals}})
 	if err != nil {
@@ -744,14 +753,14 @@ func TestShardedContractRouting(t *testing.T) {
 		return w
 	}
 	code, _ := account.CompressCode(counterPackage(t))
-	misdeclared := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(2), Nonce: 1, Code: code, GasLimit: 11_000_000, Fee: 11_000_000})
+	misdeclared := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(2), Nonce: 1, Code: code, GasLimit: 11_000_000, Fee: assetcap.Units(11_000_000)})
 	var wrong *account.WrongShardError
 	if err := e.ValidateTransaction(ctx, misdeclared); !errors.As(err, &wrong) || wrong.Expected != 2 {
 		t.Fatalf("deploy for another shard: %v", err)
 	}
 	peer, _ := account.CompressCode(peerPackage(t))
 	for i, code := range [][]byte{code, peer} {
-		tx := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(1), Nonce: uint64(i + 1), Code: code, GasLimit: 11_000_000, Fee: 11_000_000})
+		tx := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(1), Nonce: uint64(i + 1), Code: code, GasLimit: 11_000_000, Fee: assetcap.Units(11_000_000)})
 		out, err := e.ExecuteInContext(ctx, core.NewMapState(state, ""), []core.Transaction{tx}, execContext{1})
 		if err != nil {
 			t.Fatal(err)
@@ -764,12 +773,12 @@ func TestShardedContractRouting(t *testing.T) {
 			t.Fatal(err)
 		}
 		supply, err := account.ReadSupply(ctx, core.NewMapState(state, ""))
-		if err != nil || supply.Burned < r.Fee {
+		if err != nil || supply.Burned.Less(r.Fee) {
 			t.Fatalf("supply %+v, fee %d: %v", supply, r.Fee, err)
 		}
 	}
 	in, _ := contract.EncodeCall("Count")
-	call := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(1), DstShard: account.ShardID(2), Nonce: 3, To: sender, Input: in, GasLimit: 1_000_000, Fee: 1_000_000}
+	call := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(1), DstShard: account.ShardID(2), Nonce: 3, To: sender, Input: in, GasLimit: 1_000_000, Fee: assetcap.Units(1_000_000)}
 	if err := call.Sign(ctx, gcked.Key(key), e.Chain()); err == nil {
 		t.Fatal("signed a call with a destination shard")
 	}

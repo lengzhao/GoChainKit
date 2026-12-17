@@ -7,7 +7,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"math/bits"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -43,7 +42,7 @@ type GovernanceConfig struct {
 	// MinStake is the least stake an account may hold and vote with; a
 	// staker drops to zero or stays at or above it. On the root shard this
 	// is the root stake threshold.
-	MinStake uint64 `json:"minStake"`
+	MinStake assetcap.Amount `json:"minStake"`
 	// FaultSlots is the fault streak a child's referenced block must reach
 	// before votes against its members are accepted.
 	FaultSlots uint64 `json:"faultSlots"`
@@ -54,7 +53,7 @@ type GovernanceConfig struct {
 }
 
 func (g *GovernanceConfig) validate() error {
-	if g.MinStake == 0 || g.FaultSlots == 0 || g.ActivationDelay == 0 {
+	if g.MinStake.IsZero() || g.FaultSlots == 0 || g.ActivationDelay == 0 {
 		return fmt.Errorf("governance needs positive minStake, faultSlots and activationDelay")
 	}
 	return nil
@@ -96,11 +95,11 @@ func (t Transaction) checkGovernanceShape() error {
 	}
 	switch t.Kind {
 	case KindStake, KindUnstake:
-		if t.Amount == 0 || t.Vote != nil || t.DstShard != nil {
+		if t.Amount.IsZero() || t.Vote != nil || t.DstShard != nil {
 			return fmt.Errorf("stake transactions move a positive amount only")
 		}
 	case KindVote:
-		if t.Amount != 0 || t.Vote == nil || t.DstShard == nil || t.Vote.Epoch == 0 {
+		if !t.Amount.IsZero() || t.Vote == nil || t.DstShard == nil || t.Vote.Epoch == 0 {
 			return fmt.Errorf("vote needs a child shard, epoch and members")
 		}
 		if e := shardcap.CheckMembers(t.Vote.Members); e != nil {
@@ -140,6 +139,22 @@ func setU64(ctx context.Context, st store, k string, v uint64) error {
 	return st.Set(ctx, k, binary.BigEndian.AppendUint64(nil, v))
 }
 
+// Stakes are 16-byte amounts; absent means zero.
+func readAmount(ctx context.Context, st getter, k string) (assetcap.Amount, error) {
+	v, ok, err := st.Get(ctx, k)
+	if err != nil || !ok {
+		return assetcap.Amount{}, err
+	}
+	a, err := assetcap.AmountFromBytes(v)
+	if err != nil {
+		return assetcap.Amount{}, fmt.Errorf("corrupt governance value %q", k)
+	}
+	return a, nil
+}
+func setAmount(ctx context.Context, st store, k string, v assetcap.Amount) error {
+	return st.Set(ctx, k, v.Bytes())
+}
+
 // proposalID identifies the member set a vote supports.
 func proposalID(ms []valcap.Member) []byte {
 	id := shardcap.SetID(ms)
@@ -149,9 +164,9 @@ func proposalID(ms []valcap.Member) []byte {
 // govern executes one stake, unstake or vote transaction. Like a transfer it
 // consumes the next nonce and pays Fee; failures before the state changes
 // reject or defer the transaction.
-func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Transaction, rule FeeRule, b *shardcap.Block, quota *shardcap.Quota) ([]byte, uint64, error) {
-	reject := func(d core.TransactionDisposition, f string, a ...any) ([]byte, uint64, error) {
-		return nil, 0, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
+func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Transaction, rule FeeRule, b *shardcap.Block, quota *shardcap.Quota) ([]byte, assetcap.Amount, error) {
+	reject := func(d core.TransactionDisposition, f string, a ...any) ([]byte, assetcap.Amount, error) {
+		return nil, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
 	}
 	g := e.governance()
 	if g == nil {
@@ -160,7 +175,7 @@ func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Tr
 	sender := asset.AddressOf(t.PublicKey)
 	balance, nonce, err := read(ctx, st, sender)
 	if err != nil {
-		return nil, 0, err
+		return nil, assetcap.Amount{}, err
 	}
 	if nonce == ^uint64(0) || t.Nonce <= nonce {
 		return reject(core.TransactionRejected, "nonce already consumed")
@@ -172,39 +187,51 @@ func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Tr
 		return reject(core.TransactionRejected, "%v", err)
 	}
 	cost, _ := t.cost()
-	if balance < cost {
+	if balance.Less(cost) {
 		return reject(core.TransactionDeferred, "insufficient balance")
 	}
-	stake, err := readU64(ctx, st, stakeKey(sender))
+	stake, err := readAmount(ctx, st, stakeKey(sender))
 	if err != nil {
-		return nil, 0, err
+		return nil, assetcap.Amount{}, err
 	}
-	total, err := readU64(ctx, st, totalStakeKey)
+	total, err := readAmount(ctx, st, totalStakeKey)
 	if err != nil {
-		return nil, 0, err
+		return nil, assetcap.Amount{}, err
 	}
 	var receipt []byte
 	switch t.Kind {
 	case KindStake:
-		next, err := asset.Add(stake, t.Amount)
-		if err != nil || next < g.MinStake {
-			return reject(core.TransactionRejected, "stake %d below the minimum %d", next, g.MinStake)
+		next, err := stake.Add(t.Amount)
+		if err != nil {
+			return reject(core.TransactionRejected, "stake overflow")
 		}
-		stake, total = next, total+t.Amount // bounded by the supply
+		if next.Less(g.MinStake) {
+			return reject(core.TransactionRejected, "stake %s below the minimum %s", next, g.MinStake)
+		}
+		if total, err = total.Add(t.Amount); err != nil {
+			return reject(core.TransactionRejected, "total stake overflow")
+		}
+		stake = next
 		receipt = []byte{KindStake}
 	case KindUnstake:
-		if t.Amount > stake {
-			return reject(core.TransactionRejected, "unstake %d above the stake %d", t.Amount, stake)
+		left, err := stake.Sub(t.Amount)
+		if err != nil {
+			return reject(core.TransactionRejected, "unstake %s above the stake %s", t.Amount, stake)
 		}
-		if left := stake - t.Amount; left != 0 && left < g.MinStake {
-			return reject(core.TransactionRejected, "remaining stake %d below the minimum %d", left, g.MinStake)
+		if !left.IsZero() && left.Less(g.MinStake) {
+			return reject(core.TransactionRejected, "remaining stake %s below the minimum %s", left, g.MinStake)
 		}
-		stake, total = stake-t.Amount, total-t.Amount
-		balance += t.Amount // returned below the 2^63 supply
+		if total, err = total.Sub(t.Amount); err != nil {
+			return nil, assetcap.Amount{}, fmt.Errorf("corrupt total stake: %w", err)
+		}
+		if balance, err = balance.Add(t.Amount); err != nil {
+			return reject(core.TransactionRejected, "balance overflow")
+		}
+		stake = left
 		receipt = []byte{KindUnstake}
 	case KindVote:
-		if stake < g.MinStake {
-			return reject(core.TransactionRejected, "voting needs a stake of at least %d", g.MinStake)
+		if stake.Less(g.MinStake) {
+			return reject(core.TransactionRejected, "voting needs a stake of at least %s", g.MinStake)
 		}
 		var d core.TransactionDisposition
 		var cause error
@@ -212,21 +239,25 @@ func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Tr
 			return reject(d, "%v", cause)
 		}
 	}
-	if err := st.Set(ctx, key(sender), encodeAccount(balance-cost, t.Nonce)); err != nil {
-		return nil, 0, err
+	left, err := balance.Sub(cost) // cost <= balance, checked above
+	if err != nil {
+		return nil, assetcap.Amount{}, err
 	}
-	if err := setU64(ctx, st, stakeKey(sender), stake); err != nil {
-		return nil, 0, err
+	if err := st.Set(ctx, key(sender), encodeAccount(left, t.Nonce)); err != nil {
+		return nil, assetcap.Amount{}, err
 	}
-	if err := setU64(ctx, st, totalStakeKey, total); err != nil {
-		return nil, 0, err
+	if err := setAmount(ctx, st, stakeKey(sender), stake); err != nil {
+		return nil, assetcap.Amount{}, err
+	}
+	if err := setAmount(ctx, st, totalStakeKey, total); err != nil {
+		return nil, assetcap.Amount{}, err
 	}
 	return receipt, t.Fee, nil
 }
 
 // vote records one ballot and, when the proposal passes, returns the receipt
 // carrying the KindMembers envelope. Errors are the rejection cause.
-func (e *Engine) vote(ctx context.Context, st store, tx core.Transaction, t Transaction, sender assetcap.Address, total uint64, b *shardcap.Block, quota *shardcap.Quota) ([]byte, core.TransactionDisposition, error) {
+func (e *Engine) vote(ctx context.Context, st store, tx core.Transaction, t Transaction, sender assetcap.Address, total assetcap.Amount, b *shardcap.Block, quota *shardcap.Quota) ([]byte, core.TransactionDisposition, error) {
 	g := e.governance()
 	child := *t.DstShard
 	if b == nil {
@@ -258,18 +289,18 @@ func (e *Engine) vote(ctx context.Context, st store, tx core.Transaction, t Tran
 		return nil, 0, err
 	}
 	voters = append(bytes.Clone(voters), sender[:]...)
-	var yes uint64
+	var yes assetcap.Amount
 	for i := 0; i+32 <= len(voters); i += 32 {
-		s, err := readU64(ctx, st, stakeKey(assetcap.Address(voters[i:i+32])))
+		s, err := readAmount(ctx, st, stakeKey(assetcap.Address(voters[i:i+32])))
 		if err != nil {
 			return nil, 0, err
 		}
-		yes += s // every stake is part of total
+		if yes, err = yes.Add(s); err != nil { // every stake is part of total
+			return nil, 0, err
+		}
 	}
 	var receipt []byte
-	yh, yl := bits.Mul64(yes, 3)
-	th, tl := bits.Mul64(total, 2)
-	if yh > th || yh == th && yl > tl {
+	if (assetcap.Ratio{Num: 2, Den: 3}).Exceeds(yes, total) {
 		var id [shardcap.HashSize]byte
 		copy(id[:], tx.ID())
 		activation := b.Slot + g.ActivationDelay
@@ -341,12 +372,12 @@ func (e *Engine) promoteMembers(ctx context.Context, st store, height uint64) er
 }
 
 // ReadStake returns an account's stake and the shard's total stake.
-func ReadStake(ctx context.Context, s core.StateReader, a assetcap.Address) (stake, total uint64, err error) {
+func ReadStake(ctx context.Context, s core.StateReader, a assetcap.Address) (stake, total assetcap.Amount, err error) {
 	v := view.New(s)
-	if stake, err = readU64(ctx, v, stakeKey(a)); err != nil {
-		return 0, 0, err
+	if stake, err = readAmount(ctx, v, stakeKey(a)); err != nil {
+		return assetcap.Amount{}, assetcap.Amount{}, err
 	}
-	total, err = readU64(ctx, v, totalStakeKey)
+	total, err = readAmount(ctx, v, totalStakeKey)
 	return stake, total, err
 }
 

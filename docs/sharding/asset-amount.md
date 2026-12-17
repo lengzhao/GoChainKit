@@ -1,6 +1,6 @@
 # 统一资产计量与编码设计
 
-2026-12-17 · 设计稿 · 适用于纯单链和多分片。本文确定目标资产类型与精度，现有代码、账本和协议版本保持不变。
+2026-12-17 · 设计稿 · 适用于纯单链和多分片。本文确定目标资产类型与精度。§6 记录新格式的实现与协议差异；它是新网络格式，不升级运行中的网络，旧网络迁移另行确认。
 
 ## 1. 计量规则
 
@@ -60,3 +60,69 @@ Go 没有内置的 `uint128`。建议由统一资产类型封装高低两个 `ui
 2. 对照任意精度整数验证乘除、舍入、满位进位与下溢。覆盖中间乘积超过 128 位但最终结果合法的情况。
 3. 验证金库首次发行上限及上限加一、处罚后追加质押、撤销期间奖惩、末笔赎回和份额累计溢出。跨片本金已到达但发行失败时，按投票失败规则处理，不能丢失本金。
 4. 验证大额账户收付一个最小单位、跨片往返、空块入账和重启重放。全网核账按同一逻辑截面统计可用余额、锁定资产和在途本金，每笔只计一次。份额不重复计入本币供应，增发与销毁单列。
+
+## 6. 实现与协议差异
+
+新格式在代码中一次切换，不保留旧格式解码路径。旧数据和旧消息一律按长度或版本拒绝，不做重新解释。
+
+### 6.1 类型与接口（供质押金库复用）
+
+| 接口 | 位置 | 说明 |
+| --- | --- | --- |
+| `asset.Amount` | `cap/asset/amount.go` | 高低两个 `uint64` 组成的值类型，可比较、零值即 0。提供 `Add`、`Sub`、`Mul`、`MulUint64`、`Div`、`Rsh`、`Cmp`、`Less`、`IsZero`，以及 `MulDiv(a, b, d)`。`MulDiv` 计算 `floor(a×b/d)`，中间乘积保留 256 位。溢出、下溢和除零分别返回 `ErrAmountOverflow`、`ErrAmountUnderflow`、`ErrDivisionByZero` |
+| 编码 | 同上 | `Bytes`、`Append`、`AmountFromBytes` 固定 16 字节大端。`MarshalText`、`ParseAmount` 使用规范十进制，JSON 只接受字符串。`ParseCoins` 和 `Coins` 用于整币文本，最多 18 位小数 |
+| `asset.Shares` | 同上 | 份额独立成类型，位宽和运算规则与金额相同，不能与 `Amount` 隐式混用。`Issue(deposit, balance, total)` 空池按 1:10,000 发行，否则计算 `floor(deposit×total/balance)`。发行后总份额溢出、新增份额为 0、池中有余额但无份额时都会报错。`Redeem(shares, balance, total)` 向下取整，余量留在池内 |
+| `asset.Ratio{Num, Den}` | 同上 | `Apply(a)` 计算 `floor(a×Num/Den)`，用于罚没和费率。`Exceeds(part, whole)` 精确判断 `part/whole > Num/Den`，例如三分之二票数门槛 |
+| `internal/asset` | `internal/asset/asset.go` | `Fee` 和 `Fees` 生成并读取 16 字节费用效果。`ParseQuantity`、`Flag` 和 `Display` 处理命令行金额。`AddUint64` 和 `Uint64` 只给仍使用 64 位原生金额的 UTXO 模型 |
+
+### 6.2 协议差异（旧 → 新）
+
+| 载体 | 旧 | 新 |
+| --- | --- | --- |
+| 账户状态值 | 8 字节余额 + 8 字节 nonce（16 字节） | 16 字节余额 + 8 字节 nonce（24 字节），状态根随之改变 |
+| 质押 `shard/gov/stake/*`、`shard/gov/total` | 8 字节 | 16 字节 |
+| 分片 `shard/supply`（Out、In、Burned） | 3×8 字节，按 2⁶³ 供应上限不检查溢出 | 3×16 字节，累计值逐项检查溢出，溢出时该块执行失败 |
+| 托管记录 | owner[32] ‖ u64 | owner[32] ‖ u128（48 字节） |
+| 交易 JSON `Amount`、`Fee` | JSON 数字 | 带引号的十进制最小单位。数字、前导零、符号、小数和越界值都会被拒绝 |
+| 签名域、交易 ID、账户协议版本 | `account/tx` v3，`gochainkit/account/tx/v3`，`account` "2" | `account/tx` v4，`gochainkit/account/tx/v4`，`account` "3"。版本进入创世绑定 |
+| 合约回执 `fee`、`refund` | JSON 数字 | 十进制字符串。`gasUsed` 仍为计数 |
+| 费表 `transfer`、`crossTransfer`、`gasPrice`，Gas 价格 | `uint64` | `Amount`。费用等于 Gas 数量乘单价，不再次缩放 |
+| 区块费用效果 `asset/fees/v1` | 8 字节 | `asset/fees/v2`，16 字节 |
+| 跨片 Transfer 载荷 | `from ‖ to ‖ u64`（72 字节） | `from ‖ to ‖ u128`（80 字节）。信封、OutRoot 和测试向量随之更新 |
+| 旧版 claim 消息 | 128 字节，`shard/msg/v1` | 136 字节，`shard/msg/v2` |
+| 平台清单 | 版本 4，`platform/v4`，金额为整数 | 版本 5，`platform/v5`。`amount`、`createFee`、`fees.*`、`minStake`、`rootMinStake` 均为带引号十进制，YAML 中按文本严格解析。平台总分配上限从 2⁶³ 改为 2¹²⁸−1，协议最大发行量待定 |
+| PoW `initialReward` | `uint64` | `Amount`（字符串），减半使用 128 位右移 |
+| HTTP | `balance` 已是字符串 | 余额、转账跟踪 `amount`、费表和 bench `transferFee` 均为十进制字符串 |
+| 钱包与 CLI | `--amount`、`--fee`、`--balance`、`--create-fee` 为 `uint64` | 纯数字仍表示最小单位，所以数值单位不变。带 `coin` 后缀表示整币，例如 `1.25coin`；无后缀的小数直接拒绝。`balance` 输出同时给出 `balanceCoins`。`--governance` 和 `--fee` 中的金额按同一规则解析 |
+
+保持原样：分片 ID、高度、槽位、届次、nonce 和 Gas 数量仍为 `uint64`。现有默认值不乘 10¹⁸，例如 `DefaultCreateFee` 仍为 1,000,000 个最小单位，测试账户余额仍为 10¹² 个最小单位。
+
+### 6.3 范围说明
+
+- 合约目前不能持有或转移本币，`contract/vm` 也没有资产接口。合约相关金额只有 Gas 预留、结算和退款，已经按 `Amount` 处理。
+- UTXO 和 Bitcoin 模型保留原生 64 位输出值，在 `cap/asset` 边界检查收窄。超过 2⁶⁴−1 的创世分配、铸币和锁定会被拒绝。EVM 原本使用 uint256 wei，本次不改。
+- 待确认：已有网络的启用版本、旧整数的实际单位和换算方式、协议最大发行量。本分支只定义新网络格式，不提供迁移。
+
+### 6.4 测试向量
+
+| 值 | 十进制（JSON 字符串） | 16 字节大端 |
+| --- | --- | --- |
+| 0 | `0` | `00000000000000000000000000000000` |
+| 1 | `1` | `00000000000000000000000000000001` |
+| 2⁶⁴−1 | `18446744073709551615` | `0000000000000000ffffffffffffffff` |
+| 2⁶⁴ | `18446744073709551616` | `00000000000000010000000000000000` |
+| 1 枚 | `1000000000000000000` | `00000000000000000de0b6b3a7640000` |
+| M | `340282366920938463463374607431768211455` | `ffffffffffffffffffffffffffffffff` |
+| M+1 | `340282366920938463463374607431768211456` | 拒绝（溢出） |
+
+其他向量：`MulDiv(M, M, M) = M`；`MulDiv(M, 2, 1)` 溢出；首次质押上限 `floor(M/10000)` 即 34028236692093846.346337460743176821 枚可发行，加 1 个最小单位溢出；1.25 枚首次质押发行 `12500000000000000000000` 个份额单位，即 12,500 份。跨片 Transfer 载荷为 80 字节，信封 `len` 字段为 `00000050`。`TestEnvelopeEncodingVector` 中单消息 OutRoot 为 `f25f9baa…e02e3af4`。`sample(2,4)` 的平台 ID 为 `c52acfc3…8b096344`。签名载荷包含 `"Amount":"18446744073709551616","Fee":"1"`。
+
+### 6.5 回归
+
+```sh
+go test ./cap/asset ./internal/asset            # 边界向量，2 万组 math/big 对照，份额容量，CLI 单位
+go test ./model/account -run 'TestLargeBalances|TestAmountCanonicalSigning|TestLegacyRecordsRejected|TestCrossShardLargeAmountConserves'
+go test ./cap/shard -run TestEnvelopeEncodingVector  # 80 字节载荷向量，拒绝 72 字节旧载荷
+make ci                                         # fmt、build、vet、race 全量和规则检查
+```
+

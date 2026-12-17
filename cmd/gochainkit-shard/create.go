@@ -18,6 +18,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/internal/asset"
+
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -135,8 +137,9 @@ func runCreate(ctx context.Context, args []string) error {
 	right := f.Bool("right", false, "create the right child 2·parent+1 (default left 2·parent)")
 	extra := f.Uint64("extra-slots", 0, "activation slots beyond the minimum notice")
 	activation := f.Uint64("activation", 0, "explicit activation slot (default: root head + 1 + publicity + extra)")
-	amount := f.Uint64("amount", 0, "amount to burn (default: the platform create fee)")
-	fee := f.Uint64("fee", 0, "transaction fee")
+	var amount, fee asset.Flag
+	f.Var(&amount, "amount", "amount to burn in smallest units or with the \"coin\" suffix (default: the platform create fee)")
+	f.Var(&fee, "fee", "transaction fee in smallest units or with the \"coin\" suffix")
 	faucetIndex := f.Int("account", -1, "root faucet account index (default: the last one)")
 	provision := f.Bool("provision", true, "create missing member directories and keys (existing ones are reused)")
 	wait := f.Duration("wait", time.Minute, "wait for the root receipt (0: do not wait)")
@@ -193,8 +196,8 @@ func runCreate(ctx context.Context, args []string) error {
 		}
 		req.Activation = h + 1 + mf.Management.PublicitySlots + *extra
 	}
-	if *amount == 0 {
-		*amount = mf.Management.CreateFee
+	if amount.IsZero() {
+		amount.Amount = mf.Management.CreateFee
 	}
 	idx := *faucetIndex
 	if idx < 0 {
@@ -224,7 +227,7 @@ func runCreate(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	tx := account.Transaction{Kind: account.KindCreateShard, Shard: account.ShardID(*via), Nonce: acct.Nonce + 1, Amount: *amount, Fee: *fee, Create: &req}
+	tx := account.Transaction{Kind: account.KindCreateShard, Shard: account.ShardID(*via), Nonce: acct.Nonce + 1, Amount: amount.Amount, Fee: fee.Amount, Create: &req}
 	if e = tx.Sign(ctx, gcked.Key(key), chain); e != nil {
 		return e
 	}

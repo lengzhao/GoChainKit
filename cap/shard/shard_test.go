@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"testing"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 )
 
 func ids(n int) [][]byte {
@@ -65,7 +67,7 @@ func TestMerkleProofsAllSizes(t *testing.T) {
 }
 
 func TestMessageEncodingAndID(t *testing.T) {
-	m := Message{Src: 1, Dst: 2, Seq: 7, From: [32]byte{1}, To: [32]byte{2}, Amount: 9, TxID: bytes.Repeat([]byte{3}, 32)}
+	m := Message{Src: 1, Dst: 2, Seq: 7, From: [32]byte{1}, To: [32]byte{2}, Amount: assetcap.Units(9), TxID: bytes.Repeat([]byte{3}, 32)}
 	got, err := DecodeMessage(m.Encode())
 	if err != nil || !bytes.Equal(got.Encode(), m.Encode()) {
 		t.Fatal(got, err)
@@ -74,7 +76,7 @@ func TestMessageEncodingAndID(t *testing.T) {
 	if bytes.Equal(m.ID(a), m.ID(b)) {
 		t.Fatal("message ID must bind the platform")
 	}
-	for _, bad := range []Message{{Src: 1, Dst: 1, Seq: 1, Amount: 1, TxID: a}, {Src: 1, Dst: 2, Amount: 1, TxID: a}, {Src: 1, Dst: 2, Seq: 1, TxID: a}, {Src: 1, Dst: 2, Seq: 1, Amount: 1}} {
+	for _, bad := range []Message{{Src: 1, Dst: 1, Seq: 1, Amount: assetcap.Units(1), TxID: a}, {Src: 1, Dst: 2, Amount: assetcap.Units(1), TxID: a}, {Src: 1, Dst: 2, Seq: 1, TxID: a}, {Src: 1, Dst: 2, Seq: 1, Amount: assetcap.Units(1)}} {
 		if bad.Validate() == nil {
 			t.Fatalf("invalid message accepted: %+v", bad)
 		}

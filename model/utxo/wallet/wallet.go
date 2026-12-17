@@ -10,6 +10,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	utxoapi "github.com/lengzhao/GoChainKit/cap/query/utxo"
@@ -17,12 +24,6 @@ import (
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/utxo"
-	"io"
-	"net/http"
-	"net/url"
-	"strconv"
-	"strings"
-	"time"
 )
 
 type Signed struct {
@@ -93,7 +94,7 @@ func BuildTransfer(network string, key ed25519.PrivateKey, to assetcap.Address, 
 	if len(key) != ed25519.PrivateKeySize || !bytes.Equal(ed25519.NewKeyFromSeed(key[:32]), key) || amount == 0 {
 		return nil, fmt.Errorf("valid key and positive amount required")
 	}
-	required, err := asset.Add(amount, fee)
+	required, err := asset.AddUint64(amount, fee)
 	if err != nil {
 		return nil, err
 	}
@@ -116,7 +117,7 @@ func BuildTransfer(network string, key ed25519.PrivateKey, to assetcap.Address, 
 		if len(keys) > 128 {
 			return nil, fmt.Errorf("too many inputs; consolidate coins")
 		}
-		sum, err = asset.Add(sum, coin.Amount)
+		sum, err = asset.AddUint64(sum, coin.Amount)
 		if err != nil {
 			return nil, err
 		}

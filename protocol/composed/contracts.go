@@ -4,8 +4,11 @@ package composed
 
 import (
 	"context"
-	"github.com/lengzhao/GoChainKit/core"
 	"math/big"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
+	"github.com/lengzhao/GoChainKit/core"
 )
 
 type Header struct {
@@ -119,7 +122,7 @@ type WorkRule interface {
 // Capability activation is resolved once during protocol construction.
 type Economics interface {
 	Enabled() bool
-	Reward(uint64) (uint64, error)
+	Reward(uint64) (assetcap.Amount, error)
 }
 
 // CandidateRule rejects consensus-invalid scheduling fields before execution.

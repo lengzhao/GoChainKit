@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
@@ -213,43 +215,43 @@ func (h *host) contract() capcontract.Host {
 // transfers add their amount to the recipient without touching a nonce or
 // charging a fee; calls run as described above. It returns the total
 // credited. j is the block journal when calls may run, else nil.
-func (e *Engine) consume(ctx context.Context, st store, j capstate.Journal, env model.ExecutionContext, bc *blockCross) (uint64, error) {
+func (e *Engine) consume(ctx context.Context, st store, j capstate.Journal, env model.ExecutionContext, bc *blockCross) (assetcap.Amount, error) {
 	if bc == nil {
-		return 0, nil
+		return assetcap.Amount{}, nil
 	}
 	b := bc.b
-	var total uint64
+	var total assetcap.Amount
 	gas := map[uint64]uint64{}
 	for _, m := range b.Credits {
 		if m.Dst != e.shard.ID {
-			return 0, fmt.Errorf("inbound message %d/%x is not for shard %d", m.Origin, m.OriginTx[:4], e.shard.ID)
+			return assetcap.Amount{}, fmt.Errorf("inbound message %d/%x is not for shard %d", m.Origin, m.OriginTx[:4], e.shard.ID)
 		}
 		switch m.Kind {
 		case shardcap.KindTransfer:
 			amount, err := e.creditTransfer(ctx, st, m)
 			if err != nil {
-				return 0, err
+				return assetcap.Amount{}, err
 			}
 			if total, err = addAmount(total, amount); err != nil {
-				return 0, fmt.Errorf("inbound credits overflow")
+				return assetcap.Amount{}, fmt.Errorf("inbound credits overflow")
 			}
 		case shardcap.KindMembers:
 			if err := e.applyMembers(ctx, st, b, m); err != nil {
-				return 0, err
+				return assetcap.Amount{}, err
 			}
 		case shardcap.KindCall:
 			c, err := shardcap.DecodeCall(m.Payload)
 			if err != nil {
-				return 0, err
+				return assetcap.Amount{}, err
 			}
 			if gas[m.Origin] += c.Gas; gas[m.Origin] < c.Gas || gas[m.Origin] > bc.limit {
-				return 0, fmt.Errorf("calls from shard %d exceed the cross-chain gas budget %d", m.Origin, bc.limit)
+				return assetcap.Amount{}, fmt.Errorf("calls from shard %d exceed the cross-chain gas budget %d", m.Origin, bc.limit)
 			}
 			if err := e.deliver(ctx, st, j, env, bc, m, c); err != nil {
-				return 0, err
+				return assetcap.Amount{}, err
 			}
 		default:
-			return 0, fmt.Errorf("inbound message kind %d unknown", m.Kind)
+			return assetcap.Amount{}, fmt.Errorf("inbound message kind %d unknown", m.Kind)
 		}
 	}
 	return total, nil

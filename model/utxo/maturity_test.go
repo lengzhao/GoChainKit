@@ -4,12 +4,13 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"testing"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/modeltest"
-	"testing"
 )
 
 type heightContext struct{ height uint64 }
@@ -28,7 +29,7 @@ func TestCoinbaseMaturityBoundaryAndIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	initial, _ := e.Genesis(ctx)
-	mint := assetcap.Mint{ID: "block-1", To: owner, Amount: 50}
+	mint := assetcap.Mint{ID: "block-1", To: owner, Amount: assetcap.Units(50)}
 	if _, err = e.Credit(ctx, modeltest.Reader(initial), mint); err == nil {
 		t.Fatal("context-free mint accepted")
 	}
@@ -78,7 +79,7 @@ func TestCoinbaseMaturityBoundaryAndIsolation(t *testing.T) {
 	if _, err = Lookup(ctx, modeltest.Reader(state), raw.Inputs[0].Previous); err != nil {
 		t.Fatal("parent mutated", err)
 	}
-	if _, err = e.Lock(ctx, modeltest.Reader(state), assetcap.Lock{ID: "bypass", Owner: owner, Amount: 1}); err == nil {
+	if _, err = e.Lock(ctx, modeltest.Reader(state), assetcap.Lock{ID: "bypass", Owner: owner, Amount: assetcap.Units(1)}); err == nil {
 		t.Fatal("escrow bypassed maturity")
 	}
 	other, _ := New(Config{Network: "maturity", CoinbaseMaturity: 6})
@@ -92,11 +93,11 @@ func TestCoinsOrderedAndOverflow(t *testing.T) {
 	e, _ := New(Config{Network: "listing", CoinbaseMaturity: 5})
 	owner := assetcap.Address{1}
 	state, _ := e.Genesis(ctx)
-	if _, err := e.CreditAtHeight(ctx, modeltest.Reader(state), assetcap.Mint{ID: "overflow", To: owner, Amount: 1}, ^uint64(0)-2); err == nil {
+	if _, err := e.CreditAtHeight(ctx, modeltest.Reader(state), assetcap.Mint{ID: "overflow", To: owner, Amount: assetcap.Units(1)}, ^uint64(0)-2); err == nil {
 		t.Fatal("maturity overflow accepted")
 	}
 	for _, id := range []core.ID{"a", "b", "c"} {
-		tr, err := e.CreditAtHeight(ctx, modeltest.Reader(state), assetcap.Mint{ID: id, To: owner, Amount: 7}, 1)
+		tr, err := e.CreditAtHeight(ctx, modeltest.Reader(state), assetcap.Mint{ID: id, To: owner, Amount: assetcap.Units(7)}, 1)
 		if err != nil {
 			t.Fatal(err)
 		}

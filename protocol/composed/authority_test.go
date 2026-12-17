@@ -5,6 +5,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
@@ -23,9 +27,6 @@ import (
 	seal "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	static "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	storage "github.com/lengzhao/GoChainKit/storage"
-	"path/filepath"
-	"testing"
-	"time"
 )
 
 func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
@@ -40,9 +41,9 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 			var tx core.Transaction
 			var input utxo.Outpoint
 			if kind == "account" {
-				engine = accountEngine(t, "mix", assetcap.Allocation{Address: owner, Amount: 100})
+				engine = accountEngine(t, "mix", assetcap.Allocation{Address: owner, Amount: assetcap.Units(100)})
 			} else {
-				m, e := utxo.New(utxo.Config{Network: "mix", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
+				m, e := utxo.New(utxo.Config{Network: "mix", Allocations: []assetcap.Allocation{{Address: owner, Amount: assetcap.Units(100)}}})
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -70,7 +71,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 				t.Fatal(e)
 			}
 			if m, ok := engine.(*account.Engine); ok {
-				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, To: recipient, Amount: 7})
+				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, To: recipient, Amount: assetcap.Units(7)})
 			}
 			keys := keystore.NewMemory()
 			if e = keys.Create(ctx, "consensus", consensusKey); e != nil {
@@ -136,7 +137,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 			a := build(g, []core.Transaction{tx}, sealer)
 			snap, _ := s.Snapshot(ctx, a.ID())
 			if kind == "account" {
-				if v, e := account.Balance(ctx, snap, recipient); e != nil || v != 7 {
+				if v, e := account.Balance(ctx, snap, recipient); e != nil || v != assetcap.Units(7) {
 					t.Fatal("transfer failed", v, e)
 				}
 
@@ -157,7 +158,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 			}
 			snap, _ = s.Snapshot(ctx, c.ID())
 			if kind == "account" {
-				if v, e := account.Balance(ctx, snap, owner); e != nil || v != 100 {
+				if v, e := account.Balance(ctx, snap, owner); e != nil || v != assetcap.Units(100) {
 					t.Fatal("reorg did not restore balance", v, e)
 				}
 			} else {

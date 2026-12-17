@@ -5,6 +5,11 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"reflect"
+	"testing"
+	"time"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
@@ -12,9 +17,6 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	storage "github.com/lengzhao/GoChainKit/storage"
-	"reflect"
-	"testing"
-	"time"
 )
 
 type counterModel struct{ *testprotocol.Format }
@@ -152,7 +154,7 @@ func TestNonCurrencyModelAndOptionalContext(t *testing.T) {
 	if other.ID() != b.ID() {
 		t.Fatal("auxiliary proof changed proposal identity")
 	}
-	rewardRule, _ := pow.New(pow.Config{InitialReward: 1})
+	rewardRule, _ := pow.New(pow.Config{InitialReward: assetcap.Units(1)})
 	if _, e = composed.NewPoW(composed.Config{Network: "counter", GenesisTime: 1000000000}, m, rewardRule, rewardRule); e == nil {
 		t.Fatal("currency rule accepted non-currency model")
 	}

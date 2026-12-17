@@ -33,7 +33,7 @@ func newGovNet(t *testing.T, ids []uint64, k uint64, gov account.GovernanceConfi
 	for _, name := range []string{"a", "b", "c"} {
 		u := xsUser(0, name[0])
 		g.stakers[name] = u
-		funded = append(funded, assetcap.Allocation{Address: u.addr, Amount: 1_000})
+		funded = append(funded, assetcap.Allocation{Address: u.addr, Amount: assetcap.Units(1_000)})
 	}
 	g.treeNet = newTreeNetWith(t, treeSpec{ids: ids, k: k, balance: 1_000, observers: 1, governance: &gov, funded: funded})
 	return g
@@ -45,7 +45,7 @@ func (g *govNet) submit(shard uint64, name string, raw account.Transaction) core
 	u := g.stakers[name]
 	k := fmt.Sprint(shard, name)
 	g.nonces[k]++
-	raw.Shard, raw.Nonce, raw.Fee = account.ShardID(shard), g.nonces[k], 1
+	raw.Shard, raw.Nonce, raw.Fee = account.ShardID(shard), g.nonces[k], assetcap.Units(1)
 	chain := g.node(shard).p.ExecutionModel().(*account.Engine).Chain()
 	if e := raw.Sign(g.ctx, suite.Key(u.key), chain); e != nil {
 		g.t.Fatal(e)
@@ -137,17 +137,17 @@ func (g *govNet) replacement(id uint64, keepIDs bool) ([]valcap.Member, []*clust
 // the activation height on, finality resumes and the neighbors follow.
 func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 	const k = 3
-	gov := account.GovernanceConfig{MinStake: 100, FaultSlots: 6, ActivationDelay: 2*k + 1}
+	gov := account.GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 6, ActivationDelay: 2*k + 1}
 	g := newGovNet(t, ids, k, gov)
 	parent := down >> 1
 	c := g.shards[down]
 	g.steps(2)
 	for name, amount := range map[string]uint64{"a": 400, "b": 300, "c": 300} {
-		g.submit(parent, name, account.Transaction{Kind: account.KindStake, Amount: amount})
+		g.submit(parent, name, account.Transaction{Kind: account.KindStake, Amount: assetcap.Units(amount)})
 	}
 	g.step()
 	g.state(parent, func(s core.StateReader) {
-		if _, total, _ := account.ReadStake(g.ctx, s, g.stakers["a"].addr); total != 1_000 {
+		if _, total, _ := account.ReadStake(g.ctx, s, g.stakers["a"].addr); total != assetcap.Units(1_000) {
 			t.Fatalf("total stake %d", total)
 		}
 	})
@@ -303,11 +303,11 @@ func TestGovernedMiddleKeySwitch(t *testing.T) {
 // later one would need linked rollback across shards.)
 func TestGovernanceVoteBlockOrphaned(t *testing.T) {
 	const k = 8
-	gov := account.GovernanceConfig{MinStake: 100, FaultSlots: 2, ActivationDelay: 12}
+	gov := account.GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 2, ActivationDelay: 12}
 	g := newGovNet(t, []uint64{1, 2}, k, gov)
 	g.steps(2)
 	for name, amount := range map[string]uint64{"a": 400, "b": 300, "c": 300} {
-		g.submit(1, name, account.Transaction{Kind: account.KindStake, Amount: amount})
+		g.submit(1, name, account.Transaction{Kind: account.KindStake, Amount: assetcap.Units(amount)})
 	}
 	g.step()
 	set, joined := g.replacement(2, false)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -63,8 +62,8 @@ func newPlatform(t *testing.T, n int) *platform {
 	p.users["bob"] = xsUser(1, 'b')   // shard 1
 	p.users["dave"] = xsUser(1, 'd')  // shard 1
 	alloc := map[uint64][]assetcap.Allocation{
-		0: {{Address: p.users["alice"].addr, Amount: xsGenesis}, {Address: p.users["carol"].addr, Amount: xsGenesis}},
-		1: {{Address: p.users["bob"].addr, Amount: xsGenesis}},
+		0: {{Address: p.users["alice"].addr, Amount: assetcap.Units(xsGenesis)}, {Address: p.users["carol"].addr, Amount: assetcap.Units(xsGenesis)}},
+		1: {{Address: p.users["bob"].addr, Amount: assetcap.Units(xsGenesis)}},
 	}
 	// The verifier is a dependency of every shard's model but its
 	// configuration needs every shard's binding; bindings do not depend on the
@@ -93,7 +92,7 @@ func newPlatform(t *testing.T, n int) *platform {
 		sources = append(sources, SourceShard{Shard: s + 1, Binding: gv.Header.Binding, Members: c.members})
 		specs = append(specs, c)
 		for _, a := range alloc[s] {
-			p.genesis[s] += a.Amount
+			p.genesis[s] += u64(a.Amount)
 		}
 	}
 	v, e := NewSourceVerifier(SourceVerifierConfig{Shards: sources}, SourceVerifierDeps{Verifier: &suite.Verifier{}})
@@ -173,14 +172,14 @@ func (p *platform) balance(name string) uint64 {
 	if e != nil {
 		p.t.Fatal(e)
 	}
-	return b
+	return u64(b)
 }
 
 // xtransfer signs a cross-shard transfer and gossips it on the sender's shard.
 func (p *platform) xtransfer(from, to string, amount, fee uint64) core.Transaction {
 	u, v := p.users[from], p.users[to]
 	u.nonce++
-	raw := account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(u.home + 1), DstShard: account.ShardID(v.home + 1), Nonce: u.nonce, To: v.addr, Amount: amount, Fee: fee}
+	raw := account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(u.home + 1), DstShard: account.ShardID(v.home + 1), Nonce: u.nonce, To: v.addr, Amount: assetcap.Units(amount), Fee: assetcap.Units(fee)}
 	if e := raw.Sign(p.ctx, suite.Key(u.key), p.chain(u.home)); e != nil {
 		p.t.Fatal(e)
 	}
@@ -245,7 +244,8 @@ func (p *platform) conserve() {
 			st := p.state(s, final)
 			var sum uint64
 			e := st.Scan(p.ctx, []byte("model/account/address/"), func(_, v []byte) error {
-				sum += binary.BigEndian.Uint64(v[:8])
+				b, _ := assetcap.AmountFromBytes(v[:assetcap.AmountSize])
+				sum += u64(b)
 				return nil
 			})
 			if e != nil {
@@ -255,7 +255,7 @@ func (p *platform) conserve() {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if sum+sup.Burned+sup.Out-sup.In != p.genesis[s] {
+			if sum+u64(sup.Burned)+u64(sup.Out)-u64(sup.In) != p.genesis[s] {
 				t.Fatalf("shard %d (final=%v) supply broken: balances %d burned %d out %d in %d genesis %d", s, final, sum, sup.Burned, sup.Out, sup.In, p.genesis[s])
 			}
 			if !final {
@@ -264,7 +264,7 @@ func (p *platform) conserve() {
 		}
 	}
 	// Only 0→1 and 1→0 flows exist among running shards.
-	if supplies[1].In > supplies[0].Out || supplies[0].In > supplies[1].Out {
+	if supplies[0].Out.Less(supplies[1].In) || supplies[1].Out.Less(supplies[0].In) {
 		t.Fatalf("credited more than emitted: %+v", supplies)
 	}
 }
@@ -390,7 +390,7 @@ func TestCrossShardDuplicateClaims(t *testing.T) {
 		t.Fatal("duplicate credit", p.balance("bob"), p.balance("dave"), len(p.shards[1].pool))
 	}
 	sup, _ := account.ReadSupply(p.ctx, p.state(1, false))
-	if sup.In != 30 {
+	if sup.In != assetcap.Units(30) {
 		t.Fatal("inbound total", sup.In)
 	}
 	// A block that includes a consumed claim is invalid as a whole.
@@ -521,13 +521,13 @@ func TestCrossShardForgedClaims(t *testing.T) {
 	}
 	forgedKey := ed25519.NewKeyFromSeed(make([]byte, 32))
 	cases := map[string]shardcap.Claim{
-		"amount":    edit(func(c *shardcap.Claim) { c.Messages[0].Amount = 5000 }),
+		"amount":    edit(func(c *shardcap.Claim) { c.Messages[0].Amount = assetcap.Units(5000) }),
 		"recipient": edit(func(c *shardcap.Claim) { c.Messages[0].To = p.users["dave"].addr }),
 		"sequence":  edit(func(c *shardcap.Claim) { c.Messages[0].Seq = 2 }),
 		"source-2":  edit(func(c *shardcap.Claim) { c.Messages[0].Src = 3 }),
 		// Rewrite the source header to commit a forged message instead.
 		"outbox": edit(func(c *shardcap.Claim) {
-			c.Messages[0].Amount = 5000
+			c.Messages[0].Amount = assetcap.Units(5000)
 			c.Messages[0].Index, c.Messages[0].Path, c.Total = 0, nil, 1
 			editProof(func(sp *SourceProof) {
 				sp.Headers[0].Outbox = shardcap.MerkleRoot([][]byte{c.Messages[0].ID(p.id)})
@@ -583,8 +583,8 @@ func TestCrossShardForgedClaims(t *testing.T) {
 	// Transfers with a misplaced destination shard (T-WS-3) never sign.
 	u := p.users["alice"]
 	for _, raw := range []account.Transaction{
-		{Kind: account.KindTransfer, Shard: account.ShardID(1), DstShard: account.ShardID(2), Nonce: u.nonce + 1, To: p.users["bob"].addr, Amount: 1},
-		{Kind: account.KindXTransfer, Shard: account.ShardID(1), Nonce: u.nonce + 1, To: p.users["carol"].addr, Amount: 1},
+		{Kind: account.KindTransfer, Shard: account.ShardID(1), DstShard: account.ShardID(2), Nonce: u.nonce + 1, To: p.users["bob"].addr, Amount: assetcap.Units(1)},
+		{Kind: account.KindXTransfer, Shard: account.ShardID(1), Nonce: u.nonce + 1, To: p.users["carol"].addr, Amount: assetcap.Units(1)},
 	} {
 		if e := raw.Sign(p.ctx, suite.Key(u.key), p.chain(0)); e == nil {
 			t.Fatalf("kind %d with destination %v signed", raw.Kind, raw.DstShard)

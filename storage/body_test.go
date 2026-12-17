@@ -5,6 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"path/filepath"
+	"testing"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	"github.com/lengzhao/GoChainKit/core"
@@ -17,8 +20,6 @@ import (
 	materializer "github.com/lengzhao/GoChainKit/replication/materializer"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	transactions "github.com/lengzhao/GoChainKit/storage/archive"
-	"path/filepath"
-	"testing"
 )
 
 type switchSource struct {
@@ -42,7 +43,7 @@ func (s *switchSource) Transaction(ctx context.Context, id core.ID) (core.Transa
 func TestReferenceLedgerArchiveReopenAndMissing(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{1}, 32))
-	m, _ := account.New(account.Config{Signatures: gcked.Verifier{}, Network: "ref-ledger", Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key[32:]), Amount: 100}}})
+	m, _ := account.New(account.Config{Signatures: gcked.Verifier{}, Network: "ref-ledger", Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key[32:]), Amount: assetcap.Units(100)}}})
 	rule, _ := pow.New(pow.Config{})
 	p, _ := composed.NewPoW(composed.Config{Network: "ref-ledger", GenesisTime: 1700000000, ReferenceBody: true}, m, rule, rule)
 	if _, e := storage.NewKV(storage.KVConfig{}, storage.KVDeps{Protocol: p, Backend: testbackend.Bolt(t, filepath.Join(t.TempDir(), "bad.db"))}); e == nil {
@@ -66,7 +67,7 @@ func TestReferenceLedgerArchiveReopenAndMissing(t *testing.T) {
 	}
 	head, _ := s.Head(ctx)
 	parent, _ := s.Block(ctx, head)
-	tx := accountTx(t, m, key, account.Transaction{Nonce: 1, Amount: 7, To: assetcap.Address{2}})
+	tx := accountTx(t, m, key, account.Transaction{Nonce: 1, Amount: assetcap.Units(7), To: assetcap.Address{2}})
 	draft, e := p.Draft(ctx, parent, []core.Transaction{tx})
 	if e != nil {
 		t.Fatal(e)
@@ -100,7 +101,7 @@ func TestReferenceLedgerArchiveReopenAndMissing(t *testing.T) {
 		t.Fatal(e)
 	}
 	// A valid side branch must retain its own body even when it is not canonical.
-	sideTx := accountTx(t, m, key, account.Transaction{Nonce: 1, Amount: 8, To: assetcap.Address{3}})
+	sideTx := accountTx(t, m, key, account.Transaction{Nonce: 1, Amount: assetcap.Units(8), To: assetcap.Address{3}})
 	sdraft, e := p.Draft(ctx, parent, []core.Transaction{sideTx})
 	if e != nil {
 		t.Fatal(e)

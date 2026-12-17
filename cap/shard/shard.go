@@ -11,6 +11,8 @@ import (
 	"encoding/binary"
 	"fmt"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -26,33 +28,36 @@ type Message struct {
 	Src, Dst uint64
 	Seq      uint64
 	From, To [32]byte
-	Amount   uint64
+	Amount   assetcap.Amount
 	TxID     []byte
 }
 
 // Validate checks the shape of a message without platform context.
 func (m Message) Validate() error {
-	if m.Src == 0 || m.Dst == 0 || m.Src == m.Dst || m.Seq == 0 || m.Amount == 0 || len(m.TxID) != HashSize {
+	if m.Src == 0 || m.Dst == 0 || m.Src == m.Dst || m.Seq == 0 || m.Amount.IsZero() || len(m.TxID) != HashSize {
 		return fmt.Errorf("invalid cross-shard message")
 	}
 	return nil
 }
 
+// messageSize is Src ‖ Dst ‖ Seq ‖ From ‖ To ‖ u128 Amount ‖ TxID.
+const messageSize = 8 + 8 + 8 + 32 + 32 + assetcap.AmountSize + HashSize
+
 // Encode is the canonical, fixed-layout message encoding.
 func (m Message) Encode() []byte {
-	out := make([]byte, 0, 8+8+8+32+32+8+HashSize)
+	out := make([]byte, 0, messageSize)
 	out = binary.BigEndian.AppendUint64(out, m.Src)
 	out = binary.BigEndian.AppendUint64(out, m.Dst)
 	out = binary.BigEndian.AppendUint64(out, m.Seq)
 	out = append(out, m.From[:]...)
 	out = append(out, m.To[:]...)
-	out = binary.BigEndian.AppendUint64(out, m.Amount)
+	out = m.Amount.Append(out)
 	return append(out, m.TxID...)
 }
 
 // DecodeMessage inverts Encode.
 func DecodeMessage(data []byte) (Message, error) {
-	if len(data) != 8+8+8+32+32+8+HashSize {
+	if len(data) != messageSize {
 		return Message{}, fmt.Errorf("invalid cross-shard message encoding")
 	}
 	var m Message
@@ -61,16 +66,16 @@ func DecodeMessage(data []byte) (Message, error) {
 	m.Seq = binary.BigEndian.Uint64(data[16:])
 	copy(m.From[:], data[24:56])
 	copy(m.To[:], data[56:88])
-	m.Amount = binary.BigEndian.Uint64(data[88:])
-	m.TxID = bytes.Clone(data[96:])
+	m.Amount, _ = assetcap.AmountFromBytes(data[88:104])
+	m.TxID = bytes.Clone(data[104:])
 	return m, m.Validate()
 }
 
-// ID = sha256("gochainkit/shard/msg/v1\0" ‖ PlatformID ‖ Encode). Binding the
+// ID = sha256("gochainkit/shard/msg/v2\0" ‖ PlatformID ‖ Encode). Binding the
 // platform keeps leaves of different platforms disjoint.
 func (m Message) ID(platform []byte) []byte {
 	h := sha256.New()
-	h.Write([]byte("gochainkit/shard/msg/v1\x00"))
+	h.Write([]byte("gochainkit/shard/msg/v2\x00"))
 	h.Write(platform)
 	h.Write(m.Encode())
 	return h.Sum(nil)

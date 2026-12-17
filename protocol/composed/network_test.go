@@ -5,6 +5,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"fmt"
+	"path/filepath"
+	"reflect"
+	"testing"
+	"time"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -30,10 +35,6 @@ import (
 	materializer "github.com/lengzhao/GoChainKit/replication/materializer"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	transactions "github.com/lengzhao/GoChainKit/storage/archive"
-	"path/filepath"
-	"reflect"
-	"testing"
-	"time"
 )
 
 type composedNode struct {
@@ -182,9 +183,9 @@ func TestComposedAccountUTXORealNetworkAndRestart(t *testing.T) {
 			var engine model.Engine
 			var tx core.Transaction
 			if kind == "account" {
-				engine = accountEngine(t, "real-"+kind, assetcap.Allocation{Address: owner, Amount: 100})
+				engine = accountEngine(t, "real-"+kind, assetcap.Allocation{Address: owner, Amount: assetcap.Units(100)})
 			} else if kind == "utxo" {
-				m, _ := utxo.New(utxo.Config{Network: "real-" + kind, Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
+				m, _ := utxo.New(utxo.Config{Network: "real-" + kind, Allocations: []assetcap.Allocation{{Address: owner, Amount: assetcap.Units(100)}}})
 				engine = m
 				raw := utxo.Transaction{Network: "real-" + kind, Inputs: []utxo.Input{{Previous: m.GenesisOutpoints()[0]}}, Outputs: []utxo.Output{{To: to, Amount: 30}, {To: owner, Amount: 68}}}
 				if e := raw.Sign(key); e != nil {
@@ -199,13 +200,13 @@ func TestComposedAccountUTXORealNetworkAndRestart(t *testing.T) {
 			if kind == "counter" {
 				reward = 0
 			}
-			rule, _ := pow.New(pow.Config{RetargetInterval: 100, TargetSpacing: 10, InitialReward: reward})
+			rule, _ := pow.New(pow.Config{RetargetInterval: 100, TargetSpacing: 10, InitialReward: assetcap.Units(reward)})
 			p, e := composed.NewPoW(composed.Config{Network: "real-" + kind, GenesisTime: 1700000000, Producer: miner[:]}, engine, rule, rule)
 			if e != nil {
 				t.Fatal(e)
 			}
 			if m, ok := engine.(*account.Engine); ok {
-				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, To: to, Amount: 30, Fee: 2})
+				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, To: to, Amount: assetcap.Units(30), Fee: assetcap.Units(2)})
 			}
 			root := t.TempDir()
 			nodes := []*composedNode{startNode(t, p, filepath.Join(root, "0")), startNode(t, p, filepath.Join(root, "1"))}

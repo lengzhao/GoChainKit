@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
 	"github.com/lengzhao/GoChainKit/api"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
@@ -11,14 +15,11 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	storage "github.com/lengzhao/GoChainKit/storage"
-	"net/http"
-	"net/http/httptest"
-	"testing"
 )
 
 func TestAddressBalanceAnchoredAndPaged(t *testing.T) {
 	owner := assetcap.Address{1}
-	engine, _ := utxo.New(utxo.Config{Network: "api", Allocations: []assetcap.Allocation{{Address: owner, Amount: 30}, {Address: owner, Amount: 40}}})
+	engine, _ := utxo.New(utxo.Config{Network: "api", Allocations: []assetcap.Allocation{{Address: owner, Amount: assetcap.Units(30)}, {Address: owner, Amount: assetcap.Units(40)}}})
 	rule, _ := pow.New(pow.Config{})
 	p, err := composed.NewPoW(composed.Config{Network: "api", GenesisTime: 1700000000}, engine, rule, rule)
 	if err != nil {

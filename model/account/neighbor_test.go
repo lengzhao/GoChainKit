@@ -60,7 +60,7 @@ func genesisOf(t *testing.T, e *Engine) modeltest.Reader {
 
 func credit(origin, dst uint64, tag byte, to assetcap.Address, amount uint64) shardcap.Envelope {
 	return shardcap.Envelope{Version: shardcap.EnvelopeVersion, Kind: shardcap.KindTransfer, Platform: neighborPlatform, Origin: origin, OriginTx: [32]byte{tag},
-		Dst: dst, NextHop: dst, Payload: shardcap.Transfer{To: to, Amount: amount}.Encode()}
+		Dst: dst, NextHop: dst, Payload: shardcap.Transfer{To: to, Amount: assetcap.Units(amount)}.Encode()}
 }
 
 // disposition is the disposition of a transaction error; ok is false for
@@ -84,8 +84,8 @@ func TestNeighborCreditsBeforeTransactions(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	addr := assetcap.Address(Transaction{}.withKey(key).Sender())
-	e, env := neighborEngine(t, 2, 10, nil, assetcap.Allocation{Address: addr, Amount: 3})
-	spend := signed(t, e, key, Transaction{Nonce: 1, To: assetcap.Address{9}, Amount: 10, Fee: 1})
+	e, env := neighborEngine(t, 2, 10, nil, assetcap.Allocation{Address: addr, Amount: assetcap.Units(3)})
+	spend := signed(t, e, key, Transaction{Nonce: 1, To: assetcap.Address{9}, Amount: assetcap.Units(10), Fee: assetcap.Units(1)})
 	if _, err := e.ExecuteInContext(ctx, genesisOf(t, e), []core.Transaction{spend}, env); !is(err, core.TransactionDeferred) {
 		t.Fatalf("spend without credit: %v", err)
 	}
@@ -94,10 +94,10 @@ func TestNeighborCreditsBeforeTransactions(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := modeltest.Reader(tr.Writes)
-	if a, _ := ReadAccount(ctx, state, addr); a.Balance != 1 || a.Nonce != 1 {
+	if a, _ := ReadAccount(ctx, state, addr); a.Balance != assetcap.Units(1) || a.Nonce != 1 {
 		t.Fatalf("sender %+v", a)
 	}
-	if f, _ := ReadSupply(ctx, state); f.In != 9 || f.Burned != 1 {
+	if f, _ := ReadSupply(ctx, state); f.In != assetcap.Units(9) || f.Burned != assetcap.Units(1) {
 		t.Fatalf("supply %+v", f)
 	}
 	// An empty block credits all the same.
@@ -105,7 +105,7 @@ func TestNeighborCreditsBeforeTransactions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if a, _ := ReadAccount(ctx, modeltest.Reader(tr.Writes), addr); a.Balance != 11 || a.Nonce != 0 {
+	if a, _ := ReadAccount(ctx, modeltest.Reader(tr.Writes), addr); a.Balance != assetcap.Units(11) || a.Nonce != 0 {
 		t.Fatalf("empty block credit %+v", a)
 	}
 	// A message for another shard cannot be credited here.
@@ -120,9 +120,9 @@ func TestNeighborOutbound(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	addr := assetcap.Address(Transaction{}.withKey(key).Sender())
-	e, env := neighborEngine(t, 2, 10, FeeTable{{CrossTransfer: 2}}, assetcap.Allocation{Address: addr, Amount: 100})
+	e, env := neighborEngine(t, 2, 10, FeeTable{{CrossTransfer: assetcap.Units(2)}}, assetcap.Allocation{Address: addr, Amount: assetcap.Units(100)})
 	x := func(nonce uint64, dst uint64, fee uint64) core.Transaction {
-		return signed(t, e, key, Transaction{Kind: KindXTransfer, DstShard: ShardID(dst), Nonce: nonce, To: addr, Amount: 5, Fee: fee})
+		return signed(t, e, key, Transaction{Kind: KindXTransfer, DstShard: ShardID(dst), Nonce: nonce, To: addr, Amount: assetcap.Units(5), Fee: assetcap.Units(fee)})
 	}
 	tr, err := e.ExecuteInContext(ctx, genesisOf(t, e), []core.Transaction{x(1, 1, 2), x(2, 4, 2)}, env)
 	if err != nil {
@@ -132,10 +132,10 @@ func TestNeighborOutbound(t *testing.T) {
 	if err != nil || len(out) != 2 || out[0].Dst != 1 || out[1].Dst != 4 || string(out[0].OriginTx[:]) != string(x(1, 1, 2).ID()) {
 		t.Fatalf("envelopes %+v %v", out, err)
 	}
-	if p, _ := shardcap.DecodeTransfer(out[0].Payload); p.From != addr || p.To != addr || p.Amount != 5 {
+	if p, _ := shardcap.DecodeTransfer(out[0].Payload); p.From != addr || p.To != addr || p.Amount != assetcap.Units(5) {
 		t.Fatalf("payload %+v", p)
 	}
-	if a, _ := ReadAccount(ctx, modeltest.Reader(tr.Writes), addr); a.Balance != 86 || a.Nonce != 2 {
+	if a, _ := ReadAccount(ctx, modeltest.Reader(tr.Writes), addr); a.Balance != assetcap.Units(86) || a.Nonce != 2 {
 		t.Fatalf("sender %+v", a)
 	}
 	for name, c := range map[string]struct {
@@ -163,9 +163,9 @@ func TestFeeTableByHeight(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	addr := assetcap.Address(Transaction{}.withKey(key).Sender())
-	fees := FeeTable{{Transfer: 5}, {From: 20, Transfer: 9}}
-	e, env := neighborEngine(t, 2, 0, fees, assetcap.Allocation{Address: addr, Amount: 100})
-	tx := signed(t, e, key, Transaction{Nonce: 1, To: assetcap.Address{9}, Amount: 1, Fee: 5})
+	fees := FeeTable{{Transfer: assetcap.Units(5)}, {From: 20, Transfer: assetcap.Units(9)}}
+	e, env := neighborEngine(t, 2, 0, fees, assetcap.Allocation{Address: addr, Amount: assetcap.Units(100)})
+	tx := signed(t, e, key, Transaction{Nonce: 1, To: assetcap.Address{9}, Amount: assetcap.Units(1), Fee: assetcap.Units(5)})
 	state := genesisOf(t, e)
 	for h, want := range map[uint64]error{19: nil, 20: core.ErrInvalidTransaction} {
 		_, admit := e.CheckAdmission(ctx, state, tx, env.at(h))
@@ -183,7 +183,7 @@ func TestFeeTableByHeight(t *testing.T) {
 		}
 	}
 	// Fees are consensus rules: they enter the protocol version.
-	other, _ := neighborEngine(t, 2, 0, FeeTable{{Transfer: 5}, {From: 20, Transfer: 10}})
+	other, _ := neighborEngine(t, 2, 0, FeeTable{{Transfer: assetcap.Units(5)}, {From: 20, Transfer: assetcap.Units(10)}})
 	if e.Protocol() == other.Protocol() {
 		t.Fatal("fee table not bound")
 	}
@@ -192,7 +192,7 @@ func TestFeeTableByHeight(t *testing.T) {
 // The neighbor protocol has no claims: they are invalid on every path.
 func TestNeighborRejectsClaims(t *testing.T) {
 	e, env := neighborEngine(t, 2, 10, nil)
-	claim, err := ClaimTransaction(e.Chain(), shardcap.Claim{Proof: []byte{1}, Total: 1, Messages: []shardcap.ClaimedMessage{{Message: shardcap.Message{Src: 1, Dst: 2, Seq: 1, Amount: 1, TxID: make([]byte, 32)}}}})
+	claim, err := ClaimTransaction(e.Chain(), shardcap.Claim{Proof: []byte{1}, Total: 1, Messages: []shardcap.ClaimedMessage{{Message: shardcap.Message{Src: 1, Dst: 2, Seq: 1, Amount: assetcap.Units(1), TxID: make([]byte, 32)}}}})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -4,6 +4,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
@@ -12,9 +16,6 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	storage "github.com/lengzhao/GoChainKit/storage"
-	"path/filepath"
-	"testing"
-	"time"
 )
 
 func TestMatureCoinbaseFeesReorgAndReopen(t *testing.T) {
@@ -24,7 +25,7 @@ func TestMatureCoinbaseFeesReorgAndReopen(t *testing.T) {
 	recipient := assetcap.Address{9}
 	engine, _ := utxo.New(utxo.Config{Network: "mature-reorg", CoinbaseMaturity: 2})
 	clock := int64(1700000000)
-	rule, err := pow.New(pow.Config{RetargetInterval: 100, InitialReward: 50, Clock: func() time.Time { return time.Unix(clock+100, 0) }})
+	rule, err := pow.New(pow.Config{RetargetInterval: 100, InitialReward: assetcap.Units(50), Clock: func() time.Time { return time.Unix(clock+100, 0) }})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
 	sc "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
@@ -27,7 +29,7 @@ func TestAdjacentTransferQuery(t *testing.T) {
 		{"badParent", "incomplete", false}, {"badFinal", "incomplete", false}, {"notCarried", "incomplete", false}, {"listOffline", "incomplete", false}, {"badList", "incomplete", false}, {"dstListOffline", "credited", false},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
-			m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindTransfer, Origin: 1, NextHop: 2, Dst: 2, Platform: mf.PlatformID(), Payload: sc.Transfer{Amount: 42}.Encode()}
+			m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindTransfer, Origin: 1, NextHop: 2, Dst: 2, Platform: mf.PlatformID(), Payload: sc.Transfer{Amount: assetcap.Units(42)}.Encode()}
 			for i := range m.OriginTx {
 				m.OriginTx[i] = 0xab
 			}
@@ -153,7 +155,7 @@ func TestAdjacentTransferQuery(t *testing.T) {
 
 func TestOutboxPageLimits(t *testing.T) {
 	id := core.ID(strings.Repeat("a", 32))
-	m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindTransfer, Origin: 1, NextHop: 2, Dst: 2, Payload: sc.Transfer{Amount: 1}.Encode()}
+	m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindTransfer, Origin: 1, NextHop: 2, Dst: 2, Payload: sc.Transfer{Amount: assetcap.Units(1)}.Encode()}
 	for _, mode := range []string{"valid", "count", "pages", "limit", "empty", "overflow"} {
 		t.Run(mode, func(t *testing.T) {
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

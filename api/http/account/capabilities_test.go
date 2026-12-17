@@ -2,6 +2,10 @@ package account_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+
 	btcwire "github.com/btcsuite/btcd/wire/v2"
 	"github.com/ethereum/go-ethereum/common"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -11,9 +15,8 @@ import (
 	evmquery "github.com/lengzhao/GoChainKit/cap/query/evm"
 	utxoquery "github.com/lengzhao/GoChainKit/cap/query/utxo"
 	"github.com/lengzhao/GoChainKit/core"
-	"net/http"
-	"net/http/httptest"
-	"strings"
+
+	"testing"
 
 	accountapi "github.com/lengzhao/GoChainKit/api/http/account"
 	bitcoinapi "github.com/lengzhao/GoChainKit/api/http/bitcoin"
@@ -24,7 +27,6 @@ import (
 	"github.com/lengzhao/GoChainKit/model/bitcoin"
 	"github.com/lengzhao/GoChainKit/model/evm"
 	"github.com/lengzhao/GoChainKit/model/utxo"
-	"testing"
 )
 
 type queryProvider struct {
@@ -65,7 +67,7 @@ func TestRoutesRejectTypedNilActiveModels(t *testing.T) {
 type accountQueryEngine struct{ modelcap.Engine }
 
 func (accountQueryEngine) ReadAccount(context.Context, core.StateReader, assetcap.Address) (accountquery.AccountState, error) {
-	return accountquery.AccountState{Balance: 23, Nonce: 7}, nil
+	return accountquery.AccountState{Balance: assetcap.Units(23), Nonce: 7}, nil
 }
 
 type bitcoinQueryEngine struct {

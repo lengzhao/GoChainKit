@@ -6,6 +6,8 @@ import (
 	"slices"
 	"testing"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 
 	"github.com/lengzhao/GoChainKit/protocol/composed"
@@ -89,9 +91,9 @@ func TestFeesEnterBindings(t *testing.T) {
 	if feeTable(&mf.Shards[0]) != nil {
 		t.Fatal("a manifest without fees yields a fee table")
 	}
-	mf.Shards[1].Fees = shard.Fees{Transfer: 5, CrossTransfer: 7, GasPrice: 2}
+	mf.Shards[1].Fees = shard.Fees{Transfer: assetcap.Units(5), CrossTransfer: assetcap.Units(7), GasPrice: assetcap.Units(2)}
 	got := feeTable(&mf.Shards[1])
-	if len(got) != 1 || got[0].From != 0 || got[0].Transfer != 5 || got[0].CrossTransfer != 7 || got[0].GasPrice != 2 {
+	if len(got) != 1 || got[0].From != 0 || got[0].Transfer != assetcap.Units(5) || got[0].CrossTransfer != assetcap.Units(7) || got[0].GasPrice != assetcap.Units(2) {
 		t.Fatalf("fee table %+v", got)
 	}
 	after, e := Bindings(mf)

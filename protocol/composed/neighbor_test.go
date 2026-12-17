@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -50,7 +52,7 @@ func (m outboundCounter) OutboundEnvelopes(rs []core.Receipt) ([]shardcap.Envelo
 			return nil, e
 		}
 		out = append(out, shardcap.Envelope{Version: shardcap.EnvelopeVersion, Kind: shardcap.KindTransfer, Platform: m.platform, Origin: m.self,
-			OriginTx: sha256.Sum256([]byte(r.TransactionID)), Dst: uint64(n), NextHop: uint64(n), Payload: shardcap.Transfer{Amount: uint64(i + 1)}.Encode()})
+			OriginTx: sha256.Sum256([]byte(r.TransactionID)), Dst: uint64(n), NextHop: uint64(n), Payload: shardcap.Transfer{Amount: assetcap.Units(uint64(i + 1))}.Encode()})
 	}
 	return out, nil
 }

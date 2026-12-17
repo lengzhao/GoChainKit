@@ -2,10 +2,11 @@ package utxo
 
 import (
 	"context"
+	"testing"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/modeltest"
-	"testing"
 )
 
 type scanGuard struct {
@@ -22,7 +23,7 @@ func (s *scanGuard) Scan(ctx context.Context, prefix []byte, fn func([]byte, []b
 func TestCoinsUsesOwnerIndex(t *testing.T) {
 	ctx := context.Background()
 	owner := assetcap.Address{1}
-	e, _ := New(Config{Network: "index", Allocations: []assetcap.Allocation{{Address: owner, Amount: 3}, {Address: assetcap.Address{2}, Amount: 4}}})
+	e, _ := New(Config{Network: "index", Allocations: []assetcap.Allocation{{Address: owner, Amount: assetcap.Units(3)}, {Address: assetcap.Address{2}, Amount: assetcap.Units(4)}}})
 	state, _ := e.Genesis(ctx)
 	reader := &scanGuard{StateReader: modeltest.Reader(state)}
 	coins, err := e.Coins(ctx, reader, owner, 0)

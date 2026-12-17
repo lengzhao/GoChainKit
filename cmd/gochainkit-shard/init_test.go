@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
 	_ "github.com/lengzhao/GoChainKit/api"
 	_ "github.com/lengzhao/GoChainKit/api/height"
 	_ "github.com/lengzhao/GoChainKit/api/http"
@@ -265,7 +267,7 @@ func TestInitFees(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if mf.Shards[0].Fees != (shard.Fees{Transfer: 1, CrossTransfer: 3, GasPrice: 1}) || mf.Shards[1].Fees != (shard.Fees{Transfer: 2, CrossTransfer: 5, GasPrice: 2}) {
+	if mf.Shards[0].Fees != (shard.Fees{Transfer: assetcap.Units(1), CrossTransfer: assetcap.Units(3), GasPrice: assetcap.Units(1)}) || mf.Shards[1].Fees != (shard.Fees{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(5), GasPrice: assetcap.Units(2)}) {
 		t.Fatalf("fees %+v %+v", mf.Shards[0].Fees, mf.Shards[1].Fees)
 	}
 	for s := range uint64(2) {
@@ -274,7 +276,7 @@ func TestInitFees(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if !strings.Contains(string(data), "crossTransfer: "+[]string{"3", "5"}[s]) {
+		if !strings.Contains(string(data), `crossTransfer: "`+[]string{"3", "5"}[s]+`"`) {
 			t.Fatalf("shard %d config lacks its fees:\n%s", s, data)
 		}
 	}
@@ -339,13 +341,13 @@ func TestInitGovernance(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if g := mf.Governance; g == nil || *g != (shard.Governance{MinStake: 100, RootMinStake: 1000, FaultSlots: 30, ActivationDelay: 10}) {
+	if g := mf.Governance; g == nil || *g != (shard.Governance{MinStake: assetcap.Units(100), RootMinStake: assetcap.Units(1000), FaultSlots: 30, ActivationDelay: 10}) {
 		t.Fatalf("governance %+v", mf.Governance)
 	}
-	if c := shardConfig(mf, 1).Governance; c.MinStake != 1000 {
+	if c := shardConfig(mf, 1).Governance; c.MinStake != assetcap.Units(1000) {
 		t.Fatalf("root threshold %+v", c)
 	}
-	if c := shardConfig(mf, 3).Governance; c.MinStake != 100 || c.ActivationDelay != 10 {
+	if c := shardConfig(mf, 3).Governance; c.MinStake != assetcap.Units(100) || c.ActivationDelay != 10 {
 		t.Fatalf("shard 3 governance %+v", c)
 	}
 	// Full verification binds every shard's members under its prefix; the

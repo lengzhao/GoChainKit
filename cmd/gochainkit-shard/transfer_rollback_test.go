@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
 	sc "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	api "github.com/lengzhao/GoChainKit/internal/transferapi"
@@ -153,7 +155,7 @@ func TestAdjacentTransferAcrossRollbacks(t *testing.T) {
 	mf, _, _, _ := gatewayFixture(t)
 	K := mf.Delay()
 	tx := strings.Repeat("cd", 32)
-	m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindTransfer, Origin: 1, NextHop: 2, Dst: 2, Platform: mf.PlatformID(), Payload: sc.Transfer{Amount: 50}.Encode()}
+	m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindTransfer, Origin: 1, NextHop: 2, Dst: 2, Platform: mf.PlatformID(), Payload: sc.Transfer{Amount: assetcap.Units(50)}.Encode()}
 	raw, _ := hex.DecodeString(tx)
 	copy(m.OriginTx[:], raw)
 	other := m
@@ -212,7 +214,7 @@ func TestAdjacentTransferAcrossRollbacks(t *testing.T) {
 			// Never both: a read failure is not a contradiction.
 			ok = ok && !(h.Error != "" && h.Conflict != "")
 		}
-		if s.Status == api.TransferCredited && (s.Amount != 50 || s.Dst != 2) {
+		if s.Status == api.TransferCredited && (s.Amount != assetcap.Units(50) || s.Dst != 2) {
 			ok = false
 		}
 		if !ok {

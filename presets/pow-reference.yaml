@@ -6,7 +6,7 @@ model:
 verifier: {use: keystore/ed25519/verifier}
 rule:
   use: protocol/composed/pow
-  config: {retargetInterval: 20, targetSpacing: 10, initialReward: 50, halvingInterval: 100}
+  config: {retargetInterval: 20, targetSpacing: 10, initialReward: "50", halvingInterval: 100}
 protocol:
   use: protocol/composed/pow-protocol
   config: {referenceBody: true, network: composed-reference, genesisTime: 1700000000, producer: '0300000000000000000000000000000000000000000000000000000000000000', stateCommitment: state-tree/v1}

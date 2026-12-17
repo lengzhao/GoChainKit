@@ -9,6 +9,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/keystore"
 	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
@@ -17,9 +22,6 @@ import (
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"gopkg.in/yaml.v3"
-	"os"
-	"path/filepath"
-	"time"
 )
 
 //go:embed template.yaml
@@ -228,7 +230,7 @@ func configuration(c Config, m Manifest, node Node) ([]byte, error) {
 	config := func(id string, value any) { plugins[id].(map[string]any)["config"] = value }
 	data := filepath.Join(c.DataRoot, node.Name)
 	config("model", map[string]any{"coinbaseMaturity": 5})
-	config("rule", pow.Config{InitialBits: 0x207fffff, LimitBits: 0x207fffff, RetargetInterval: 20, TargetSpacing: 2, MedianWindow: 11, FutureDrift: 7200, InitialReward: 5000000000, HalvingInterval: 150, Currency: true})
+	config("rule", pow.Config{InitialBits: 0x207fffff, LimitBits: 0x207fffff, RetargetInterval: 20, TargetSpacing: 2, MedianWindow: 11, FutureDrift: 7200, InitialReward: assetcap.Units(5000000000), HalvingInterval: 150, Currency: true})
 	config("protocol", map[string]any{"network": Network, "genesisTime": m.GenesisTime, "producer": node.Address, "stateCommitment": "state-tree/v1"})
 	config("backend", map[string]any{"path": filepath.Join(data, "chain.db")})
 	config("keys", map[string]any{"directory": filepath.Join(data, "keys")})

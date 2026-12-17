@@ -21,7 +21,7 @@ type Transaction struct {
     Shard                uint32  // 执行分片：签名交易为 home(sender)，claim 为目标片，非分片链为 0
     Nonce                uint64
     To                   [32]byte
-    Amount, Fee          uint64
+    Amount, Fee          asset.Amount // uint128 最小单位，JSON 为带引号十进制（asset-amount.md）
     PublicKey, Signature []byte
     Claim                *shard.Claim // 仅 claim；claim 不签名
 }

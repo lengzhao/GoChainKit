@@ -9,7 +9,7 @@ model:
       "0x1a642f0e3c3af545e7acbd38b07251b3990914f1": {balance: "100000000000000000000"}
 rule:
   use: protocol/composed/pow
-  config: {retargetInterval: 20, targetSpacing: 10, initialReward: 0, halvingInterval: 100}
+  config: {retargetInterval: 20, targetSpacing: 10, initialReward: "0", halvingInterval: 100}
 protocol:
   use: protocol/composed/pow-protocol
   config: {network: native-evm, genesisTime: 1700000000, producer: '0300000000000000000000000000000000000000000000000000000000000000', stateCommitment: state-tree/v1}

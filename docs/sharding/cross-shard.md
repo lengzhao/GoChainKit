@@ -25,7 +25,7 @@ OutRoot = H(domain, platform, sourceShard, slot, nextHop, count, canonicalLength
 | 项 | 编码 |
 | --- | --- |
 | 消息信封 v3 | 大端：`u8 version=3 ‖ u16 kind ‖ platform[32] ‖ u64 origin ‖ originTx[32] ‖ u32 seq ‖ u64 dst ‖ u64 nextHop ‖ u32 len ‖ payload`，载荷 ≤ 1024 字节。kind=1 Transfer（seq 固定 0），kind=2 Call（[contracts.md](contracts.md)）；消息 ID = sha256(域 ‖ platform ‖ origin ‖ originTx ‖ seq)。未知版本或类型、尾随字节、origin = dst 均拒绝 |
-| Transfer 载荷 | `from[32] ‖ to[32] ‖ u64 amount`（amount > 0） |
+| Transfer 载荷 | `from[32] ‖ to[32] ‖ u128 amount`（16 字节大端，amount > 0，共 80 字节；[asset-amount.md](asset-amount.md)）。旧版 72 字节载荷按长度拒绝 |
 | OutRoot | `sha256("gochainkit/shard/out/v2\0" ‖ platform ‖ u64 source ‖ u64 globalSlot ‖ u64 nextHop ‖ u32 count ‖ (u32 len ‖ envelope)*)`，空列表同样有根 |
 | Header.Links | 固定 3 项，依次为父、左、右：`null` 表示该方向此槽没有邻片；`{"Out":…}` 表示边已存在但还没到引用期；`{"Ref":…,"Out":…}` 表示正在引用。分片模式下 `Header.Outbox` 为空 |
 | 每边上限 | 当槽活跃拓扑中经过该边的有序片对数 × `pairMessages`；超过上限则不能出块 |

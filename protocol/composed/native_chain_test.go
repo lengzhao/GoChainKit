@@ -41,7 +41,7 @@ func nativeFixtureFor(t *testing.T, kind string) nativeFixture {
 		key := ed25519.NewKeyFromSeed(make([]byte, 32))
 		owner := asset.AddressOf(key.Public().(ed25519.PublicKey))
 		recipient := assetcap.Address{2}
-		e, err := utxo.New(utxo.Config{Network: "native-utxo", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
+		e, err := utxo.New(utxo.Config{Network: "native-utxo", Allocations: []assetcap.Allocation{{Address: owner, Amount: assetcap.Units(100)}}})
 		if err != nil {
 			t.Fatal(err)
 		}

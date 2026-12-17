@@ -8,12 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"math"
 	"math/big"
 	"sort"
 	"time"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
 
 type Config struct {
@@ -23,7 +25,7 @@ type Config struct {
 	TargetSpacing    int64            `json:"targetSpacing"`
 	MedianWindow     int              `json:"medianWindow"`
 	FutureDrift      int64            `json:"futureDrift"`
-	InitialReward    uint64           `json:"initialReward"`
+	InitialReward    assetcap.Amount  `json:"initialReward"`
 	HalvingInterval  uint64           `json:"halvingInterval"`
 	Currency         bool             `json:"currency"`
 	Clock            func() time.Time `json:"-"`
@@ -102,16 +104,16 @@ func New(c Config) (*Rules, error) {
 	return &Rules{cfg: c, limit: limit, identity: "bitcoin-style-pow/v1/" + hex.EncodeToString(composed.DoubleHash(data))}, nil
 }
 func (r *Rules) ID() string    { return r.identity }
-func (r *Rules) Enabled() bool { return r.cfg.Currency || r.cfg.InitialReward > 0 }
-func (r *Rules) Reward(height uint64) (uint64, error) {
+func (r *Rules) Enabled() bool { return r.cfg.Currency || !r.cfg.InitialReward.IsZero() }
+func (r *Rules) Reward(height uint64) (assetcap.Amount, error) {
 	if height == 0 {
-		return 0, nil
+		return assetcap.Amount{}, nil
 	}
 	halvings := height / r.cfg.HalvingInterval
-	if halvings >= 64 {
-		return 0, nil
+	if halvings >= 128 {
+		return assetcap.Amount{}, nil
 	}
-	return r.cfg.InitialReward >> halvings, nil
+	return r.cfg.InitialReward.Rsh(uint(halvings)), nil
 }
 func (r *Rules) Genesis(h composed.Header) ([]byte, error) {
 	return EncodeProof(Proof{Bits: r.cfg.InitialBits, EpochStart: h.Timestamp}), nil

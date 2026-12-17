@@ -285,7 +285,7 @@ func newTreeNetWith(t *testing.T, spec treeSpec) *treeNet {
 		c.emptyBlocks = true
 		c.governed = spec.governance != nil
 		c.network = account.ShardNetwork(n.platform[:], id)
-		alloc := append([]assetcap.Allocation{{Address: n.user.addr, Amount: balance}}, spec.funded...)
+		alloc := append([]assetcap.Allocation{{Address: n.user.addr, Amount: assetcap.Units(balance)}}, spec.funded...)
 		self := id
 		c.model = func() (cmodel.Engine, error) {
 			return account.New(account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc,
@@ -401,7 +401,7 @@ func (n *treeNet) send(src, dst, amount uint64) core.Transaction {
 	n.t.Helper()
 	n.nonces[src]++
 	c := n.shards[src]
-	raw := account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(src), DstShard: account.ShardID(dst), Nonce: n.nonces[src], To: n.user.addr, Amount: amount, Fee: 1}
+	raw := account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(src), DstShard: account.ShardID(dst), Nonce: n.nonces[src], To: n.user.addr, Amount: assetcap.Units(amount), Fee: assetcap.Units(1)}
 	var node *clusterNode
 	for _, x := range c.nodes {
 		if x.online {
@@ -450,7 +450,7 @@ func (n *treeNet) balanceAt(x *clusterNode, b core.ID) uint64 {
 	if e != nil {
 		n.t.Fatal(e)
 	}
-	return a.Balance
+	return u64(a.Balance)
 }
 
 // inflow is shard id's cumulative inbound credit at block b.
@@ -466,7 +466,7 @@ func (n *treeNet) inflow(id uint64, b core.ID) uint64 {
 	if e != nil {
 		n.t.Fatal(e)
 	}
-	return f.In
+	return u64(f.In)
 }
 
 // credits maps each canonical height of shard id whose balance rose to the

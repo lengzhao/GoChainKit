@@ -53,11 +53,11 @@ func (n *neighborNet) conserved(genesis uint64, addrs ...assetcap.Address) {
 	for s := range 2 {
 		head := n.atHeight(s, n.shards[s].head(n.shards[s].nodes[0]).Header.Height)
 		for _, a := range addrs {
-			total += n.account(s, head, a).Balance
+			total += u64(n.account(s, head, a).Balance)
 		}
 		f := n.supply(s, head)
-		total += f.Burned + f.Out
-		in += f.In
+		total += u64(f.Burned) + u64(f.Out)
+		in += u64(f.In)
 	}
 	if total-in != genesis {
 		n.t.Fatalf("supply not conserved: %d ≠ %d", total-in, genesis)
@@ -114,11 +114,11 @@ func (n *neighborNet) includedAt(s int, tx core.Transaction, top uint64) uint64 
 }
 
 func xfer(shard, dst uint64, nonce, amount, fee uint64, to assetcap.Address) account.Transaction {
-	return account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(shard + 1), DstShard: account.ShardID(dst + 1), Nonce: nonce, To: to, Amount: amount, Fee: fee}
+	return account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(shard + 1), DstShard: account.ShardID(dst + 1), Nonce: nonce, To: to, Amount: assetcap.Units(amount), Fee: assetcap.Units(fee)}
 }
 
 func local(shard uint64, nonce, amount, fee uint64, to assetcap.Address) account.Transaction {
-	return account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(shard + 1), Nonce: nonce, To: to, Amount: amount, Fee: fee}
+	return account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(shard + 1), Nonce: nonce, To: to, Amount: assetcap.Units(amount), Fee: assetcap.Units(fee)}
 }
 
 // K=30: Alice (one key, one address on both chains: 100 on A, 7 on B) sends
@@ -131,8 +131,8 @@ func TestNeighborCreditAfterK(t *testing.T) {
 	}
 	const k = 30
 	n := newNeighborNetWith(t, neighborSpec{k: k, balances: [2]uint64{100, 7}, fees: [2]account.FeeTable{
-		{{Transfer: 2, CrossTransfer: 2}},
-		{{Transfer: 5, CrossTransfer: 5}},
+		{{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(2)}},
+		{{Transfer: assetcap.Units(5), CrossTransfer: assetcap.Units(5)}},
 	}})
 	alice, bob := n.user.addr, xsUser(1, 'b').addr
 	var x1, low, x2, x3, spend core.Transaction
@@ -167,22 +167,22 @@ func TestNeighborCreditAfterK(t *testing.T) {
 		}
 	}
 	a, b := func(h uint64) account.Account { return n.account(0, n.atHeight(0, h), alice) }, func(h uint64) account.Account { return n.account(1, n.atHeight(1, h), alice) }
-	if got := a(100); got.Balance != 68 || got.Nonce != 1 {
+	if got := a(100); got.Balance != assetcap.Units(68) || got.Nonce != 1 {
 		t.Fatalf("A100: %+v, want 68/1", got)
 	}
 	for h, want := range map[uint64]uint64{100: 7, 110: 1, 129: 1, 130: 31, 131: 31, 144: 31, 145: 6} {
-		if got := b(h); got.Balance != want {
+		if got := b(h); got.Balance != assetcap.Units(want) {
 			t.Fatalf("B%d balance %d, want %d", h, got.Balance, want)
 		}
 	}
 	if b(130).Nonce != 1 || b(145).Nonce != 2 {
 		t.Fatalf("B nonces %d/%d: credits must not move them", b(130).Nonce, b(145).Nonce)
 	}
-	if got := n.account(1, n.atHeight(1, 145), bob).Balance; got != 40 {
+	if got := n.account(1, n.atHeight(1, 145), bob).Balance; got != assetcap.Units(40) {
 		t.Fatalf("Bob on B: %d", got)
 	}
 	// B→A arrives at A140 the same way.
-	if a(139).Balance != 46 || a(140).Balance != 47 || a(140).Nonce != 2 {
+	if a(139).Balance != assetcap.Units(46) || a(140).Balance != assetcap.Units(47) || a(140).Nonce != 2 {
 		t.Fatalf("A139/A140: %+v %+v", a(139), a(140))
 	}
 	b130 := n.shards[1].block(n.shards[1].nodes[0], n.atHeight(1, 130))
@@ -190,10 +190,10 @@ func TestNeighborCreditAfterK(t *testing.T) {
 		t.Fatalf("B130 carries %d transactions, want an empty block", len(b130.Transactions))
 	}
 	// Each chain charged its own fees once: A 2+2, B 5+5.
-	if f := n.supply(0, n.atHeight(0, 150)); f.Burned != 4 || f.Out != 50 || f.In != 1 {
+	if f := n.supply(0, n.atHeight(0, 150)); f.Burned != assetcap.Units(4) || f.Out != assetcap.Units(50) || f.In != assetcap.Units(1) {
 		t.Fatalf("A supply %+v", f)
 	}
-	if f := n.supply(1, n.atHeight(1, 150)); f.Burned != 10 || f.Out != 1 || f.In != 50 {
+	if f := n.supply(1, n.atHeight(1, 150)); f.Burned != assetcap.Units(10) || f.Out != assetcap.Units(1) || f.In != assetcap.Units(50) {
 		t.Fatalf("B supply %+v", f)
 	}
 	// The member that crashed before B130 and recovered by importing agrees
@@ -215,8 +215,8 @@ func TestNeighborCreditAfterK(t *testing.T) {
 // charges each block the fees of its own height.
 func TestNeighborFeesByHeight(t *testing.T) {
 	n := newNeighborNetWith(t, neighborSpec{k: nbrK, balances: [2]uint64{100, 10}, fees: [2]account.FeeTable{
-		{{CrossTransfer: 2}},
-		{{Transfer: 5}, {From: 20, Transfer: 9}},
+		{{CrossTransfer: assetcap.Units(2)}},
+		{{Transfer: assetcap.Units(5)}, {From: 20, Transfer: assetcap.Units(9)}},
 	}})
 	alice, bob := n.user.addr, xsUser(1, 'b').addr
 	var t1, t2, x, t3 core.Transaction
@@ -244,12 +244,21 @@ func TestNeighborFeesByHeight(t *testing.T) {
 		}
 	}
 	for h, want := range map[uint64]uint64{10: 4, 20: 4, 21: 54, 22: 42} {
-		if got := n.account(1, n.atHeight(1, h), alice); got.Balance != want {
+		if got := n.account(1, n.atHeight(1, h), alice); got.Balance != assetcap.Units(want) {
 			t.Fatalf("B%d: %+v, want balance %d", h, got, want)
 		}
 	}
-	if f := n.supply(1, n.atHeight(1, 25)); f.Burned != 14 || f.In != 50 {
+	if f := n.supply(1, n.atHeight(1, 25)); f.Burned != assetcap.Units(14) || f.In != assetcap.Units(50) {
 		t.Fatalf("B supply %+v", f)
 	}
 	n.replay(1, 25)
+}
+
+// u64 narrows a test amount; fixtures stay below 2^64.
+func u64(a assetcap.Amount) uint64 {
+	v, ok := a.Uint64()
+	if !ok {
+		panic("test amount above 2^64")
+	}
+	return v
 }

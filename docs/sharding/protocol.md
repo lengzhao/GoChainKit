@@ -51,7 +51,7 @@ Header 增加按父、左子、右子固定顺序排列的引用向量，每方�
 
 建议使用账户 v3，签名域与交易 ID 均升级版本并绑定执行链创世 ID。签名覆盖交易类型、显式执行片 Shard、跨片目的片 DstShard（如有）、收款地址、金额、费用、nonce 及合约参数。纯单链的转账、部署、调用可省略 `Shard` 或显式使用 0。两者签名原文不同，签名后不可互换。JSON `null` 不属于规范编码。交易池、构块、导入和离线重放共用判定。
 
-分片网络要求 `model/account.Transaction.Shard` 显式填写有效正整数，`DstShard` 只用于 xtransfer 且必须不同于 `Shard`。签名域为 `account/tx` v3，交易 ID 前缀为 `gochainkit/account/tx/v3`。`checkKind` 只看签名中的片号；网关只按 `tx.Shard` 转发，节点返回的 421 原样转回，不改投。按地址的账户查询路由以及 probe/isolation 工具里剩下的 `Manifest.Home`，分别由 S3/S7 移除。
+分片网络要求 `model/account.Transaction.Shard` 显式填写有效正整数，`DstShard` 只用于 xtransfer 且必须不同于 `Shard`。签名域为 `account/tx` v4，交易 ID 前缀为 `gochainkit/account/tx/v4`（v4 = uint128 金额，见 asset-amount.md）。`checkKind` 只看签名中的片号；网关只按 `tx.Shard` 转发，节点返回的 421 原样转回，不改投。按地址的账户查询路由以及 probe/isolation 工具里剩下的 `Manifest.Home`，分别由 S3/S7 移除。
 
 | 操作 | 执行规则 |
 | --- | --- |

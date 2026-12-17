@@ -6,11 +6,12 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"fmt"
-	"github.com/lengzhao/GoChainKit/internal/routertest"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/internal/routertest"
 
 	"github.com/lengzhao/GoChainKit/api"
 	apihttp "github.com/lengzhao/GoChainKit/api/http"
@@ -98,7 +99,7 @@ func startAuthorityNode(t *testing.T, path string, producer int, clock func() ti
 }
 
 func authorityModel(t *testing.T, owner assetcap.Address) *account.Engine {
-	return accountEngine(t, "authority-network", assetcap.Allocation{Address: owner, Amount: 100})
+	return accountEngine(t, "authority-network", assetcap.Allocation{Address: owner, Amount: assetcap.Units(100)})
 }
 
 // startPoANode runs one PoA member over model; the chain network is the model's.
@@ -225,7 +226,7 @@ func TestAuthorityThreeNodesHTTPForkAndObserverRecovery(t *testing.T) {
 		return h
 	}
 	genesis := head(nodes[0])
-	tx := accountTx(t, nodes[0].protocol.ExecutionModel().(*account.Engine), sender, account.Transaction{Nonce: 1, To: recipient, Amount: 7})
+	tx := accountTx(t, nodes[0].protocol.ExecutionModel().(*account.Engine), sender, account.Transaction{Nonce: 1, To: recipient, Amount: assetcap.Units(7)})
 	wire, e := nodes[0].protocol.EncodeTransaction(tx)
 	if e != nil {
 		t.Fatal(e)
@@ -285,11 +286,11 @@ func TestAuthorityThreeNodesHTTPForkAndObserverRecovery(t *testing.T) {
 		}
 		defer s.Close()
 		a, e := account.Balance(ctx, s, owner)
-		if e != nil || a != 93 {
+		if e != nil || a != assetcap.Units(93) {
 			t.Fatalf("sender balance %d: %v", a, e)
 		}
 		a, e = account.Balance(ctx, s, recipient)
-		if e != nil || a != 7 {
+		if e != nil || a != assetcap.Units(7) {
 			t.Fatalf("recipient balance %d: %v", a, e)
 		}
 		b, e := n.ledger.Block(ctx, target)

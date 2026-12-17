@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/keystore"
@@ -56,9 +57,9 @@ type ShardLayout struct {
 
 // Faucet lists a shard's funded test accounts (all keys in one keystore).
 type Faucet struct {
-	Keystore string    `json:"keystore"`
-	Amount   uint64    `json:"amount"` // genesis balance of each account
-	Accounts []Account `json:"accounts"`
+	Keystore string          `json:"keystore"`
+	Amount   assetcap.Amount `json:"amount"` // genesis balance of each account
+	Accounts []Account       `json:"accounts"`
 }
 type Account struct {
 	Key     string `json:"key"`
@@ -182,13 +183,15 @@ func runInit(ctx context.Context, args []string) error {
 	p2pBase := f.Int("p2p-port", 19600, "first P2P port; shard s member i uses base+100*(s-1)+i")
 	apiBase := f.Int("api-port", 18600, "first API port; shard s member i uses base+100*(s-1)+i")
 	accounts := f.Int("accounts", 32, "funded test accounts per shard (0: none)")
-	balance := f.Uint64("balance", 1_000_000_000_000, "genesis balance of each test account")
+	balance := asset.Flag{Amount: assetcap.Units(1_000_000_000_000)}
+	f.Var(&balance, "balance", "genesis balance of each test account: smallest units (10^18 per coin) or coins with the \"coin\" suffix")
 	contracts := f.Bool("contracts", false, "enable Go contract transactions (contract/vm) on every shard")
 	locals := f.Int("local", 0, "members per shard (the last ones) running local verification against the full members; the rest verify every shard")
 	followP2P := f.Int("follow-p2p-port", 29600, "first P2P port of followed shards on full nodes")
 	followAPI := f.Int("follow-api-port", 28600, "first API port of followed shards on full nodes")
-	gov := f.String("governance", "", "enable stake governance as minStake:rootMinStake:faultSlots:activationDelay (slots; activationDelay > K)")
-	createFee := f.Uint64("create-fee", shard.DefaultCreateFee, "amount a root shard-creation request burns")
+	gov := f.String("governance", "", "enable stake governance as minStake:rootMinStake:faultSlots:activationDelay (stakes in smallest units or with the \"coin\" suffix; slots; activationDelay > K)")
+	createFee := asset.Flag{Amount: assetcap.Units(shard.DefaultCreateFee)}
+	f.Var(&createFee, "create-fee", "amount a root shard-creation request burns: smallest units or coins with the \"coin\" suffix")
 	publicity := f.Uint64("publicity-slots", 0, "minimum notice in slots between registering a shard and its activation (default 24 h)")
 	var fees feeFlags
 	f.Var(&fees, "fee", "initial fees of one chain as shard:transfer:crossTransfer:gasPrice, repeatable (default: no minimum)")
@@ -214,11 +217,11 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	var governance *shard.Governance
 	if *gov != "" {
-		var g shard.Governance
-		if n, e := fmt.Sscanf(*gov, "%d:%d:%d:%d", &g.MinStake, &g.RootMinStake, &g.FaultSlots, &g.ActivationDelay); e != nil || n != 4 {
-			return fmt.Errorf("--governance must be minStake:rootMinStake:faultSlots:activationDelay")
+		g, e := parseGovernance(*gov)
+		if e != nil {
+			return e
 		}
-		if *slot <= 0 || g.MinStake == 0 || g.RootMinStake < g.MinStake || g.FaultSlots == 0 || g.ActivationDelay <= uint64(*refDelay / *slot) {
+		if *slot <= 0 || g.MinStake.IsZero() || g.RootMinStake.Less(g.MinStake) || g.FaultSlots == 0 || g.ActivationDelay <= uint64(*refDelay / *slot) {
 			return fmt.Errorf("--governance needs positive stakes and fault slots, rootMinStake >= minStake and activationDelay above K")
 		}
 		governance = &g
@@ -238,10 +241,10 @@ func runInit(ctx context.Context, args []string) error {
 		mf.Contracts.Runtime = shard.ContractRuntime
 	}
 	mf.Governance = governance
-	mf.Management.CreateFee, mf.Management.PublicitySlots = *createFee, *publicity
+	mf.Management.CreateFee, mf.Management.PublicitySlots = createFee.Amount, *publicity
 	layout := Layout{Manifest: filepath.Join(root, "platform.yaml")}
 	faucetDir := filepath.Join(root, "faucet")
-	if *accounts < 0 || *accounts > 4096 || *accounts > 0 && *balance == 0 {
+	if *accounts < 0 || *accounts > 4096 || *accounts > 0 && balance.IsZero() {
 		return fmt.Errorf("accounts must be 0..4096 with a positive balance")
 	}
 	if *accounts > 0 {
@@ -272,7 +275,7 @@ func runInit(ctx context.Context, args []string) error {
 			})
 		}
 		if *accounts > 0 {
-			sl.Faucet = Faucet{Keystore: faucetDir, Amount: *balance}
+			sl.Faucet = Faucet{Keystore: faucetDir, Amount: balance.Amount}
 			// Accounts are per chain (protocol.md D4): the same keys are
 			// funded independently on every shard.
 			for k := 0; k < *accounts; k++ {
@@ -285,7 +288,7 @@ func runInit(ctx context.Context, args []string) error {
 					faucet = append(faucet, address)
 				}
 				address := faucet[k]
-				sh.Allocations = append(sh.Allocations, shard.Allocation{Address: shard.HexAddress(address), Amount: *balance})
+				sh.Allocations = append(sh.Allocations, shard.Allocation{Address: shard.HexAddress(address), Amount: balance.Amount})
 				sl.Faucet.Accounts = append(sl.Faucet.Accounts, Account{Key: name, Address: fmt.Sprintf("%x", address[:])})
 			}
 		}
@@ -468,10 +471,20 @@ type feeFlags map[uint64]shard.Fees
 func (f *feeFlags) String() string { return fmt.Sprint(map[uint64]shard.Fees(*f)) }
 
 func (f *feeFlags) Set(v string) error {
-	var s uint64
+	bad := fmt.Errorf("--fee %q: want shard:transfer:crossTransfer:gasPrice (amounts in smallest units or with the \"coin\" suffix)", v)
+	parts := strings.Split(v, ":")
+	if len(parts) != 4 {
+		return bad
+	}
+	s, e := strconv.ParseUint(parts[0], 10, 64)
+	if e != nil || strconv.FormatUint(s, 10) != parts[0] {
+		return bad
+	}
 	var fee shard.Fees
-	if n, e := fmt.Sscanf(v, "%d:%d:%d:%d", &s, &fee.Transfer, &fee.CrossTransfer, &fee.GasPrice); e != nil || n != 4 || fmt.Sprintf("%d:%d:%d:%d", s, fee.Transfer, fee.CrossTransfer, fee.GasPrice) != v {
-		return fmt.Errorf("--fee %q: want shard:transfer:crossTransfer:gasPrice (decimal)", v)
+	for i, dst := range []*assetcap.Amount{&fee.Transfer, &fee.CrossTransfer, &fee.GasPrice} {
+		if *dst, e = asset.ParseQuantity(parts[i+1]); e != nil {
+			return fmt.Errorf("%w: %v", bad, e)
+		}
 	}
 	if *f == nil {
 		*f = feeFlags{}
@@ -602,4 +615,28 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 		}
 	}
 	return nil
+}
+
+// parseGovernance reads minStake:rootMinStake:faultSlots:activationDelay.
+func parseGovernance(v string) (shard.Governance, error) {
+	var g shard.Governance
+	bad := fmt.Errorf("--governance must be minStake:rootMinStake:faultSlots:activationDelay")
+	parts := strings.Split(v, ":")
+	if len(parts) != 4 {
+		return g, bad
+	}
+	var e error
+	if g.MinStake, e = asset.ParseQuantity(parts[0]); e != nil {
+		return g, fmt.Errorf("%w: %v", bad, e)
+	}
+	if g.RootMinStake, e = asset.ParseQuantity(parts[1]); e != nil {
+		return g, fmt.Errorf("%w: %v", bad, e)
+	}
+	if g.FaultSlots, e = strconv.ParseUint(parts[2], 10, 64); e != nil {
+		return g, bad
+	}
+	if g.ActivationDelay, e = strconv.ParseUint(parts[3], 10, 64); e != nil {
+		return g, bad
+	}
+	return g, nil
 }

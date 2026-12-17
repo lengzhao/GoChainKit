@@ -1,6 +1,8 @@
 // Package transferapi defines the transfer tracking HTTP response.
 package transferapi
 
+import assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+
 // Gateway statuses of a tracked transfer.
 const (
 	TransferUnknown    = "unknown"    // the origin has no send record (not included, or rolled back)
@@ -31,13 +33,13 @@ type TransferHop struct {
 
 // TransferStatus is the gateway's view of one cross-shard transfer.
 type TransferStatus struct {
-	Origin uint64        `json:"origin"`
-	Tx     string        `json:"tx"`
-	Dst    uint64        `json:"dst"`
-	Amount uint64        `json:"amount,string"`
-	Status string        `json:"status"`
-	Final  bool          `json:"final"`
-	Hops   []TransferHop `json:"hops"`
+	Origin uint64          `json:"origin"`
+	Tx     string          `json:"tx"`
+	Dst    uint64          `json:"dst"`
+	Amount assetcap.Amount `json:"amount"`
+	Status string          `json:"status"`
+	Final  bool            `json:"final"`
+	Hops   []TransferHop   `json:"hops"`
 }
 
 // Gateway statuses of a tracked cross-chain contract call. Execution and

@@ -12,7 +12,7 @@
 ## 安全约束
 
 - **私钥不离开钱包**：密钥保存在加密 keystore 中，口令通过 `GOCHAINKIT_KEYSTORE_PASSWORD` 提供。签名经 `keystore/signer` 完成：每次签名时临时解密，签完即清除。CLI 不提供导出私钥的命令，输出中也不含私钥。
-- **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "3"}`。签名覆盖 `Shard`、`DstShard` 和 `Fee`。签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，链都会拒绝。
+- **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "4"}`（v4 起金额为 uint128 带引号十进制）。签名覆盖 `Shard`、`DstShard`、`Amount` 和 `Fee`。签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，链都会拒绝。
 - **片号必须显式给出**：`balance`、`fees`、`transfer`、`deploy`、`call`、`receipt` 缺少 `--shard` 时直接报错，从不默认为 0；超出平台范围的片号同样报错。
 - 不给 `--dst-shard` 就是链内转账。跨片转账必须指定相邻目的片，例如 `--shard 1 --dst-shard 2`。分片编号使用 uint64，从 1 开始，0 专用于纯单链。
 - **非法片号提前拒绝**：显式负值（如 `--shard -1`、`--dst-shard -2`）一律拒绝，`deploy`、`call` 带 `--dst-shard` 也拒绝。这些检查都在任何请求、签名或广播之前完成。`--dst-shard` 必须不同于 `--shard`，目的地址可以是自己。
@@ -38,8 +38,8 @@
 | `create` / `address` | 在 keystore 新建密钥，或显示地址（所有链相同） |
 | `platform [--out f]` | 从网关读取分片数、各链 Network、ShardChainID 和费表；`--out` 保存为离线签名用的平台文件 |
 | `fees --shard k` / `fees --all` | 显示一条链或所有链的费表 |
-| `balance --shard k` / `balance --all` | 查询一条链或所有链上的余额和 nonce |
-| `transfer --shard k --to a --amount n [--fee f] [--dst-shard d]` | 不带 `--dst-shard` 时是链内转账；带上则是跨片转账，在 k 扣款，在 d 全额入账 |
+| `balance --shard k` / `balance --all` | 查询一条链或所有链上的余额和 nonce；`balance` 为最小单位十进制字符串，`balanceCoins` 为整币展示 |
+| `transfer --shard k --to a --amount n [--fee f] [--dst-shard d]` | 不带 `--dst-shard` 时是链内转账；带上则是跨片转账，在 k 扣款，在 d 全额入账。`n`、`f` 为最小单位整数（1 枚 = 10¹⁸），或带 `coin` 后缀的整币如 `1.25coin`；无后缀的小数直接拒绝 |
 | `compile --source f --out pkg` | 把 Go 合约源码编译成合约包（链下工具，节点不编译） |
 | `deploy --shard k --package pkg --gas g [--fee f]` | 在链 k 部署，提交前即输出代码地址。同一包在每条链上地址相同、状态各自独立；同链重复部署同一代码会回滚 |
 | `call --shard k --contract a --function f [--arg type:value]... --gas g [--fee f] [--result type]` | 在链 k 调用合约；`--result` 按类型解码返回值 |

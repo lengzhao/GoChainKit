@@ -16,7 +16,7 @@ func TestCheckAdmissionInputs(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	owner := asset.AddressOf(key.Public().(ed25519.PublicKey))
-	e, err := New(Config{Network: "utxos", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
+	e, err := New(Config{Network: "utxos", Allocations: []assetcap.Allocation{{Address: owner, Amount: assetcap.Units(100)}}})
 	if err != nil {
 		t.Fatal(err)
 	}

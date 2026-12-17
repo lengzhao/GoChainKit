@@ -4,6 +4,9 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/http"
+	"strconv"
+
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
 	"github.com/lengzhao/GoChainKit/cap/capability"
@@ -12,8 +15,6 @@ import (
 	query "github.com/lengzhao/GoChainKit/cap/query/utxo"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
-	"net/http"
-	"strconv"
 )
 
 type Config struct{}
@@ -127,9 +128,9 @@ func (r *Routes) address(w http.ResponseWriter, req *http.Request) {
 	out := Balance{At: wire.Hex(anchor), Address: hex.EncodeToString(owner[:]), Height: height, Coins: []Coin{}}
 	for i, c := range coins {
 		if c.Spendable {
-			out.Spendable, err = asset.Add(out.Spendable, c.Amount)
+			out.Spendable, err = asset.AddUint64(out.Spendable, c.Amount)
 		} else {
-			out.Immature, err = asset.Add(out.Immature, c.Amount)
+			out.Immature, err = asset.AddUint64(out.Immature, c.Amount)
 		}
 		if err != nil {
 			wire.WriteError(w, err)

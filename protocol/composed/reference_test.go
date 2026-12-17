@@ -4,12 +4,14 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"testing"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
-	"testing"
 )
 
 func TestReferenceBodyStableWireAndFailClosed(t *testing.T) {
@@ -25,7 +27,7 @@ func TestReferenceBodyStableWireAndFailClosed(t *testing.T) {
 		t.Fatal("mode not bound")
 	}
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
-	tx := accountTx(t, m, key, account.Transaction{Nonce: 1, Amount: 1})
+	tx := accountTx(t, m, key, account.Transaction{Nonce: 1, Amount: assetcap.Units(1)})
 	g, _, _ := p.Genesis(ctx)
 	b, e := p.Draft(ctx, g, []core.Transaction{tx})
 	if e != nil {

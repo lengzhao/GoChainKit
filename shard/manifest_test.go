@@ -22,7 +22,7 @@ func sample(shards uint64, n int) *Manifest {
 			key := bytes.Repeat([]byte{byte(s*100) + byte(i) + 1}, 32)
 			sh.Members = append(sh.Members, Member{ID: fmt.Sprintf("s%d-v%02d", s, i), Key: Key{KeyAlgorithm, key}})
 		}
-		sh.Allocations = []Allocation{{Address: homeAddress(shards, s), Amount: 1000}}
+		sh.Allocations = []Allocation{{Address: homeAddress(shards, s), Amount: assetcap.Units(1000)}}
 		m.Shards = append(m.Shards, sh)
 	}
 	m.Normalize()
@@ -87,9 +87,9 @@ func TestPlatformIdentity(t *testing.T) {
 		"limits":   func(m *Manifest) { m.Limits.MaxBlockTransactions = 1 },
 		"contract": func(m *Manifest) { m.Contracts.Runtime = "wasi" },
 		"delay":    func(m *Manifest) { m.DelaySeconds = 30 },
-		"mgmt fee": func(m *Manifest) { m.Management.CreateFee++ },
+		"mgmt fee": func(m *Manifest) { m.Management.CreateFee = assetcap.Units(7) },
 		"notice":   func(m *Manifest) { m.Management.PublicitySlots++ },
-		"new fees": func(m *Manifest) { m.Management.Fees.Transfer = 1 },
+		"new fees": func(m *Manifest) { m.Management.Fees.Transfer = assetcap.Units(1) },
 		"pairs":    func(m *Manifest) { m.Limits.PairMessages = 1 },
 		"inbound":  func(m *Manifest) { m.Limits.MaxInboundMessages = 100 },
 		"topology": func(m *Manifest) { m.Topology = "" },
@@ -104,11 +104,13 @@ func TestPlatformIdentity(t *testing.T) {
 	// The shard list is dynamic topology: each shard's genesis binds its own
 	// members, allocations and fees, the platform ID does not.
 	for name, change := range map[string]func(*Manifest){
-		"member":  func(m *Manifest) { m.Shards[1].Members[3].Key.Bytes = bytes.Repeat([]byte{99}, 32) },
-		"order":   func(m *Manifest) { s := m.Shards[0].Members; s[0], s[1] = s[1], s[0] },
-		"balance": func(m *Manifest) { m.Shards[0].Allocations[0].Amount++ },
-		"fees":    func(m *Manifest) { m.Shards[1].Fees.CrossTransfer = 1 },
-		"grown":   func(m *Manifest) { *m = *sample(3, 4) },
+		"member": func(m *Manifest) { m.Shards[1].Members[3].Key.Bytes = bytes.Repeat([]byte{99}, 32) },
+		"order":  func(m *Manifest) { s := m.Shards[0].Members; s[0], s[1] = s[1], s[0] },
+		"balance": func(m *Manifest) {
+			m.Shards[0].Allocations[0].Amount, _ = m.Shards[0].Allocations[0].Amount.Add(assetcap.Units(1))
+		},
+		"fees":  func(m *Manifest) { m.Shards[1].Fees.CrossTransfer = assetcap.Units(1) },
+		"grown": func(m *Manifest) { *m = *sample(3, 4) },
 	} {
 		m := sample(2, 4)
 		change(m)
@@ -147,7 +149,7 @@ func TestValidateRejects(t *testing.T) {
 			m.Shards = append(m.Shards, Shard{ID: 4, Members: m.Shards[1].Members})
 		}, "before its parent"},
 		"created alloc": {func(m *Manifest) { m.Shards[1].Activation = 5 }, "without allocations"},
-		"no fee":        {func(m *Manifest) { m.Management.CreateFee = 0; m.Management.PublicitySlots = 0 }, "createFee"},
+		"no fee":        {func(m *Manifest) { m.Management.CreateFee = assetcap.Units(0); m.Management.PublicitySlots = 0 }, "createFee"},
 		"member count":  {func(m *Manifest) { m.Shards[1].Members = m.Shards[1].Members[:3] }, "members"},
 		"duplicate id":  {func(m *Manifest) { m.Shards[1].Members[0].ID = "s0-v00" }, "duplicated"},
 		"shared key":    {func(m *Manifest) { m.Shards[1].Members[0].Key = m.Shards[0].Members[0].Key }, "unique"},
@@ -157,11 +159,11 @@ func TestValidateRejects(t *testing.T) {
 		"double alloc": {func(m *Manifest) {
 			m.Shards[0].Allocations = append(m.Shards[0].Allocations, m.Shards[0].Allocations[0])
 		}, "allocated twice"},
-		"zero alloc": {func(m *Manifest) { m.Shards[0].Allocations[0].Amount = 0 }, "zero"},
+		"zero alloc": {func(m *Manifest) { m.Shards[0].Allocations[0].Amount = assetcap.Units(0) }, "zero"},
 		"supply": {func(m *Manifest) {
-			m.Shards[0].Allocations[0].Amount = 1 << 62
-			m.Shards[1].Allocations[0].Amount = 1<<62 + 1
-		}, "2^63"},
+			m.Shards[0].Allocations[0].Amount = assetcap.MaxAmount
+			m.Shards[1].Allocations[0].Amount = assetcap.Units(1)
+		}, "2^128-1"},
 		"slot": {func(m *Manifest) { m.SlotSeconds = -1 }, "slotSeconds"},
 	} {
 		m := sample(2, 4)
@@ -385,7 +387,7 @@ func treeDistance(a, b uint64) int {
 	return d
 }
 
-const platformVector = "400688ce186070f2742d380dc796f5d43cbe38d07c1b9a1c4d3a574d5b65ed70"
+const platformVector = "c52acfc374b35202c26b92eb2447971e5cf7051b0102dad7c3bceea08b096344"
 
 // TestPerChainAllocationsAndFees: one address funded on every chain, each
 // allocation counted toward the supply; fees per chain and height.
@@ -393,25 +395,25 @@ func TestPerChainAllocationsAndFees(t *testing.T) {
 	m := sample(3, 4)
 	same := homeAddress(3, 0)
 	for i := range m.Shards {
-		m.Shards[i].Allocations = []Allocation{{Address: same, Amount: 1 << 61}}
+		m.Shards[i].Allocations = []Allocation{{Address: same, Amount: assetcap.AmountFromParts(1<<61, 0)}}
 	}
 	if e := m.Validate(); e != nil {
 		t.Fatal("same address on several chains rejected:", e)
 	}
-	m.Shards[2].Allocations[0].Amount = 1<<62 + 1
-	if e := m.Validate(); e == nil || !strings.Contains(e.Error(), "2^63") {
+	m.Shards[2].Allocations[0].Amount = assetcap.MaxAmount
+	if e := m.Validate(); e == nil || !strings.Contains(e.Error(), "2^128-1") {
 		t.Fatalf("supply across chains: %v", e)
 	}
 	m = sample(2, 4)
-	m.Shards[0].Fees = Fees{Transfer: 2, CrossTransfer: 3, GasPrice: 1}
-	m.Shards[1].Fees = Fees{Transfer: 5}
+	m.Shards[0].Fees = Fees{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(3), GasPrice: assetcap.Units(1)}
+	m.Shards[1].Fees = Fees{Transfer: assetcap.Units(5)}
 	data, _ := m.Marshal()
 	back, e := Parse(data)
 	if e != nil || back.Shards[0].Fees != m.Shards[0].Fees || back.PlatformID() != m.PlatformID() {
 		t.Fatalf("fees round trip: %v", e)
 	}
-	table := append(back.Shards[1].FeeTable(), FeeRule{From: 100, Fees: Fees{Transfer: 7}})
-	if table.At(0).Transfer != 5 || table.At(99).Transfer != 5 || table.At(100).Transfer != 7 || back.Shards[0].FeeTable().At(1<<40).CrossTransfer != 3 {
+	table := append(back.Shards[1].FeeTable(), FeeRule{From: 100, Fees: Fees{Transfer: assetcap.Units(7)}})
+	if table.At(0).Transfer != assetcap.Units(5) || table.At(99).Transfer != assetcap.Units(5) || table.At(100).Transfer != assetcap.Units(7) || back.Shards[0].FeeTable().At(1<<40).CrossTransfer != assetcap.Units(3) {
 		t.Fatal("fee table lookup")
 	}
 }

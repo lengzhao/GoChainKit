@@ -107,7 +107,7 @@ func newShardWith(t *testing.T, id uint64, gas account.GasSchedule, gov *account
 	journals, _ := journal.New(journal.Config{})
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	e, err := newBoundEngine(account.Config{Network: account.ShardNetwork(xPlatform[:], id),
-		Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key.Public().(ed25519.PublicKey)), Amount: funds}},
+		Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key.Public().(ed25519.PublicKey)), Amount: assetcap.Units(funds)}},
 		Shard:       &account.ShardConfig{Platform: xPlatform[:], ID: id, Governance: gov},
 		Contracts:   &account.ContractConfig{Runtime: rt, Journals: journals, Gas: gas}})
 	if err != nil {
@@ -145,7 +145,7 @@ func (c *shardChain) sign(tx account.Transaction) core.Transaction {
 
 func (c *shardChain) deploy(pkg []byte) core.Transaction {
 	code, _ := account.CompressCode(pkg)
-	return c.sign(account.Transaction{Kind: account.KindDeploy, Code: code, GasLimit: 11_000_000, Fee: 11_000_000})
+	return c.sign(account.Transaction{Kind: account.KindDeploy, Code: code, GasLimit: 11_000_000, Fee: assetcap.Units(11_000_000)})
 }
 
 func (c *shardChain) call(address core.ID, fn string, args ...any) core.Transaction {
@@ -155,7 +155,7 @@ func (c *shardChain) call(address core.ID, fn string, args ...any) core.Transact
 		c.t.Fatal(err)
 	}
 	to, _ := account.ContractAddress(address)
-	return c.sign(account.Transaction{Kind: account.KindCall, To: to, Input: in, GasLimit: 2_000_000, Fee: 2_000_000})
+	return c.sign(account.Transaction{Kind: account.KindCall, To: to, Input: in, GasLimit: 2_000_000, Fee: assetcap.Units(2_000_000)})
 }
 
 // run executes one block at the next slot and commits it.

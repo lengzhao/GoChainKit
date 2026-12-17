@@ -5,7 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"math/bits"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 
 	"github.com/lengzhao/GoChainKit/cap/model"
 )
@@ -22,10 +23,11 @@ type FeeRule struct {
 	From uint64 `json:"from"`
 	// Transfer and CrossTransfer are the minimum Fee of a local and of a
 	// cross-shard transfer; zero means no minimum.
-	Transfer      uint64 `json:"transfer"`
-	CrossTransfer uint64 `json:"crossTransfer"`
-	// GasPrice prices contract gas; zero keeps the gas schedule's price.
-	GasPrice uint64 `json:"gasPrice"`
+	Transfer      assetcap.Amount `json:"transfer"`
+	CrossTransfer assetcap.Amount `json:"crossTransfer"`
+	// GasPrice prices contract gas in smallest units per gas; zero keeps the
+	// gas schedule's price.
+	GasPrice assetcap.Amount `json:"gasPrice"`
 }
 
 // FeeTable is a chain's fee schedule ordered by From; the first entry starts
@@ -75,8 +77,8 @@ func (e *Engine) feesAt(env model.ExecutionContext) (FeeRule, error) {
 }
 
 // gasPrice is the contract gas price under rule.
-func (e *Engine) gasPrice(rule FeeRule) uint64 {
-	if rule.GasPrice != 0 {
+func (e *Engine) gasPrice(rule FeeRule) assetcap.Amount {
+	if !rule.GasPrice.IsZero() {
 		return rule.GasPrice
 	}
 	return e.contracts.gas.GasPrice
@@ -84,30 +86,29 @@ func (e *Engine) gasPrice(rule FeeRule) uint64 {
 
 // staticGasPrice is the gas price when it cannot change with height, for the
 // stateless fee check; 0 when the table changes it.
-func (e *Engine) staticGasPrice() uint64 {
+func (e *Engine) staticGasPrice() assetcap.Amount {
 	if len(e.fees) > 1 {
-		return 0
+		return assetcap.Amount{}
 	}
 	return e.gasPrice(e.fees.At(0))
 }
 
 // checkFee rejects a transaction paying less than rule requires.
 func (e *Engine) checkFee(t Transaction, rule FeeRule) error {
-	var least uint64
+	var least assetcap.Amount
 	switch {
 	case t.isContract():
-		hi, lo := bits.Mul64(t.GasLimit, e.gasPrice(rule))
-		if hi != 0 {
+		var err error
+		if least, err = e.gasPrice(rule).MulUint64(t.GasLimit); err != nil {
 			return fmt.Errorf("gas limit times gas price overflows")
 		}
-		least = lo
 	case t.Kind == KindXTransfer:
 		least = rule.CrossTransfer
 	case t.Kind == KindTransfer, t.Kind == KindCreateShard:
 		least = rule.Transfer
 	}
-	if t.Fee < least {
-		return fmt.Errorf("fee %d below this chain's minimum %d", t.Fee, least)
+	if t.Fee.Less(least) {
+		return fmt.Errorf("fee %s below this chain's minimum %s", t.Fee, least)
 	}
 	return nil
 }

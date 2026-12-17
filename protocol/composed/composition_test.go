@@ -5,6 +5,10 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"path/filepath"
+	"testing"
+	"time"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
@@ -15,9 +19,6 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	storage "github.com/lengzhao/GoChainKit/storage"
-	"path/filepath"
-	"testing"
-	"time"
 )
 
 func TestPoWAccountUTXOReorgRecovery(t *testing.T) {
@@ -32,9 +33,9 @@ func TestPoWAccountUTXOReorgRecovery(t *testing.T) {
 			var tx core.Transaction
 			var input utxo.Outpoint
 			if kind == "account" {
-				engine = accountEngine(t, "mix", assetcap.Allocation{Address: owner, Amount: 100})
+				engine = accountEngine(t, "mix", assetcap.Allocation{Address: owner, Amount: assetcap.Units(100)})
 			} else {
-				m, e := utxo.New(utxo.Config{Network: "mix", Allocations: []assetcap.Allocation{{Address: owner, Amount: 100}}})
+				m, e := utxo.New(utxo.Config{Network: "mix", Allocations: []assetcap.Allocation{{Address: owner, Amount: assetcap.Units(100)}}})
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -50,7 +51,7 @@ func TestPoWAccountUTXOReorgRecovery(t *testing.T) {
 				engine = m
 			}
 			clock := func() time.Time { return time.Unix(1000000010, 0) }
-			rule, e := pow.New(pow.Config{RetargetInterval: 100, TargetSpacing: 2, InitialReward: 50, Clock: clock})
+			rule, e := pow.New(pow.Config{RetargetInterval: 100, TargetSpacing: 2, InitialReward: assetcap.Units(50), Clock: clock})
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -59,7 +60,7 @@ func TestPoWAccountUTXOReorgRecovery(t *testing.T) {
 				t.Fatal(e)
 			}
 			if m, ok := engine.(*account.Engine); ok {
-				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, To: recipient, Amount: 7, Fee: 3})
+				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, To: recipient, Amount: assetcap.Units(7), Fee: assetcap.Units(3)})
 			}
 			path := filepath.Join(t.TempDir(), "chain.db")
 			s, e := storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})
@@ -114,10 +115,10 @@ func TestPoWAccountUTXOReorgRecovery(t *testing.T) {
 			a := build(g, []core.Transaction{tx})
 			snap, _ := s.Snapshot(ctx, a.ID())
 			if kind == "account" {
-				if v, e := account.Balance(ctx, snap, recipient); e != nil || v != 7 {
+				if v, e := account.Balance(ctx, snap, recipient); e != nil || v != assetcap.Units(7) {
 					t.Fatal("transfer failed", v, e)
 				}
-				if v, e := account.Balance(ctx, snap, miner); e != nil || v != 53 {
+				if v, e := account.Balance(ctx, snap, miner); e != nil || v != assetcap.Units(53) {
 					t.Fatal("fees/reward mismatch", v, e)
 				}
 			} else {
@@ -137,7 +138,7 @@ func TestPoWAccountUTXOReorgRecovery(t *testing.T) {
 			}
 			snap, _ = s.Snapshot(ctx, c.ID())
 			if kind == "account" {
-				if v, e := account.Balance(ctx, snap, owner); e != nil || v != 100 {
+				if v, e := account.Balance(ctx, snap, owner); e != nil || v != assetcap.Units(100) {
 					t.Fatal("reorg did not restore balance", v, e)
 				}
 			} else {
