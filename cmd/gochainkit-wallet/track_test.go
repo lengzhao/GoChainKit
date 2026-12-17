@@ -195,8 +195,8 @@ func TestTrackerUnreadableHopIsNotRevocation(t *testing.T) {
 	// A conflicting record (found, not verified, no error) is a revocation.
 	conflict := view(TransferIncomplete, false, "h5", "A", "B")
 	conflict.Hops[2].Found, conflict.Hops[2].Conflict = true, "processed at slot 161, scheduled 160 (another branch)"
-	tr = follow(view(TransferCredited, false, "h2", "A", "B", "C"), conflict)
-	if got := summary(tr); strings.Join(got, ",") != "arrived,incomplete!revoked!arrivalRevoked" {
+	tr = follow(view(TransferCredited, false, "h2", "A", "B", "C"), down, conflict)
+	if got := summary(tr); strings.Join(got, ",") != "arrived,incomplete,incomplete!revoked!arrivalRevoked" {
 		t.Fatalf("history %v", got)
 	}
 }

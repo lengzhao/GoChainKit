@@ -5,6 +5,8 @@ package contract
 import (
 	"context"
 	"errors"
+	"strconv"
+
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/GoChainKit/core"
@@ -75,30 +77,53 @@ type Runtime interface {
 	Execute(context.Context, Request, Host) (Result, error)
 }
 
-// Deployment is the address domain of one deployment: Network carries the
-// chain and shard identity, Sender the authenticated deployer, Nonce the
-// sender sequence consumed by the deploying transaction and Salt a free value
-// wallets choose, for example to place the address on a given shard.
-type Deployment struct {
-	Network string
-	Sender  core.ID
-	Nonce   uint64
-	Salt    [32]byte
-}
-
 // ErrRejected marks a deterministic deployment rejection: every node reaches
-// the same verdict from the same state, package and deployment.
+// the same verdict from the same state and package.
 var ErrRejected = errors.New("contract: deployment rejected")
 
-// Deployer binds a code package to the address derived from Deployment and the
-// package identity inside the journal. It is atomic on the journal. Errors
-// wrapping ErrRejected are agreed outcomes; any other error is a local fault.
+// Deployer binds a code package to its code address inside the journal. The
+// address depends on the package alone (no chain, shard, deployer, nonce or
+// initial state), so one package has one address on every chain and cannot be
+// redeployed or replaced there. It is atomic on the journal. Errors wrapping
+// ErrRejected are agreed outcomes; any other error is a local fault.
 type Deployer interface {
-	Deploy(context.Context, state.Journal, []byte, Deployment) (core.ID, error)
+	Deploy(context.Context, state.Journal, []byte) (core.ID, error)
 }
 
 // Engine is a runtime that also accepts deployments.
 type Engine interface {
 	Runtime
 	Deployer
+}
+
+// CrossChain is the trusted sharding context a chain binds to one top-level
+// contract call. Hosts offering it implement CrossChainHost; contracts reach
+// it through the crosschain library and the runtime, never through call
+// arguments, so a caller cannot choose the source shard, the sending contract
+// or the target address.
+type CrossChain interface {
+	// Shard is the executing shard.
+	Shard() uint64
+	// Neighbor reports whether target is a live neighbor this block may send to.
+	Neighbor(target uint64) bool
+	// Inbound returns the source shard and message ID when the call was
+	// started by a cross-chain message, ok false for user transactions.
+	Inbound() (source uint64, id [32]byte, ok bool)
+	// Send queues a call of input on the contract with the same address on
+	// target with gas as its budget. The runtime charges gas to the sending
+	// call first. An error is an agreed failure that reverts the call.
+	Send(contract core.ID, target uint64, gas uint64, input []byte) error
+}
+
+// CrossChainHost is a Host that binds a CrossChain context.
+type CrossChainHost interface {
+	Host
+	CrossChain() CrossChain
+}
+
+// CrossChainCaller is the caller identity of a call delivered from source.
+// Account senders are hex addresses and contracts "contract_<hex>", so no
+// user or contract can claim it.
+func CrossChainCaller(source uint64) core.ID {
+	return core.ID("crosschain/" + strconv.FormatUint(source, 10))
 }

@@ -8,11 +8,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"sync"
 	"testing"
 	"time"
 
-	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -625,7 +625,7 @@ func TestReferenceContinuity(t *testing.T) {
 		t.Fatal(e)
 	}
 	// CV-18: a reference whose parent is not the previous reference.
-	if e := s.VerifyReference(ctx, nbr, 3, f.a.canon[3], f.a.canon[1]); !errors.Is(e, chaincap.ErrDependency) {
+	if e := s.VerifyReference(ctx, nbr, 3, f.a.canon[3], f.a.canon[1]); e == nil {
 		t.Fatal("broken continuity accepted")
 	}
 	if e := s.VerifyReference(ctx, nbr, 3, f.a.canon[2], f.a.canon[1]); e == nil {

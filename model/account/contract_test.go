@@ -87,26 +87,36 @@ func NestedOK(peer string) int64 {
 `
 
 var (
-	compileOnce sync.Once
-	pkg         []byte
-	compileErr  error
+	compileMu sync.Mutex
+	compiled  = map[string][]byte{}
 )
 
-func counterPackage(t *testing.T) []byte {
+// compile builds each source once per test binary.
+func compile(t *testing.T, source string) []byte {
 	t.Helper()
-	compileOnce.Do(func() {
-		dir, err := os.MkdirTemp("", "account-contract-")
-		if err != nil {
-			compileErr = err
-			return
-		}
-		defer os.RemoveAll(dir)
-		pkg, compileErr = contract.Compile(context.Background(), counterSource, dir)
-	})
-	if compileErr != nil {
-		t.Fatal(compileErr)
+	compileMu.Lock()
+	defer compileMu.Unlock()
+	if p, ok := compiled[source]; ok {
+		return p
 	}
-	return pkg
+	dir, err := os.MkdirTemp("", "account-contract-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	p, err := contract.Compile(context.Background(), source, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiled[source] = p
+	return p
+}
+
+func counterPackage(t *testing.T) []byte { return compile(t, counterSource) }
+
+// peerPackage is the counter with other code bytes, hence another address.
+func peerPackage(t *testing.T) []byte {
+	return compile(t, counterSource+"\nfunc Peer() bool { return true }\n")
 }
 
 type chain struct {
@@ -121,7 +131,7 @@ type chain struct {
 
 func newEngine(t *testing.T, gas account.GasSchedule) *account.Engine {
 	t.Helper()
-	rt, err := contract.Open(context.Background(), contract.Config{CacheDir: t.TempDir()})
+	rt, err := contract.Open(context.Background(), contract.Config{CacheDir: t.TempDir(), Timeout: testTimeout})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -166,7 +176,12 @@ func (c *chain) sign(tx account.Transaction) core.Transaction {
 
 func (c *chain) deploy(limit uint64) core.Transaction {
 	c.t.Helper()
-	code, err := account.CompressCode(counterPackage(c.t))
+	return c.deployPackage(counterPackage(c.t), limit)
+}
+
+func (c *chain) deployPackage(pkg []byte, limit uint64) core.Transaction {
+	c.t.Helper()
+	code, err := account.CompressCode(pkg)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -187,10 +202,10 @@ func (c *chain) call(address core.ID, limit uint64, fn string, args ...any) core
 	return c.sign(account.Transaction{Kind: account.KindCall, To: to, Input: in, GasLimit: limit, Fee: limit + 7})
 }
 
-// address names the contract deployed by this sender at nonce.
-func (c *chain) address(nonce uint64) core.ID {
+// address names the code address of pkg.
+func (c *chain) address(pkg []byte) core.ID {
 	c.t.Helper()
-	a, err := contract.Address(counterPackage(c.t), account.Deployment(network, c.sender, nonce, [32]byte{}))
+	a, err := contract.Address(pkg)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -313,7 +328,7 @@ func checkFees(t *testing.T, rs []*account.Receipt, blockFee uint64) uint64 {
 // address binds network, sender, nonce and package, and fees settle exactly.
 func TestDeployAndCallInSameBlock(t *testing.T) {
 	c := newChain(t)
-	address := c.address(1)
+	address := c.address(counterPackage(t))
 	rs, blockFee := c.block(c.deploy(11_000_000), c.call(address, 1_000_000, "Incr", int64(5)), c.call(address, 1_000_000, "Height"))
 	if rs[0].Status != account.StatusSuccess || rs[0].Contract != string(address) || len(rs[0].Events) != 0 {
 		t.Fatalf("deploy receipt %+v", rs[0])
@@ -346,8 +361,8 @@ func TestDeployAndCallInSameBlock(t *testing.T) {
 // not disturb other transactions of the same block.
 func TestFailuresRollBackStateAndEvents(t *testing.T) {
 	c := newChain(t)
-	address, peer := c.address(1), c.address(2)
-	c.block(c.deploy(11_000_000), c.deploy(11_000_000), c.call(address, 1_000_000, "Incr", int64(3)), c.call(peer, 1_000_000, "Incr", int64(10)))
+	address, peer := c.address(counterPackage(t)), c.address(peerPackage(t))
+	c.block(c.deploy(11_000_000), c.deployPackage(peerPackage(t), 11_000_000), c.call(address, 1_000_000, "Incr", int64(3)), c.call(peer, 1_000_000, "Incr", int64(10)))
 	before := c.account()
 	contractKeys := func() map[string]string {
 		m := map[string]string{}
@@ -445,7 +460,7 @@ func TestDeployFailures(t *testing.T) {
 
 func TestDispositions(t *testing.T) {
 	c := newChain(t)
-	address := c.address(1)
+	address := c.address(counterPackage(t))
 	c.block(c.deploy(11_000_000))
 	ctx := context.Background()
 	disposition := func(err error) core.TransactionDisposition {
@@ -492,9 +507,7 @@ func TestDispositions(t *testing.T) {
 		"no gas":       {Kind: account.KindCall, To: to, Input: in, Fee: 1},
 		"both":         {Kind: account.KindDeploy, Code: []byte{1}, Input: in, GasLimit: 1, Fee: 1},
 		"call no to":   {Kind: account.KindCall, Input: in, GasLimit: 1, Fee: 1},
-		"call salt":    {Kind: account.KindCall, To: to, Input: in, Salt: make([]byte, 32), GasLimit: 1, Fee: 1},
 		"deploy to":    {Kind: account.KindDeploy, To: to, Code: []byte{1}, GasLimit: 1, Fee: 1},
-		"short salt":   {Kind: account.KindDeploy, Code: []byte{1}, Salt: []byte{1}, GasLimit: 1, Fee: 1},
 		"transfer gas": {To: c.sender, Amount: 1, GasLimit: 1},
 		"call code":    {Kind: account.KindCall, To: to, Input: in, Code: []byte{1}, GasLimit: 1, Fee: 1},
 		"bad kind":     {Kind: 9, To: to, Input: in, GasLimit: 1, Fee: 1},
@@ -549,9 +562,9 @@ func resign(t *testing.T, c *chain, tx core.Transaction, edit func(*account.Tran
 // a node that restarts mid-chain continues with identical results.
 func TestReplayAfterReopen(t *testing.T) {
 	c := newChain(t)
-	address, peer := c.address(1), c.address(2)
+	address, peer := c.address(counterPackage(t)), c.address(peerPackage(t))
 	blocks := [][]core.Transaction{
-		{c.deploy(11_000_000), c.deploy(11_000_000), c.call(address, 1_000_000, "Incr", int64(2))},
+		{c.deploy(11_000_000), c.deployPackage(peerPackage(t), 11_000_000), c.call(address, 1_000_000, "Incr", int64(2))},
 		{c.call(address, 1_000_000, "Fail", int64(1)), c.call(address, 2_000_000, "Nested", string(peer)), c.call(peer, 1_000_000, "Incr", int64(4)), c.call(address, 150_000, "Burn")},
 		{c.call(address, 1_000_000, "Erase"), c.call(peer, 1_000_000, "Incr", int64(1))},
 	}
@@ -591,21 +604,22 @@ func TestReplayAfterReopen(t *testing.T) {
 	}
 }
 
-// Salt enters the deployment address, so wallets can choose where it lands.
-func TestDeploySalt(t *testing.T) {
+// The code address is the deployment address: independent of sender and
+// nonce, and a package deploys once per chain (no upgrade or replacement).
+func TestDeployCodeAddress(t *testing.T) {
 	c := newChain(t)
-	code, _ := account.CompressCode(counterPackage(t))
-	salt := [32]byte{1, 2, 3}
-	want, err := contract.Address(counterPackage(t), account.Deployment(network, c.sender, 1, salt))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want == c.address(1) {
-		t.Fatal("salt ignored")
-	}
-	rs, _ := c.block(c.sign(account.Transaction{Kind: account.KindDeploy, Code: code, Salt: salt[:], GasLimit: 11_000_000, Fee: 11_000_000}))
+	want := c.address(counterPackage(t))
+	rs, _ := c.block(c.deploy(11_000_000))
 	if rs[0].Status != account.StatusSuccess || rs[0].Contract != string(want) {
-		t.Fatalf("salted deploy %+v, want %s", rs[0], want)
+		t.Fatalf("deploy %+v, want %s", rs[0], want)
+	}
+	before := c.account()
+	rs, _ = c.block(c.deploy(11_000_000))
+	if rs[0].Status != account.StatusRevert || rs[0].Contract != "" {
+		t.Fatalf("second deployment of the same code: %+v", rs[0])
+	}
+	if after := c.account(); after.Nonce != before.Nonce+1 || after.Balance >= before.Balance {
+		t.Fatalf("rejected redeploy must still consume nonce and fee: %+v -> %+v", before, after)
 	}
 	if back, err := account.ContractAddress(want); err != nil || account.ContractID(back) != want {
 		t.Fatalf("address mapping: %v", err)
@@ -623,7 +637,7 @@ func TestTransfersUnchangedByContracts(t *testing.T) {
 	tx := c.sign(account.Transaction{To: assetcap.Address{1}, Amount: 5, Fee: 1})
 	v, _ := account.Unwrap(tx)
 	data, _ := json.Marshal(v)
-	for _, field := range []string{"Code", "Salt", "Input", "GasLimit"} {
+	for _, field := range []string{"Code", "Input", "GasLimit"} {
 		if bytes.Contains(data, []byte(`"`+field+`"`)) {
 			t.Fatalf("transfer encoding has %s", field)
 		}
@@ -647,7 +661,7 @@ func TestTransfersUnchangedByContracts(t *testing.T) {
 
 func TestCodecAndBinding(t *testing.T) {
 	c := newChain(t)
-	tx := c.call(c.address(1), 1_000_000, "Count")
+	tx := c.call(c.address(counterPackage(t)), 1_000_000, "Count")
 	data, err := c.engine.EncodeTransaction(tx)
 	if err != nil {
 		t.Fatal(err)
@@ -693,7 +707,7 @@ func (rejectSources) VerifySource(context.Context, uint64, []byte) (shardcap.Sou
 }
 
 // On a sharded chain (protocol.md D4–D8) contract transactions execute on
-// their signed Shard; any Salt deploys there, since addresses imply no shard.
+// their signed Shard, since addresses imply no shard.
 // Contract fees are burned into the shard supply audit like transfer fees.
 func TestShardedContractRouting(t *testing.T) {
 	ctx := context.Background()
@@ -702,7 +716,7 @@ func TestShardedContractRouting(t *testing.T) {
 	net := account.ShardNetwork(platform, 1)
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	sender := asset.AddressOf(key.Public().(ed25519.PublicKey))
-	rt, err := contract.Open(ctx, contract.Config{CacheDir: t.TempDir()})
+	rt, err := contract.Open(ctx, contract.Config{CacheDir: t.TempDir(), Timeout: testTimeout})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -735,15 +749,16 @@ func TestShardedContractRouting(t *testing.T) {
 	if err := e.ValidateTransaction(ctx, misdeclared); !errors.As(err, &wrong) || wrong.Expected != 2 {
 		t.Fatalf("deploy for another shard: %v", err)
 	}
-	for i, salt := range [][32]byte{{1}, {2}} {
-		tx := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(1), Nonce: uint64(i + 1), Code: code, Salt: salt[:], GasLimit: 11_000_000, Fee: 11_000_000})
+	peer, _ := account.CompressCode(peerPackage(t))
+	for i, code := range [][]byte{code, peer} {
+		tx := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(1), Nonce: uint64(i + 1), Code: code, GasLimit: 11_000_000, Fee: 11_000_000})
 		out, err := e.ExecuteInContext(ctx, core.NewMapState(state, ""), []core.Transaction{tx}, execContext{1})
 		if err != nil {
 			t.Fatal(err)
 		}
 		r, _ := account.DecodeReceipt(out.Receipts[0].Data)
 		if r.Status != account.StatusSuccess {
-			t.Fatalf("deployment with salt %x: %+v", salt[:1], r)
+			t.Fatalf("deployment %d: %+v", i, r)
 		}
 		if state, err = core.ApplyStateChanges(ctx, state, out.Writes, out.Deletes); err != nil {
 			t.Fatal(err)
@@ -768,3 +783,7 @@ func newBoundEngine(cfg account.Config) (*account.Engine, error) {
 	}
 	return e, e.BindChain(core.ID("chain/" + cfg.Network))
 }
+
+// testTimeout is the local wall-clock guard of test runtimes (see
+// contract/contract_test.go); not a consensus parameter.
+const testTimeout = "5m"

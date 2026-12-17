@@ -222,43 +222,33 @@ func fakePackage(t *testing.T) []byte {
 	return append(pkg, []byte("\x00asm wasm bytes")...)
 }
 
-// TestDeployOnEachChain: one package deployed by one key on two chains gets
-// two independent addresses, each equal to the node's derivation; no salt
-// search, an explicit salt changes the address.
+// TestDeployOnEachChain: one package has one code address on every chain,
+// equal to the node's derivation and independent of the deploying key.
 func TestDeployOnEachChain(t *testing.T) {
 	ctx := context.Background()
 	f := newFixture(t, 2)
 	dir, _ := keystoreWith(t, "dev")
 	w := openTestWallet(t, dir, "dev")
 	pkg := fakePackage(t)
-	addrs := map[assetcap.Address]bool{}
-	for _, salt := range [][]byte{nil, bytes.Repeat([]byte{3}, 32)} {
-		for s := range uint64(2) {
-			tx, addr, err := w.Deploy(f.platform, s+1, pkg, salt, 1_000_000, 1_000_000, 1)
+	id, err := contract.Address(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, _ := account.ContractAddress(id)
+	for s := range uint64(2) {
+		for nonce := uint64(1); nonce <= 2; nonce++ {
+			tx, addr, err := w.Deploy(f.platform, s+1, pkg, 1_000_000, 1_000_000, nonce)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if addrs[addr] {
-				t.Fatalf("chain %d reuses address %x", s, addr)
-			}
-			addrs[addr] = true
-			var s32 [32]byte
-			copy(s32[:], tx.Salt)
-			id, err := contract.Address(pkg, account.Deployment(f.platform.Shards[s].Network, w.Addr, 1, s32))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if a, _ := account.ContractAddress(id); a != addr {
-				t.Fatal("wallet and node derive different addresses")
+			if addr != want {
+				t.Fatalf("chain %d nonce %d: address %x, want the code address %x", s+1, nonce, addr, want)
 			}
 			signed, err := w.Sign(ctx, f.platform, s+1, tx)
 			if err != nil || signed.Shard != s+1 || signed.Kind != "deploy" {
 				t.Fatal(signed, err)
 			}
 		}
-	}
-	if _, _, err := w.Deploy(f.platform, 1, pkg, []byte{1}, 1, 1, 1); err == nil {
-		t.Fatal("short salt accepted")
 	}
 	call, err := w.Call(assetcap.Address{9}, "Incr", []any{int64(5)}, 50_000, 50_000, 2)
 	if err != nil {

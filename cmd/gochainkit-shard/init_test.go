@@ -89,8 +89,9 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			// Seeds: the other members of the same shard only.
-			if c := strings.Count(string(cfg), "/p2p/"); c != 3 {
+			// Seeds: the other members of the same shard, plus every
+			// member of the other shard it follows as a full node.
+			if c := strings.Count(string(cfg), "/p2p/"); c != 3+4 || n.Verify != VerifyFull || len(n.Follow) != 1 {
 				t.Fatalf("%s has %d seeds", n.Member, c)
 			}
 			if !strings.Contains(string(cfg), mf.Network(sl.ID)) || !strings.Contains(string(cfg), "unlocked: true") || !strings.Contains(string(cfg), "maxTransactions: 4000") {
@@ -119,10 +120,10 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 	// config: regenerate one member's graph from the manifest and its keystore.
 	node := layout.Shards[1].Nodes[2]
 	target := filepath.Join(t.TempDir(), "node.yaml")
-	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "2", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID}); e == nil || !strings.Contains(e.Error(), "no API endpoints for neighbor shard 1") {
+	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "2", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID, "--verify", "local"}); e == nil || !strings.Contains(e.Error(), "no API endpoints for neighbor shard 1") {
 		t.Fatal("config without neighbor endpoints:", e)
 	}
-	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "2", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID, "--neighbor", "1=" + layout.Shards[0].Nodes[0].API}); e != nil {
+	if e = runConfig(ctx, []string{"--manifest", layout.Manifest, "--shard", "2", "--member", node.Member, "--dir", node.Directory, "--out", target, "--seed", layout.Shards[1].Nodes[0].P2P + "/p2p/" + layout.Shards[1].Nodes[0].PeerID, "--verify", "local", "--neighbor", "1=" + layout.Shards[0].Nodes[0].API, "--trusted", "1=" + layout.Shards[0].Nodes[1].Follow[0].API}); e != nil {
 		t.Fatal(e)
 	}
 	if cfg, _ := os.ReadFile(target); !strings.Contains(string(cfg), layout.Shards[0].Nodes[0].API) || !strings.Contains(string(cfg), "replication/neighbor") {
@@ -161,12 +162,14 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint64) {
 	if _, e = build.RequireByID[launch.InvocationReceiver](result, "application entry", "main"); e != nil {
 		t.Fatal(e)
 	}
-	p, e := build.RequireByID[*composed.Protocol](result, "protocol", "protocol")
-	if e != nil {
-		t.Fatal(e)
-	}
-	if got := p.Protocol().Network; got != mf.Network(id) {
-		t.Fatalf("assembled network %q, want %q", got, mf.Network(id))
+	// A full-verification graph runs every shard under its prefix; a
+	// local or one-shard graph runs id unprefixed.
+	shards := map[uint64]string{id: "protocol"}
+	if _, e := build.RequireByID[*composed.Protocol](result, "protocol", "protocol"); e != nil {
+		shards = map[uint64]string{}
+		for j := uint64(1); j <= mf.ShardCount; j++ {
+			shards[j] = shardPrefix(j) + "protocol"
+		}
 	}
 	// The binding derived offline (claim verifiers, wallets) is the one the
 	// assembled node signs under, and the model runs in shard mode.
@@ -174,12 +177,21 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint64) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	engine := p.ExecutionModel().(*account.Engine)
-	if string(engine.Chain()) != string(bindings[id-1].Binding) {
-		t.Fatalf("shard %d: assembled chain differs from the derived binding", id)
-	}
-	if engine.PlatformID() == nil {
-		t.Fatalf("shard %d: model not in shard mode", id)
+	for j, name := range shards {
+		p, e := build.RequireByID[*composed.Protocol](result, "protocol", name)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if got := p.Protocol().Network; got != mf.Network(j) {
+			t.Fatalf("assembled network %q, want %q", got, mf.Network(j))
+		}
+		engine := p.ExecutionModel().(*account.Engine)
+		if string(engine.Chain()) != string(bindings[j-1].Binding) {
+			t.Fatalf("shard %d: assembled chain differs from the derived binding", j)
+		}
+		if engine.PlatformID() == nil {
+			t.Fatalf("shard %d: model not in shard mode", j)
+		}
 	}
 }
 
@@ -221,7 +233,7 @@ func TestInitWithContracts(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		for _, want := range []string{"use: contract/vm", "use: storage/journal", "contracts: contracts", "maxRequestBytes:"} {
+		for _, want := range []string{"use: contract/vm", "use: storage/journal", "contracts: s1-contracts", "contracts: s2-contracts", "maxRequestBytes:"} {
 			if !strings.Contains(string(data), want) {
 				t.Fatalf("shard %d config lacks %q", s, want)
 			}
@@ -307,4 +319,60 @@ func TestRootOnlyNetworkUsesShardOne(t *testing.T) {
 		t.Fatal("invalid root layout")
 	}
 	assemble(t, filepath.Join(out, "nodes", "s1-v00", "node.yaml"), mf, 1)
+}
+
+// --governance puts stake voting into the manifest: every shard's model runs
+// it (the root with its own threshold), members follow chain state and the
+// assembled nodes bind them to their ledger.
+func TestInitGovernance(t *testing.T) {
+	t.Setenv(passwordEnv, "test-password")
+	ctx := context.Background()
+	out := filepath.Join(t.TempDir(), "gov")
+	if e := runInit(ctx, []string{"--out", out, "--shards", "3", "--validators", "4", "--accounts", "1", "--delay-seconds", "6", "--governance", "100:1000:30:10", "--local", "1", "--genesis-time", "1700000000", "--p2p-port", "29500", "--api-port", "28500", "--follow-p2p-port", "39500", "--follow-api-port", "38500"}); e != nil {
+		t.Fatal(e)
+	}
+	mf, e := shard.Load(filepath.Join(out, "platform.yaml"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if g := mf.Governance; g == nil || *g != (shard.Governance{MinStake: 100, RootMinStake: 1000, FaultSlots: 30, ActivationDelay: 10}) {
+		t.Fatalf("governance %+v", mf.Governance)
+	}
+	if c := shardConfig(mf, 1).Governance; c.MinStake != 1000 {
+		t.Fatalf("root threshold %+v", c)
+	}
+	if c := shardConfig(mf, 3).Governance; c.MinStake != 100 || c.ActivationDelay != 10 {
+		t.Fatalf("shard 3 governance %+v", c)
+	}
+	// Full verification binds every shard's members under its prefix; the
+	// last member of each shard verifies locally and binds its own only.
+	for _, c := range []struct {
+		id      uint64
+		member  string
+		binding []string
+	}{{1, "v00", []string{"s1-members-binding", "s2-members-binding", "s3-members-binding"}}, {3, "v00", []string{"s3-members-binding"}}, {3, "v03", []string{"\nmembers-binding:"}}} {
+		cfg := filepath.Join(out, "nodes", "s"+itoa(int(c.id))+"-"+c.member, "node.yaml")
+		data, e := os.ReadFile(cfg)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if !strings.Contains(string(data), "governed-members") {
+			t.Fatalf("shard %d %s config lacks governed members:\n%s", c.id, c.member, data)
+		}
+		for _, b := range c.binding {
+			if !strings.Contains(string(data), b) {
+				t.Fatalf("shard %d %s config lacks %q", c.id, c.member, b)
+			}
+		}
+		assemble(t, cfg, mf, c.id)
+	}
+	for i, bad := range []string{"100:99:30:10", "0:100:30:10", "100:100:0:10", "100:100:30:3", "1:2:3"} {
+		dir := filepath.Join(t.TempDir(), "bad")
+		if e := runInit(ctx, []string{"--out", dir, "--shards", "2", "--validators", "1", "--accounts", "1", "--delay-seconds", "6", "--governance", bad}); e == nil {
+			t.Fatalf("case %d %q accepted", i, bad)
+		}
+		if _, e := os.Stat(dir); e == nil {
+			t.Fatalf("case %d left output behind", i)
+		}
+	}
 }

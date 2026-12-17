@@ -23,6 +23,8 @@ type NeighborShard struct {
 	// Genesis is composed.EncodeNeighbor of the neighbor's genesis block,
 	// whose ID must equal Layout.Genesis[Layout.Shard-1].
 	Genesis []byte `json:"genesis"`
+	// EmptyBlocks matches the neighbor's poa.Config.EmptyBlocks.
+	EmptyBlocks bool `json:"emptyBlocks,omitempty"`
 }
 
 // NeighborVerifierConfig carries the platform-wide PoA rule parameters.
@@ -40,6 +42,7 @@ type NeighborVerifierDeps struct {
 type neighborShard struct {
 	layout  *shardcap.Layout
 	genesis composed.Envelope
+	members []valcap.Member // genesis set
 	head    shardcap.NeighborHeader
 	rule    *Rules
 	choice  *Choice
@@ -72,11 +75,13 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 		if e != nil || g.Header.Height != 0 || g.ID() != s.Layout.Genesis[id-1] {
 			return nil, fmt.Errorf("neighbor verifier: shard %d genesis does not match its layout", id)
 		}
-		members, e := NewMembers(MembersConfig{Members: s.Members})
+		// The neighbor's set follows its header chain: every check runs
+		// under the set its parent header carries (WithSet).
+		members, e := NewGoverned(GovernedConfig{Members: s.Members})
 		if e != nil {
 			return nil, e
 		}
-		rule, e := New(Config{GenesisTime: c.GenesisTime, SlotSeconds: c.SlotSeconds}, Deps{Members: members, Verifier: v})
+		rule, e := New(Config{GenesisTime: c.GenesisTime, SlotSeconds: c.SlotSeconds, EmptyBlocks: s.EmptyBlocks}, Deps{Members: members, Verifier: v})
 		if e != nil {
 			return nil, e
 		}
@@ -84,8 +89,8 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 		if e != nil {
 			return nil, e
 		}
-		n := &neighborShard{layout: s.Layout, genesis: g, rule: rule, choice: choice}
-		if n.head, e = n.header(g, s.Genesis); e != nil {
+		n := &neighborShard{layout: s.Layout, genesis: g, members: clone(s.Members), rule: rule, choice: choice}
+		if n.head, e = n.header(g, s.Genesis, shardcap.NeighborHeader{}, n.members); e != nil {
 			return nil, e
 		}
 		out.shards[id] = n
@@ -101,15 +106,26 @@ func (v *NeighborVerifier) shard(id uint64) (*neighborShard, error) {
 	return n, nil
 }
 
-// header maps a checked envelope onto the neutral header.
-func (n *neighborShard) header(env composed.Envelope, raw []byte) (shardcap.NeighborHeader, error) {
+// header maps a checked envelope onto the neutral header, carrying the
+// parent's signed-block count and fault streak forward; set signs env and,
+// unless replaced by an announcement, the next block.
+func (n *neighborShard) header(env composed.Envelope, raw []byte, parent shardcap.NeighborHeader, set []valcap.Member) (shardcap.NeighborHeader, error) {
 	f, e := HeaderFinality(env)
 	if e != nil {
 		return shardcap.NeighborHeader{}, e
 	}
+	empty := composed.IsEmpty(env)
+	signed, faults := parent.Score.Signed, uint64(0)
+	if env.Header.Height > 0 && !empty {
+		signed++
+	}
+	if env.Header.Height > 0 && empty {
+		faults = parent.Faults + 1
+	}
 	h := shardcap.NeighborHeader{
-		Shard: n.layout.Shard, ID: env.ID(), Parent: core.ID(string(env.Header.Parent)), Height: env.Header.Height,
-		Score:     shardcap.NeighborScore{Justified: f.Justified.Height, View: env.Header.View, Height: env.Header.Height},
+		Shard: n.layout.Shard, ID: env.ID(), Parent: core.ID(string(env.Header.Parent)), Height: env.Header.Height, Empty: empty, Faults: faults,
+		Members:   shardcap.AppendMembers(nil, set),
+		Score:     shardcap.NeighborScore{Justified: f.Justified.Height, View: env.Header.View, Height: env.Header.Height, Signed: signed},
 		Finalized: f.Finalized.Height, FinalizedID: core.ID(string(f.Finalized.ID)),
 		Out: map[uint64][]byte{}, Refs: map[uint64]core.ID{}, Raw: bytes.Clone(raw),
 	}
@@ -173,15 +189,51 @@ func (v *NeighborVerifier) Verify(ctx context.Context, shard uint64, raw []byte,
 	if e := n.links(pe.Header, h); e != nil {
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d: %w", shard, e)
 	}
+	set, e := n.set(parent, h)
+	if e != nil {
+		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d members: %w", shard, e)
+	}
+	ctx = WithSet(ctx, set)
 	if e := n.choice.ValidateFinality(ctx, pe, env); e != nil {
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d finality: %w", shard, e)
 	}
 	// The rule checks the exact timestamp, proposer(h, view), the view
-	// transition and, for fill blocks, the timeout certificate's quorum.
+	// transition and, for fill blocks, the timeout certificate's quorum;
+	// for empty blocks the slot position and the absence of a seal.
+	if composed.IsEmpty(env) {
+		if e := n.emptyOut(h); e != nil {
+			return shardcap.NeighborHeader{}, fmt.Errorf("shard %d empty block: %w", shard, e)
+		}
+	}
 	if e := n.rule.Validate(ctx, nil, pe, env, true); e != nil {
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d seal: %w", shard, e)
 	}
-	return n.header(env, raw)
+	return n.header(env, raw, parent, set)
+}
+
+// set returns the members signing h: the set its parent header carries, or
+// the set h announces. Rules.Expected then requires the announcement exactly
+// when the set differs from the parent's. Header-only verification cannot
+// tell whether the neighbor's parent shard voted the change; full nodes
+// check it by executing the neighbor (governed.go), and local verification
+// trusts them (2026-12-16-architecture.md §1).
+func (n *neighborShard) set(parent shardcap.NeighborHeader, h composed.Header) ([]valcap.Member, error) {
+	set := n.members
+	if len(parent.Members) != 0 {
+		ms, rest, e := shardcap.ReadMembers(parent.Members)
+		if e != nil || len(rest) != 0 {
+			return nil, fmt.Errorf("parent header member set: %v", e)
+		}
+		set = ms
+	}
+	c, e := DecodeConsensusV2(h.Consensus)
+	if e != nil {
+		return nil, e
+	}
+	if c.Announce != nil {
+		return c.Announce, nil
+	}
+	return set, nil
 }
 
 // links checks the neighbor's link vector against its layout: entries exactly
@@ -224,6 +276,27 @@ func (n *neighborShard) links(parent, h composed.Header) error {
 		hasPrev := len(parent.Links) == shardcap.Directions && parent.Links[d] != nil && len(parent.Links[d].Ref) != 0
 		if hasPrev == (edge.Target == edge.Start) {
 			return fmt.Errorf("link %d reference continuity broken", d)
+		}
+	}
+	return nil
+}
+
+// emptyOut requires every out root of an unsigned empty block to commit the
+// empty list. Empty blocks only consume forced inputs and, while transfers
+// go to direct neighbors only, derive no message; without a producer
+// signature nothing else would vouch for a non-empty list.
+func (n *neighborShard) emptyOut(h composed.Header) error {
+	slot, e := n.layout.Slot(h.Height)
+	if e != nil {
+		return e
+	}
+	for d, link := range h.Links {
+		if link == nil {
+			continue
+		}
+		want := shardcap.OutRoot(n.layout.Platform, n.layout.Shard, slot, n.layout.Edge(slot, d).Neighbor, nil)
+		if !bytes.Equal(link.Out, want) {
+			return fmt.Errorf("link %d commits messages", d)
 		}
 	}
 	return nil

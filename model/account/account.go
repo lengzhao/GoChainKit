@@ -79,16 +79,17 @@ type Transaction struct {
 	Nonce       uint64
 	To          assetcap.Address
 	Amount, Fee uint64
-	// Code is a deploy package compressed with CompressCode; Salt (empty or
-	// 32 bytes) enters the deployment address.
+	// Code is a deploy package compressed with CompressCode. The package
+	// alone determines the contract address.
 	Code []byte `json:",omitempty"`
-	Salt []byte `json:",omitempty"`
 	// Input is the EncodeCall input of a call to contract To.
 	Input                []byte `json:",omitempty"`
 	GasLimit             uint64 `json:",omitempty"`
 	PublicKey, Signature []byte
 	// Claim is the payload of KindClaim; claims are unsigned.
 	Claim *shardcap.Claim `json:",omitempty"`
+	// Vote is the payload of KindVote; DstShard names the child.
+	Vote *Vote `json:",omitempty"`
 }
 type transaction struct {
 	value Transaction
@@ -120,6 +121,12 @@ func ShardID(v uint64) *uint64 { return &v }
 
 // The chain-specific requirement for Shard is enforced by Engine.checkKind.
 func (t Transaction) checkShards() error {
+	if t.Kind == KindVote {
+		if t.Shard == nil || t.DstShard == nil || *t.DstShard>>1 != *t.Shard {
+			return fmt.Errorf("vote names a child of its executing shard")
+		}
+		return nil
+	}
 	if t.Kind != KindXTransfer {
 		if t.DstShard != nil {
 			return fmt.Errorf("destination shard only allowed for cross-shard transfers")
@@ -147,8 +154,8 @@ func (t Transaction) clone() Transaction {
 	t.PublicKey = bytes.Clone(t.PublicKey)
 	t.Signature = bytes.Clone(t.Signature)
 	t.Claim = cloneClaim(t.Claim)
+	t.Vote = t.Vote.clone()
 	t.Code = bytes.Clone(t.Code)
-	t.Salt = bytes.Clone(t.Salt)
 	t.Input = bytes.Clone(t.Input)
 	return t
 }
@@ -165,7 +172,7 @@ func (t Transaction) SigningPayload() ([]byte, error) {
 		}
 		return nil, checkClaimShape(t)
 	}
-	if t.Kind != KindTransfer && t.Kind != KindXTransfer && !t.isContract() || t.Claim != nil {
+	if t.Kind != KindTransfer && t.Kind != KindXTransfer && !t.isContract() && !t.isGovernance() || t.Claim != nil || t.Vote != nil && t.Kind != KindVote {
 		return nil, fmt.Errorf("invalid account transaction kind")
 	}
 	if t.Nonce == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
@@ -336,6 +343,9 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 	if len(e.fees) != 0 {
 		version += "+fees/" + e.fees.binding()
 	}
+	if g := e.governance(); g != nil {
+		version += "+governance/" + g.binding()
+	}
 	return core.ProtocolDescriptor{Name: "account", Version: version, Network: e.network}
 }
 func key(address assetcap.Address) string { return "model/account/address/" + string(address[:]) }
@@ -452,8 +462,11 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		journal capstate.Journal
 		v       *view.View
 	)
-	if e.contracts != nil && hasContract(txs) {
-		var err error
+	b, err := e.block(env)
+	if err != nil {
+		return model.Transition{}, err
+	}
+	if e.contracts != nil && (hasContract(txs) || hasCall(b)) {
 		if journal, err = e.contracts.journals.New(ctx, stateReader{parent}); err != nil {
 			return model.Transition{}, err
 		}
@@ -465,11 +478,15 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 	out := model.Transition{}
 	var fees, gas uint64
 	var flow supplyFlow
-	b, err := e.block(env)
-	if err != nil {
-		return model.Transition{}, err
+	var bc *blockCross
+	if b != nil {
+		bc = &blockCross{e: e, b: b, quota: b.Layout.Quota(), gas: map[uint64]uint64{}, limit: e.crossGas()}
+		// A pending member change takes over at its height (governance.go).
+		if err = e.promoteMembers(ctx, st, b.Slot-activation(b)); err != nil {
+			return model.Transition{}, err
+		}
 	}
-	if flow.in, err = e.credit(ctx, st, b); err != nil {
+	if flow.in, err = e.consume(ctx, st, journal, env, bc); err != nil {
 		return model.Transition{}, err
 	}
 	rule, err := e.feesAt(env)
@@ -477,8 +494,8 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		return model.Transition{}, err
 	}
 	var quota *shardcap.Quota
-	if b != nil {
-		quota = b.Layout.Quota()
+	if bc != nil {
+		quota = bc.quota
 	}
 	for _, tx := range txs {
 		if err := e.ValidateTransaction(ctx, tx); err != nil {
@@ -504,7 +521,9 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 				receipt = []byte{KindClaim}
 			}
 		case t.isContract():
-			receipt, fee, err = e.contracts.execute(ctx, e, journal, env, tx, t, &gas, rule)
+			receipt, fee, err = e.contracts.execute(ctx, e, journal, env, tx, t, &gas, rule, bc)
+		case t.isGovernance():
+			receipt, fee, err = e.govern(ctx, st, tx, t, rule, b, quota)
 		default:
 			var moved uint64
 			receipt, fee, moved, err = e.transfer(ctx, st, tx, t, rule, b, quota)

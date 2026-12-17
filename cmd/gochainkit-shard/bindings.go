@@ -6,6 +6,7 @@ import (
 	"os"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
@@ -33,7 +34,31 @@ func feeTable(s *shard.Shard) account.FeeTable {
 // shardConfig is the model/account shard setting, including root-only networks.
 func shardConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
 	pid := mf.PlatformID()
-	return &account.ShardConfig{Platform: pid[:], ID: id, Count: mf.ShardCount}
+	c := &account.ShardConfig{Platform: pid[:], ID: id, Count: mf.ShardCount}
+	if g := mf.Governance; g != nil {
+		c.Governance = &account.GovernanceConfig{MinStake: g.MinStake, FaultSlots: g.FaultSlots, ActivationDelay: g.ActivationDelay}
+		if id == 1 {
+			c.Governance.MinStake = g.RootMinStake
+		}
+	}
+	return c
+}
+
+// membersPlugin is the PoA membership a shard node assembles: governed by
+// chain state under manifest governance, else the static genesis set.
+func membersPlugin(mf *shard.Manifest, s *shard.Shard) map[string]any {
+	if mf.Governance != nil {
+		return plugin("protocol/composed/poa/governed-members", map[string]any{"members": s.Validators()}, nil)
+	}
+	return plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil)
+}
+
+// membersProvider builds the provider membersPlugin configures.
+func membersProvider(mf *shard.Manifest, s *shard.Shard) (valcap.Provider, error) {
+	if mf.Governance != nil {
+		return poa.NewGoverned(poa.GovernedConfig{Members: s.Validators()})
+	}
+	return poa.NewMembers(poa.MembersConfig{Members: s.Validators()})
 }
 
 // Bindings derives every shard's genesis binding (ShardChainID) from the
@@ -135,11 +160,11 @@ func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contra
 	if e != nil {
 		return composed.Envelope{}, e
 	}
-	members, e := poa.NewMembers(poa.MembersConfig{Members: s.Validators()})
+	members, e := membersProvider(mf, s)
 	if e != nil {
 		return composed.Envelope{}, e
 	}
-	rule, e := poa.New(poa.Config{GenesisTime: mf.GenesisTime, SlotSeconds: mf.SlotSeconds}, poa.Deps{Members: members, Verifier: verifier})
+	rule, e := poa.New(poa.Config{GenesisTime: mf.GenesisTime, SlotSeconds: mf.SlotSeconds, EmptyBlocks: true}, poa.Deps{Members: members, Verifier: verifier})
 	if e != nil {
 		return composed.Envelope{}, e
 	}

@@ -95,9 +95,22 @@ func (s *Sealer) track(parentHeight uint64, next *slotRecord) {
 	}
 }
 
+// expired reports whether the slot of a header stamped ts is over under a
+// rule with empty blocks: its empty block may already fill it, and a member
+// signing it late (e.g. restarting behind the clock) would replace the
+// history built meanwhile. Rules without empty blocks never expire slots.
+func (s *Sealer) expired(ts int64) bool {
+	r, ok := s.deps.Rule.(interface {
+		EmptyBlocks() bool
+		SlotSeconds() int64
+	})
+	return ok && r.EmptyBlocks() && s.clock().Unix() >= ts+r.SlotSeconds()
+}
+
 // Ready is local scheduling only; historical rule validation never uses the
 // clock. The next height on parent is due once the clock reaches its exact
-// timestamp; a node behind the clock produces consecutive heights at once.
+// timestamp; without empty blocks a node behind the clock produces
+// consecutive heights at once, with them only the current slot is signed.
 func (s *Sealer) Ready(ctx context.Context, parent core.Block) error {
 	p, e := composed.Unwrap(parent)
 	if e != nil {
@@ -107,7 +120,7 @@ func (s *Sealer) Ready(ctx context.Context, parent core.Block) error {
 	if e = s.deps.Rule.Position(ctx, p, &h); e != nil {
 		return e
 	}
-	if h.Timestamp > s.clock().Unix() {
+	if h.Timestamp > s.clock().Unix() || s.expired(h.Timestamp) {
 		s.track(p.Header.Height, nil)
 		return core.ErrNoProposal
 	}
@@ -138,8 +151,8 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 	if e != nil {
 		return nil, e
 	}
-	if v.Header.Timestamp > s.clock().Unix() {
-		return nil, core.ErrNoProposal // never sign a future height
+	if v.Header.Timestamp > s.clock().Unix() || s.expired(v.Header.Timestamp) {
+		return nil, core.ErrNoProposal // never sign a future or expired height
 	}
 	if len(v.Header.StateRoot) != 32 || len(v.Header.ReceiptsRoot) != 32 {
 		return nil, fmt.Errorf("execution-finalized header required")

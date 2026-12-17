@@ -134,6 +134,9 @@ func (q *Quota) Reserve(dst uint64) error {
 	return nil
 }
 
+// Available is the number of messages toward dst still admitted this slot.
+func (q *Quota) Available(dst uint64) uint64 { return q.limit - min(q.limit, q.used[dst]) }
+
 // Release returns a reservation, for a transaction that failed after Reserve.
 func (q *Quota) Release(dst uint64) {
 	if q.used[dst] > 0 {
@@ -187,10 +190,9 @@ func countPair(counts map[pair]uint64, m Envelope, limit uint64) error {
 	return nil
 }
 
-// Seen reports whether this shard already processed the message identified
-// by (origin, originTx) on its canonical history. Missing data must wrap
-// ErrUnavailable.
-type Seen func(origin uint64, originTx [HashSize]byte) (bool, error)
+// Seen reports whether this shard already processed the message with ID id
+// on its canonical history. Missing data must wrap ErrUnavailable.
+type Seen func(id [HashSize]byte) (bool, error)
 
 // Inbound is what one block of Shard does with its neighbor input.
 type Inbound struct {
@@ -206,11 +208,7 @@ type Inbound struct {
 // skipped or truncated. seen may be nil when there is no history yet.
 func (l *Layout) Inbound(slot uint64, lists [Directions][]Envelope, seen Seen) (Inbound, error) {
 	var in Inbound
-	type id struct {
-		origin uint64
-		tx     [HashSize]byte
-	}
-	ids := map[id]bool{}
+	ids := map[[HashSize]byte]bool{}
 	counts := map[pair]uint64{}
 	for d := range Directions {
 		if len(lists[d]) == 0 {
@@ -233,12 +231,12 @@ func (l *Layout) Inbound(slot uint64, lists [Directions][]Envelope, seen Seen) (
 			if err := countPair(counts, m, l.PairMessages); err != nil {
 				return Inbound{}, err
 			}
-			if ids[id{m.Origin, m.OriginTx}] {
-				return Inbound{}, fmt.Errorf("duplicate message %d/%x", m.Origin, m.OriginTx[:4])
+			if ids[m.ID()] {
+				return Inbound{}, fmt.Errorf("duplicate message %d/%x/%d", m.Origin, m.OriginTx[:4], m.Seq)
 			}
-			ids[id{m.Origin, m.OriginTx}] = true
+			ids[m.ID()] = true
 			if seen != nil {
-				dup, err := seen(m.Origin, m.OriginTx)
+				dup, err := seen(m.ID())
 				if err != nil {
 					return Inbound{}, err
 				}

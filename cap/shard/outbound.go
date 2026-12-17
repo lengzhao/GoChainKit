@@ -219,6 +219,10 @@ type Block struct {
 	Layout  *Layout
 	Slot    uint64
 	Credits []Envelope
+	// Faults maps each referenced neighbor onto the fault streak of the
+	// referenced block (NeighborHeader.Faults). Neighbors missing here are
+	// not referenced or their headers are not available to the builder.
+	Faults map[uint64]uint64
 }
 
 // BlockContext is implemented by execution contexts of sharded blocks. Models
@@ -232,32 +236,54 @@ type BlockContext interface {
 // Message envelope (cross-shard.md D9).
 
 // EnvelopeVersion is the only envelope version.
-const EnvelopeVersion = 2
+const EnvelopeVersion = 3
 
 // Kind selects the envelope payload. Unknown kinds are invalid.
 type Kind uint16
 
-// KindTransfer carries a Transfer payload.
-const KindTransfer Kind = 1
+// Payload kinds: KindTransfer carries a Transfer, KindCall a Call.
+const (
+	KindTransfer Kind = 1
+	KindCall     Kind = 2
+)
 
 // MaxPayload bounds the payload of any envelope.
 const MaxPayload = 1024
 
-// Envelope is one hop of a cross-shard message. (Platform, Origin, OriginTx)
-// identifies the message; forwarding changes only NextHop.
+// Envelope is one hop of a cross-shard message. (Platform, Origin, OriginTx,
+// Seq) identifies the message (ID); forwarding changes only NextHop.
 type Envelope struct {
 	Version  uint8
 	Kind     Kind
 	Platform [HashSize]byte
 	Origin   uint64         // shard that executed the user transaction
 	OriginTx [HashSize]byte // that transaction's ID
+	Seq      uint32         // position among the messages of that transaction
 	Dst      uint64         // final destination shard
 	NextHop  uint64         // neighbor receiving this hop
 	Payload  []byte
 }
 
 // envelopeHeader is the encoded size without the payload bytes.
-const envelopeHeader = 1 + 2 + HashSize + 8 + HashSize + 8 + 8 + 4
+const envelopeHeader = 1 + 2 + HashSize + 8 + HashSize + 4 + 8 + 8 + 4
+
+// ID is the message ID: sha256("gochainkit/shard/msg/v1\0" ‖ platform ‖
+// u64 origin ‖ originTx ‖ u32 seq). Wallets derive it from the source
+// transaction alone.
+func (m Envelope) ID() [HashSize]byte { return MessageID(m.Platform, m.Origin, m.OriginTx, m.Seq) }
+
+// MessageID derives the ID of message seq of transaction tx on shard origin.
+func MessageID(platform [HashSize]byte, origin uint64, tx [HashSize]byte, seq uint32) [HashSize]byte {
+	h := sha256.New()
+	h.Write([]byte("gochainkit/shard/msg/v1\x00"))
+	h.Write(platform[:])
+	h.Write(binary.BigEndian.AppendUint64(nil, origin))
+	h.Write(tx[:])
+	h.Write(binary.BigEndian.AppendUint32(nil, seq))
+	var id [HashSize]byte
+	h.Sum(id[:0])
+	return id
+}
 
 // Validate checks version, kind, payload and endpoints.
 func (m Envelope) Validate() error {
@@ -272,7 +298,20 @@ func (m Envelope) Validate() error {
 	}
 	switch m.Kind {
 	case KindTransfer:
+		if m.Seq != 0 {
+			return fmt.Errorf("a transfer is the only message of its transaction")
+		}
 		_, e := DecodeTransfer(m.Payload)
+		return e
+	case KindCall:
+		_, e := DecodeCall(m.Payload)
+		return e
+	case KindMembers:
+		// Governance travels one parent→child edge only.
+		if m.Dst>>1 != m.Origin {
+			return fmt.Errorf("member change must go from a parent to its child")
+		}
+		_, e := DecodeMemberChange(m.Payload)
 		return e
 	default:
 		return fmt.Errorf("envelope kind %d unknown", m.Kind)
@@ -280,7 +319,8 @@ func (m Envelope) Validate() error {
 }
 
 // Encode is the canonical big-endian layout: u8 version ‖ u16 kind ‖
-// platform ‖ u64 origin ‖ originTx ‖ u64 dst ‖ u64 nextHop ‖ u32 len ‖ payload.
+// platform ‖ u64 origin ‖ originTx ‖ u32 seq ‖ u64 dst ‖ u64 nextHop ‖
+// u32 len ‖ payload.
 func (m Envelope) Encode() []byte {
 	out := make([]byte, 0, envelopeHeader+len(m.Payload))
 	out = append(out, m.Version)
@@ -288,6 +328,7 @@ func (m Envelope) Encode() []byte {
 	out = append(out, m.Platform[:]...)
 	out = binary.BigEndian.AppendUint64(out, m.Origin)
 	out = append(out, m.OriginTx[:]...)
+	out = binary.BigEndian.AppendUint32(out, m.Seq)
 	out = binary.BigEndian.AppendUint64(out, m.Dst)
 	out = binary.BigEndian.AppendUint64(out, m.NextHop)
 	out = binary.BigEndian.AppendUint32(out, uint32(len(m.Payload)))
@@ -308,6 +349,8 @@ func DecodeEnvelope(data []byte) (Envelope, error) {
 	m.Origin = binary.BigEndian.Uint64(p)
 	copy(m.OriginTx[:], p[8:])
 	p = p[8+HashSize:]
+	m.Seq = binary.BigEndian.Uint32(p)
+	p = p[4:]
 	m.Dst = binary.BigEndian.Uint64(p)
 	m.NextHop = binary.BigEndian.Uint64(p[8:])
 	n := binary.BigEndian.Uint32(p[16:])
@@ -348,6 +391,45 @@ func DecodeTransfer(data []byte) (Transfer, error) {
 		return Transfer{}, fmt.Errorf("transfer amount must be positive")
 	}
 	return t, nil
+}
+
+// Call is the KindCall payload: call Input (a contract EncodeCall value) on
+// the contract with address Contract on Dst, with Gas as its budget. The
+// source runtime fills Contract with the sending contract's own address and
+// has charged Gas to the sending transaction.
+type Call struct {
+	Contract [32]byte
+	Gas      uint64
+	Input    []byte
+}
+
+// MaxCallsPerTransaction bounds the calls one transaction sends (Seq).
+const MaxCallsPerTransaction = 16
+
+// callHeader is the encoded Call size without the input.
+const callHeader = 32 + 8
+
+// Encode is Contract ‖ u64 Gas ‖ Input.
+func (c Call) Encode() []byte {
+	out := make([]byte, 0, callHeader+len(c.Input))
+	out = append(out, c.Contract[:]...)
+	out = binary.BigEndian.AppendUint64(out, c.Gas)
+	return append(out, c.Input...)
+}
+
+// DecodeCall inverts Encode.
+func DecodeCall(data []byte) (Call, error) {
+	if len(data) <= callHeader {
+		return Call{}, fmt.Errorf("invalid call payload")
+	}
+	var c Call
+	copy(c.Contract[:], data)
+	c.Gas = binary.BigEndian.Uint64(data[32:])
+	c.Input = bytes.Clone(data[callHeader:])
+	if c.Gas == 0 {
+		return Call{}, fmt.Errorf("call gas must be positive")
+	}
+	return c, nil
 }
 
 // OutRoot commits the complete ordered list a block of source at global slot

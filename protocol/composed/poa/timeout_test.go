@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
+	"reflect"
 	"testing"
 
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
@@ -80,7 +81,7 @@ func TestConsensusV2AndProposer(t *testing.T) {
 	if hex.EncodeToString(enc[:11]) != hex.EncodeToString([]byte("gck-poa/v2\x00")) || len(enc) != 59 {
 		t.Fatalf("encoding %x", enc)
 	}
-	if back, e := DecodeConsensusV2(enc); e != nil || back != c {
+	if back, e := DecodeConsensusV2(enc); e != nil || !reflect.DeepEqual(back, c) {
 		t.Fatal("round trip", e)
 	}
 	if _, e := DecodeConsensusV2(enc[1:]); e == nil {

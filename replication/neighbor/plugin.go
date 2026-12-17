@@ -2,6 +2,7 @@ package neighbor
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -20,6 +21,7 @@ import (
 func init() {
 	pluginkit.Register("replication/neighbor", NewService)
 	pluginkit.Register("replication/neighbor/server", NewServer)
+	pluginkit.Register("replication/neighbor/hub", NewHub)
 }
 
 // ServiceConfig assembles a node's NeighborSync. Endpoints maps each
@@ -27,14 +29,25 @@ func init() {
 type ServiceConfig struct {
 	Layout    *shardcap.Layout    `json:"layout"`
 	Endpoints map[string][]string `json:"endpoints"`
-	Interval  string              `json:"interval,omitempty"`
-	Timeout   string              `json:"timeout,omitempty"`
+	// Trusted switches to local verification (2026-12-16-architecture.md
+	// §1): it maps each neighbor shard onto the API base URLs of trusted
+	// full nodes serving it; every reference must match all of them.
+	Trusted map[string][]string `json:"trusted,omitempty"`
+	// TrustQuorum is how many trusted nodes of a shard must agree (default
+	// 1); a contradicting one always leaves the reference unknown.
+	TrustQuorum int    `json:"trustQuorum,omitempty"`
+	TrustTTL    string `json:"trustTTL,omitempty"`
+	Interval    string `json:"interval,omitempty"`
+	Timeout     string `json:"timeout,omitempty"`
 }
 
-// ServiceDeps: the protocol's neighbor verifier and the archive backend.
+// ServiceDeps: the protocol's neighbor verifier, the archive backend and,
+// on a full-verification node, the hub of the shards it executes itself:
+// their fully validated ledgers replace remote endpoints.
 type ServiceDeps struct {
 	Verifier shardcap.NeighborVerifier `json:"verifier"`
 	Backend  storagecap.Backend        `json:"backend"`
+	Hub      *Hub                      `json:"hub,omitempty"`
 }
 
 // Service runs a Sync inside a node: it opens the archive on Start,
@@ -82,25 +95,130 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 	for _, p := range cfg.Neighbors {
 		known[p.Shard] = true
 	}
-	for key, urls := range c.Endpoints {
-		id, e := strconv.ParseUint(key, 10, 64)
-		if e != nil || !known[id] {
-			return nil, fmt.Errorf("neighbor service: %q is not a neighbor of shard %d", key, cfg.Self)
+	covered := map[uint64]bool{}
+	if d.Hub != nil {
+		for id := range known {
+			s.providers = append(s.providers, scoped{hubProvider{d.Hub, id}, id})
+			covered[id] = true
 		}
-		for _, u := range urls {
-			cl, e := NewClient(u, &http.Client{Timeout: cfg.Timeout})
-			if e != nil {
-				return nil, e
+	}
+	remote := func(m map[string][]string) ([]Provider, error) {
+		var out []Provider
+		for key, urls := range m {
+			id, e := strconv.ParseUint(key, 10, 64)
+			if e != nil || !known[id] {
+				return nil, fmt.Errorf("neighbor service: %q is not a neighbor of shard %d", key, cfg.Self)
 			}
-			s.providers = append(s.providers, scoped{cl, id})
+			for _, u := range urls {
+				cl, e := NewClient(u, &http.Client{Timeout: cfg.Timeout})
+				if e != nil {
+					return nil, e
+				}
+				out = append(out, scoped{cl, id})
+			}
 		}
+		return out, nil
+	}
+	ps, e := remote(c.Endpoints)
+	if e != nil {
+		return nil, e
+	}
+	s.providers = append(s.providers, ps...)
+	if cfg.Trust.Nodes, e = remote(c.Trusted); e != nil {
+		return nil, e
+	}
+	if cfg.Trust.TTL, e = duration(c.TrustTTL, 2*time.Second); e != nil {
+		return nil, e
+	}
+	if c.TrustQuorum < 0 {
+		return nil, fmt.Errorf("neighbor service: negative trust quorum")
+	}
+	cfg.Trust.Quorum = c.TrustQuorum
+	if len(c.Trusted) > 0 && d.Hub != nil {
+		return nil, fmt.Errorf("neighbor service: trusted nodes are for local verification, local ledgers for full verification")
 	}
 	for id := range known {
-		if len(c.Endpoints[strconv.FormatUint(uint64(id), 10)]) == 0 {
+		key := strconv.FormatUint(id, 10)
+		if !covered[id] && len(c.Endpoints[key]) == 0 {
 			return nil, fmt.Errorf("neighbor service: no endpoints for neighbor %d", id)
 		}
+		if len(c.Trusted) > 0 && len(c.Trusted[key]) == 0 {
+			return nil, fmt.Errorf("neighbor service: no trusted full node for neighbor %d", id)
+		}
 	}
+	s.cfg = cfg
 	return s, nil
+}
+
+// Hub collects the ledgers of every shard a full-verification process
+// executes. Each shard's server registers its own chain; neighbor services
+// read them in-process. Plugins cannot depend on each other's protocols
+// directly (a protocol needs its references at construction), so lookups
+// happen per request.
+type Hub struct {
+	mu     sync.RWMutex
+	shards map[uint64]*Local
+}
+
+func NewHub(struct{}, struct{}) (*Hub, error) { return &Hub{shards: map[uint64]*Local{}}, nil }
+
+func (h *Hub) put(shard uint64, l *Local) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if _, dup := h.shards[shard]; dup {
+		return fmt.Errorf("neighbor hub: shard %d registered twice", shard)
+	}
+	h.shards[shard] = l
+	return nil
+}
+
+func (h *Hub) get(shard uint64) (*Local, error) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	l, ok := h.shards[shard]
+	if !ok {
+		return nil, fmt.Errorf("%w: shard %d is not executed in this process", ErrUnavailable, shard)
+	}
+	return l, nil
+}
+
+// hubProvider reads a shard this process executes itself.
+type hubProvider struct {
+	hub   *Hub
+	shard uint64
+}
+
+func (p hubProvider) Name() string { return fmt.Sprintf("local/%d", p.shard) }
+
+func (p hubProvider) Height(ctx context.Context, _ uint64, h uint64) (Candidate, error) {
+	l, e := p.hub.get(p.shard)
+	if e != nil {
+		return Candidate{}, e
+	}
+	return l.Height(ctx, h)
+}
+
+func (p hubProvider) Block(ctx context.Context, _ uint64, id core.ID) ([]byte, error) {
+	l, e := p.hub.get(p.shard)
+	if e != nil {
+		return nil, e
+	}
+	return l.Block(ctx, id)
+}
+
+func (p hubProvider) Outbox(ctx context.Context, _ uint64, id core.ID, hop uint64, page uint32) (Page, error) {
+	l, e := p.hub.get(p.shard)
+	if e != nil {
+		return Page{}, e
+	}
+	items, e := l.Outbox(ctx, id, hop)
+	if e != nil {
+		return Page{}, e
+	}
+	if page != 0 {
+		return Page{}, fmt.Errorf("%w: local list is one page", ErrUnavailable)
+	}
+	return Page{Block: id, NextHop: hop, Pages: 1, Count: uint32(len(items)), Items: items}, nil
 }
 
 // scoped restricts a provider to the shard it serves.
@@ -229,7 +347,17 @@ func (s *Service) List(ctx context.Context, shard uint64, id core.ID) ([][]byte,
 	return y.List(ctx, shard, id)
 }
 
+// Header returns the verified header of shard's block id.
+func (s *Service) Header(ctx context.Context, shard uint64, id core.ID) (Header, error) {
+	y, e := s.open(ctx)
+	if e != nil {
+		return Header{}, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+	}
+	return y.Header(ctx, shard, id)
+}
+
 var _ shardcap.ReferenceSource = (*Service)(nil)
+var _ shardcap.HeaderSource = (*Service)(nil)
 
 // ServerConfig names the shard the node serves.
 type ServerConfig struct {
@@ -251,6 +379,9 @@ type ServerDeps struct {
 	Ledger    Ledger               `json:"ledger"`
 	Heights   querycap.HeightIndex `json:"heights"`
 	Neighbors *Service             `json:"neighbors,omitempty"`
+	// Hub, on a full-verification node, receives this shard's chain for the
+	// neighbor services of the other shards in the process.
+	Hub *Hub `json:"hub,omitempty"`
 }
 
 // Server is the D10 read-only API module of a node.
@@ -274,6 +405,11 @@ func NewServer(c ServerConfig, d ServerDeps) (*Server, error) {
 	local, e := NewLocal(d.Ledger, d.Heights, codec)
 	if e != nil {
 		return nil, e
+	}
+	if d.Hub != nil {
+		if e := d.Hub.put(c.Shard, local); e != nil {
+			return nil, e
+		}
 	}
 	return &Server{cfg: c, d: d, local: local}, nil
 }
@@ -302,7 +438,46 @@ func (s *Server) Routes() []httpcap.Route {
 		{Pattern: "GET /v1/shards/{shard}/heights/{height}", Handler: h},
 		{Pattern: "GET /v1/shards/{shard}/blocks/{hash}", Handler: h},
 		{Pattern: "GET /v1/shards/{shard}/blocks/{hash}/outbox/{nextHop}", Handler: h},
+		{Pattern: "GET /v1/neighbor/status", Handler: http.HandlerFunc(s.status)},
 	}
+}
+
+// Status is GET /v1/neighbor/status: how this node confirms its neighbors.
+type Status struct {
+	Shard uint64 `json:"shard"`
+	// Mode is "full" (neighbors executed or verified from local history) or
+	// "local" (checked against trusted full nodes).
+	Mode  string      `json:"mode"`
+	Heads []Head      `json:"heads"`
+	Sync  *Stats      `json:"sync,omitempty"`
+	Trust *TrustStats `json:"trust,omitempty"`
+}
+
+// Head is one neighbor's verified canonical head.
+type Head struct {
+	Shard     uint64 `json:"shard"`
+	Height    uint64 `json:"height"`
+	ID        string `json:"id"`
+	Finalized uint64 `json:"finalized"`
+}
+
+func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
+	out := Status{Shard: s.cfg.Shard, Mode: "full", Heads: []Head{}}
+	if s.d.Neighbors != nil {
+		if len(s.d.Neighbors.cfg.Trust.Nodes) > 0 {
+			out.Mode = "local"
+		}
+		if y := s.d.Neighbors.Sync(); y != nil {
+			st, tr := y.Stats(), y.TrustStats()
+			out.Sync, out.Trust = &st, &tr
+			for _, p := range s.d.Neighbors.cfg.Neighbors {
+				if h, e := y.Head(p.Shard); e == nil {
+					out.Heads = append(out.Heads, Head{Shard: p.Shard, Height: h.Height, ID: hex.EncodeToString([]byte(h.ID)), Finalized: h.Finalized})
+				}
+			}
+		}
+	}
+	reply(w, out, nil)
 }
 
 var _ httpcap.RouteProvider = (*Server)(nil)

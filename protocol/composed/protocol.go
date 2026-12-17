@@ -372,7 +372,28 @@ func (p *Protocol) Finalize(ctx context.Context, d core.Block, r core.ExecutionR
 	}
 	return Wrap(b)
 }
+
+// historyKey carries the ledger view a validation runs against.
+type historyKey struct{}
+
+// WithHistory records the ledger view a validation runs against, so rules
+// whose inputs live in chain state (governed membership) read the same view,
+// also while the store is still opening.
+func WithHistory(ctx context.Context, h core.ChainStore) context.Context {
+	if h == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, historyKey{}, h)
+}
+
+// History returns the view recorded by WithHistory, nil without one.
+func History(ctx context.Context) core.ChainStore {
+	h, _ := ctx.Value(historyKey{}).(core.ChainStore)
+	return h
+}
+
 func (p *Protocol) ValidateCandidate(ctx context.Context, history core.ChainStore, parent, b core.Block) error {
+	ctx = WithHistory(ctx, history)
 	if e := p.common(ctx, history, parent, b); e != nil {
 		return e
 	}
@@ -387,6 +408,7 @@ func (p *Protocol) ValidateCandidate(ctx context.Context, history core.ChainStor
 // ValidateSeal implements cap/consensus.SealValidator using header fields only,
 // so reference-body blocks need not be materialized first.
 func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, parent, b core.Block) error {
+	ctx = WithHistory(ctx, history)
 	if e := ctx.Err(); e != nil {
 		return e
 	}
@@ -466,6 +488,7 @@ func (p *Protocol) validateFinality(ctx context.Context, parent, b Envelope) err
 	return nil
 }
 func (p *Protocol) validate(ctx context.Context, chain core.ChainStore, parent, b core.Block, r core.ExecutionResult, sealed bool) error {
+	ctx = WithHistory(ctx, chain)
 	if e := p.common(ctx, chain, parent, b); e != nil {
 		return e
 	}

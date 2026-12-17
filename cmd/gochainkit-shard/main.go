@@ -7,6 +7,7 @@
 //	probe   watch running nodes: slots, missed blocks, drift, rotation, state roots
 //	gateway route transactions and account queries to their shard; per-shard reads
 //	isolation multi-shard acceptance checks against a running network and gateway
+//	modes   full/local verification checks: state roots, signers, trusted checks, catch-up
 package main
 
 import (
@@ -17,7 +18,7 @@ import (
 	"syscall"
 )
 
-const usage = "usage: gochainkit-shard init|keygen|config|probe|bench|gateway|isolation [flags]"
+const usage = "usage: gochainkit-shard init|keygen|config|probe|bench|gateway|isolation|modes [flags]"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -42,6 +43,8 @@ func main() {
 		e = runGateway(ctx, os.Args[2:])
 	case "isolation":
 		e = runIsolation(ctx, os.Args[2:])
+	case "modes":
+		e = runModes(ctx, os.Args[2:])
 	default:
 		e = fmt.Errorf(usage)
 	}

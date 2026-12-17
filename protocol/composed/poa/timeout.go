@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"math/bits"
 
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
+	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -124,31 +126,46 @@ func DecodeTimeoutCertificate(data []byte) (TimeoutCertificate, error) {
 }
 
 // ConsensusV2 is the Header.Consensus content of the neighbor protocol:
-// (Height, View, MemberSetID), replacing the epoch-based slot encoding.
+// (Height, View, MemberSetID), replacing the epoch-based slot encoding. The
+// first block signed by a new governed set also announces its members, so
+// neighbors following headers only learn the keys (governed.go).
 type ConsensusV2 struct {
 	Height, View uint64
 	MemberSet    [32]byte
+	Announce     []valcap.Member
 }
 
-// Encode = "gck-poa/v2\0" ‖ BE64 height ‖ BE64 view ‖ member set ID.
+// Encode = "gck-poa/v2\0" ‖ BE64 height ‖ BE64 view ‖ member set ID
+// [‖ shardcap.AppendMembers(Announce)].
 func (c ConsensusV2) Encode() []byte {
 	out := []byte("gck-poa/v2\x00")
 	out = binary.BigEndian.AppendUint64(out, c.Height)
 	out = binary.BigEndian.AppendUint64(out, c.View)
-	return append(out, c.MemberSet[:]...)
+	out = append(out, c.MemberSet[:]...)
+	if c.Announce != nil {
+		out = shardcap.AppendMembers(out, c.Announce)
+	}
+	return out
 }
 
 // DecodeConsensusV2 inverts Encode.
 func DecodeConsensusV2(data []byte) (ConsensusV2, error) {
 	const prefix = "gck-poa/v2\x00"
 	var c ConsensusV2
-	if len(data) != len(prefix)+48 || string(data[:len(prefix)]) != prefix {
+	if len(data) < len(prefix)+48 || string(data[:len(prefix)]) != prefix {
 		return c, fmt.Errorf("invalid v2 consensus encoding")
 	}
 	p := data[len(prefix):]
 	c.Height = binary.BigEndian.Uint64(p)
 	c.View = binary.BigEndian.Uint64(p[8:])
 	copy(c.MemberSet[:], p[16:])
+	if rest := p[48:]; len(rest) != 0 {
+		ms, tail, e := shardcap.ReadMembers(rest)
+		if e != nil || len(tail) != 0 || setID(shardcap.SetID(ms)) != c.MemberSet {
+			return c, fmt.Errorf("invalid v2 consensus member announcement")
+		}
+		c.Announce = ms
+	}
 	return c, nil
 }
 

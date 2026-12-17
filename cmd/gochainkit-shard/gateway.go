@@ -63,6 +63,7 @@ func NewGateway(mf *shard.Manifest, endpoints [][]string, c *http.Client) (*Gate
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/transfers/{origin}/{tx}", g.transfer)
+	mux.HandleFunc("GET /v1/messages/{origin}/{tx}/{seq}", g.message)
 	mux.HandleFunc("GET /v1/shards", g.list)
 	mux.HandleFunc("GET /v1/shards/{id}/{path...}", g.perShard)
 	mux.HandleFunc("GET /v1/accounts/{address}", g.account)

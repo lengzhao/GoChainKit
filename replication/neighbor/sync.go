@@ -16,7 +16,8 @@ import (
 
 // ErrNotCanonical reports a reference to a verified neighbor block that the
 // local view of that neighbor does not select. It is revocable: a later
-// neighbor reorg can make the block canonical again (consensus.md §4).
+// neighbor reorg can make the block canonical again (consensus.md §4), so it
+// wraps chain.ErrDependency: the block waits instead of being invalid.
 var ErrNotCanonical = fmt.Errorf("neighbor block is not canonical: %w", chaincap.ErrDependency)
 
 // Candidate answers a height query: block IDs the provider has at Height (its
@@ -69,6 +70,9 @@ type Config struct {
 	MaxAncestry    int           // headers fetched backwards per discovery; default 512
 	Batch          int           // heights per prefetch round and peer; default 64
 	MaxCandidates  int           // IDs tried per height answer; default 4
+	// Trust enables local verification against trusted full nodes; empty
+	// for full verification.
+	Trust Trust
 }
 
 func (c *Config) defaults() error {
@@ -107,6 +111,9 @@ func (c *Config) defaults() error {
 	if c.MaxCandidates <= 0 {
 		c.MaxCandidates = 4
 	}
+	if c.Trust.TTL <= 0 {
+		c.Trust.TTL = 2 * time.Second
+	}
 	return nil
 }
 
@@ -134,14 +141,17 @@ type Input struct {
 // headers, prefetches the lists sent to Self and answers reference queries
 // from local, verified data only.
 type Sync struct {
-	c      Config
-	v      Verifier
-	store  *Store
-	mu     sync.Mutex
-	chains map[uint64]*chain
-	peers  map[uint64]Peer
-	srcs   []source
-	stats  Stats
+	c          Config
+	v          Verifier
+	store      *Store
+	mu         sync.Mutex
+	chains     map[uint64]*chain
+	peers      map[uint64]Peer
+	srcs       []source
+	stats      Stats
+	trust      Trust
+	confirmed  map[trustKey]trusted
+	trustStats TrustStats
 }
 
 type source struct {
@@ -158,7 +168,7 @@ func New(ctx context.Context, c Config, v Verifier, store *Store, providers ...P
 	if e := c.defaults(); e != nil {
 		return nil, e
 	}
-	s := &Sync{c: c, v: v, store: store, chains: map[uint64]*chain{}, peers: map[uint64]Peer{}}
+	s := &Sync{c: c, v: v, store: store, chains: map[uint64]*chain{}, peers: map[uint64]Peer{}, trust: c.Trust, confirmed: map[trustKey]trusted{}}
 	s.stats.ProviderFaults = map[string]uint64{}
 	for _, p := range providers {
 		s.srcs = append(s.srcs, source{p: p})
@@ -453,7 +463,16 @@ func (s *Sync) Head(shard uint64) (Header, error) {
 // Reference returns the canonical block of shard at a global slot from the
 // local view (cap/shard ReferenceSource). Above the local head it is
 // ErrUnavailable; the caller waits or prefetches.
-func (s *Sync) Reference(_ context.Context, shard uint64, slot uint64) (core.ID, error) {
+func (s *Sync) Reference(ctx context.Context, shard uint64, slot uint64) (core.ID, error) {
+	id, e := s.reference(shard, slot)
+	if e != nil {
+		return "", e
+	}
+	p := s.peers[shard]
+	return id, s.confirm(ctx, shard, slot-p.Activation, id)
+}
+
+func (s *Sync) reference(shard uint64, slot uint64) (core.ID, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, p, e := s.chain(shard)
@@ -494,6 +513,14 @@ func (s *Sync) VerifyReference(ctx context.Context, shard uint64, slot uint64, i
 	if e != nil {
 		return e
 	}
+	if e := s.canonicalAt(shard, slot, h, prev); e != nil {
+		return e
+	}
+	return s.confirm(ctx, shard, h.Height, id)
+}
+
+func (s *Sync) canonicalAt(shard, slot uint64, h Header, prev core.ID) error {
+	id := h.ID
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, p, _ := s.chain(shard)
@@ -517,7 +544,10 @@ func (s *Sync) Finalized(shard uint64, id core.ID) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c, ok := s.chains[shard]
-	return ok && c.halted == nil && c.finalized(id)
+	if !ok || c.halted != nil || !c.finalized(id) {
+		return false
+	}
+	return s.trustedFinal(shard, id, c.headers[id].Height)
 }
 
 // List returns the verified complete list shard's block id sends to Self,

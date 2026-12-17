@@ -49,6 +49,11 @@ type Config struct {
 	// EvidenceFile, if set, receives one JSON BlockEvidence per line.
 	EvidenceFile string           `json:"evidenceFile,omitempty"`
 	Clock        func() time.Time `json:"-"`
+	// EmptyBlocks accepts deterministic empty blocks (composed.IsEmpty) in
+	// place of timeout-certificate fill blocks, which it then rejects: a
+	// slot without a normal block is filled by any node, unsigned. Part of
+	// the rule identity.
+	EmptyBlocks bool `json:"emptyBlocks,omitempty"`
 }
 
 // MaxFutureDrift bounds FutureDrift so clock arithmetic cannot overflow.
@@ -58,6 +63,7 @@ const MaxFutureDrift = 86400
 type identityConfig struct {
 	GenesisTime int64 `json:"genesisTime"`
 	SlotSeconds int64 `json:"slotSeconds"`
+	EmptyBlocks bool  `json:"emptyBlocks,omitempty"`
 }
 type Verifier interface {
 	signcap.Verifier
@@ -121,7 +127,7 @@ func New(c Config, d Deps) (*Rules, error) {
 	data, _ := json.Marshal(struct {
 		Config  identityConfig
 		Members []byte
-	}{identityConfig{c.GenesisTime, c.SlotSeconds}, []byte(d.Members.Identity())})
+	}{identityConfig{c.GenesisTime, c.SlotSeconds, c.EmptyBlocks}, []byte(d.Members.Identity())})
 	r.id = "rotating-poa/v2/" + hex.EncodeToString(composed.DoubleHash(data))
 	return r, nil
 }
@@ -129,6 +135,21 @@ func (r *Rules) ID() string { return r.id }
 
 // SlotSeconds is the slot length S.
 func (r *Rules) SlotSeconds() int64 { return r.cfg.SlotSeconds }
+
+// EmptyBlocks reports whether the rule fills missed slots with empty blocks
+// instead of timeout certificates.
+func (r *Rules) EmptyBlocks() bool { return r.cfg.EmptyBlocks }
+
+// EmptyDue is the earliest local time an empty block of height may be
+// admitted: half a slot after its slot starts. Earlier empty blocks could
+// only pre-empt slots nobody has missed yet. Local admission, not validity.
+func (r *Rules) EmptyDue(height uint64) (time.Time, error) {
+	ts, e := r.Timestamp(height)
+	if e != nil {
+		return time.Time{}, e
+	}
+	return time.Unix(ts, 0).Add(time.Duration(r.cfg.SlotSeconds) * time.Second / 2), nil
+}
 
 // Timestamp is the only valid timestamp of height: GenesisTime + height×S.
 func (r *Rules) Timestamp(height uint64) (int64, error) {
@@ -201,6 +222,9 @@ func (r *Rules) Position(ctx context.Context, parent composed.Envelope, h *compo
 		return e
 	}
 	h.Timestamp, h.View, h.Timeout = ts, parent.Header.View, nil
+	if r.cfg.EmptyBlocks {
+		return nil // missed slots are filled by empty blocks
+	}
 	if tc, ok := r.Timeout(h.Height); ok && tc.View >= parent.Header.View && tc.View < math.MaxUint64 {
 		raw, e := tc.Encode()
 		if e != nil {
@@ -258,6 +282,8 @@ func (r *Rules) Expected(ctx context.Context, parent composed.Envelope, h compos
 		if h.View != parent.Header.View {
 			return valcap.Member{}, nil, &ScheduleError{Reason: "view changes only with a timeout certificate"}
 		}
+	} else if r.cfg.EmptyBlocks {
+		return valcap.Member{}, nil, &ScheduleError{Reason: "empty blocks replace timeout certificates"}
 	} else {
 		tc, e := DecodeTimeoutCertificate(h.Timeout)
 		if e != nil {
@@ -276,7 +302,13 @@ func (r *Rules) Expected(ctx context.Context, parent composed.Envelope, h compos
 		return valcap.Member{}, nil, e
 	}
 	m := s.Members[Proposer(h.Height, h.View, len(s.Members))]
-	return m, ConsensusV2{Height: h.Height, View: h.View, MemberSet: setID(s.ID)}.Encode(), nil
+	c := ConsensusV2{Height: h.Height, View: h.View, MemberSet: setID(s.ID)}
+	// The first block of a new set announces it (governed.go). Validated
+	// parents always carry a v2 field; bare fixtures announce nothing.
+	if pc, e := DecodeConsensusV2(parent.Header.Consensus); e == nil && pc.MemberSet != c.MemberSet {
+		c.Announce = s.Members
+	}
+	return m, c.Encode(), nil
 }
 
 // verifyTimeout checks the signatures of a fill block's certificate: a
@@ -338,6 +370,9 @@ func (r *Rules) ValidateCandidate(ctx context.Context, _ core.ChainStore, parent
 	if e != nil {
 		return e
 	}
+	if composed.IsEmpty(b) {
+		return r.validateEmpty(b, expected)
+	}
 	if !bytes.Equal(expected, b.Header.Consensus) || !bytes.Equal(b.Header.Producer, []byte(m.ID)) {
 		return &ScheduleError{Reason: "invalid member/position/set"}
 	}
@@ -345,6 +380,22 @@ func (r *Rules) ValidateCandidate(ctx context.Context, _ core.ChainStore, parent
 		return fmt.Errorf("PoA fill block carries user transactions")
 	}
 	return r.verifyTimeout(ctx, parent, b.Header)
+}
+
+// validateEmpty checks an empty block: accepted only when the rule opts in,
+// at the exact slot position in the parent's view (Expected), without
+// transactions. Finality and links are checked by the protocol.
+func (r *Rules) validateEmpty(b composed.Envelope, expected []byte) error {
+	if !r.cfg.EmptyBlocks {
+		return &ScheduleError{Reason: "empty blocks are not enabled"}
+	}
+	if !bytes.Equal(expected, b.Header.Consensus) {
+		return &ScheduleError{Reason: "invalid empty block position/set"}
+	}
+	if len(b.Transactions) != 0 || len(b.References) != 0 {
+		return fmt.Errorf("PoA empty block carries user transactions")
+	}
+	return nil
 }
 
 // Signing binds the entire execution-finalized header and exact chain binding.
@@ -373,6 +424,19 @@ func (r *Rules) Validate(ctx context.Context, h core.ChainStore, parent, b compo
 			return fmt.Errorf("proposal already sealed")
 		}
 		return nil
+	}
+	if composed.IsEmpty(b) {
+		if len(b.Proof) != 0 {
+			return fmt.Errorf("PoA empty block carries a seal")
+		}
+		due, e := r.EmptyDue(b.Header.Height)
+		if e != nil {
+			return e
+		}
+		if r.cfg.Clock().Before(due) {
+			return fmt.Errorf("PoA empty block before its slot is missed")
+		}
+		return nil // unsigned by definition; no producer to observe
 	}
 	m, _, e := r.Expected(ctx, parent, b.Header)
 	if e != nil {
