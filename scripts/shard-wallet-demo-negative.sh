@@ -14,7 +14,7 @@ PP=pp
 die() { echo "FAIL $*" >&2; exit 1; }
 show() { cat >/dev/null; }
 # One polling attempt per case. A timeout must reject a nonfinal response.
-seq() { echo 1; }
+seq() { echo "${attempts:-1}"; }
 sleep() { :; }
 eval "$(awk '/^(verify_view|verify_transfers|track|read_failure_check|restart_check)\(\) \{/,/^\}/' scripts/shard-wallet-demo.sh)"
 A=$(printf '%064d' 1)
@@ -73,6 +73,11 @@ curl() {
 	local url=$2 src
 	for src in "${!transfer_ids[@]}"; do
 		if [ "$url" = "mock/v1/transfers/$src/${transfer_ids[$src]}" ]; then
+			if [ "${mock_phase:-}" = back ] && [ -f "$R/first-back" ]; then
+				mv "$R/first-back" "$R/observed"
+				cat "$R/observed"
+				return
+			fi
 			# An HTTP error answer (curl -f exits 22) is never evidence.
 			if [ "$(cat "$R/reply-$src")" = ERROR ]; then return 22; fi
 			cat "$R/reply-$src"
@@ -133,9 +138,18 @@ members_of() { echo m2a m2b; }
 NET=net
 OBSERVE_TIMEOUT=1s
 # Per phase (up, down, back): gateway reply, wallet tracking and balances.
-net() { phase=$([ "$1" = stop ] && echo down || echo back); cp "$R/gw-$phase" "$R/reply-1"; }
-wallet() { OUT=$(cat "$R/track-$phase"); }
-bal() { OUT=$(cat "$R/bal-$phase"); }
+net() { mock_phase=$([ "$1" = stop ] && echo down || echo back); cp "$R/gw-$mock_phase" "$R/reply-1"; }
+wallet() {
+	OUT=$(python3 - "$R/track-$mock_phase" "$R/gw-$mock_phase" <<'PYTHON'
+import json, sys
+with open(sys.argv[1]) as f, open(sys.argv[2]) as g:
+    track = json.load(f)
+    track["status"] = json.load(g)
+    print(json.dumps(track))
+PYTHON
+)
+}
+bal() { OUT=$(cat "$R/bal-$mock_phase"); }
 accounts() { echo "$1"; }
 tracking() { # stage[!flag]... -> wallet track output
 	python3 - "$A" "$@" <<'PY'
@@ -159,7 +173,7 @@ outage() { # gw-up gw-down gw-back track-down track-back bal-back
 	tracking $5 >"$R/track-back"
 	echo '[[1,"100",1],[2,"50",0]]' >"$R/bal-up"
 	echo "$6" >"$R/bal-back"
-	cp "$R/gw-up" "$R/reply-1"; phase=up
+	cp "$R/gw-up" "$R/reply-1"; mock_phase=up
 }
 answer 1 "$A" 50 credited pending >"$R/reply-1"
 python3 scripts/shard-demo-check.py transfer "$R/reply-1" 1 "$A" 2 50 >"$R/transfer-1-evidence.json"
@@ -209,7 +223,7 @@ restart() { # gw-before gw-after track-after
 	cp "$R/gw-back" "$R/gw-down"
 	tracking $3 >"$R/track-back"; cp "$R/track-back" "$R/track-down"
 	cp "$R/bal-up" "$R/bal-back"; cp "$R/bal-up" "$R/bal-down"
-	phase=up
+	mock_phase=up
 }
 echo "$good_bal" >"$R/bal-up"
 restart ok ok final
@@ -224,5 +238,27 @@ done
 for t in arrived incomplete 'final!recredited'; do
 	restart ok ok "$t"
 	reject "wallet after restart: $t" restart_check
+done
+# A later final reply must not erase the first readable regression.
+attempts="1 2"
+for scenario in recovery restart; do
+	if [ "$scenario" = recovery ]; then
+		check=read_failure_check
+		report="$R/transfer-1-recovered.json"
+		outage ok down ok incomplete final "$good_bal"
+	else
+		check=restart_check
+		report="$R/transfer-1-after-restart.json"
+		restart ok ok final
+	fi
+	for mutation in pending partial; do
+		answer 1 "$A" 50 credited "$mutation" >"$R/first-back"
+		reject "$scenario: $mutation then final" "$check"
+		cmp "$R/observed" "$report" || die "lost first regression: $scenario"
+	done
+	answer 1 "$A" 50 credited down >"$R/first-back"
+	"$check"
+	[ ! -f "$R/first-back" ] || die "$scenario: retry fixture not consumed"
+	echo "ok   $scenario: unreadable then final"
 done
 completed=1

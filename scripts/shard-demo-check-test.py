@@ -238,6 +238,11 @@ class Tracking(unittest.TestCase):
         self.assertEqual(dc.check_tracking(tracking("incomplete"), 1, TX, "incomplete"), [])
         self.assertEqual(dc.check_tracking(tracking("final"), 1, TX.upper(), "final"), [])
 
+    def test_direct_final_on_arrival(self):
+        for stages in [("final",), ("included", "final"), ("arrived",), ("included", "arrived")]:
+            self.assertEqual(dc.check_tracking(tracking(*stages), 1, TX, "arrival"), [])
+        self.assertTrue(dc.check_tracking(tracking("final!revoked"), 1, TX, "arrival"))
+
     def test_rejects(self):
         for v, want in [(tracking("arrived"), "final"), (tracking("incomplete", "final"), "final"),
                         (tracking("incomplete!revoked"), "incomplete"),

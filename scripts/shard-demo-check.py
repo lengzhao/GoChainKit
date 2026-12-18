@@ -21,7 +21,7 @@ usage:
       that answers without the record, in another block or with a conflict,
       an unknown or pending transfer, or a credit are rejected: an
       unreadable shard proves neither a revocation nor a second credit.
-  shard-demo-check.py tracking <track.json> <origin> <tx> <stages-regex>
+  shard-demo-check.py tracking <track.json> <origin> <tx> <arrival|final|incomplete> <evidence.json>
       `gochainkit-wallet account track` output for (origin, tx): the
       comma-joined history stages fully match the regex and no event is a
       revocation, revoked arrival or re-credit.
@@ -127,6 +127,8 @@ def check_tracking(v, origin, tx, pattern):
     errs = []
     if v.get("origin") != origin or str(v.get("tx", "")).lower() != tx.lower():
         errs.append(f"tracking is about {v.get('origin')}/{v.get('tx')}, asked {origin}/{tx}")
+    if pattern == "arrival":
+        pattern = r"(included,)?(arrived|final)"
     hist = v.get("history")
     if not isinstance(hist, list) or not hist or not all(isinstance(e, dict) for e in hist):
         return errs + ["no tracking history"]
@@ -195,6 +197,20 @@ def main(argv):
         return 0
     if kind == "tracking":
         errs = check_tracking(v, int(args[2]), args[3], args[4])
+        with open(args[5]) as f:
+            ev = json.load(f)
+        status = v.get("status")
+        if not isinstance(status, dict) or v.get("reached") is not True:
+            errs.append("missing wallet status or unreached tracking stage")
+        elif args[4] == "incomplete":
+            errs.extend(check_unreadable(status, ev, final=True))
+        else:
+            final_stage = v.get("stage") == "final"
+            problems, got = check_transfer(status, ev["origin"], ev["tx"], ev["dst"], ev["amount"],
+                                           final_stage, delay_slots)
+            errs.extend(problems)
+            if got != ev or status.get("final") is not final_stage:
+                errs.append("wallet processing blocks or finality disagree with tracking evidence")
         if errs:
             print("FAIL " + "; ".join(errs), file=sys.stderr)
             return 1

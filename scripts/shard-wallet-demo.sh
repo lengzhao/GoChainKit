@@ -175,9 +175,12 @@ cross_transfer() {
 	transfer_amounts[$src]=$amount
 	python3 -c 'import json,sys; json.dump(json.load(sys.stdin)["transfer"]["status"],sys.stdout)' <<<"$OUT" >"$R/transfer-$src-arrival.json"
 	python3 "$ROOT/scripts/shard-demo-check.py" transfer "$R/transfer-$src-arrival.json" "$src" "$tx" "$dst" "$amount" >"$R/transfer-$src-evidence.json" || die "$src->$dst invalid arrival"
-	# The wallet followed it by ID: included then arrived, never revoked.
+	# A first observation may already be final. Keep that baseline across restarts.
 	python3 -c 'import json,sys; json.dump(json.load(sys.stdin)["transfer"],sys.stdout)' <<<"$OUT" >"$R/track-$src-arrival.json"
-	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-$src-arrival.json" "$src" "$tx" "(included,)?arrived" >/dev/null || die "$src->$dst tracking history"
+	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-$src-arrival.json" "$src" "$tx" arrival "$R/transfer-$src-evidence.json" >/dev/null || die "$src->$dst tracking history"
+	if [ "$(field "$OUT" transfer.stage)" = final ]; then
+		cp "$R/transfer-$src-arrival.json" "$R/transfer-$src-evidence.json.final"
+	fi
 	bal
 	echo "Shard $src: $sb -> $(field "$OUT" $(( src - 1 )).balance) | Shard $dst: $db -> $(field "$OUT" $(( dst - 1 )).balance)"
 	[ "$(field "$OUT" $(( src - 1 )).balance)" = "$(sum_units "$sb" "-$amount" "-$fee")" ] && [ "$(field "$OUT" $(( src - 1 )).nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
@@ -202,11 +205,19 @@ verify_view() {
 	local path=$1 file=$2 evidence=$3 phase=$4 kind=$5 got
 	shift 5
 	for _ in $(seq 300); do
-		if curl -fsS "$GATEWAY/$path" >"$file" 2>/dev/null &&
-			got=$(python3 "$ROOT/scripts/shard-demo-check.py" "$kind" "$file" "$@" 2>/dev/null); then
-			[ "$got" = "$(cat "$evidence")" ] || die "$path changed processing evidence at $phase"
-			if [ "$phase" != final ] || python3 "$ROOT/scripts/shard-demo-check.py" "$kind" "$file" "$@" --final >/dev/null 2>&1; then
-				return 0
+		if curl -fsS "$GATEWAY/$path" >"$file" 2>/dev/null; then
+			if got=$(python3 "$ROOT/scripts/shard-demo-check.py" "$kind" "$file" "$@" 2>/dev/null); then
+				[ "$got" = "$(cat "$evidence")" ] || die "$path changed processing evidence at $phase ($file)"
+				if python3 "$ROOT/scripts/shard-demo-check.py" "$kind" "$file" "$@" --final >/dev/null 2>&1; then
+					if [ ! -f "$evidence.final" ]; then cp "$file" "$evidence.final"; fi
+					return 0
+				fi
+				[ ! -f "$evidence.final" ] || die "$path lost finality or hit a lagging replica ($file)"
+				[ "$phase" = final ] || return 0
+			elif [ -f "$evidence.final" ]; then
+				# Retry an unavailable destination, never a contradictory reply.
+				python3 "$ROOT/scripts/shard-demo-check.py" unreadable "$file" "$evidence" --final >/dev/null ||
+					die "$path invalid response after finality ($file)"
 			fi
 		fi
 		sleep 1
@@ -255,13 +266,13 @@ read_failure_check() {
 	[ -n "$ok" ] || die "chain 2 down: the gateway never reported the destination read failure ($down.json)"
 	wallet track --origin 1 --id "$tx" || die "chain 2 down: wallet track failed"
 	echo "$OUT" >"$R/track-1-unreadable.json"
-	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-1-unreadable.json" 1 "$tx" incomplete >/dev/null ||
+	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-1-unreadable.json" 1 "$tx" incomplete "$ev" >/dev/null ||
 		die "chain 2 down: wallet did not report a plain incomplete"
 	"$NET" start $(members_of 2) >/dev/null
 	verify_view "v1/transfers/1/$tx" "$R/transfer-1-recovered.json" "$ev" final transfer 1 "$tx" 2 "$amount"
 	wallet track --origin 1 --id "$tx" || die "chain 2 back: wallet track failed"
 	echo "$OUT" >"$R/track-1-recovered.json"
-	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-1-recovered.json" 1 "$tx" final >/dev/null ||
+	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-1-recovered.json" 1 "$tx" final "$ev" >/dev/null ||
 		die "chain 2 back: wallet read is not final (finality regressed)"
 	for _ in $(seq 60); do
 		if bal 2>/dev/null && [ "$(accounts "$OUT")" = "$bals" ]; then
@@ -289,7 +300,7 @@ restart_check() {
 	for src in "${!transfer_ids[@]}"; do
 		wallet track --origin "$src" --id "${transfer_ids[$src]}" || die "wallet track $src after restart"
 		echo "$OUT" >"$R/track-$src-after-restart.json"
-		python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-$src-after-restart.json" "$src" "${transfer_ids[$src]}" final >/dev/null ||
+		python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-$src-after-restart.json" "$src" "${transfer_ids[$src]}" final "$R/transfer-$src-evidence.json" >/dev/null ||
 			die "transfer $src finality regressed after restart"
 	done
 	for _ in $(seq 60); do
