@@ -8,6 +8,7 @@ import (
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
+	"github.com/lengzhao/GoChainKit/cap/observe"
 	consensus "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/routertest"
@@ -23,6 +24,7 @@ import (
 	store "github.com/lengzhao/GoChainKit/storage"
 	"path/filepath"
 	"reflect"
+	"sync"
 	"testing"
 	"time"
 )
@@ -34,7 +36,36 @@ type powTestNode struct {
 	network *network.Transport
 	cancel  context.CancelFunc
 	done    chan error
+	rejects *rejectCounter
 }
+
+// rejectCounter records import rejections by reason (observe.Reject*).
+type rejectCounter struct {
+	mu      sync.Mutex
+	reasons map[string]int
+}
+
+func (c *rejectCounter) BlockCommitted(string) {}
+func (c *rejectCounter) Reorg(int)             {}
+func (c *rejectCounter) BlockRejected(reason string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.reasons[reason]++
+}
+func (c *rejectCounter) count(reason string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.reasons[reason]
+}
+
+// automaticMiningInterval paces automatic miners. powkv's development target
+// seals instantly, so every miner produces one block per tick and no lottery
+// spaces blocks out. At 25ms three miners outran side-branch import under
+// -race and parallel load: a lagging node kept extending its own branch while
+// importing a peer's, its fork passed storage.DefaultMaxForkDepth and the
+// heavier branch was then refused for good (fork_depth), leaving transactions
+// confirmed on only some nodes. Blocks must arrive well below import cost.
+const automaticMiningInterval = "250ms"
 
 func startPoWNode(t *testing.T, p consensuscap.WorkProtocol, path string) *powTestNode {
 	return startPoWNodeMode(t, p, path, false)
@@ -74,7 +105,8 @@ func startPoWNodeMode(t *testing.T, p consensuscap.WorkProtocol, path string, mi
 	if e != nil {
 		t.Fatal(e)
 	}
-	imp, e := replication.NewImporter(replication.ImportConfig{}, replication.ImportDeps{Rules: p, Ledger: s, Executor: ex, Pool: m})
+	rejects := &rejectCounter{reasons: map[string]int{}}
+	imp, e := replication.NewImporter(replication.ImportConfig{}, replication.ImportDeps{Rules: p, Ledger: s, Executor: ex, Pool: m, Observer: rejects})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -82,7 +114,11 @@ func startPoWNodeMode(t *testing.T, p consensuscap.WorkProtocol, path string, mi
 	if e != nil {
 		t.Fatal(e)
 	}
-	c, e := consensus.NewPoW(consensus.PoWConfig{Interval: "25ms", Mining: &mining}, consensus.PoWDeps{Protocol: p, Ledger: s, Builder: b, Importer: imp, Replication: rep})
+	interval := "25ms"
+	if mining {
+		interval = automaticMiningInterval
+	}
+	c, e := consensus.NewPoW(consensus.PoWConfig{Interval: interval, Mining: &mining}, consensus.PoWDeps{Protocol: p, Ledger: s, Builder: b, Importer: imp, Replication: rep})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -91,7 +127,7 @@ func startPoWNodeMode(t *testing.T, p consensuscap.WorkProtocol, path string, mi
 		t.Fatal(e)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	out := &powTestNode{s, m, b, n, cancel, make(chan error, 1)}
+	out := &powTestNode{s, m, b, n, cancel, make(chan error, 1), rejects}
 	go func() { out.done <- runner.Run(ctx) }()
 	eventuallyPoW(t, func() bool { return len(n.Addresses()) > 0 })
 	t.Cleanup(func() { out.stop(t) })
@@ -260,7 +296,7 @@ func TestPoWThreeAutomaticMinersConvergeAfterRestart(t *testing.T) {
 				h, he := n.ledger.Head(context.Background())
 				pool, pe := n.pool.Candidates(context.Background())
 				_, te := n.ledger.Transaction(context.Background(), signedPoW(t, p, 7, "propagated").ID())
-				t.Logf("node %d height=%d head=%x headErr=%v pool=%d poolErr=%v txErr=%v peers=%d", i, height(n), h, he, len(pool), pe, te, len(n.network.Peers()))
+				t.Logf("node %d height=%d head=%x headErr=%v pool=%d poolErr=%v txErr=%v peers=%d forkDepthRejects=%d", i, height(n), h, he, len(pool), pe, te, len(n.network.Peers()), n.rejects.count(observe.RejectForkDepth))
 				select {
 				case e := <-n.done:
 					t.Logf("node %d already exited: %v", i, e)
@@ -278,6 +314,7 @@ func TestPoWThreeAutomaticMinersConvergeAfterRestart(t *testing.T) {
 	// confirmed on only one competing branch may legitimately be detached when
 	// another branch wins; stopping all miners then cannot reconfirm it.
 	eventuallyPoW(t, func() bool {
+		requireWithinReorgWindow(t, nodes)
 		for _, n := range nodes {
 			if _, err := n.ledger.Transaction(ctx, tx.ID()); err != nil {
 				return false
@@ -306,6 +343,7 @@ func TestPoWThreeAutomaticMinersConvergeAfterRestart(t *testing.T) {
 		}
 	}
 	eventuallyPoW(t, func() bool {
+		requireWithinReorgWindow(t, nodes)
 		a, e := nodes[0].ledger.Head(ctx)
 		if e != nil {
 			return false
@@ -323,6 +361,61 @@ func TestPoWThreeAutomaticMinersConvergeAfterRestart(t *testing.T) {
 		if _, e := n.ledger.Transaction(ctx, tx.ID()); e != nil {
 			t.Fatal("canonical propagated transaction missing", e)
 		}
+	}
+}
+
+// requireWithinReorgWindow fails at once when a node refused a fork beyond the
+// reorg window: that partition is permanent, so waiting out the deadline only
+// hides the cause.
+func requireWithinReorgWindow(t *testing.T, nodes []*powTestNode) {
+	t.Helper()
+	for i, n := range nodes {
+		if c := n.rejects.count(observe.RejectForkDepth); c > 0 {
+			t.Fatalf("node %d refused %d blocks beyond the reorg window: miners diverged faster than they imported", i, c)
+		}
+	}
+}
+
+// TestPoWForkBeyondReorgWindowStaysPartitioned pins, without timing, the
+// failure mode TestPoWThreeAutomaticMinersConvergeAfterRestart hit when its
+// miners outran import: a node whose own branch extends more than
+// storage.DefaultMaxForkDepth blocks past the fork point refuses a heavier
+// branch for good, so a transaction confirmed only there never reaches it. A
+// branch exactly at the window still converges.
+func TestPoWForkBeyondReorgWindowStaysPartitioned(t *testing.T) {
+	p, _ := pow.New(pow.Config{ChainID: "reorg-window"})
+	dir := t.TempDir()
+	a := startPoWNode(t, p, filepath.Join(dir, "a"))
+	inside := startPoWNode(t, p, filepath.Join(dir, "inside"))
+	beyond := startPoWNode(t, p, filepath.Join(dir, "beyond"))
+	ctx := context.Background()
+	tx := signedPoW(t, p, 3, "heavier-branch")
+	if e := a.pool.Add(ctx, tx); e != nil {
+		t.Fatal(e)
+	}
+	minePoW(t, a, store.DefaultMaxForkDepth+5)
+	target, _ := a.ledger.Head(ctx)
+	minePoW(t, inside, store.DefaultMaxForkDepth)
+	minePoW(t, beyond, store.DefaultMaxForkDepth+1)
+	stuck, _ := beyond.ledger.Head(ctx)
+	for _, n := range []*powTestNode{inside, beyond} {
+		if e := n.network.Connect(ctx, a.network.Addresses()[0]); e != nil {
+			t.Fatal(e)
+		}
+	}
+	eventuallyPoW(t, func() bool { h, _ := inside.ledger.Head(ctx); return h == target })
+	if _, e := inside.ledger.Transaction(ctx, tx.ID()); e != nil {
+		t.Fatal("branch at the reorg window did not adopt the transaction", e)
+	}
+	if c := inside.rejects.count(observe.RejectForkDepth); c != 0 {
+		t.Fatalf("branch at the reorg window refused %d blocks", c)
+	}
+	eventuallyPoW(t, func() bool { return beyond.rejects.count(observe.RejectForkDepth) > 0 })
+	if h, _ := beyond.ledger.Head(ctx); h != stuck {
+		t.Fatal("branch beyond the reorg window switched")
+	}
+	if _, e := beyond.ledger.Transaction(ctx, tx.ID()); !errors.Is(e, core.ErrNotFound) {
+		t.Fatal("transaction reached a node beyond the reorg window", e)
 	}
 }
 
