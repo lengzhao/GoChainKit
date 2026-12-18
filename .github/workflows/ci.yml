@@ -24,6 +24,8 @@ jobs:
           if [ -n "$out" ]; then echo "gofmt needed:"; echo "$out"; exit 1; fi
       - name: dependency boundaries
         run: make dependencies dependencies-test dependencies-negative
+      - name: offline shard convergence and end-to-end checks
+        run: make convergence-test shard-e2e-test
       - run: go build ./...
       - run: go vet ./...
       - name: test (race)
