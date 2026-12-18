@@ -85,6 +85,46 @@ class RestartCheck(unittest.TestCase):
     def test_pass(self):
         self.assertEqual(self.run_check(Net())[0], 0)
 
+    def test_empty_selection_and_invalid_windows(self):
+        for args in [("--shard", "99"), ("0",)]:
+            self.assertEqual(self.run_check(Net(), *args)[0], 1)
+        self.assertEqual(self.run_check(Net(), lo=11, hi=10)[0], 1)
+        self.assertEqual(self.run_check(Net(members=()))[0], 1)
+        self.assertEqual(self.run_check(Net(members=("a", "a")))[0], 1)
+
+    def test_receipt_identity(self):
+        tid = rc.tx_id(BINDING, Net().tx[5][0])
+        for extra in [{}, {"id": "ff" * 32}]:
+            net = Net()
+            net.receipts["b", tid] = dict(extra, blockId=bid(5), index="0")
+            self.assertEqual(self.run_check(net, lo=5)[0], 1)
+
+    def test_changed_sampling_must_not_drop_old_receipts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = str(Path(tmp) / "before.json")
+            self.assertEqual(self.run_check(Net(), "--save", saved, lo=5)[0], 0)
+            before = Path(saved).read_bytes()
+            code, out = self.run_check(Net(), "1", "--compare", saved, "--save", saved, lo=5)
+            self.assertEqual(code, 1)
+            self.assertIn("receipt", out)
+            self.assertEqual(Path(saved).read_bytes(), before)
+
+    def test_finality_must_not_regress_even_above_window(self):
+        net = Net()
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = str(Path(tmp) / "before.json")
+            self.assertEqual(self.run_check(net, "--save", saved, lo=5, hi=8)[0], 0)
+            net.fin["b"] = (9, "m")
+            code, out = self.run_check(net, "--compare", saved, lo=5, hi=8)
+            self.assertEqual(code, 1)
+            self.assertIn("regressed", out)
+
+    def test_member_cannot_disappear_after_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            saved = str(Path(tmp) / "before.json")
+            self.assertEqual(self.run_check(Net(), "--save", saved)[0], 0)
+            self.assertEqual(self.run_check(Net(members=("a",)), "--compare", saved)[0], 1)
+
     def test_lagging_replica_fails(self):
         # The counterexample: heads (10,9) passed under max(); every replica
         # must cover the window on its own.

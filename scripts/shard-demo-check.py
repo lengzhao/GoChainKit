@@ -18,24 +18,35 @@ Exit 1 with the reasons on any mismatch.
 """
 import json
 import sys
+import re
 
 
-def _hops(v, origin, dst, errs, final):
+def _hops(v, origin, dst, errs, final, target_role):
     hops = v.get("hops")
     if not isinstance(hops, list) or len(hops) != 2:
         errs.append(f"want 2 hops (adjacent {origin}->{dst}), got {hops!r:.80}")
         return []
+    if not all(isinstance(h, dict) for h in hops):
+        errs.append("invalid hop")
+        return []
     if [h.get("shard") for h in hops] != [origin, dst]:
         errs.append(f"hop shards {[h.get('shard') for h in hops]}, want {[origin, dst]}")
     for i, h in enumerate(hops):
+        if h.get("role") != ("sent" if i == 0 else target_role):
+            errs.append(f"hop {i} unexpected role {h.get('role')!r}")
+        slot = str(h.get("slot"))
+        if not re.fullmatch(r"[1-9][0-9]*", slot) or str(h.get("actualSlot")) != slot:
+            errs.append(f"hop {i} invalid slot {slot} or actualSlot {h.get('actualSlot')!r}")
         if h.get("found") is not True or h.get("verified") is not True:
             errs.append(f"hop {i} not found and verified: found={h.get('found')} verified={h.get('verified')}")
         if h.get("conflict") or h.get("error"):
             errs.append(f"hop {i} conflict={h.get('conflict')!r} error={h.get('error')!r}")
-        if not h.get("block") or not str(h.get("height", "0")).isdigit() or int(h.get("height", 0)) <= 0:
+        if not re.fullmatch(r"[a-f0-9]{64}", str(h.get("block"))) or not re.fullmatch(r"[1-9][0-9]*", str(h.get("height"))):
             errs.append(f"hop {i} has no processing block")
         if final and h.get("final") is not True:
             errs.append(f"hop {i} not final")
+    if not errs and int(hops[1]["slot"]) <= int(hops[0]["slot"]):
+        errs.append("target slot must follow source slot")
     return hops
 
 
@@ -49,7 +60,7 @@ def check_transfer(v, origin, tx, dst, amount, final=False):
         errs.append(f"status {v.get('status')!r}, want credited")
     if final and v.get("final") is not True:
         errs.append(f"final {v.get('final')!r}, want true")
-    hops = _hops(v, origin, dst, errs, final)
+    hops = _hops(v, origin, dst, errs, final, "credited")
     evidence = {"origin": v.get("origin"), "tx": str(v.get("tx", "")).lower(), "dst": v.get("dst"), "amount": str(v.get("amount")),
                 "status": v.get("status"), "hops": [[h.get("shard"), str(h.get("slot")), str(h.get("height")), h.get("block")] for h in hops]}
     return errs, evidence
@@ -68,7 +79,7 @@ def check_message(v, origin, tx, seq, dst, contract, want, final=False):
         errs.append(f"result.status {result.get('status')!r} disagrees with wanted {want}")
     if final and v.get("final") is not True:
         errs.append(f"final {v.get('final')!r}, want true")
-    _hops(v, origin, dst, errs, final)
+    _hops(v, origin, dst, errs, final, "executed")
     return errs
 
 
@@ -80,7 +91,7 @@ def main(argv):
         v = json.load(f)
     if kind == "transfer":
         errs, ev = check_transfer(v, int(args[2]), args[3], int(args[4]), args[5], final)
-        print(json.dumps(ev, sort_keys=True))
+
     elif kind == "message":
         errs = check_message(v, int(args[2]), args[3], int(args[4]), int(args[5]), args[6], args[7], final)
     else:
@@ -88,6 +99,10 @@ def main(argv):
     if errs:
         print("FAIL " + "; ".join(errs), file=sys.stderr)
         return 1
+    if kind == "message":
+        ev = {k: v.get(k) for k in ("origin", "tx", "seq", "id", "dst", "contract", "result", "status")}
+        ev["hops"] = [[h["shard"], str(h["slot"]), str(h["height"]), h["block"]] for h in v["hops"]]
+    print(json.dumps(ev, sort_keys=True))
     return 0
 
 

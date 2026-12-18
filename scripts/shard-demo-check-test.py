@@ -15,19 +15,19 @@ TX = "a" * 64
 
 
 def hop(shard, block, final=False, **kw):
-    h = {"shard": shard, "slot": "100", "verified": True, "found": True, "height": "100", "block": block, "final": final}
+    h = {"shard": shard, "slot": "100", "actualSlot": "100", "role": "sent", "verified": True, "found": True, "height": "100", "block": block, "final": final}
     h.update(kw)
     return h
 
 
 def transfer(final=False):
     return {"origin": 1, "tx": TX, "dst": 2, "amount": "50", "status": "credited", "final": final,
-            "hops": [hop(1, "s", final), hop(2, "d", final)]}
+            "hops": [hop(1, "a" * 64, final), hop(2, "b" * 64, final, role="credited", slot="102", actualSlot="102")]}
 
 
 def message(status="success", final=False):
     return {"origin": 1, "tx": TX, "seq": 0, "dst": 2, "contract": "contract_pp", "status": status, "final": final,
-            "result": {"status": status, "gasUsed": 10}, "hops": [hop(1, "s", final), hop(2, "d", final)]}
+            "result": {"status": status, "gasUsed": 10}, "hops": [hop(1, "a" * 64, final), hop(2, "b" * 64, final, role="executed", slot="102", actualSlot="102")]}
 
 
 class Transfer(unittest.TestCase):
@@ -37,6 +37,19 @@ class Transfer(unittest.TestCase):
     def test_good(self):
         self.assertEqual(self.errs(transfer()), [])
         self.assertEqual(self.errs(transfer(True), final=True), [])
+
+    def test_hop_roles_and_actual_slots(self):
+        for i in (0, 1):
+            for change in ({"role": "sent" if i else "credited"}, {"actualSlot": "999"},
+                           {"actualSlot": None}, {"slot": "0", "actualSlot": "0"}):
+                with self.subTest(i=i, change=change):
+                    v = transfer()
+                    v["hops"][i].update(change)
+                    self.assertTrue(self.errs(v))
+                with self.subTest(i=i, change=change, kind="message"):
+                    v = message("failed")
+                    v["hops"][i].update(change)
+                    self.assertTrue(dc.check_message(v, 1, TX, 0, 2, "contract_pp", "failed"))
 
     def test_restart_counterexample(self):
         # Review of 878401a: after the restart the gateway answered for

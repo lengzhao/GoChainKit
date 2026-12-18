@@ -45,6 +45,17 @@ SHARDNET_DIR=data/accept-7/net SHARDNET_BIN=data/accept-7/bin scripts/shardnet.s
 scripts/shardnet-restart-check.py data/accept-7/net/network.json <窗口起始高度> <窗口结束高度>
 ```
 
+如需比较重启前后两次结果，在停机前保存基线，启动后使用相同的网络、窗口和抽样参数复查。下面示例要求每个成员已终局到高度 53。
+
+```sh
+net=data/accept-7/net/network.json
+scripts/shardnet-restart-check.py "$net" 1 53 53 --save before.json
+# 在同一数据目录重启所有成员，等待 API 就绪
+scripts/shardnet-restart-check.py "$net" 1 53 53 --compare before.json
+```
+
+检查器逐成员核对终局检查点和窗口内的规范区块 ID，逐字节核对抽样块，并核对每个抽样块前两笔交易的回执 ID、区块 ID 和索引。空选择、成员缺失、终局高度回退或旧样本未覆盖均判失败。失败不会覆盖基线。只运行一次只能核对当前副本的一致性。
+
 脚本在压测器（`--min-tps`）或探针（漏块率、分叉、状态根）任一失败时以非零状态退出，并打印 `ACCEPTANCE FAILED`。`PROBE_ARGS` 可以给探针追加参数。
 
 S2 之后高度按槽连续，错过的槽要靠超时证书补块。成员晚于创世启动时，网络要先补齐所有错过的槽，所以脚本默认把创世时间设在 150 s 后（`GENESIS_DELAY`），并在创世后再开始加压。

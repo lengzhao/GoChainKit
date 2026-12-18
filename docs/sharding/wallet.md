@@ -130,7 +130,9 @@ QUICK=1 VALIDATORS=7 bash scripts/shard-wallet-demo.sh
 
 运行结束后脚本停止节点，打印最终余额文件 `reports/balances.json` 的路径。脚本同时检查逐笔查询返回 `credited`、转账金额、目标片、双方余额和 nonce。到账后，脚本会停止全部节点和网关并在原数据上重启，要求逐笔查询返回相同的源块、目的块、金额，余额和 nonce 也不变（`RESTART=0` 可跳过）。
 
-完整演示还包括离线签名、反向转账和合约调用。
+完整演示还包括离线签名、反向转账和合约调用。每笔转账分别保存到账和终局证据，重启前后对照两跳的角色、槽、高度和处理块。即使设置 `RESTART=0`，仍须验证原处理块已终局。合约调用成功和失败都要核对目标执行结果，并等到两跳均终局。报告保存在 `reports/transfer-<源片>-*.json`、`reports/ping-final.json` 和 `reports/pong-failed-final.json`。
+
+`make shard-e2e-test` 可离线运行模拟网关与重启检查的回归测试，不启动节点。
 
 ```sh
 scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_SECONDS=4

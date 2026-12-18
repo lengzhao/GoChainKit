@@ -1,33 +1,95 @@
 #!/usr/bin/env bash
-# Offline negative checks of scripts/shard-wallet-demo.sh: extracts the real
-# transfer_view and track functions and feeds them mocked gateway answers
-# from the reviewed counterexamples. Every case must be rejected. No network.
-#   bash scripts/shard-wallet-demo-negative.sh
-set -u
+# Exercise the demo's real polling and evidence comparisons offline.
+set -euo pipefail
 cd "$(dirname "$0")/.."
-fail=0
-run() { # name expected(0|1) body
-	local name=$1 want=$2 body=$3 got
-	( ROOT=$PWD; R=$(mktemp -d); GATEWAY=mock; PP=pp
-	  die() { echo "  die: $*" >&2; exit 1; }
-	  show() { cat >/dev/null; }
-	  eval "$(awk '/^transfer_view\(\) \{/,/^\}/' scripts/shard-wallet-demo.sh)"
-	  eval "$(awk '/^track\(\) \{/,/^\}/' scripts/shard-wallet-demo.sh)"
-	  XSRC=1 XID=$(printf 'a%.0s' $(seq 64)) XDST=2 XAMT=50
-	  eval "$body" ) >/dev/null 2>&1
-	got=$?; [ "$got" -ne 0 ] && got=1
-	if [ "$got" = "$want" ]; then echo "ok   $name"; else echo "FAIL $name (exit $got, want $want)"; fail=1; fi
+ROOT=$PWD
+R=$(mktemp -d)
+trap 'rm -rf "$R"' EXIT
+GATEWAY=mock
+PP=pp
+die() { echo "FAIL $*" >&2; exit 1; }
+show() { cat >/dev/null; }
+# One polling attempt per case. A timeout must reject a nonfinal response.
+seq() { echo 1; }
+sleep() { :; }
+eval "$(awk '/^(verify_view|verify_transfers|track)\(\) \{/,/^\}/' scripts/shard-wallet-demo.sh)"
+A=$(printf '%064d' 1)
+B=$(printf '%064d' 2)
+transfer_ids=([1]="$A" [2]="$B")
+transfer_amounts=("" 50 20)
+answer() {
+	python3 - "$@" <<'PY'
+import sys, json
+src, tx, amount, status, mutation = sys.argv[1:]
+src = int(src)
+credited = status == "credited"
+v = dict(origin=src, tx=tx, dst=3-src, status=status, final=True, hops=[])
+if credited:
+    v["amount"] = amount
+else:
+    v.update(seq=0, contract="contract_pp", result={"status": status})
+for shard, slot, role in [(src, 10, "sent"), (3-src, 12, "credited" if credited else "executed")]:
+    v["hops"].append(dict(shard=shard, slot=str(slot), actualSlot=str(slot), role=role,
+                          verified=True, found=True, height=str(slot), block=str(shard)*64, final=True))
+target = v["hops"][1]
+if mutation == "other": v["tx"] = "f"*64
+if mutation == "unverified": target["verified"] = False
+if mutation == "amount": v["amount"] = "49"
+if mutation == "moved": target["block"] = "c"*64
+if mutation == "pending": v["final"] = target["final"] = False
+if mutation == "partial": target["final"] = False
+if mutation == "conflict": target["conflict"] = "wrong"
+if mutation == "wrong_result": v["result"]["status"] = "success"
+print(json.dumps(v))
+PY
 }
-A=$(printf 'a%.0s' $(seq 64)); B=$(printf 'b%.0s' $(seq 64))
-hops='[{"shard":1,"slot":"10","verified":true,"found":true,"height":"10","block":"s"},{"shard":2,"slot":"12","verified":true,"found":true,"height":"12","block":"d"}]'
-good="{\"origin\":1,\"tx\":\"$A\",\"dst\":2,\"amount\":\"50\",\"status\":\"credited\",\"hops\":$hops}"
-run "transfer: genuine credited answer" 0 "curl() { echo '$good'; }; transfer_view"
-run "transfer: other transaction, conflicting destination hop" 1 "curl() { echo '${good/$A/$B}' | python3 -c 'import json,sys; v=json.load(sys.stdin); v[\"hops\"][1][\"conflict\"]=\"wrong\"; print(json.dumps(v))'; }; transfer_view"
-run "transfer: unverified destination hop" 1 "curl() { echo '${good}' | sed 's/\"verified\":true,\"found\":true,\"height\":\"12\"/\"verified\":false,\"found\":true,\"height\":\"12\"/'; }; transfer_view"
-run "transfer: wrong amount" 1 "curl() { echo '${good/\"50\"/\"49\"}'; }; transfer_view"
-msg() { echo "{\"origin\":1,\"tx\":\"$1\",\"seq\":0,\"dst\":2,\"contract\":\"contract_pp\",\"status\":\"$2\",\"result\":{\"status\":\"$3\"},\"hops\":$hops}"; }
-run "message: genuine failed Pong" 0 "curl() { echo '$(msg EXPECTED failed failed)'; }; track EXPECTED 0 failed"
-run "message: failed Pong counterexample (other tx/seq/dst, result success, no hops)" 1 "curl() { echo '{\"origin\":1,\"tx\":\"OTHER\",\"seq\":3,\"dst\":9,\"status\":\"failed\",\"result\":{\"status\":\"success\"},\"hops\":[]}'; }; track EXPECTED 0 failed"
-run "message: failed status with successful result" 1 "curl() { echo '$(msg EXPECTED failed success)'; }; track EXPECTED 0 failed"
-run "message: success for another transaction" 1 "curl() { echo '$(msg OTHER success success)'; }; track EXPECTED 0 success"
-exit $fail
+curl() {
+	local url=$2 src
+	for src in "${!transfer_ids[@]}"; do
+		if [ "$url" = "mock/v1/transfers/$src/${transfer_ids[$src]}" ]; then
+			cat "$R/reply-$src"
+			return
+		fi
+	done
+	[ "$url" = "mock/v1/messages/1/$A/0" ] || return 1
+	cat "$R/reply-message"
+}
+reject() {
+	local label=$1
+	shift
+	if ( "$@" ) >"$R/rejected" 2>&1; then die "accepted $label"; fi
+	grep -q '^FAIL ' "$R/rejected" || die "unexpected error: $label"
+	echo "ok   rejected $label"
+}
+for src in 1 2; do
+	answer "$src" "${transfer_ids[$src]}" "${transfer_amounts[$src]}" credited pending >"$R/reply-$src"
+	python3 scripts/shard-demo-check.py transfer "$R/reply-$src" "$src" "${transfer_ids[$src]}" "$((3-src))" "${transfer_amounts[$src]}" >"$R/transfer-$src-evidence.json"
+done
+verify_transfers before-restart
+verify_transfers after-restart
+for src in 1 2; do
+	answer "$src" "${transfer_ids[$src]}" "${transfer_amounts[$src]}" credited ok >"$R/reply-$src"
+done
+verify_transfers final
+( unset 'transfer_ids[2]'; verify_transfers final ) # QUICK only submits 1 -> 2
+for src in 1 2; do
+	for mutation in other unverified amount moved pending partial conflict; do
+		answer "$src" "${transfer_ids[$src]}" "${transfer_amounts[$src]}" credited "$mutation" >"$R/reply-$src"
+		reject "transfer $src $mutation" verify_transfers final
+	done
+	answer "$src" "${transfer_ids[$src]}" "${transfer_amounts[$src]}" credited ok >"$R/reply-$src"
+done
+for status in failed success; do
+	answer 1 "$A" 0 "$status" pending >"$R/reply-message"
+	track "$A" 0 "$status"
+	check=(verify_view "v1/messages/1/$A/0" "$R/final" "$R/message-$A-0-evidence.json" final message 1 "$A" 0 2 contract_pp "$status")
+	answer 1 "$A" 0 "$status" ok >"$R/reply-message"
+	"${check[@]}"
+	for mutation in moved pending partial other; do
+		answer 1 "$A" 0 "$status" "$mutation" >"$R/reply-message"
+		reject "message $status $mutation" "${check[@]}"
+	done
+	reject "wrong tx on arrival" track "$A" 0 "$status"
+done
+answer 1 "$A" 0 failed wrong_result >"$R/reply-message"
+reject "failed Pong with success result" track "$A" 0 failed
