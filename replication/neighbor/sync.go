@@ -277,6 +277,10 @@ func (s *Sync) verify(ctx context.Context, shard uint64, raw []byte, archive boo
 		return Header{}, fmt.Errorf("%w: parent %x of shard %d unknown", ErrUnavailable, pid, shard)
 	}
 	h, e := s.v.Verify(ctx, shard, raw, parent)
+	if errors.Is(e, ErrUnavailable) {
+		// Beyond the adopted topology horizon: not judged yet.
+		return Header{}, e
+	}
 	if e != nil {
 		return Header{}, fmt.Errorf("%w: %v", ErrProvider, e)
 	}
