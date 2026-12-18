@@ -119,6 +119,10 @@ def check(network, timeout, interval=2):
             hashes = set(workers.map(lambda u: canonical(u, sid, targets[sid]), group))
             if len(hashes) != 1:
                 raise ValueError(f"shard {sid}: conflicting finalized blocks {hashes}")
+            target = marks.by_shard[sid].get(targets[sid])
+            if target is not None and target[0] not in hashes:
+                raise ValueError(f"shard {sid}: target checkpoint {target[0]} at height "
+                                 f"{targets[sid]} changed to {hashes}")
             checked = sum(1 for h in marks.by_shard[sid] if h <= min(marks.latest[u][0] for u in group))
             print(f"shard {sid}: {len(group)} replicas agree at finalized height "
                   f"{targets[sid]}: {hashes.pop()} ({checked} common checkpoints verified)")

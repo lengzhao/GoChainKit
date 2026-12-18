@@ -43,6 +43,18 @@ class Convergence(unittest.TestCase):
             check(network(*heads), timeout, interval=0)
         return out.getvalue()
 
+    def test_final_read_must_still_match_checkpoint(self):
+        class ChangedChain(dict):
+            def get(self, height):
+                block = super().get(height)
+                if height == 11:
+                    self[height] = C
+                return block
+
+        heads = {u: [(10, 8, A), (13, 11, B)] for u in ("a", "b")}
+        with self.assertRaisesRegex(ValueError, "target checkpoint"):
+            self.run_check(heads, {u: ChangedChain({8: A, 11: B}) for u in heads})
+
     def test_agreeing_replicas_pass(self):
         chain = {8: A, 11: B, 12: D}
         out = self.run_check({"a": [(10, 8, A), (13, 11, B)], "b": [(10, 8, A), (13, 11, B)]},
