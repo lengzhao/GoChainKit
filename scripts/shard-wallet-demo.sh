@@ -16,6 +16,9 @@
 #      credit: no relay, claim or second signature; only the source chain
 #      charges and advances its nonce; the destination balance grows by the
 #      full amount; the gateway verifies the source block reference);
+#      chain 2 stopped after the 1 -> 2 transfer is final: incomplete with
+#      a destination read error, never a revocation; back: the same final
+#      blocks and balances (READ_FAILURE=0 skips, also with QUICK=1);
 #   6. Go contract: compile, deploy the same package on chains 1 and 2: one
 #      code address (= the wallet's), independent state per chain, fee = gas
 #      used × that chain's gas price; redeploying the same code reverts (no
@@ -172,6 +175,9 @@ cross_transfer() {
 	transfer_amounts[$src]=$amount
 	python3 -c 'import json,sys; json.dump(json.load(sys.stdin)["transfer"]["status"],sys.stdout)' <<<"$OUT" >"$R/transfer-$src-arrival.json"
 	python3 "$ROOT/scripts/shard-demo-check.py" transfer "$R/transfer-$src-arrival.json" "$src" "$tx" "$dst" "$amount" >"$R/transfer-$src-evidence.json" || die "$src->$dst invalid arrival"
+	# The wallet followed it by ID: included then arrived, never revoked.
+	python3 -c 'import json,sys; json.dump(json.load(sys.stdin)["transfer"],sys.stdout)' <<<"$OUT" >"$R/track-$src-arrival.json"
+	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-$src-arrival.json" "$src" "$tx" "(included,)?arrived" >/dev/null || die "$src->$dst tracking history"
 	bal
 	echo "Shard $src: $sb -> $(field "$OUT" $(( src - 1 )).balance) | Shard $dst: $db -> $(field "$OUT" $(( dst - 1 )).balance)"
 	[ "$(field "$OUT" $(( src - 1 )).balance)" = "$(sum_units "$sb" "-$amount" "-$fee")" ] && [ "$(field "$OUT" $(( src - 1 )).nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
@@ -216,18 +222,79 @@ verify_transfers() {
 	done
 }
 
+# members_of <shard>: member names of one chain in network.json.
+members_of() { python3 -c 'import json,sys
+print(" ".join(n["member"] for s in json.load(open(sys.argv[1]))["shards"] if s["id"]==int(sys.argv[2]) for n in s["nodes"]))' "$NETDIR/network.json" "$1"; }
+
+# read_failure_check: once the 1 -> 2 transfer is final, stop every member of
+# chain 2. The gateway must answer incomplete with a read error on the
+# destination hop only, the source hop still verified and final in its
+# block (shard-demo-check.py unreadable); the wallet must show incomplete,
+# never a revocation. An answer that still proves the same final credit only
+# means the stop has not taken effect yet; anything else (unknown, pending,
+# conflict, another block, a credit, finality lost) fails at once. Once chain
+# 2 is back, the transfer must prove the same processing blocks and finality
+# again, a fresh wallet read must be final without revocation or re-credit,
+# and no balance may change (no second credit).
+read_failure_check() {
+	local tx=${transfer_ids[1]} amount=${transfer_amounts[1]} ev="$R/transfer-1-evidence.json" down="$R/transfer-1-unreadable" bals ok=
+	verify_view "v1/transfers/1/$tx" "$R/transfer-1-before-outage.json" "$ev" final transfer 1 "$tx" 2 "$amount"
+	bal; bals=$(accounts "$OUT")
+	"$NET" stop $(members_of 2) >/dev/null
+	for _ in $(seq 60); do
+		if curl -fsS "$GATEWAY/v1/transfers/1/$tx" >"$down.json" 2>/dev/null; then
+			if python3 "$ROOT/scripts/shard-demo-check.py" unreadable "$down.json" "$ev" --final >"$down-evidence.json" 2>"$down.err"; then
+				ok=1
+				break
+			fi
+			python3 "$ROOT/scripts/shard-demo-check.py" transfer "$down.json" 1 "$tx" 2 "$amount" --final 2>/dev/null | cmp -s - "$ev" ||
+				die "chain 2 down: neither a read failure nor the same final credit: $(cat "$down.err") ($down.json)"
+		fi
+		sleep 1
+	done
+	[ -n "$ok" ] || die "chain 2 down: the gateway never reported the destination read failure ($down.json)"
+	wallet track --origin 1 --id "$tx" || die "chain 2 down: wallet track failed"
+	echo "$OUT" >"$R/track-1-unreadable.json"
+	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-1-unreadable.json" 1 "$tx" incomplete >/dev/null ||
+		die "chain 2 down: wallet did not report a plain incomplete"
+	"$NET" start $(members_of 2) >/dev/null
+	verify_view "v1/transfers/1/$tx" "$R/transfer-1-recovered.json" "$ev" final transfer 1 "$tx" 2 "$amount"
+	wallet track --origin 1 --id "$tx" || die "chain 2 back: wallet track failed"
+	echo "$OUT" >"$R/track-1-recovered.json"
+	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-1-recovered.json" 1 "$tx" final >/dev/null ||
+		die "chain 2 back: wallet read is not final (finality regressed)"
+	for _ in $(seq 60); do
+		if bal 2>/dev/null && [ "$(accounts "$OUT")" = "$bals" ]; then
+			pass "chain 2 down: incomplete with a destination read error, no revocation; back: same final blocks, same balances (no second credit)"
+			return 0
+		fi
+		sleep 1
+	done
+	die "chain 2 back: balances changed or unavailable (second credit?)"
+}
+
+# restart_check: every transfer is final before the restart; after it the
+# same evidence becomes final again and a fresh wallet read of each is final
+# without revocation or re-credit (no finality regression, no double credit).
 restart_check() {
-	local bals
-	verify_transfers before-restart
+	local bals src
+	verify_transfers final
 	bal; bals=$(accounts "$OUT")
 	kill "$gw" 2>/dev/null || true; wait "$gw" 2>/dev/null || true
 	"$NET" stop >/dev/null
 	"$NET" start >/dev/null
 	start_gateway
 	verify_transfers after-restart
+	verify_transfers final
+	for src in "${!transfer_ids[@]}"; do
+		wallet track --origin "$src" --id "${transfer_ids[$src]}" || die "wallet track $src after restart"
+		echo "$OUT" >"$R/track-$src-after-restart.json"
+		python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-$src-after-restart.json" "$src" "${transfer_ids[$src]}" final >/dev/null ||
+			die "transfer $src finality regressed after restart"
+	done
 	for _ in $(seq 60); do
 		if bal 2>/dev/null && [ "$(accounts "$OUT")" = "$bals" ]; then
-			pass "restart preserved both transfer views and balances"
+			pass "restart preserved both transfer views and balances, still final"
 			return 0
 		fi
 		sleep 1
@@ -251,6 +318,7 @@ pass "platform, per-chain fees, balance and nonce per chain"
 
 if [ "${QUICK:-0}" = 1 ]; then
 	cross_transfer 1 2 18446744073709551616 3
+	if [ "${READ_FAILURE:-1}" = 1 ]; then read_failure_check; fi
 	if [ "${RESTART:-1}" = 1 ]; then restart_check; fi
 	verify_transfers final
 	pass "forward transfer finalized in the original processing blocks"
@@ -315,6 +383,7 @@ pass "the genuine chain-1 nonce-2 transaction still confirms"
 
 echo; echo "== 5. cross-shard to oneself both ways (neighbor credit, explicit chain 1)"
 cross_transfer 1 2 18446744073709551616 3
+if [ "${READ_FAILURE:-1}" = 1 ]; then read_failure_check; fi
 cross_transfer 2 1 20 5
 if [ "${RESTART:-1}" = 1 ]; then restart_check; fi
 verify_transfers final

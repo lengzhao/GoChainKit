@@ -4,7 +4,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT=$PWD
 R=$(mktemp -d)
-trap 'rm -rf "$R"' EXIT
+# bash 3.2 (macOS) exits 0 from an EXIT trap after an unbound variable:
+# count only a run that reached the end.
+trap 'rc=$?; rm -rf "$R"; [ -n "${completed:-}" ] || { echo "FAIL negative tests aborted" >&2; rc=1; }; exit $rc' EXIT
 GATEWAY=mock
 export DEMO_DELAY_SLOTS=2
 export DEMO_PLATFORM_ID=$(printf '11%.0s' {1..32})
@@ -14,7 +16,7 @@ show() { cat >/dev/null; }
 # One polling attempt per case. A timeout must reject a nonfinal response.
 seq() { echo 1; }
 sleep() { :; }
-eval "$(awk '/^(verify_view|verify_transfers|track)\(\) \{/,/^\}/' scripts/shard-wallet-demo.sh)"
+eval "$(awk '/^(verify_view|verify_transfers|track|read_failure_check|restart_check)\(\) \{/,/^\}/' scripts/shard-wallet-demo.sh)"
 A=$(printf '%064d' 1)
 B=$(printf '%064d' 2)
 transfer_ids=([1]="$A" [2]="$B")
@@ -47,6 +49,23 @@ if mutation == "pending": v["final"] = target["final"] = False
 if mutation == "partial": target["final"] = False
 if mutation == "conflict": target["conflict"] = "wrong"
 if mutation == "wrong_result": v["result"]["status"] = "success"
+# Chain 2 stopped: the gateway's answer for an unreadable destination
+# (cmd/gochainkit-shard/transfer.go), then variants that are not one.
+if mutation.startswith("down"):
+    v.update(status="incomplete", final=False)
+    v["hops"][1] = dict(shard=3-src, slot="12", error="destination unavailable", verified=False, found=False, final=False)
+    t, s0 = v["hops"][1], v["hops"][0]
+    if mutation == "down_unknown": v.update(status="unknown", hops=[])
+    if mutation == "down_inflight": v["status"] = "in_flight"; del t["error"]
+    if mutation == "down_conflict": t.update(found=True, conflict="destination references another source block"); del t["error"]
+    if mutation == "down_missing": del t["error"]
+    if mutation == "down_source_moved": s0["block"] = "c"*64
+    if mutation == "down_source_nonfinal": s0["final"] = False
+    if mutation == "down_final": v["final"] = True
+    if mutation == "down_recredit": v.update(status="credited"); t.update(verified=True, found=True, block="c"*64, height="12", actualSlot="12", role="credited"); del t["error"]
+    if mutation == "down_other_tx": v["tx"] = "f"*64
+    if mutation == "down_source_error": s0["error"] = "source unavailable"
+if mutation == "nonfinal_target": target["final"] = False; v["final"] = False
 print(json.dumps(v))
 PY
 }
@@ -54,6 +73,8 @@ curl() {
 	local url=$2 src
 	for src in "${!transfer_ids[@]}"; do
 		if [ "$url" = "mock/v1/transfers/$src/${transfer_ids[$src]}" ]; then
+			# An HTTP error answer (curl -f exits 22) is never evidence.
+			if [ "$(cat "$R/reply-$src")" = ERROR ]; then return 22; fi
 			cat "$R/reply-$src"
 			return
 		fi
@@ -105,3 +126,103 @@ for status in failed success; do
 done
 answer 1 "$A" 0 failed wrong_result >"$R/reply-message"
 reject "failed Pong with success result" track "$A" 0 failed
+
+# Chain 2 read failure after the 1 -> 2 transfer is final, and recovery.
+pass() { :; }
+members_of() { echo m2a m2b; }
+NET=net
+OBSERVE_TIMEOUT=1s
+# Per phase (up, down, back): gateway reply, wallet tracking and balances.
+net() { phase=$([ "$1" = stop ] && echo down || echo back); cp "$R/gw-$phase" "$R/reply-1"; }
+wallet() { OUT=$(cat "$R/track-$phase"); }
+bal() { OUT=$(cat "$R/bal-$phase"); }
+accounts() { echo "$1"; }
+tracking() { # stage[!flag]... -> wallet track output
+	python3 - "$A" "$@" <<'PY'
+import json, sys
+tx, stages = sys.argv[1], sys.argv[2:]
+hist = []
+for st in stages:
+    name, *flags = st.split("!")
+    hist.append(dict(at="t", stage=name, status=name, **{f: True for f in flags}))
+print(json.dumps(dict(origin=1, tx=tx, stage=hist[-1]["stage"], reached=True, status={}, history=hist)))
+PY
+}
+outage() { # gw-up gw-down gw-back track-down track-back bal-back
+	answer 1 "$A" 50 credited "$1" >"$R/gw-up"
+	local p m
+	for p in down back; do
+		m=$([ "$p" = down ] && echo "$2" || echo "$3")
+		if [ "$m" = ERROR ]; then echo ERROR >"$R/gw-$p"; else answer 1 "$A" 50 credited "$m" >"$R/gw-$p"; fi
+	done
+	tracking $4 >"$R/track-down"
+	tracking $5 >"$R/track-back"
+	echo '[[1,"100",1],[2,"50",0]]' >"$R/bal-up"
+	echo "$6" >"$R/bal-back"
+	cp "$R/gw-up" "$R/reply-1"; phase=up
+}
+answer 1 "$A" 50 credited pending >"$R/reply-1"
+python3 scripts/shard-demo-check.py transfer "$R/reply-1" 1 "$A" 2 50 >"$R/transfer-1-evidence.json"
+good_bal='[[1,"100",1],[2,"50",0]]'
+outage ok down ok incomplete final "$good_bal"
+read_failure_check
+echo "ok   read failure: incomplete, no revocation; recovered final in the same blocks"
+# The answer while chain 2 is down must be a read failure, nothing else.
+for m in ok ERROR down_unknown down_inflight down_conflict down_missing down_source_moved down_source_nonfinal down_final down_recredit down_other_tx down_source_error; do
+	outage ok "$m" ok incomplete final "$good_bal"
+	reject "chain 2 down answer $m" read_failure_check
+done
+# Not final before the outage: the check waits for finality first.
+outage pending down ok incomplete final "$good_bal"
+reject "outage before finality" read_failure_check
+# The wallet's own read while chain 2 is down.
+for t in 'incomplete!revoked' 'incomplete!revoked!arrivalRevoked' arrived final; do
+	outage ok down ok "$t" final "$good_bal"
+	reject "wallet while down: $t" read_failure_check
+done
+# Recovery: same blocks, final, no finality regression or second credit.
+for m in moved pending nonfinal_target conflict unverified ERROR; do
+	outage ok down "$m" incomplete final "$good_bal"
+	reject "recovered answer $m" read_failure_check
+done
+for t in arrived incomplete 'final!recredited' 'incomplete final' 'final!revoked!arrivalRevoked'; do
+	outage ok down ok incomplete "$t" "$good_bal"
+	reject "wallet after recovery: $t" read_failure_check
+done
+outage ok down ok incomplete final '[[1,"100",1],[2,"100",0]]'
+reject "second credit on chain 2" read_failure_check
+# Error answers are never evidence in the ordinary checks either.
+echo ERROR >"$R/reply-1"
+reject "transfer error response at finality" verify_transfers final
+echo ERROR >"$R/reply-message"
+reject "message error response on arrival" track "$A" 0 success
+
+# Restart: final before, same final evidence after, wallet still final.
+gw=0
+kill() { :; }
+wait() { :; }
+start_gateway() { :; }
+transfer_ids=([1]="$A")
+restart() { # gw-before gw-after track-after
+	answer 1 "$A" 50 credited "$1" >"$R/gw-up"; cp "$R/gw-up" "$R/reply-1"
+	answer 1 "$A" 50 credited "$2" >"$R/gw-back"
+	cp "$R/gw-back" "$R/gw-down"
+	tracking $3 >"$R/track-back"; cp "$R/track-back" "$R/track-down"
+	cp "$R/bal-up" "$R/bal-back"; cp "$R/bal-up" "$R/bal-down"
+	phase=up
+}
+echo "$good_bal" >"$R/bal-up"
+restart ok ok final
+restart_check
+echo "ok   restart: final before and after, same evidence"
+restart pending ok final
+reject "restart before finality" restart_check
+for m in moved pending partial; do
+	restart ok "$m" final
+	reject "after restart answer $m" restart_check
+done
+for t in arrived incomplete 'final!recredited'; do
+	restart ok ok "$t"
+	reject "wallet after restart: $t" restart_check
+done
+completed=1
