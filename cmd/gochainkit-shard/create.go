@@ -247,7 +247,7 @@ func runCreate(ctx context.Context, args []string) error {
 	if !ok || got != id {
 		return fmt.Errorf("root receipt %x does not register shard %d", rec, id)
 	}
-	fmt.Printf("shard %d registered on the root; run `gochainkit-shard expand` and restart all members before slot %d\n", id, req.Activation)
+	fmt.Printf("shard %d registered on the root; running full nodes adopt it once the root block is final and start it at slot %d; run `gochainkit-shard expand` to configure its members\n", id, req.Activation)
 	return nil
 }
 
@@ -255,6 +255,8 @@ func runExpand(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("expand", flag.ContinueOnError)
 	network := f.String("network", "data/shardnet/network.json", "network.json from init")
 	rootAPI := f.String("root", "", "root member API (default: the first root member of network.json)")
+	wait := f.Duration("wait", 2*time.Minute, "wait this long for the root node to adopt every registration from a finalized root block")
+	rewrite := f.Bool("rewrite", false, "rewrite every member's config (needed only by full nodes without expansion ports, which must then restart)")
 	if e := f.Parse(args); e != nil {
 		return e
 	}
@@ -272,11 +274,25 @@ func runExpand(ctx context.Context, args []string) error {
 		}
 		*rootAPI = r.Nodes[0].API
 	}
-	regs, e := FetchRegistry(ctx, &http.Client{Timeout: 10 * time.Second}, *rootAPI)
+	c := &http.Client{Timeout: 10 * time.Second}
+	regs, e := FetchRegistry(ctx, c, *rootAPI)
 	if e != nil {
 		return e
 	}
-	grown, e := shard.Adopt(mf, regs)
+	// Adopt only what the running node adopted from finalized root blocks,
+	// in the node's registration order (the expansion port offsets).
+	view, e := waitAdopted(ctx, c, *rootAPI, regs, *wait)
+	if e != nil {
+		return e
+	}
+	order := adoptedOrder(view)
+	var adopted []account.Registration
+	for _, r := range regs {
+		if slices.Contains(order, r.ID) {
+			adopted = append(adopted, r)
+		}
+	}
+	grown, e := shard.Adopt(mf, adopted)
 	if e != nil {
 		return e
 	}
@@ -308,6 +324,35 @@ func runExpand(ctx context.Context, args []string) error {
 			sl.Nodes = append(sl.Nodes, NodeLayout{Member: m.ID, PeerID: pid, Directory: dir, Config: filepath.Join(dir, "node.yaml"),
 				P2P: fmt.Sprintf("/ip4/%s/tcp/%d", host, p2pBase+port), API: fmt.Sprintf("http://%s:%d", host, apiBase+port)})
 		}
+		// Running full nodes already execute the new shard on their
+		// expansion ports + its registration ordinal.
+		k := slices.Index(order, s.ID)
+		var legacy []string
+		for si := range layout.Shards {
+			for ni := range layout.Shards[si].Nodes {
+				n := &layout.Shards[si].Nodes[ni]
+				if n.Verify != shard.VerifyFull {
+					continue
+				}
+				if n.Expand == nil {
+					legacy = append(legacy, n.Member)
+					continue
+				}
+				p2p, e := offsetPort(n.Expand.P2P, k)
+				if e != nil {
+					return e
+				}
+				api, e := offsetPort(n.Expand.API, k)
+				if e != nil {
+					return e
+				}
+				n.Follow = append(n.Follow, FollowLayout{Shard: s.ID, P2P: p2p, API: api})
+				slices.SortFunc(n.Follow, func(a, b FollowLayout) int { return cmp.Compare(a.Shard, b.Shard) })
+			}
+		}
+		if len(legacy) > 0 && !*rewrite {
+			return fmt.Errorf("full nodes %v have no expansion ports: rerun with --rewrite and restart them", legacy)
+		}
 		layout.Shards = append(layout.Shards, sl)
 		added = append(added, s.ID)
 	}
@@ -324,7 +369,11 @@ func runExpand(ctx context.Context, args []string) error {
 	if e = os.WriteFile(layout.Manifest, data, 0o644); e != nil {
 		return e
 	}
-	if e = writeConfigs(grown, layout, true); e != nil {
+	mode := writeMissing
+	if *rewrite {
+		mode = writeAll
+	}
+	if e = writeConfigs(grown, layout, mode); e != nil {
 		return e
 	}
 	out, e := json.MarshalIndent(layout, "", "  ")
@@ -334,8 +383,104 @@ func runExpand(ctx context.Context, args []string) error {
 	if e = os.WriteFile(*network, append(out, '\n'), 0o644); e != nil {
 		return e
 	}
-	fmt.Printf("platform %s unchanged; shards %v (added %v); restart every member to apply\n", layout.PlatformID, grown.IDs(), added)
+	if *rewrite {
+		fmt.Printf("platform %s unchanged; shards %v (added %v); every config rewritten: restart members without expansion ports\n", layout.PlatformID, grown.IDs(), added)
+	} else {
+		fmt.Printf("platform %s unchanged; shards %v (added %v); running nodes adopted them already, start the new members\n", layout.PlatformID, grown.IDs(), added)
+	}
 	return nil
+}
+
+// FetchTopology reads a node's adopted topology (GET /v1/shards/topology).
+func FetchTopology(ctx context.Context, c *http.Client, api string) (shard.TopologyView, error) {
+	var v shard.TopologyView
+	req, e := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(api, "/")+"/v1/shards/topology", nil)
+	if e != nil {
+		return v, e
+	}
+	rep, e := c.Do(req)
+	if e != nil {
+		return v, e
+	}
+	defer rep.Body.Close()
+	body, e := io.ReadAll(io.LimitReader(rep.Body, 8<<20))
+	if e != nil {
+		return v, e
+	}
+	if rep.StatusCode != http.StatusOK {
+		return v, fmt.Errorf("%s: topology %d: %s", api, rep.StatusCode, body)
+	}
+	return v, json.Unmarshal(body, &v)
+}
+
+// waitAdopted waits until the node at api adopted every registration.
+func waitAdopted(ctx context.Context, c *http.Client, api string, regs []account.Registration, wait time.Duration) (shard.TopologyView, error) {
+	deadline := time.Now().Add(wait)
+	for {
+		v, e := FetchTopology(ctx, c, api)
+		if e == nil {
+			order := adoptedOrder(v)
+			missing := []uint64{}
+			for _, r := range regs {
+				if !slices.Contains(order, r.ID) {
+					missing = append(missing, r.ID)
+				}
+			}
+			if len(missing) == 0 {
+				return v, nil
+			}
+			e = fmt.Errorf("shards %v not adopted yet (root final %d)", missing, v.RootFinal)
+		}
+		if time.Now().After(deadline) {
+			return v, e
+		}
+		select {
+		case <-ctx.Done():
+			return v, ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// adoptedOrder lists the created shards of v in registration order.
+func adoptedOrder(v shard.TopologyView) []uint64 {
+	var regs []shard.TopologyShard
+	for _, s := range v.Shards {
+		if s.Registered != nil {
+			regs = append(regs, s)
+		}
+	}
+	slices.SortFunc(regs, func(a, b shard.TopologyShard) int {
+		return cmp.Or(cmp.Compare(*a.Registered, *b.Registered), cmp.Compare(a.ID, b.ID))
+	})
+	out := make([]uint64, len(regs))
+	for i, s := range regs {
+		out[i] = s.ID
+	}
+	return out
+}
+
+// offsetPort adds k to the port of /ip4/<host>/tcp/<port> or
+// http://<host>:<port>.
+func offsetPort(a string, k int) (string, error) {
+	if strings.HasPrefix(a, "/") {
+		parts := strings.Split(a, "/")
+		if len(parts) < 5 {
+			return "", fmt.Errorf("address %q", a)
+		}
+		p, e := strconv.Atoi(parts[4])
+		if e != nil {
+			return "", e
+		}
+		parts[4] = strconv.Itoa(p + k)
+		return strings.Join(parts, "/"), nil
+	}
+	i := strings.LastIndex(a, ":")
+	p, e := strconv.Atoi(a[i+1:])
+	if i < 0 || e != nil {
+		return "", fmt.Errorf("address %q", a)
+	}
+	return a[:i+1] + strconv.Itoa(p+k), nil
 }
 
 // portBases recovers init's port bases from shard 1 member 0.

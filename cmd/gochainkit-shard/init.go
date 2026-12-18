@@ -43,7 +43,16 @@ type Layout struct {
 	FollowP2P  int `json:"followP2pPort,omitempty"`
 	FollowAPI  int `json:"followApiPort,omitempty"`
 	NextFollow int `json:"nextFollow,omitempty"`
+	// ExpandP2P/ExpandAPI are the expansion port bases and NextExpand the
+	// next free block: full node n listens for the k-th shard registered
+	// at run time on base + ExpandStride·n + k (shard.Expand).
+	ExpandP2P  int `json:"expandP2pPort,omitempty"`
+	ExpandAPI  int `json:"expandApiPort,omitempty"`
+	NextExpand int `json:"nextExpand,omitempty"`
 }
+
+// ExpandStride bounds the shards a network can register at run time.
+const ExpandStride = 100
 type ShardLayout struct {
 	ID      uint64       `json:"id"`
 	Network string       `json:"network"`
@@ -72,6 +81,8 @@ type NodeLayout struct {
 	// node serves the shards it executes without signing.
 	Verify string         `json:"verify,omitempty"`
 	Follow []FollowLayout `json:"follow,omitempty"`
+	// Expand holds a full node's expansion bases (P2P multiaddr, API URL).
+	Expand *FollowLayout `json:"expand,omitempty"`
 }
 
 // FollowLayout is one followed shard of a full-verification node.
@@ -185,6 +196,8 @@ func runInit(ctx context.Context, args []string) error {
 	locals := f.Int("local", 0, "members per shard (the last ones) running local verification against the full members; the rest verify every shard")
 	followP2P := f.Int("follow-p2p-port", 29600, "first P2P port of followed shards on full nodes")
 	followAPI := f.Int("follow-api-port", 28600, "first API port of followed shards on full nodes")
+	expandP2P := f.Int("expand-p2p-port", 39600, fmt.Sprintf("first P2P port of shards registered at run time; full node n uses base+%d·n+k for the k-th registration", ExpandStride))
+	expandAPI := f.Int("expand-api-port", 38600, fmt.Sprintf("first API port of shards registered at run time; full node n uses base+%d·n+k", ExpandStride))
 	gov := f.String("governance", "", "enable stake governance as minStake:rootMinStake:faultSlots:activationDelay (stakes in smallest units or with the \"coin\" suffix; slots; activationDelay > K)")
 	elect := f.String("election", "", "enable candidate vaults and term elections as termSlots:seats:minSelfStake:rootMinSelfStake[:reward] (stakes and reward in smallest units or with the \"coin\" suffix; termSlots/2 > K)")
 	penalty := f.Uint64("absence-ppm", 100, "parts per million of the entire elected vault deducted per missed slot")
@@ -325,7 +338,8 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	layout.Locals = *locals
 	layout.FollowP2P, layout.FollowAPI = *followP2P, *followAPI
-	if e = writeConfigs(&mf, &layout, false); e != nil {
+	layout.ExpandP2P, layout.ExpandAPI = *expandP2P, *expandAPI
+	if e = writeConfigs(&mf, &layout, writeNew); e != nil {
 		return e
 	}
 	data, e = json.MarshalIndent(layout, "", "  ")
@@ -513,7 +527,11 @@ func (f *feeFlags) Set(v string) error {
 // members and two full nodes of their own shard. Seeds are the other members
 // of the shard, plus a share of its followers. overwrite replaces
 // existing configs (expand).
-func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
+//
+// Every full node also gets expansion bases (Layout.ExpandP2P/ExpandAPI)
+// where it runs the shards the root registers while it runs, seeded with
+// the other full nodes' bases.
+func writeConfigs(mf *shard.Manifest, layout *Layout, mode writeMode) error {
 	host := "127.0.0.1"
 	if _, _, h, e := portBases(layout); e == nil {
 		host = h
@@ -526,6 +544,26 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 	}
 	multi := len(mf.Shards) > 1
 	full := func(i, members int) bool { return i < members-layout.Locals }
+	// Expansion bases, allocated once per full node and kept on growth.
+	var expandSeeds []string
+	for s := range layout.Shards {
+		sl := &layout.Shards[s]
+		for i := range sl.Nodes {
+			n := &sl.Nodes[i]
+			if !full(i, len(sl.Nodes)) || layout.ExpandP2P == 0 || layout.ExpandAPI == 0 {
+				continue
+			}
+			if n.Expand == nil {
+				off := ExpandStride * layout.NextExpand
+				if layout.ExpandP2P+off+ExpandStride > 65536 || layout.ExpandAPI+off+ExpandStride > 65536 {
+					return fmt.Errorf("expansion ports exceed 65535; lower --expand-p2p-port/--expand-api-port")
+				}
+				layout.NextExpand++
+				n.Expand = &FollowLayout{P2P: fmt.Sprintf("/ip4/%s/tcp/%d", host, layout.ExpandP2P+off), API: fmt.Sprintf("http://%s:%d", host, layout.ExpandAPI+off)}
+			}
+			expandSeeds = append(expandSeeds, n.Expand.P2P+"/p2p/"+n.PeerID)
+		}
+	}
 	for s := range layout.Shards {
 		sl := &layout.Shards[s]
 		for i := range sl.Nodes {
@@ -580,6 +618,14 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 				seeds = append(seeds, followers[sl.ID][j])
 			}
 			node := shard.Node{Directory: n.Directory, P2P: n.P2P, API: strings.TrimPrefix(n.API, "http://"), Seeds: seeds, Verify: n.Verify}
+			if n.Expand != nil {
+				node.Expand = shard.Expand{P2P: n.Expand.P2P, API: strings.TrimPrefix(n.Expand.API, "http://"), Seeds: []string{}}
+				for _, sd := range expandSeeds {
+					if !strings.HasSuffix(sd, "/p2p/"+n.PeerID) && len(node.Expand.Seeds) < 64 {
+						node.Expand.Seeds = append(node.Expand.Seeds, sd)
+					}
+				}
+			}
 			switch {
 			case !multi:
 			case n.Verify == shard.VerifyLocal:
@@ -614,9 +660,12 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 			if e != nil {
 				return e
 			}
-			if overwrite {
+			switch _, statErr := os.Stat(n.Config); {
+			case mode == writeAll:
 				e = os.WriteFile(n.Config, cfg, 0o600)
-			} else {
+			case mode == writeMissing && statErr == nil:
+				continue
+			default:
 				e = writeExclusive(n.Config, cfg)
 			}
 			if e != nil {
@@ -626,6 +675,14 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 	}
 	return nil
 }
+
+type writeMode int
+
+const (
+	writeNew     writeMode = iota // every config is new (init)
+	writeMissing                  // only members without a config (expand)
+	writeAll                      // rewrite every config (expand --rewrite)
+)
 
 // parseGovernance reads minStake:rootMinStake:faultSlots:activationDelay.
 func parseGovernance(v string) (shard.Governance, error) {

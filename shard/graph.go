@@ -49,6 +49,18 @@ type Node struct {
 	// Follow holds a full-verification node's listen addresses and seeds of
 	// every other shard it executes without signing.
 	Follow map[uint64]Endpoint
+	// Expand is where a full-verification node runs the shards the root
+	// registers while it runs (root-management.md §3).
+	Expand Expand
+}
+
+// Expand allocates listen ports to shards adopted at run time: the shard
+// registered k-th (from 0, in root registration order) listens on each base
+// port + k, and seeds the other nodes' bases + k.
+type Expand struct {
+	P2P   string   `json:"p2p"`             // /ip4/<host>/tcp/<base port>
+	API   string   `json:"api"`             // <host>:<base port>
+	Seeds []string `json:"seeds,omitempty"` // /ip4/<host>/tcp/<base port>/p2p/<peer ID>
 }
 
 // Endpoint is where one shard of a full-verification node listens.
@@ -123,7 +135,7 @@ func Graph(mf *Manifest, id uint64, member string, n Node) (map[string]any, erro
 	if n.Verify != VerifyFull && n.Verify != VerifyLocal {
 		return nil, fmt.Errorf("verify mode %q: want %s or %s", n.Verify, VerifyFull, VerifyLocal)
 	}
-	if len(mf.Shards) == 1 || n.Verify == VerifyLocal {
+	if n.Verify == VerifyLocal {
 		p, e := shardGraph(mf, id, member, n.Directory, Endpoint{n.P2P, n.API, n.Seeds})
 		if e != nil {
 			return nil, e
@@ -139,6 +151,7 @@ func Graph(mf *Manifest, id uint64, member string, n Node) (map[string]any, erro
 	}
 	p := map[string]any{}
 	var prefixes []string
+	endpoints := map[string]string{}
 	for _, j := range mf.IDs() {
 		ep, dir, signer := Endpoint{n.P2P, n.API, n.Seeds}, n.Directory, ""
 		if j != id {
@@ -148,6 +161,7 @@ func Graph(mf *Manifest, id uint64, member string, n Node) (map[string]any, erro
 			}
 			ep, dir = f, filepath.Join(n.Directory, "shards", fmt.Sprint(j))
 		}
+		endpoints[fmt.Sprint(j)] = ep.API
 		if sj, _ := mf.Shard(j); sj != nil {
 			if _, e := sj.Member(member); e == nil {
 				signer = member
@@ -170,6 +184,20 @@ func Graph(mf *Manifest, id uint64, member string, n Node) (map[string]any, erro
 		p[k] = v
 	}
 	p["neighbor-hub"] = plugin("replication/neighbor/hub", nil, nil)
+	manifest, e := mf.Marshal()
+	if e != nil {
+		return nil, e
+	}
+	// Registrations of finalized root blocks grow the topology of every
+	// shard; the expander assembles the shards they create (§3).
+	p["topology"] = plugin("shard/topology", map[string]any{"manifest": string(manifest), "file": filepath.Join(n.Directory, "topology.json")}, nil)
+	root := ShardPrefix(1)
+	p["expander"] = plugin("shard/expander", map[string]any{"directory": n.Directory, "endpoints": endpoints, "expand": n.Expand},
+		m("topology", "topology", "root", root+"ledger", "protocol", root+"protocol", "hub", "neighbor-hub"))
+	rootAPI := p[root+"api"].(map[string]any)["deps"].(map[string]any)
+	rootAPI["modules"] = append(rootAPI["modules"].([]string), "expander")
+	rootNode := p[root+"node"].(map[string]any)["deps"].(map[string]any)
+	rootNode["workers"] = append(rootNode["workers"].([]string), "expander")
 	for _, pre := range prefixes {
 		if pre != ShardPrefix(id) {
 			delete(p, pre+"api-ops") // the process reports its own shard
@@ -186,7 +214,7 @@ func ShardPrefix(id uint64) string { return fmt.Sprintf("s%d-", id) }
 
 // sharedPlugins are process-wide in a full-verification graph: one keystore,
 // one p2p identity, one signature verifier.
-var sharedPlugins = []string{"verifier", "key-secret", "keys", "identity", "signer", "neighbor-hub"}
+var sharedPlugins = []string{"verifier", "key-secret", "keys", "identity", "signer", "neighbor-hub", "topology", "expander"}
 
 func shared(mf *Manifest, id uint64, member, dir string) map[string]any {
 	p, _ := shardGraph(mf, id, member, dir, Endpoint{})
@@ -381,7 +409,9 @@ func neighborGraph(p map[string]any, mf *Manifest, id uint64, dir string, endpoi
 	self := layouts[id]
 	proto := p["protocol"].(map[string]any)
 	proto["config"].(map[string]any)["shard"] = self
-	if len(mf.Neighbors(id)) == 0 {
+	// Full verification follows the adopted topology: a shard without
+	// neighbors yet still assembles the service its future children join.
+	if len(mf.Neighbors(id)) == 0 && !local {
 		return nil
 	}
 	var shards []map[string]any
@@ -404,12 +434,20 @@ func neighborGraph(p map[string]any, mf *Manifest, id uint64, dir string, endpoi
 		shards = append(shards, map[string]any{"layout": layouts[nb], "members": ns.Validators(), "genesis": raw, "emptyBlocks": true})
 	}
 	proto["deps"].(map[string]string)["references"] = "neighbors"
-	p["neighbor-verifier"] = plugin("protocol/composed/poa/neighbor-verifier", map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "shards": shards}, m("verifier", "verifier"))
+	vcfg, vdeps := map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "shards": shards}, m("verifier", "verifier")
+	if local {
+		proto["deps"].(map[string]string)["topology"] = "topology"
+		vcfg["self"], vdeps["topology"] = self, "topology"
+	}
+	if shards == nil {
+		vcfg["shards"] = []map[string]any{}
+	}
+	p["neighbor-verifier"] = plugin("protocol/composed/poa/neighbor-verifier", vcfg, vdeps)
 	p["neighbor-backend"] = plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(dir, "neighbor.db")}, nil)
 	cfg := map[string]any{"layout": self, "endpoints": urls}
 	deps := map[string]any{"verifier": "neighbor-verifier", "backend": "neighbor-backend"}
 	if local {
-		deps["hub"] = "neighbor-hub"
+		deps["hub"], deps["topology"] = "neighbor-hub", "topology"
 	} else {
 		cfg["trusted"] = trust
 	}
