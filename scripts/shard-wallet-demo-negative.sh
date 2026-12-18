@@ -7,6 +7,7 @@ R=$(mktemp -d)
 trap 'rm -rf "$R"' EXIT
 GATEWAY=mock
 export DEMO_DELAY_SLOTS=2
+export DEMO_PLATFORM_ID=$(printf '11%.0s' {1..32})
 PP=pp
 die() { echo "FAIL $*" >&2; exit 1; }
 show() { cat >/dev/null; }
@@ -28,6 +29,11 @@ v = dict(origin=src, tx=tx, dst=3-src, status=status, final=True, hops=[])
 if credited:
     v["amount"] = amount
 else:
+    # cap/shard.MessageID for the test platform, shard 1, transaction A, seq 0.
+    v["id"] = "ef10bb3b5dff03b1884f0c419bb4bbe05fc0cd2eb77b9fddb5c49772f6ea30c2"
+    if mutation == "missing_id": del v["id"]
+    if mutation == "zero_id": v["id"] = "0"*64
+    if mutation == "wrong_id": v["id"] = "f"*64
     v.update(seq=0, contract="contract_pp", result={"status": status})
 for shard, slot, role in [(src, 10, "sent"), (3-src, 12, "credited" if credited else "executed")]:
     v["hops"].append(dict(shard=shard, slot=str(slot), actualSlot=str(slot), role=role,
@@ -91,6 +97,11 @@ for status in failed success; do
 		reject "message $status $mutation" "${check[@]}"
 	done
 	reject "wrong tx on arrival" track "$A" 0 "$status"
+	for mutation in missing_id zero_id wrong_id; do
+		answer 1 "$A" 0 "$status" "$mutation" >"$R/reply-message"
+		reject "$status $mutation on arrival" track "$A" 0 "$status"
+		reject "$status $mutation at finality" "${check[@]}"
+	done
 done
 answer 1 "$A" 0 failed wrong_result >"$R/reply-message"
 reject "failed Pong with success result" track "$A" 0 failed

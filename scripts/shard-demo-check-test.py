@@ -12,6 +12,9 @@ dc = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dc)
 
 TX = "a" * 64
+PLATFORM = "11" * 32
+# Fixed vectors from cap/shard.MessageID, independent of the Python checker.
+MESSAGE_ID = "b918460b5a01e7662a99066a66f12bfc24e5acd3562dab3134bd4f8a9a696952"
 
 
 def hop(shard, block, final=False, **kw):
@@ -26,7 +29,7 @@ def transfer(final=False):
 
 
 def message(status="success", final=False):
-    return {"origin": 1, "tx": TX, "seq": 0, "dst": 2, "contract": "contract_pp", "status": status, "final": final,
+    return {"origin": 1, "tx": TX, "seq": 0, "id": MESSAGE_ID, "dst": 2, "contract": "contract_pp", "status": status, "final": final,
             "result": {"status": status, "gasUsed": 10}, "hops": [hop(1, "a" * 64, final), hop(2, "b" * 64, final, role="executed", height="102", slot="102", actualSlot="102")]}
 
 
@@ -49,7 +52,7 @@ class Transfer(unittest.TestCase):
                 with self.subTest(i=i, change=change, kind="message"):
                     v = message("failed")
                     v["hops"][i].update(change)
-                    self.assertTrue(dc.check_message(v, 1, TX, 0, 2, "contract_pp", "failed"))
+                    self.assertTrue(dc.check_message(v, 1, TX, 0, 2, "contract_pp", "failed", platform=PLATFORM))
 
     def test_nondefault_delay(self):
         v = transfer(True)
@@ -66,7 +69,7 @@ class Transfer(unittest.TestCase):
                     if "amount" in v:
                         self.assertTrue(self.errs(v, final=True))
                     else:
-                        self.assertTrue(dc.check_message(v, 1, TX, 0, 2, "contract_pp", v["status"], True))
+                        self.assertTrue(dc.check_message(v, 1, TX, 0, 2, "contract_pp", v["status"], True, platform=PLATFORM))
 
     def test_restart_counterexample(self):
         # Review of 878401a: after the restart the gateway answered for
@@ -105,12 +108,35 @@ class Transfer(unittest.TestCase):
 
 class Message(unittest.TestCase):
     def errs(self, v, want="success", final=False):
-        return dc.check_message(v, 1, TX, 0, 2, "contract_pp", want, final)
+        return dc.check_message(v, 1, TX, 0, 2, "contract_pp", want, final, platform=PLATFORM)
 
     def test_good(self):
         self.assertEqual(self.errs(message()), [])
         self.assertEqual(self.errs(message("failed"), "failed"), [])
         self.assertEqual(self.errs(message(final=True), final=True), [])
+
+    def test_message_id_binding(self):
+        # Nonzero high bytes exercise the uint64 and uint32 big-endian fields.
+        self.assertEqual(dc.message_id(PLATFORM, 0x100000001, TX, 0x1020304),
+                         "43dc3e36c4c71a248cdd289135ddafe7c8b5c1ca4cc734b8fa1612484923cf92")
+        for platform in (None, "11", "gg" * 32, "22" * 32):
+            self.assertTrue(dc.check_message(message(), 1, TX, 0, 2, "contract_pp", "success", platform=platform))
+        for origin, tx, seq in [(3, TX, 0), (1, "b" * 64, 0), (1, TX, 1)]:
+            v = message()
+            v.update(origin=origin, tx=tx, seq=seq)
+            self.assertTrue(dc.check_message(v, origin, tx, seq, 2, "contract_pp", "success", platform=PLATFORM))
+
+    def test_invalid_message_ids(self):
+        for status in ("success", "failed"):
+            for final in (False, True):
+                for bad in (None, "0" * 64, "f" * 64, "a" * 63, "z" * 64, 123):
+                    with self.subTest(status=status, final=final, bad=bad):
+                        v = message(status, final)
+                        if bad is None:
+                            del v["id"]
+                        else:
+                            v["id"] = bad
+                        self.assertTrue(any("message ID" in err for err in self.errs(v, status, final)))
 
     def test_failed_pong_counterexample(self):
         # Review of 88e0653: only the top-level status was checked.

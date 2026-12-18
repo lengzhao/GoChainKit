@@ -12,10 +12,12 @@ usage:
   shard-demo-check.py message <answer.json> <origin> <tx> <seq> <dst> <contract> <success|failed> [--final]
       /v1/messages/{origin}/{tx}/{seq}: the target consumed this message and
       recorded the wanted outcome (a failed call is result.status "failed").
+Message checks require DEMO_PLATFORM_ID from the local network.json.
 --final additionally requires final == true and every hop final; without
 it finality is not judged (arrival and finality are reported separately).
 Exit 1 with the reasons on any mismatch.
 """
+import hashlib
 import json
 import os
 import re
@@ -70,8 +72,26 @@ def check_transfer(v, origin, tx, dst, amount, final=False, delay_slots=2):
     return errs, evidence
 
 
-def check_message(v, origin, tx, seq, dst, contract, want, final=False, delay_slots=2):
+def message_id(platform, origin, tx, seq):
+    """Mirror cap/shard.MessageID using only the local layout and requested route."""
+    for name, value in (("platform", platform), ("transaction", tx)):
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", value):
+            raise ValueError(f"invalid {name} ID")
+    if type(origin) is not int or not 0 < origin < 2**64 or type(seq) is not int or not 0 <= seq < 2**32:
+        raise ValueError("invalid origin or sequence")
+    payload = (b"gochainkit/shard/msg/v1\x00" + bytes.fromhex(platform) + origin.to_bytes(8, "big")
+               + bytes.fromhex(tx) + seq.to_bytes(4, "big"))
+    return hashlib.sha256(payload).hexdigest()
+
+
+def check_message(v, origin, tx, seq, dst, contract, want, final=False, delay_slots=2, *, platform=None):
     errs = []
+    try:
+        expected = message_id(platform, origin, tx, seq)
+    except ValueError as exc:
+        return [f"cannot verify message ID: {exc}"]
+    if v.get("id") != expected:
+        errs.append(f"message ID {v.get('id')!r}, want {expected}")
     if v.get("origin") != origin or str(v.get("tx", "")).lower() != tx.lower() or v.get("seq") != seq:
         errs.append(f"answer is about {v.get('origin')}/{v.get('tx')}/{v.get('seq')}, asked {origin}/{tx}/{seq}")
     if v.get("dst") != dst or v.get("contract") != contract:
@@ -98,7 +118,8 @@ def main(argv):
         errs, ev = check_transfer(v, int(args[2]), args[3], int(args[4]), args[5], final, delay_slots)
 
     elif kind == "message":
-        errs = check_message(v, int(args[2]), args[3], int(args[4]), int(args[5]), args[6], args[7], final, delay_slots)
+        errs = check_message(v, int(args[2]), args[3], int(args[4]), int(args[5]), args[6], args[7], final, delay_slots,
+                             platform=os.environ.get("DEMO_PLATFORM_ID"))
     else:
         sys.exit(f"unknown check {kind}")
     if errs:

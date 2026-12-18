@@ -238,6 +238,10 @@ restart_check() {
 echo; echo "== 1. platform, per-chain fees, one address on every chain"
 for _ in $(seq 60); do "$BIN/gochainkit-wallet" account balance --all --api "$GATEWAY" --keystore "$KEYS" --key "$A" >/dev/null 2>&1 && break; sleep 1; done
 wallet platform --out "$DIR/platform.json"
+# Anchor message IDs to the local network, independently of the gateway.
+DEMO_PLATFORM_ID=$(field "$(cat "$NETDIR/network.json")" platformId)
+[ "$DEMO_PLATFORM_ID" = "$(field "$(cat "$DIR/platform.json")" platform)" ] || die "gateway platform differs from network.json"
+export DEMO_PLATFORM_ID
 wallet fees --all
 [ "$(field "$OUT" 0.fees.transfer)" = 1 ] && [ "$(field "$OUT" 1.fees.crossTransfer)" = 5 ] && [ "$(field "$OUT" 1.fees.gasPrice)" = 2 ] || die "fee tables"
 wallet address --key "$A"
