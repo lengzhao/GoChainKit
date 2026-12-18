@@ -33,7 +33,7 @@ func TestGraphVerificationModes(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	g, e := Graph(mf1, 1, "s1-v00", Node{Directory: t.TempDir()})
+	g, e := shard.Graph(mf1, 1, "s1-v00", shard.Node{Directory: t.TempDir()})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -57,14 +57,14 @@ func TestGraphVerificationModes(t *testing.T) {
 		t.Fatal(e)
 	}
 	n := layout.Shards[0].Nodes[0]
-	if n.Verify != VerifyFull || len(n.Follow) != 2 || layout.Shards[0].Nodes[2].Verify != VerifyLocal {
+	if n.Verify != shard.VerifyFull || len(n.Follow) != 2 || layout.Shards[0].Nodes[2].Verify != shard.VerifyLocal {
 		t.Fatalf("layout modes %+v", layout.Shards[0].Nodes)
 	}
-	follow := map[uint64]Endpoint{}
+	follow := map[uint64]shard.Endpoint{}
 	for _, f := range n.Follow {
-		follow[f.Shard] = Endpoint{P2P: f.P2P, API: strings.TrimPrefix(f.API, "http://")}
+		follow[f.Shard] = shard.Endpoint{P2P: f.P2P, API: strings.TrimPrefix(f.API, "http://")}
 	}
-	full, e := Graph(mf, 1, n.Member, Node{Directory: t.TempDir(), Follow: follow})
+	full, e := shard.Graph(mf, 1, n.Member, shard.Node{Directory: t.TempDir(), Follow: follow})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -79,7 +79,7 @@ func TestGraphVerificationModes(t *testing.T) {
 		t.Fatalf("signing plugins %v", signing)
 	}
 	for j := 1; j <= 3; j++ {
-		pre := shardPrefix(uint64(j))
+		pre := shard.ShardPrefix(uint64(j))
 		for _, k := range []string{"ledger", "executor", "importer", "replication", "network", "api", "neighbors", "node"} {
 			if _, ok := u[pre+k]; !ok {
 				t.Fatalf("full graph lacks %s%s", pre, k)
@@ -97,7 +97,7 @@ func TestGraphVerificationModes(t *testing.T) {
 	if u["node"] != "node/group" {
 		t.Fatal("full graph does not run the shards side by side")
 	}
-	if _, e := Graph(mf, 1, n.Member, Node{Directory: t.TempDir()}); e == nil {
+	if _, e := shard.Graph(mf, 1, n.Member, shard.Node{Directory: t.TempDir()}); e == nil {
 		t.Fatal("full graph without follow endpoints")
 	}
 

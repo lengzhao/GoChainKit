@@ -57,7 +57,7 @@ func (s *Sync) confirm(ctx context.Context, shard, height uint64, id core.ID) er
 	k := trustKey{shard, height}
 	s.mu.Lock()
 	t, ok := s.confirmed[k]
-	final := s.chains[shard] != nil && s.chains[shard].finalized(id)
+	final := s.set().chains[shard] != nil && s.set().chains[shard].finalized(id)
 	s.mu.Unlock()
 	if ok && t.id == id && (final || time.Since(t.at) < s.trust.TTL) {
 		return nil

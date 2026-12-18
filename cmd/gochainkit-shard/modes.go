@@ -151,7 +151,7 @@ func (d *modes) sources(j uint64) []ModeSource {
 			if sl.ID == j {
 				mode := n.Verify
 				if mode == "" {
-					mode = VerifyFull
+					mode = shard.VerifyFull
 				}
 				out = append(out, ModeSource{Node: n.Member, Mode: mode, API: n.API})
 			}
@@ -285,7 +285,7 @@ func signerProblem(h header, members map[string]bool) string {
 
 func (d *modes) hasLocal(j uint64) bool {
 	for _, n := range d.layout.Shards[j-1].Nodes {
-		if n.Verify == VerifyLocal {
+		if n.Verify == shard.VerifyLocal {
 			return true
 		}
 	}
@@ -320,12 +320,12 @@ func (d *modes) trust(ctx context.Context) {
 			}
 			want := n.Verify
 			if want == "" {
-				want = VerifyFull
+				want = shard.VerifyFull
 			}
 			if st.Mode != want {
 				d.check("mode "+n.Member, false, "reports %q, configured %q", st.Mode, want)
 			}
-			if st.Mode == VerifyLocal {
+			if st.Mode == shard.VerifyLocal {
 				d.rep.Locals = append(d.rep.Locals, LocalTrust{Node: n.Member, Mode: st.Mode, Confirmed: st.Trust.Confirmed, Unknown: st.Trust.Unknown, Conflicts: st.Trust.Conflicts})
 				d.check("trusted checks "+n.Member, st.Trust.Confirmed > 0 && st.Trust.Conflicts == 0, "confirmed %d, unknown %d, conflicts %d", st.Trust.Confirmed, st.Trust.Unknown, st.Trust.Conflicts)
 			}

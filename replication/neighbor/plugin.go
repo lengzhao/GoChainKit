@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -48,6 +49,9 @@ type ServiceDeps struct {
 	Verifier shardcap.NeighborVerifier `json:"verifier"`
 	Backend  storagecap.Backend        `json:"backend"`
 	Hub      *Hub                      `json:"hub,omitempty"`
+	// Topology adds neighbors registered at run time; they are read from
+	// the hub, so it needs full verification.
+	Topology shardcap.Topology `json:"topology,omitempty"`
 }
 
 // Service runs a Sync inside a node: it opens the archive on Start,
@@ -148,7 +152,37 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 		}
 	}
 	s.cfg = cfg
+	if d.Topology != nil {
+		if d.Hub == nil {
+			return nil, fmt.Errorf("neighbor service: a dynamic topology needs full verification (hub)")
+		}
+		d.Topology.Watch(s.adopt)
+	}
 	return s, nil
+}
+
+// adopt follows every newly adopted neighbor of Self through the hub. Before
+// Start it only extends the configuration; afterwards the running Sync.
+func (s *Service) adopt(_ map[uint64]shardcap.Chain, added []shardcap.Spec) {
+	self := s.cfg.Self
+	for _, sp := range added {
+		if sp.ID == self || (sp.ID != self>>1 && sp.ID>>1 != self) {
+			continue
+		}
+		p, src := Peer{Shard: sp.ID, Activation: sp.Activation}, scoped{hubProvider{s.hub, sp.ID}, sp.ID}
+		s.mu.Lock()
+		y := s.sync
+		if y == nil && !slices.ContainsFunc(s.cfg.Neighbors, func(q Peer) bool { return q.Shard == p.Shard }) {
+			s.cfg.Neighbors = append(s.cfg.Neighbors, p)
+			s.providers = append(s.providers, src)
+		}
+		s.mu.Unlock()
+		if y != nil {
+			// A failure leaves the shard unknown: its references stay
+			// unavailable (wait), never judged without its identity.
+			_ = y.AddNeighbor(context.Background(), p, src)
+		}
+	}
 }
 
 // Hub collects the ledgers of every shard a full-verification process
@@ -171,6 +205,14 @@ func (h *Hub) put(shard uint64, l *Local) error {
 	}
 	h.shards[shard] = l
 	return nil
+}
+
+func (h *Hub) drop(shard uint64, l *Local) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.shards[shard] == l {
+		delete(h.shards, shard)
+	}
 }
 
 func (h *Hub) get(shard uint64) (*Local, error) {
@@ -432,6 +474,15 @@ func NewServer(c ServerConfig, d ServerDeps) (*Server, error) {
 	return &Server{cfg: c, d: d, local: local}, nil
 }
 
+// Close withdraws this shard's chain from the hub, so a shard assembled at
+// run time can be assembled again after a failed start.
+func (s *Server) Close(context.Context) error {
+	if s.d.Hub != nil {
+		s.d.Hub.drop(s.cfg.Shard, s.local)
+	}
+	return nil
+}
+
 func (s *Server) Protocol() core.ProtocolDescriptor { return s.d.Protocol.Protocol() }
 func (s *Server) LedgerID() *core.LedgerIdentity    { return s.d.Ledger.LedgerID() }
 
@@ -488,7 +539,7 @@ func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
 		if y := s.d.Neighbors.Sync(); y != nil {
 			st, tr := y.Stats(), y.TrustStats()
 			out.Sync, out.Trust = &st, &tr
-			for _, p := range s.d.Neighbors.cfg.Neighbors {
+			for _, p := range y.Neighbors() {
 				if h, e := y.Head(p.Shard); e == nil {
 					out.Heads = append(out.Heads, Head{Shard: p.Shard, Height: h.Height, ID: hex.EncodeToString([]byte(h.ID)), Finalized: h.Finalized})
 				}

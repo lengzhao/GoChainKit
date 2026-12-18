@@ -230,7 +230,7 @@ type archive struct {
 func (a archive) Height(_ context.Context, height uint64) (Candidate, error) {
 	a.s.mu.Lock()
 	defer a.s.mu.Unlock()
-	c := a.s.chains[a.shard]
+	c := a.s.set().chains[a.shard]
 	head := c.head()
 	out := Candidate{Height: height, Head: head.ID, HeadHeight: head.Height, Finalized: c.final.Height}
 	if id, ok := c.canonical(height); ok {

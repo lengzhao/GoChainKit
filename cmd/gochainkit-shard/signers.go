@@ -142,9 +142,9 @@ func runSigners(ctx context.Context, args []string) error {
 	if err := checkSignerFiles(cfg.Plugins); err != nil {
 		return err
 	}
-	rep := SignersReport{Platform: hexID(mf), Config: *config, Pass: true}
+	rep := SignersReport{Platform: shard.PlatformHex(mf), Config: *config, Pass: true}
 	for _, j := range mf.IDs() {
-		id := shardPrefix(j) + "ledger"
+		id := shard.ShardPrefix(j) + "ledger"
 		if len(mf.Shards) == 1 {
 			id = "ledger"
 		}

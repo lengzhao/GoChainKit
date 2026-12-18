@@ -50,7 +50,7 @@ func loadLayout(path string) (*Layout, *shard.Manifest, error) {
 	if e != nil {
 		return nil, nil, e
 	}
-	if hexID(mf) != l.PlatformID {
+	if shard.PlatformHex(mf) != l.PlatformID {
 		return nil, nil, fmt.Errorf("network.json platform %s differs from %s", l.PlatformID, l.Manifest)
 	}
 	return &l, mf, nil
@@ -276,11 +276,11 @@ func runExpand(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	grown, e := Adopt(mf, regs)
+	grown, e := shard.Adopt(mf, regs)
 	if e != nil {
 		return e
 	}
-	if hexID(grown) != layout.PlatformID {
+	if shard.PlatformHex(grown) != layout.PlatformID {
 		return fmt.Errorf("adopting registrations changed the platform ID")
 	}
 	p2pBase, apiBase, host, e := portBases(layout)

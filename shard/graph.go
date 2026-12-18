@@ -1,4 +1,4 @@
-package main
+package shard
 
 import (
 	"encoding/hex"
@@ -10,8 +10,14 @@ import (
 
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"github.com/lengzhao/GoChainKit/shard"
 	"gopkg.in/yaml.v3"
+)
+
+// Keystore entries of a member: the consensus signing key and the libp2p
+// identity, both in <directory>/keys.
+const (
+	ConsensusKey = "consensus"
+	P2PKey       = "p2p"
 )
 
 // Verification modes (docs/sharding/2026-12-16-architecture.md §1).
@@ -65,7 +71,7 @@ type policy struct {
 	BuildTime string
 }
 
-func defaultPolicy(m *shard.Manifest) policy {
+func defaultPolicy(m *Manifest) policy {
 	return policy{
 		PoolTransactions: 4 * m.Limits.MaxBlockTransactions,
 		PoolBytes:        32 << 20,
@@ -103,7 +109,7 @@ func m(kv ...string) map[string]string {
 // are read from the local ledgers, and only shards whose manifest lists
 // member get a signer, producer and voter. Local verification runs the
 // member's shard against remote neighbor data and trusted full nodes.
-func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any, error) {
+func Graph(mf *Manifest, id uint64, member string, n Node) (map[string]any, error) {
 	s, e := mf.Shard(id)
 	if e != nil {
 		return nil, e
@@ -151,7 +157,7 @@ func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any
 		if e != nil {
 			return nil, e
 		}
-		pre := shardPrefix(j)
+		pre := ShardPrefix(j)
 		if e := neighborGraph(sub, mf, j, dir, nil, nil, true); e != nil {
 			return nil, e
 		}
@@ -165,24 +171,24 @@ func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any
 	}
 	p["neighbor-hub"] = plugin("replication/neighbor/hub", nil, nil)
 	for _, pre := range prefixes {
-		if pre != shardPrefix(id) {
+		if pre != ShardPrefix(id) {
 			delete(p, pre+"api-ops") // the process reports its own shard
 		}
 	}
 	if len(n.Follow) != len(mf.Shards)-1 {
 		return nil, fmt.Errorf("full verification: follow endpoints for %d shards, platform has %d others", len(n.Follow), len(mf.Shards)-1)
 	}
-	application(p, shardPrefix(id), prefixes)
+	application(p, ShardPrefix(id), prefixes)
 	return p, nil
 }
 
-func shardPrefix(id uint64) string { return fmt.Sprintf("s%d-", id) }
+func ShardPrefix(id uint64) string { return fmt.Sprintf("s%d-", id) }
 
 // sharedPlugins are process-wide in a full-verification graph: one keystore,
 // one p2p identity, one signature verifier.
 var sharedPlugins = []string{"verifier", "key-secret", "keys", "identity", "signer", "neighbor-hub"}
 
-func shared(mf *shard.Manifest, id uint64, member, dir string) map[string]any {
+func shared(mf *Manifest, id uint64, member, dir string) map[string]any {
 	p, _ := shardGraph(mf, id, member, dir, Endpoint{})
 	out := map[string]any{}
 	for _, k := range sharedPlugins {
@@ -265,7 +271,7 @@ func application(p map[string]any, own string, prefixes []string) {
 
 // shardGraph is one shard's chain: ledger, pool, execution, p2p sync and API.
 // member signs for the shard (sealer and voter); empty member follows it.
-func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep Endpoint) (map[string]any, error) {
+func shardGraph(mf *Manifest, id uint64, member string, dir string, ep Endpoint) (map[string]any, error) {
 	s, e := mf.Shard(id)
 	if e != nil {
 		return nil, e
@@ -295,7 +301,7 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 		"host":        plugin("node/coordinator", nil, m("protocol", "protocol", "ledger", "ledger", "builder", "builder", "executor", "executor", "pool", "pool")),
 		"key-secret":  plugin("keystore/secret/env", map[string]any{"environment": "GOCHAINKIT_KEYSTORE_PASSWORD"}, nil),
 		"keys":        plugin("keystore/encrypted-file", map[string]any{"directory": filepath.Join(dir, "keys")}, m("secret", "key-secret")),
-		"identity":    plugin("network/identity", map[string]any{"keyID": p2pKey}, m("store", "keys")),
+		"identity":    plugin("network/identity", map[string]any{"keyID": P2PKey}, m("store", "keys")),
 		"network":     plugin("network/libp2p", map[string]any{"listen": []string{ep.P2P}, "seeds": ep.Seeds}, m("protocol", "protocol", "identity", "identity")),
 		"importer":    plugin("replication/importer", nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "pool", "pool", "observer", "metrics")),
 		"router":      plugin("network/router", map[string]any{}, m("network", "network")),
@@ -316,7 +322,7 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 		if _, e := s.Member(member); e != nil {
 			return nil, e
 		}
-		p["signer"] = plugin("keystore/signer", map[string]any{"keyID": consensusKey, "unlocked": true}, m("store", "keys"))
+		p["signer"] = plugin("keystore/signer", map[string]any{"keyID": ConsensusKey, "unlocked": true}, m("store", "keys"))
 		p["producer"] = plugin("protocol/composed/poa/sealer", map[string]any{"slotFile": filepath.Join(dir, "sealer-slot.json")}, m("rule", "rule", "signer", "signer", "observer", "metrics"))
 		p["voter"] = plugin("protocol/composed/poa/voter", map[string]any{"lockFile": filepath.Join(dir, "vote-lock.json"), "evidenceFile": filepath.Join(dir, "evidence.jsonl")}, m("choice", "choice", "ledger", "ledger", "router", "router", "signer", "signer", "rules", "rule", "inputs", "protocol"))
 		p["consensus"].(map[string]any)["deps"].(map[string]string)["producer"] = "producer"
@@ -327,12 +333,12 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 	// rejects misdirected transactions, sends cross-shard transfers to its
 	// neighbors and credits theirs from each block's neighbor input. There
 	// is no claim verifier: claims are invalid under the neighbor protocol.
-	cfg := shardConfig(mf, id)
-	p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "fees": feeTable(s), "shard": cfg}, m("signatures", "verifier"))
-	// Governed members read the state after each block's parent from the
+	cfg := ChainConfig(mf, id)
+	p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "fees": ModelFees(s), "shard": cfg}, m("signatures", "verifier"))
+	// governed members read the state after each block's parent from the
 	// ledger, which itself depends on the protocol: a node resource binds
 	// them once both exist.
-	if governed(mf) {
+	if Governed(mf) {
 		p["members-binding"] = plugin("protocol/composed/poa/members-binding", nil, m("members", "members", "ledger", "ledger"))
 		node := p["node"].(map[string]any)["deps"].(map[string]any)
 		node["resources"] = append([]string{"members-binding"}, node["resources"].([]string)...)
@@ -340,7 +346,7 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 	// Contracts (contract-vm.md): deploy and call transactions run in
 	// contract/vm against the block journal. Requests and pool entries must
 	// fit a compressed deploy package.
-	if mf.Contracts.Runtime == shard.ContractRuntime {
+	if mf.Contracts.Runtime == ContractRuntime {
 		model := p["model"].(map[string]any)
 		deps := map[string]any{}
 		for k, v := range model["deps"].(map[string]string) {
@@ -367,8 +373,8 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 // read-only /v1/shards/{id}/... routes. Every shard binds its layout; a shard
 // without registered neighbors (a root-only platform) needs no neighbor
 // service until a child is registered.
-func neighborGraph(p map[string]any, mf *shard.Manifest, id uint64, dir string, endpoints, trusted map[uint64][]string, local bool) error {
-	layouts, envs, e := identities(mf)
+func neighborGraph(p map[string]any, mf *Manifest, id uint64, dir string, endpoints, trusted map[uint64][]string, local bool) error {
+	layouts, envs, e := Identities(mf)
 	if e != nil {
 		return e
 	}
@@ -424,7 +430,7 @@ func neighborGraph(p map[string]any, mf *shard.Manifest, id uint64, dir string, 
 
 // GraphYAML renders a graph through JSON first, so byte slices and fixed
 // arrays take exactly the shapes the plugin decoders read.
-func GraphYAML(mf *shard.Manifest, id uint64, member string, n Node) ([]byte, error) {
+func GraphYAML(mf *Manifest, id uint64, member string, n Node) ([]byte, error) {
 	g, e := Graph(mf, id, member, n)
 	if e != nil {
 		return nil, e
@@ -437,12 +443,12 @@ func GraphYAML(mf *shard.Manifest, id uint64, member string, n Node) ([]byte, er
 	if e = json.Unmarshal(raw, &plain); e != nil {
 		return nil, e
 	}
-	header := fmt.Sprintf("# Generated by gochainkit-shard from platform manifest %s, shard %d, member %s.\n# Consensus parameters come from the manifest; edit only local paths and endpoints.\n", hexID(mf), id, member)
+	header := fmt.Sprintf("# Generated by gochainkit-shard from platform manifest %s, shard %d, member %s.\n# Consensus parameters come from the manifest; edit only local paths and endpoints.\n", PlatformHex(mf), id, member)
 	body, e := yaml.Marshal(plain)
 	return append([]byte(header), body...), e
 }
 
-func hexID(mf *shard.Manifest) string {
+func PlatformHex(mf *Manifest) string {
 	id := mf.PlatformID()
 	return hex.EncodeToString(id[:])
 }

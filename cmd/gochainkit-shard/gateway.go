@@ -352,7 +352,7 @@ func (g *Gateway) list(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"platform": hexID(g.mf), "shardCount": len(g.mf.Shards), "shards": out})
+	_ = json.NewEncoder(w).Encode(map[string]any{"platform": shard.PlatformHex(g.mf), "shardCount": len(g.mf.Shards), "shards": out})
 }
 
 func runGateway(ctx context.Context, args []string) error {
@@ -374,7 +374,7 @@ func runGateway(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	if hexID(mf) != layout.PlatformID || len(layout.Shards) != len(mf.Shards) {
+	if shard.PlatformHex(mf) != layout.PlatformID || len(layout.Shards) != len(mf.Shards) {
 		return fmt.Errorf("network.json does not match %s", layout.Manifest)
 	}
 	endpoints := make([][]string, len(layout.Shards))

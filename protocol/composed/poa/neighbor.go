@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"math/bits"
+	"sync"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
@@ -34,15 +35,22 @@ type NeighborVerifierConfig struct {
 	GenesisTime int64           `json:"genesisTime"`
 	SlotSeconds int64           `json:"slotSeconds"`
 	Shards      []NeighborShard `json:"shards"`
+	// Self is the verifying shard's own layout. With a dynamic topology it
+	// names the shard whose newly adopted neighbors this verifier adds and
+	// supplies their platform constants (platform, K, pair quota).
+	Self *shardcap.Layout `json:"self,omitempty"`
 }
 
-// NeighborVerifierDeps holds the signature verifier.
+// NeighborVerifierDeps holds the signature verifier and, for shards
+// registered at run time, the node's adopted topology.
 type NeighborVerifierDeps struct {
-	Verifier Verifier `json:"verifier"`
+	Verifier Verifier          `json:"verifier"`
+	Topology shardcap.Topology `json:"topology,omitempty"`
 }
 
 type neighborShard struct {
-	layout  *shardcap.Layout
+	layout  *shardcap.Layout // static part; the table comes from topology
+	topo    shardcap.Topology
 	genesis composed.Envelope
 	members []valcap.Member // genesis set
 	head    shardcap.NeighborHeader
@@ -55,61 +63,115 @@ type neighborShard struct {
 // Whether a neighbor's own references are canonical on its neighbors is that
 // shard's quorum's responsibility; finality evidence covers it (§7).
 type NeighborVerifier struct {
-	shards map[uint64]*neighborShard
+	cfg      NeighborVerifierConfig
+	verifier Verifier
+	topo     shardcap.Topology
+	mu       sync.RWMutex
+	shards   map[uint64]*neighborShard
+	failed   error // first dynamic addition that failed
 }
 
-// NewNeighborVerifier builds the verifier for the listed neighbors.
+// NewNeighborVerifier builds the verifier for the listed neighbors. With a
+// topology it also verifies the neighbors of Self adopted later: they are
+// added before the topology's horizon reaches their activation slot.
 func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*NeighborVerifier, error) {
-	v := d.Verifier
-	if v == nil || len(c.Shards) == 0 {
+	if d.Verifier == nil || (len(c.Shards) == 0 && d.Topology == nil) {
 		return nil, fmt.Errorf("neighbor verifier: shards and verifier required")
 	}
-	out := &NeighborVerifier{shards: map[uint64]*neighborShard{}}
+	if d.Topology != nil && (c.Self == nil || c.Self.Validate() != nil) {
+		return nil, fmt.Errorf("neighbor verifier: a dynamic topology needs the verifying shard's layout")
+	}
+	out := &NeighborVerifier{cfg: c, verifier: d.Verifier, topo: d.Topology, shards: map[uint64]*neighborShard{}}
 	for _, s := range c.Shards {
-		if s.Layout == nil || s.Layout.Validate() != nil {
-			return nil, fmt.Errorf("neighbor verifier: invalid layout")
-		}
-		id := s.Layout.Shard
-		if _, dup := out.shards[id]; dup {
-			return nil, fmt.Errorf("neighbor verifier: shard %d listed twice", id)
-		}
-		g, e := composed.DecodeNeighbor(s.Genesis)
-		if e != nil || g.Header.Height != 0 || g.ID() != s.Layout.Genesis(id) {
-			return nil, fmt.Errorf("neighbor verifier: shard %d genesis does not match its layout", id)
-		}
-		// The neighbor's set follows its header chain: every check runs
-		// under the set its parent header carries (WithSet).
-		members, e := NewGoverned(GovernedConfig{Members: s.Members})
-		if e != nil {
+		if e := out.add(s); e != nil {
 			return nil, e
 		}
-		// A shard created later starts at its activation slot: its local
-		// height h is global slot Activation+h.
-		act := s.Layout.Chains[id].Activation
-		hi, off := bits.Mul64(act, uint64(c.SlotSeconds))
-		if c.SlotSeconds <= 0 || hi != 0 || off > uint64(1<<63-1-c.GenesisTime) {
-			return nil, fmt.Errorf("neighbor verifier: shard %d activation overflows the clock", id)
-		}
-		rule, e := New(Config{GenesisTime: c.GenesisTime + int64(off), SlotSeconds: c.SlotSeconds, EmptyBlocks: s.EmptyBlocks}, Deps{Members: members, Verifier: v})
-		if e != nil {
-			return nil, e
-		}
-		choice, e := NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: v})
-		if e != nil {
-			return nil, e
-		}
-		n := &neighborShard{layout: s.Layout, genesis: g, members: clone(s.Members), rule: rule, choice: choice}
-		if n.head, e = n.header(g, s.Genesis, shardcap.NeighborHeader{}, n.members); e != nil {
-			return nil, e
-		}
-		out.shards[id] = n
+	}
+	if d.Topology != nil {
+		d.Topology.Watch(out.adopt)
 	}
 	return out, nil
 }
 
+// adopt adds every newly adopted neighbor of Self. Failures are kept and
+// reported by every later query of that shard, which therefore stays
+// unverifiable rather than being judged on a partial identity.
+func (v *NeighborVerifier) adopt(table map[uint64]shardcap.Chain, added []shardcap.Spec) {
+	self := v.cfg.Self.Shard
+	for _, sp := range added {
+		if sp.ID == self || (sp.ID != self>>1 && sp.ID>>1 != self) {
+			continue
+		}
+		v.mu.RLock()
+		_, known := v.shards[sp.ID]
+		v.mu.RUnlock()
+		if known {
+			continue
+		}
+		l := v.cfg.Self.Clone()
+		l.Shard, l.Chains = sp.ID, table
+		if e := v.add(NeighborShard{Layout: l, Members: sp.Members, Genesis: sp.Genesis, EmptyBlocks: true}); e != nil {
+			v.mu.Lock()
+			if v.failed == nil {
+				v.failed = fmt.Errorf("neighbor verifier: adopting shard %d: %w", sp.ID, e)
+			}
+			v.mu.Unlock()
+		}
+	}
+}
+
+func (v *NeighborVerifier) add(s NeighborShard) error {
+	c := v.cfg
+	if s.Layout == nil || s.Layout.Validate() != nil {
+		return fmt.Errorf("neighbor verifier: invalid layout")
+	}
+	id := s.Layout.Shard
+	g, e := composed.DecodeNeighbor(s.Genesis)
+	if e != nil || g.Header.Height != 0 || g.ID() != s.Layout.Genesis(id) {
+		return fmt.Errorf("neighbor verifier: shard %d genesis does not match its layout", id)
+	}
+	// The neighbor's set follows its header chain: every check runs
+	// under the set its parent header carries (WithSet).
+	members, e := NewGoverned(GovernedConfig{Members: s.Members})
+	if e != nil {
+		return e
+	}
+	// A shard created later starts at its activation slot: its local
+	// height h is global slot Activation+h.
+	act := s.Layout.Chains[id].Activation
+	hi, off := bits.Mul64(act, uint64(c.SlotSeconds))
+	if c.SlotSeconds <= 0 || hi != 0 || off > uint64(1<<63-1-c.GenesisTime) {
+		return fmt.Errorf("neighbor verifier: shard %d activation overflows the clock", id)
+	}
+	rule, e := New(Config{GenesisTime: c.GenesisTime + int64(off), SlotSeconds: c.SlotSeconds, EmptyBlocks: s.EmptyBlocks}, Deps{Members: members, Verifier: v.verifier})
+	if e != nil {
+		return e
+	}
+	choice, e := NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: v.verifier})
+	if e != nil {
+		return e
+	}
+	n := &neighborShard{layout: s.Layout, topo: v.topo, genesis: g, members: clone(s.Members), rule: rule, choice: choice}
+	if n.head, e = n.header(g, s.Genesis, shardcap.NeighborHeader{}, n.members); e != nil {
+		return e
+	}
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if _, dup := v.shards[id]; dup {
+		return fmt.Errorf("neighbor verifier: shard %d listed twice", id)
+	}
+	v.shards[id] = n
+	return nil
+}
+
 func (v *NeighborVerifier) shard(id uint64) (*neighborShard, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
 	n, ok := v.shards[id]
 	if !ok {
+		if v.failed != nil {
+			return nil, v.failed
+		}
 		return nil, fmt.Errorf("neighbor verifier: unknown shard %d", id)
 	}
 	return n, nil
@@ -138,13 +200,14 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte, parent shardca
 		Finalized: f.Finalized.Height, FinalizedID: core.ID(string(f.Finalized.ID)),
 		Out: map[uint64][]byte{}, Refs: map[uint64]core.ID{}, Raw: bytes.Clone(raw),
 	}
-	slot, e := n.layout.Slot(env.Header.Height)
-	if e != nil {
-		return shardcap.NeighborHeader{}, e
-	}
+	// A present link's neighbor is fixed by the tree; links() checked
+	// that the edge is live at the header's slot.
 	for d, link := range env.Header.Links {
 		if link != nil {
-			nb := n.layout.Edge(slot, d).Neighbor
+			nb, ok := shardcap.Neighbor(n.layout.Shard, d)
+			if !ok {
+				return shardcap.NeighborHeader{}, fmt.Errorf("link %d without a neighbor", d)
+			}
 			h.Out[nb] = bytes.Clone(link.Out)
 			if len(link.Ref) != 0 {
 				h.Refs[nb] = core.ID(string(link.Ref))
@@ -250,11 +313,14 @@ func (n *neighborShard) set(parent shardcap.NeighborHeader, h composed.Header) (
 // the genesis as first reference to an activation slot, and a predecessor
 // exactly when the edge has referenced before.
 func (n *neighborShard) links(parent, h composed.Header) error {
-	l := n.layout
 	if len(h.Links) != shardcap.Directions {
 		return fmt.Errorf("header needs %d links", shardcap.Directions)
 	}
-	slot, e := l.Slot(h.Height)
+	slot, e := n.layout.Slot(h.Height)
+	if e != nil {
+		return e
+	}
+	l, e := shardcap.At(n.layout, n.topo, slot)
 	if e != nil {
 		return e
 	}
@@ -303,7 +369,8 @@ func (n *neighborShard) emptyOut(h composed.Header) error {
 		if link == nil {
 			continue
 		}
-		want := shardcap.OutRoot(n.layout.Platform, n.layout.Shard, slot, n.layout.Edge(slot, d).Neighbor, nil)
+		nb, _ := shardcap.Neighbor(n.layout.Shard, d)
+		want := shardcap.OutRoot(n.layout.Platform, n.layout.Shard, slot, nb, nil)
 		if !bytes.Equal(link.Out, want) {
 			return fmt.Errorf("link %d commits messages", d)
 		}

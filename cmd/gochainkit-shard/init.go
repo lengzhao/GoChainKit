@@ -28,11 +28,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 )
 
-const (
-	consensusKey = "consensus"
-	p2pKey       = "p2p"
-	passwordEnv  = "GOCHAINKIT_KEYSTORE_PASSWORD"
-)
+const passwordEnv = "GOCHAINKIT_KEYSTORE_PASSWORD"
 
 // Layout is network.json: where every generated node lives and listens.
 type Layout struct {
@@ -115,14 +111,14 @@ func identityOf(ctx context.Context, dir string, create bool) (shard.Key, string
 		if e != nil {
 			return shard.Key{}, "", e
 		}
-		e = store.Create(ctx, consensusKey, key)
+		e = store.Create(ctx, shard.ConsensusKey, key)
 		clear(key)
 		if e != nil {
 			return shard.Key{}, "", e
 		}
 		pub = p
 	} else {
-		key, e := store.Get(ctx, consensusKey)
+		key, e := store.Get(ctx, shard.ConsensusKey)
 		if e != nil {
 			return shard.Key{}, "", fmt.Errorf("read consensus key: %w", e)
 		}
@@ -133,7 +129,7 @@ func identityOf(ctx context.Context, dir string, create bool) (shard.Key, string
 		pub = bytes.Clone(key[32:])
 		clear(key)
 	}
-	provider, e := identity.New(identity.Config{KeyID: p2pKey}, identity.Deps{Store: store})
+	provider, e := identity.New(identity.Config{KeyID: shard.P2PKey}, identity.Deps{Store: store})
 	if e != nil {
 		return shard.Key{}, "", e
 	}
@@ -320,7 +316,7 @@ func runInit(ctx context.Context, args []string) error {
 	if e = writeExclusive(layout.Manifest, data); e != nil {
 		return e
 	}
-	layout.PlatformID = hexID(&mf)
+	layout.PlatformID = shard.PlatformHex(&mf)
 	for s := range layout.Shards {
 		for i := range layout.Shards[s].Nodes {
 			n := &layout.Shards[s].Nodes[i]
@@ -395,7 +391,7 @@ func runConfig(ctx context.Context, args []string) error {
 	p2p := f.String("p2p", "/ip4/0.0.0.0/tcp/19600", "libp2p listen multiaddr")
 	api := f.String("api", "127.0.0.1:8080", "HTTP API listen address")
 	out := f.String("out", "", "node configuration path (default <dir>/node.yaml; must not exist)")
-	verify := f.String("verify", VerifyFull, "full: execute every shard, sign only this one; local: execute this shard, check neighbors with --trusted full nodes")
+	verify := f.String("verify", shard.VerifyFull, "full: execute every shard, sign only this one; local: execute this shard, check neighbors with --trusted full nodes")
 	var seeds, neighbor, trusted, follow, followSeed multi
 	f.Var(&seeds, "seed", "peer multiaddr with /p2p/<id> (repeatable)")
 	f.Var(&neighbor, "neighbor", "local: neighbor member API as <shard>=http://host:port (repeatable; every neighbor shard needs one)")
@@ -443,7 +439,7 @@ func runConfig(ctx context.Context, args []string) error {
 		}
 		return out, nil
 	}
-	node := Node{Directory: abs, P2P: *p2p, API: *api, Seeds: seeds, Verify: *verify, Follow: map[uint64]Endpoint{}}
+	node := shard.Node{Directory: abs, P2P: *p2p, API: *api, Seeds: seeds, Verify: *verify, Follow: map[uint64]shard.Endpoint{}}
 	if node.Neighbors, e = byShard("neighbor", neighbor); e != nil {
 		return e
 	}
@@ -463,9 +459,9 @@ func runConfig(ctx context.Context, args []string) error {
 		if len(v) != 1 || !ok {
 			return fmt.Errorf("--follow for shard %d: want one <p2p>,<api>", j)
 		}
-		node.Follow[j] = Endpoint{P2P: p2p, API: api, Seeds: fseeds[j]}
+		node.Follow[j] = shard.Endpoint{P2P: p2p, API: api, Seeds: fseeds[j]}
 	}
-	cfg, e := GraphYAML(mf, s.ID, *member, node)
+	cfg, e := shard.GraphYAML(mf, s.ID, *member, node)
 	if e != nil {
 		return e
 	}
@@ -534,12 +530,12 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 		sl := &layout.Shards[s]
 		for i := range sl.Nodes {
 			n := &sl.Nodes[i]
-			n.Verify = VerifyLocal
+			n.Verify = shard.VerifyLocal
 			if !full(i, len(sl.Nodes)) {
 				n.Follow = nil
 				continue
 			}
-			n.Verify = VerifyFull
+			n.Verify = shard.VerifyFull
 			if !multi {
 				continue
 			}
@@ -583,10 +579,10 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 			for j := i; j < len(followers[sl.ID]) && len(seeds) < 64; j += len(sl.Nodes) {
 				seeds = append(seeds, followers[sl.ID][j])
 			}
-			node := Node{Directory: n.Directory, P2P: n.P2P, API: strings.TrimPrefix(n.API, "http://"), Seeds: seeds, Verify: n.Verify}
+			node := shard.Node{Directory: n.Directory, P2P: n.P2P, API: strings.TrimPrefix(n.API, "http://"), Seeds: seeds, Verify: n.Verify}
 			switch {
 			case !multi:
-			case n.Verify == VerifyLocal:
+			case n.Verify == shard.VerifyLocal:
 				node.Neighbors, node.Trusted = map[uint64][]string{}, map[uint64][]string{}
 				for _, nb := range mf.Neighbors(sl.ID) {
 					node.Neighbors[nb] = apis[nb]
@@ -595,7 +591,7 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 					var own []string
 					for _, peer := range sl.Nodes {
 						for _, f := range peer.Follow {
-							if peer.Verify == VerifyFull && f.Shard == nb && len(own) < 2 {
+							if peer.Verify == shard.VerifyFull && f.Shard == nb && len(own) < 2 {
 								own = append(own, f.API)
 							}
 						}
@@ -603,7 +599,7 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 					node.Trusted[nb] = own
 				}
 			default:
-				node.Follow = map[uint64]Endpoint{}
+				node.Follow = map[uint64]shard.Endpoint{}
 				for _, f := range n.Follow {
 					var fs []string
 					if other := layout.shard(f.Shard); other != nil {
@@ -611,10 +607,10 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, overwrite bool) error {
 							fs = append(fs, peer.P2P+"/p2p/"+peer.PeerID)
 						}
 					}
-					node.Follow[f.Shard] = Endpoint{P2P: f.P2P, API: strings.TrimPrefix(f.API, "http://"), Seeds: fs}
+					node.Follow[f.Shard] = shard.Endpoint{P2P: f.P2P, API: strings.TrimPrefix(f.API, "http://"), Seeds: fs}
 				}
 			}
-			cfg, e := GraphYAML(mf, sl.ID, n.Member, node)
+			cfg, e := shard.GraphYAML(mf, sl.ID, n.Member, node)
 			if e != nil {
 				return e
 			}

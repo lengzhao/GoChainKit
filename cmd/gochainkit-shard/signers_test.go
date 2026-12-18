@@ -106,7 +106,7 @@ func TestSignerFilesRequireExistingDatabases(t *testing.T) {
 	files := map[string]any{}
 	for _, name := range []string{"chain.db", "neighbor.db"} {
 		path := filepath.Join(dir, name)
-		files[name] = plugin("storage/backend/bolt", map[string]any{"path": path}, nil)
+		files[name] = map[string]any{"use": "storage/backend/bolt", "config": map[string]any{"path": path}}
 		if err := checkSignerFiles(files); err == nil || !strings.Contains(err.Error(), name) {
 			t.Fatalf("missing %s: %v", name, err)
 		}
