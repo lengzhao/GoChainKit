@@ -386,7 +386,8 @@ func amountDelta(after, before assetcap.Amount) string {
 	return "-" + d.String()
 }
 
-// auditVotes finds every KindStake envelope sent by src and follows it on dst.
+// auditVotes finds every KindStake and KindCandidate envelope sent by src and
+// follows it on dst. A registration's voter and candidate are its sender.
 func auditVotes(ctx context.Context, src, dst *auditDB, srcShard uint64) ([]voteAudit, error) {
 	var out []voteAudit
 	for h := 1; h < len(src.ids); h++ {
@@ -396,10 +397,17 @@ func auditVotes(ctx context.Context, src, dst *auditDB, srcShard uint64) ([]vote
 		}
 		for _, r := range rs {
 			m, ok, e := account.ReceiptEnvelope(r.Data)
-			if e != nil || !ok || m.Kind != shardcap.KindStake {
+			if e != nil || !ok || m.Kind != shardcap.KindStake && m.Kind != shardcap.KindCandidate {
 				continue
 			}
-			p, e := shardcap.DecodeTransfer(m.Payload)
+			var p shardcap.Transfer
+			if m.Kind == shardcap.KindStake {
+				p, e = shardcap.DecodeTransfer(m.Payload)
+			} else {
+				var reg shardcap.Registration
+				reg, e = shardcap.DecodeRegistration(m.Payload)
+				p = shardcap.Transfer{From: reg.From, To: reg.From, Amount: reg.Amount}
+			}
 			if e != nil {
 				return nil, e
 			}
@@ -711,7 +719,7 @@ func runAudit(ctx context.Context, args []string) error {
 			}
 			for _, v := range vs {
 				// Each vote lands exactly once: shares or balance, never both.
-				minted := v.Status == account.StakeMinted && v.SharesDelta != "0" && v.VaultDelta == v.Amount && v.BalanceDelta == "0"
+				minted := (v.Status == account.StakeMinted || v.Status == account.StakeRegistered) && v.SharesDelta != "0" && v.VaultDelta == v.Amount && v.BalanceDelta == "0"
 				credited := v.Status == account.StakeCredited && v.SharesDelta == "0" && v.VaultDelta == "0" && v.BalanceDelta == v.Amount
 				if !minted && !credited {
 					failures = append(failures, fmt.Sprintf("vote %s: principal not attributed exactly once", v.Tx[:16]))

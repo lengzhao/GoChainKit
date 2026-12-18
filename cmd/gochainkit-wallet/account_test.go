@@ -548,7 +548,7 @@ func TestChainFlagsByPresence(t *testing.T) {
 		if err == nil || out != "" {
 			t.Fatalf("%v: accepted (%q)", args, out)
 		}
-		if !strings.Contains(err.Error(), "invalid value") && !strings.Contains(err.Error(), "positive") && !strings.Contains(err.Error(), "transfers and delegations only") {
+		if !strings.Contains(err.Error(), "invalid value") && !strings.Contains(err.Error(), "positive") && !strings.Contains(err.Error(), "applies to transfers, delegations and registrations only") {
 			t.Fatalf("%v: unexpected error %v", args, err)
 		}
 	}

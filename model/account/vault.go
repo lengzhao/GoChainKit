@@ -121,8 +121,8 @@ func (t Transaction) checkVaultShape() error {
 	if (t.Kind == KindCandidate) != (t.Candidate != nil) || (t.Kind == KindUnbond) != (t.Shares != nil) || (t.Kind == KindRedeem) != (t.Ticket != 0) {
 		return fmt.Errorf("vault payload does not match its kind")
 	}
-	if t.DstShard != nil && t.Kind != KindDelegate {
-		return fmt.Errorf("only delegations go to another shard")
+	if t.DstShard != nil && t.Kind != KindDelegate && t.Kind != KindCandidate {
+		return fmt.Errorf("only delegations and registrations go to another shard")
 	}
 	none := assetcap.Address{}
 	switch t.Kind {
@@ -411,7 +411,7 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t T
 		return nil, assetcap.Amount{}, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
 	}
 	cfg := e.election()
-	if cfg == nil && !(t.Kind == KindDelegate && t.DstShard != nil) {
+	if cfg == nil && t.DstShard == nil {
 		return reject(core.TransactionRejected, "elections are not enabled on this chain")
 	}
 	if b == nil {
@@ -442,7 +442,26 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t T
 	data := []byte{t.Kind}
 	switch t.Kind {
 	case KindCandidate:
-		m, err := e.register(ctx, st, sender, t, b.Slot)
+		if t.DstShard != nil {
+			id, err := txHash(tx)
+			if err != nil {
+				return nil, assetcap.Amount{}, assetcap.Amount{}, err
+			}
+			payload := shardcap.Registration{From: sender, Amount: t.Amount, Member: t.Candidate.Member}.Encode()
+			m, err := b.Layout.Route(b.Slot, shardcap.KindCandidate, id, *t.DstShard, payload)
+			if err != nil {
+				return reject(core.TransactionRejected, "%v", err)
+			}
+			if m.NextHop != m.Dst {
+				return reject(core.TransactionRejected, "shard %d is not a neighbor of shard %d", m.Dst, e.shard.ID)
+			}
+			if quota.Reserve(m.Dst) != nil {
+				return reject(core.TransactionDeferred, "pair quota of this slot used up")
+			}
+			data, moved = append([]byte{receiptEnvelope}, m.Encode()...), t.Amount
+			break
+		}
+		m, err := e.register(ctx, st, sender, t.Candidate.Member, t.Amount, b.Slot)
 		if err != nil {
 			return reject(core.TransactionRejected, "%v", err)
 		}
@@ -516,9 +535,11 @@ func txHash(tx core.Transaction) ([shardcap.HashSize]byte, error) {
 }
 
 // register records a new candidate and its self-stake.
-func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t Transaction, slot uint64) (assetcap.Shares, error) {
-	if t.Amount != e.election().MinSelfStake {
-		return assetcap.Shares{}, fmt.Errorf("self-stake %s must equal the registration bond %s", t.Amount, e.election().MinSelfStake)
+// It writes nothing when a rule fails, so an inbound registration can fall
+// back to crediting the bond.
+func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, m valcap.Member, amount assetcap.Amount, slot uint64) (assetcap.Shares, error) {
+	if amount != e.election().MinSelfStake {
+		return assetcap.Shares{}, fmt.Errorf("self-stake %s must equal the registration bond %s", amount, e.election().MinSelfStake)
 	}
 	if _, ok, err := st.Get(ctx, candidateKey(c)); err != nil || ok {
 		if err == nil {
@@ -526,14 +547,16 @@ func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t T
 		}
 		return assetcap.Shares{}, err
 	}
-	m := t.Candidate.Member
-	for _, k := range []string{memberIDKey(m.ID), memberKeyKey(m.Key.Bytes, m.Key.Algorithm)} {
+	keys := []string{memberIDKey(m.ID), memberKeyKey(m.Key.Bytes, m.Key.Algorithm)}
+	for _, k := range keys {
 		if _, ok, err := st.Get(ctx, k); err != nil || ok {
 			if err == nil {
 				err = fmt.Errorf("member ID or key already registered")
 			}
 			return assetcap.Shares{}, err
 		}
+	}
+	for _, k := range keys {
 		if err := st.Set(ctx, k, c[:]); err != nil {
 			return assetcap.Shares{}, err
 		}
@@ -548,7 +571,7 @@ func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t T
 	if err := st.Set(ctx, candidatesKey, append(bytes.Clone(list), c[:]...)); err != nil {
 		return assetcap.Shares{}, err
 	}
-	return depositInto(ctx, st, c, c, t.Amount)
+	return depositInto(ctx, st, c, c, amount)
 }
 
 // unbond moves q of owner's active shares in c's vault into the next ticket,
@@ -686,11 +709,13 @@ func redeem(ctx context.Context, st store, c, owner assetcap.Address, n, slot ui
 
 // Stake message outcomes (StakeResult.Status).
 const (
-	StakeMinted   = "minted"
-	StakeCredited = "credited"
+	StakeMinted     = "minted"
+	StakeCredited   = "credited"
+	StakeRegistered = "registered" // an inbound registration created its candidate
 )
 
-// StakeResult is what a shard keeps for an executed inbound vote.
+// StakeResult is what a shard keeps for an executed inbound vote or
+// registration; a registration's Voter and Candidate are both the sender.
 type StakeResult struct {
 	Status    string           `json:"status"`
 	Origin    uint64           `json:"origin"`
@@ -726,14 +751,7 @@ func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m
 	}
 	if err != nil {
 		r.Status, r.Reason = StakeCredited, err.Error()
-		balance, nonce, err := read(ctx, st, p.From)
-		if err != nil {
-			return assetcap.Amount{}, err
-		}
-		if balance, err = balance.Add(p.Amount); err != nil {
-			return assetcap.Amount{}, fmt.Errorf("inbound vote overflows the voter balance")
-		}
-		if err := st.Set(ctx, key(p.From), encodeAccount(balance, nonce)); err != nil {
+		if err := creditBalance(ctx, st, p.From, p.Amount); err != nil {
 			return assetcap.Amount{}, err
 		}
 	}
@@ -743,6 +761,54 @@ func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m
 		return assetcap.Amount{}, err
 	}
 	return p.Amount, st.Set(ctx, stakeMessageKey(id), data)
+}
+
+// creditCandidate executes one inbound registration (KindCandidate): a new
+// candidate with its bond as the first deposit, or, when registration fails,
+// the bond to the sender's balance. Empty blocks execute it too, so a shard
+// whose genesis members never sign can still elect its first term. The
+// outcome is kept under the message ID like an inbound vote's.
+func (e *Engine) creditCandidate(ctx context.Context, st store, b *shardcap.Block, m shardcap.Envelope) (assetcap.Amount, error) {
+	p, err := shardcap.DecodeRegistration(m.Payload)
+	if err != nil {
+		return assetcap.Amount{}, err
+	}
+	id := m.ID()
+	if _, found, err := st.Get(ctx, stakeMessageKey(id)); err != nil {
+		return assetcap.Amount{}, err
+	} else if found {
+		return assetcap.Amount{}, fmt.Errorf("registration message %x already consumed", id[:8])
+	}
+	r := StakeResult{Status: StakeRegistered, Origin: m.Origin, Voter: p.From, Candidate: p.From, Amount: p.Amount, Slot: b.Slot}
+	var minted assetcap.Shares
+	if e.election() == nil {
+		err = fmt.Errorf("elections are not enabled on shard %d", e.shard.ID)
+	} else {
+		minted, err = e.register(ctx, st, p.From, p.Member, p.Amount, b.Slot)
+	}
+	if err != nil {
+		r.Status, r.Reason = StakeCredited, err.Error()
+		if err := creditBalance(ctx, st, p.From, p.Amount); err != nil {
+			return assetcap.Amount{}, err
+		}
+	}
+	r.Shares = minted
+	data, err := json.Marshal(r)
+	if err != nil {
+		return assetcap.Amount{}, err
+	}
+	return p.Amount, st.Set(ctx, stakeMessageKey(id), data)
+}
+
+func creditBalance(ctx context.Context, st store, a assetcap.Address, x assetcap.Amount) error {
+	balance, nonce, err := read(ctx, st, a)
+	if err != nil {
+		return err
+	}
+	if balance, err = balance.Add(x); err != nil {
+		return fmt.Errorf("inbound stake overflows the sender balance")
+	}
+	return st.Set(ctx, key(a), encodeAccount(balance, nonce))
 }
 
 // Queries.

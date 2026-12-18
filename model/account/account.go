@@ -134,9 +134,9 @@ func (t Transaction) checkShards() error {
 		}
 		return nil
 	}
-	if t.Kind == KindDelegate && t.DstShard != nil {
+	if (t.Kind == KindDelegate || t.Kind == KindCandidate) && t.DstShard != nil {
 		if t.Shard == nil || *t.DstShard == *t.Shard {
-			return fmt.Errorf("cross-shard delegation needs source and another destination shard")
+			return fmt.Errorf("cross-shard delegation or registration needs source and another destination shard")
 		}
 		return nil
 	}

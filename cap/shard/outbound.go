@@ -11,6 +11,7 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -315,11 +316,14 @@ type Kind uint16
 
 // Payload kinds: KindTransfer carries a Transfer, KindCall a Call and
 // KindStake a Transfer whose To is the candidate whose vault receives Amount
-// for voter From (validator-election.md §4).
+// for voter From (validator-election.md §4). KindCandidate carries a
+// Registration: account From registers Member on Dst with bond Amount, so a
+// shard that still produces only empty blocks can elect its first members.
 const (
-	KindTransfer Kind = 1
-	KindCall     Kind = 2
-	KindStake    Kind = 4
+	KindTransfer  Kind = 1
+	KindCall      Kind = 2
+	KindStake     Kind = 4
+	KindCandidate Kind = 5
 )
 
 // MaxPayload bounds the payload of any envelope.
@@ -377,6 +381,12 @@ func (m Envelope) Validate() error {
 			return fmt.Errorf("a transfer is the only message of its transaction")
 		}
 		_, e := DecodeTransfer(m.Payload)
+		return e
+	case KindCandidate:
+		if m.Seq != 0 {
+			return fmt.Errorf("a registration is the only message of its transaction")
+		}
+		_, e := DecodeRegistration(m.Payload)
 		return e
 	case KindCall:
 		_, e := DecodeCall(m.Payload)
@@ -466,6 +476,40 @@ func DecodeTransfer(data []byte) (Transfer, error) {
 		return Transfer{}, fmt.Errorf("transfer amount must be positive")
 	}
 	return t, nil
+}
+
+// Registration is the KindCandidate payload: account From becomes a
+// candidate on Dst, signing blocks as Member once elected, with bond Amount
+// taken from From's balance on the origin shard.
+type Registration struct {
+	From   [32]byte
+	Amount assetcap.Amount
+	Member valcap.Member
+}
+
+// Encode is From ‖ u128 Amount ‖ AppendMembers([Member]).
+func (r Registration) Encode() []byte {
+	out := r.Amount.Append(append(make([]byte, 0, 32+assetcap.AmountSize+64), r.From[:]...))
+	return AppendMembers(out, []valcap.Member{r.Member})
+}
+
+// DecodeRegistration inverts Encode.
+func DecodeRegistration(data []byte) (Registration, error) {
+	if len(data) < 32+assetcap.AmountSize {
+		return Registration{}, fmt.Errorf("invalid registration payload")
+	}
+	var r Registration
+	copy(r.From[:], data)
+	r.Amount, _ = assetcap.AmountFromBytes(data[32 : 32+assetcap.AmountSize])
+	ms, rest, err := ReadMembers(data[32+assetcap.AmountSize:])
+	if err != nil || len(ms) != 1 || len(rest) != 0 {
+		return Registration{}, fmt.Errorf("invalid registration payload")
+	}
+	if r.Amount.IsZero() {
+		return Registration{}, fmt.Errorf("registration bond must be positive")
+	}
+	r.Member = ms[0]
+	return r, nil
 }
 
 // Call is the KindCall payload: call Input (a contract EncodeCall value) on

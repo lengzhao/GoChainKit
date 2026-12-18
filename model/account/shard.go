@@ -92,8 +92,8 @@ func (e *Engine) checkKind(t Transaction) error {
 	if t.isGovernance() && (e.shard == nil || e.shard.Governance == nil) {
 		return fmt.Errorf("governance transactions are not enabled on this chain")
 	}
-	// A neighbor's account votes without elections on its own shard.
-	if t.isVault() && (e.shard == nil || e.shard.Election == nil && !(t.Kind == KindDelegate && t.DstShard != nil)) {
+	// A neighbor's account votes or registers without elections on its own shard.
+	if t.isVault() && (e.shard == nil || e.shard.Election == nil && t.DstShard == nil) {
 		return fmt.Errorf("vault transactions are not enabled on this chain")
 	}
 	if e.shard == nil {
@@ -548,14 +548,17 @@ func (e *Engine) admitRules(t Transaction, next model.ExecutionContext) error {
 		return err
 	}
 	b, err := e.block(next)
-	if err != nil || b == nil || t.Kind != KindXTransfer && !(t.Kind == KindDelegate && t.DstShard != nil) {
+	if err != nil || b == nil || t.Kind != KindXTransfer && !(t.isVault() && t.DstShard != nil) {
 		return err
 	}
-	kind := shardcap.KindTransfer
-	if t.Kind == KindDelegate {
+	kind, payload := shardcap.KindTransfer, shardcap.Transfer{To: t.To, Amount: t.Amount}.Encode()
+	switch t.Kind {
+	case KindDelegate:
 		kind = shardcap.KindStake
+	case KindCandidate:
+		kind, payload = shardcap.KindCandidate, shardcap.Registration{Amount: t.Amount, Member: t.Candidate.Member}.Encode()
 	}
-	m, err := b.Layout.Route(b.Slot, kind, [shardcap.HashSize]byte{}, *t.DstShard, shardcap.Transfer{To: t.To, Amount: t.Amount}.Encode())
+	m, err := b.Layout.Route(b.Slot, kind, [shardcap.HashSize]byte{}, *t.DstShard, payload)
 	if err == nil && m.NextHop != m.Dst {
 		err = fmt.Errorf("shard %d is not a neighbor of shard %d", m.Dst, e.shard.ID)
 	}

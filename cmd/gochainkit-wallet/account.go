@@ -65,7 +65,9 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   receipt    receipt of a confirmed transaction (--id --shard)
 
   candidate  register the key as a block-producer candidate on --shard with a
-             self-stake (--member-id --signer-key hex --amount)
+             self-stake (--member-id --signer-key hex --amount), or on a
+             neighbor with --dst-shard d: the bond moves to d and d registers
+             it in any block, empty blocks included
   delegate   stake --amount into --candidate's vault on --shard, or from a
              neighbor with --dst-shard d (the principal moves to d)
   unbond     request withdrawal of --shares from --candidate's vault on --shard;
@@ -134,12 +136,12 @@ func (p *Platform) Quote(shard uint64, t account.Transaction) (assetcap.Amount, 
 		return f.Transfer, nil
 	case account.KindXTransfer:
 		return f.CrossTransfer, nil
-	case account.KindDelegate:
+	case account.KindDelegate, account.KindCandidate:
 		if t.DstShard != nil {
 			return f.CrossTransfer, nil
 		}
 		return f.Transfer, nil
-	case account.KindCandidate, account.KindUnbond, account.KindRedeem, account.KindResign:
+	case account.KindUnbond, account.KindRedeem, account.KindResign:
 		return f.Transfer, nil
 	case account.KindDeploy, account.KindCall:
 		q, err := f.gasPrice().MulUint64(t.GasLimit)
@@ -496,8 +498,8 @@ func (w *Wallet) Sign(ctx context.Context, p *Platform, shard uint64, t account.
 	if e != nil {
 		return Signed{}, e
 	}
-	if t.Kind == account.KindDelegate && t.DstShard != nil && !shardcap.Adjacent(shard, *t.DstShard) {
-		return Signed{}, fmt.Errorf("cross-shard delegation requires a destination adjacent to shard %d", shard)
+	if (t.Kind == account.KindDelegate || t.Kind == account.KindCandidate) && t.DstShard != nil && !shardcap.Adjacent(shard, *t.DstShard) {
+		return Signed{}, fmt.Errorf("cross-shard delegation or registration requires a destination adjacent to shard %d", shard)
 	}
 	kinds := map[uint8]string{account.KindTransfer: "transfer", account.KindXTransfer: "xtransfer", account.KindDeploy: "deploy", account.KindCall: "call",
 		account.KindCandidate: "candidate", account.KindDelegate: "delegate", account.KindUnbond: "unbond", account.KindRedeem: "redeem", account.KindResign: "resign"}
@@ -647,8 +649,8 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	if *observe <= 0 || *timeout <= 0 {
 		return errors.New("--timeout and --observe-timeout must be positive")
 	}
-	if hasDst && command != "transfer" && command != "delegate" {
-		return errors.New("--dst-shard applies to transfers and delegations only")
+	if hasDst && command != "transfer" && command != "delegate" && command != "candidate" {
+		return errors.New("--dst-shard applies to transfers, delegations and registrations only")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
@@ -1171,7 +1173,7 @@ func stakeTransaction(command string, nonce uint64, dst *uint64, amount assetcap
 		if e != nil || len(key) != ed25519.PublicKeySize || memberID == "" || amount.IsZero() {
 			return t, errors.New("candidate needs --member-id, --signer-key (hex ed25519 public key) and --amount")
 		}
-		t.Kind, t.Amount = account.KindCandidate, amount
+		t.Kind, t.Amount, t.DstShard = account.KindCandidate, amount, dst
 		t.Candidate = &account.Candidate{Member: valcap.Member{ID: core.ID(memberID), Key: signcap.PublicKey{Algorithm: shard.KeyAlgorithm, Bytes: key}}}
 	case "delegate":
 		if amount.IsZero() {
