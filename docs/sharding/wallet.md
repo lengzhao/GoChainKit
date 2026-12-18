@@ -130,6 +130,8 @@ QUICK=1 VALIDATORS=7 bash scripts/shard-wallet-demo.sh
 
 运行结束后脚本停止节点，打印最终余额文件 `reports/balances.json` 的路径。脚本同时检查逐笔查询返回 `credited`、转账金额、目标片、双方余额和 nonce。到账后，脚本会停止全部节点和网关并在原数据上重启，要求逐笔查询返回相同的源块、目的块、金额，余额和 nonce 也不变（`RESTART=0` 可跳过）。
 
+重启检查之前，脚本先做目标片读失败检查（快速和完整演示都做，`READ_FAILURE=0` 可跳过，与 `RESTART` 无关）：1 → 2 转账终局后，停掉分片 2 的全部成员。网关必须返回 `incomplete`，只有目的跳带读取错误，源跳仍在原块中核验且保持终局；钱包单次读取为 `incomplete`，不带撤销标记。返回 `unknown`、`in_flight`、冲突、换块、再次 `credited` 或源跳终局消失都判失败；网关错误响应不算证据。分片 2 恢复后，逐笔查询必须在原处理块上重新终局，钱包读取为 `final` 且无撤销或重新到账标记，余额和 nonce 不变（无重复入账）。证据保存在 `reports/transfer-1-unreadable.json`、`reports/track-1-unreadable.json`、`reports/transfer-1-recovered.json` 和 `reports/track-1-recovered.json`。
+
 完整演示还包括离线签名、反向转账和合约调用。每笔转账分别保存到账和终局证据，重启前后对照两跳的角色、槽、高度和处理块。即使设置 `RESTART=0`，仍须验证原处理块已终局。合约调用成功和失败都要核对目标执行结果，并等到两跳均终局。报告保存在 `reports/transfer-<源片>-*.json`、`reports/ping-final.json` 和 `reports/pong-failed-final.json`。
 
 `make shard-e2e-test` 可离线运行模拟网关与重启检查的回归测试，不启动节点。

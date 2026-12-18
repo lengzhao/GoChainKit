@@ -172,5 +172,82 @@ class Message(unittest.TestCase):
         self.assertTrue(self.errs(v))
 
 
+def unreadable(final=True):
+    """Gateway answer with every member of shard 2 stopped (transfer.go)."""
+    v = transfer(final)
+    v.update(status="incomplete", final=False)
+    v["hops"][1] = {"shard": 2, "slot": "102", "verified": False, "found": False, "final": False, "error": "destination unavailable"}
+    return v
+
+
+class Unreadable(unittest.TestCase):
+    ev = dc.check_transfer(transfer(True), 1, TX, 2, "50", True)[1]
+
+    def errs(self, v, final=True):
+        return dc.check_unreadable(v, self.ev, final)
+
+    def test_good(self):
+        self.assertEqual(self.errs(unreadable()), [])
+        self.assertEqual(self.errs(unreadable(False), final=False), [])
+
+    def test_not_a_read_failure(self):
+        # Each is a revocation, a credit or another transfer, never an outage.
+        muts = {
+            "still credited": lambda v: v.update(transfer(True)),
+            "unknown": lambda v: v.update(status="unknown", hops=[]),
+            "in flight": lambda v: (v.update(status="in_flight"), v["hops"][1].pop("error")),
+            "conflict": lambda v: v["hops"][1].update(found=True, conflict="destination references another source block"),
+            "no error": lambda v: v["hops"][1].pop("error"),
+            "re-credit": lambda v: v["hops"][1].update(verified=True, found=True, block="c" * 64),
+            "final": lambda v: v.update(final=True),
+            "final missing": lambda v: v.pop("final"),
+            "source moved": lambda v: v["hops"][0].update(block="c" * 64),
+            "source unverified": lambda v: v["hops"][0].update(verified=False),
+            "source error": lambda v: v["hops"][0].update(error="source unavailable"),
+            "source slot": lambda v: v["hops"][0].update(slot="99", actualSlot="99", height="99"),
+            "source finality regressed": lambda v: v["hops"][0].update(final=False),
+            "destination slot": lambda v: v["hops"][1].update(slot="103"),
+            "destination shard": lambda v: v["hops"][1].update(shard=3),
+            "other tx": lambda v: v.update(tx="b" * 64),
+            "amount": lambda v: v.update(amount="49"),
+            "one hop": lambda v: v["hops"].pop(),
+            "bad hop": lambda v: v.update(hops=[v["hops"][0], "x"]),
+        }
+        for name, mut in muts.items():
+            with self.subTest(name):
+                v = unreadable()
+                mut(v)
+                self.assertTrue(self.errs(v), name)
+
+    def test_source_finality_only_when_it_was_final(self):
+        v = unreadable(False)
+        self.assertEqual(self.errs(v, final=False), [])
+        self.assertTrue(self.errs(v, final=True))
+
+
+def tracking(*stages, tx=TX):
+    hist = []
+    for st in stages:
+        name, *flags = st.split("!")
+        hist.append({"stage": name, **{f: True for f in flags}})
+    return {"origin": 1, "tx": tx, "stage": hist[-1]["stage"] if hist else "", "history": hist}
+
+
+class Tracking(unittest.TestCase):
+    def test_good(self):
+        self.assertEqual(dc.check_tracking(tracking("incomplete"), 1, TX, "incomplete"), [])
+        self.assertEqual(dc.check_tracking(tracking("final"), 1, TX.upper(), "final"), [])
+
+    def test_rejects(self):
+        for v, want in [(tracking("arrived"), "final"), (tracking("incomplete", "final"), "final"),
+                        (tracking("incomplete!revoked"), "incomplete"),
+                        (tracking("incomplete!revoked!arrivalRevoked"), "incomplete"),
+                        (tracking("final!recredited"), "final"), (tracking("final", tx="b" * 64), "final"),
+                        (tracking(), "final"), ({**tracking("final"), "stage": "arrived"}, "final"),
+                        ({**tracking("final"), "origin": 2}, "final")]:
+            with self.subTest(v=v):
+                self.assertTrue(dc.check_tracking(v, 1, TX, want))
+
+
 if __name__ == "__main__":
     unittest.main()

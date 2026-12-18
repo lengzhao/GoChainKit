@@ -527,3 +527,28 @@ func TestTrackConflictingCreditDoesNotReachFinal(t *testing.T) {
 		t.Fatalf("conflicting credit: %s %v", out, err)
 	}
 }
+
+// TestTrackerFinalSurvivesUnreadableDestination: the demo's read failure
+// drill (scripts/shard-wallet-demo.sh read_failure_check). A final adjacent
+// transfer whose destination chain is stopped reads as incomplete without a
+// revocation; back on the same blocks it is final again and not a re-credit.
+// The same outage followed by a credit in another destination block is a
+// revoked arrival and a re-credit, which the drill rejects.
+func TestTrackerFinalSurvivesUnreadableDestination(t *testing.T) {
+	no := [2]string{}
+	down := adjacent(TransferIncomplete, false, 2, [2]string{"X"}, [2]string{"", "destination unavailable"}, no)
+	down.Hops[0].Final = true
+	final := adjacent(TransferCredited, true, 2, [2]string{"X", "T"}, no, no)
+	tr := follow(final, down, down, final)
+	if got := strings.Join(summary(tr), ","); got != "final,incomplete,final" {
+		t.Fatalf("history %s", got)
+	}
+	if strings.Join(tr.History[2].Blocks, ",") != "X,T" {
+		t.Fatalf("blocks after recovery: %+v", tr.History[2])
+	}
+	moved := adjacent(TransferCredited, true, 2, [2]string{"X", "T2"}, no, no)
+	tr = follow(final, down, moved)
+	if got := strings.Join(summary(tr), ","); got != "final,incomplete,final!revoked!arrivalRevoked!recredited" {
+		t.Fatalf("history %s", got)
+	}
+}
