@@ -100,15 +100,16 @@ func m(kv ...string) map[string]string {
 // layout but assembles no neighbor module until a child is registered.
 // With several shards the default is full verification: every shard runs in
 // this process with its own ledger, pool, executor, sync and API, neighbors
-// are read from the local ledgers, and only shards whose manifest lists
-// member get a signer, producer and voter. Local verification runs the
+// are read from the local ledgers, and only the member's shard and shards
+// whose manifest lists member get a signer, producer and voter. On governed
+// shards member need not be in the manifest (signs). Local verification runs the
 // member's shard against remote neighbor data and trusted full nodes.
 func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any, error) {
 	s, e := mf.Shard(id)
 	if e != nil {
 		return nil, e
 	}
-	if _, e = s.Member(member); e != nil {
+	if e = signs(mf, s, member); e != nil {
 		return nil, e
 	}
 	if n.Verify == "" {
@@ -142,10 +143,10 @@ func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any
 			}
 			ep, dir = f, filepath.Join(n.Directory, "shards", fmt.Sprint(j))
 		}
-		if sj, _ := mf.Shard(j); sj != nil {
-			if _, e := sj.Member(member); e == nil {
-				signer = member
-			}
+		// The member signs its own shard (a candidate once elected) and
+		// any other shard whose genesis set lists it.
+		if sj, _ := mf.Shard(j); j == id || sj != nil && listed(sj, member) {
+			signer = member
 		}
 		sub, e := shardGraph(mf, j, signer, dir, ep)
 		if e != nil {
@@ -174,6 +175,25 @@ func Graph(mf *shard.Manifest, id uint64, member string, n Node) (map[string]any
 	}
 	application(p, shardPrefix(id), prefixes)
 	return p, nil
+}
+
+// signs checks that member may hold a signer for shard s: a genesis member,
+// or on a governed shard (elections or stake votes) any other ID. Its sealer and
+// voter read the set of every parent from chain state and sign only while
+// the set holds its key, so a key outside the manifest starts as a plain
+// full verifier and gains (or loses) production with the elected roster.
+// With a static set the manifest is final and other IDs are refused.
+func signs(mf *shard.Manifest, s *shard.Shard, member string) error {
+	if listed(s, member) || governed(mf) && member != "" {
+		return nil
+	}
+	_, e := s.Member(member)
+	return e
+}
+
+func listed(s *shard.Shard, member string) bool {
+	_, e := s.Member(member)
+	return e == nil
 }
 
 func shardPrefix(id uint64) string { return fmt.Sprintf("s%d-", id) }
@@ -313,7 +333,7 @@ func shardGraph(mf *shard.Manifest, id uint64, member string, dir string, ep End
 	// Signing is separate from verification: only the shard's own members
 	// assemble its sealer and voter; everyone else validates and follows.
 	if member != "" {
-		if _, e := s.Member(member); e != nil {
+		if e := signs(mf, s, member); e != nil {
 			return nil, e
 		}
 		p["signer"] = plugin("keystore/signer", map[string]any{"keyID": consensusKey, "unlocked": true}, m("store", "keys"))

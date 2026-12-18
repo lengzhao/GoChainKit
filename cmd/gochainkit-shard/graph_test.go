@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -116,4 +117,76 @@ func TestGraphVerificationModes(t *testing.T) {
 	}
 	assemble(t, loc.Config, mf, 1)
 	assemble(t, layout.Shards[1].Nodes[1].Config, mf, 2)
+}
+
+// TestConfigCandidateOutsideManifest: on an election platform a fresh key
+// whose member ID no manifest lists gets a full-verification node that
+// assembles a signer, sealer and voter for its own shard only (they sign
+// once the chain elects the key); a listed ID still needs its manifest key,
+// and static PoA (sharded or a plain chain) refuses unknown IDs.
+func TestConfigCandidateOutsideManifest(t *testing.T) {
+	t.Setenv(passwordEnv, "test-password")
+	ctx := context.Background()
+	initNet := func(extra ...string) (string, *shard.Manifest) {
+		t.Helper()
+		out := filepath.Join(t.TempDir(), "net")
+		args := append([]string{"--out", out, "--validators", "2", "--accounts", "0", "--genesis-time", "1700000000", "--slot-seconds", "2", "--delay-seconds", "4", "--p2p-port", "29300", "--api-port", "28300", "--follow-p2p-port", "39300", "--follow-api-port", "38300"}, extra...)
+		if e := runInit(ctx, args); e != nil {
+			t.Fatal(e)
+		}
+		mf, e := shard.Load(filepath.Join(out, "platform.yaml"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		return out, mf
+	}
+	fresh := filepath.Join(t.TempDir(), "newcomer")
+	if e := runKeygen(ctx, []string{"--dir", fresh}); e != nil {
+		t.Fatal(e)
+	}
+	follow := []string{"--follow", "2=/ip4/127.0.0.1/tcp/39390,127.0.0.1:38390", "--follow-seed", "2=/ip4/127.0.0.1/tcp/29400/p2p/12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN"}
+	config := func(out string, member, dir, cfg string, shardArgs ...string) error {
+		args := append([]string{"--manifest", filepath.Join(out, "platform.yaml"), "--shard", "1", "--member", member, "--dir", dir, "--out", cfg, "--p2p", "/ip4/127.0.0.1/tcp/29399", "--api", "127.0.0.1:28399", "--seed", "/ip4/127.0.0.1/tcp/29300/p2p/12D3KooWDpJ7As7BWAwRMfu1VU2WCqNjvq387JEYKDBj4kx6nXTN"}, shardArgs...)
+		return runConfig(ctx, args)
+	}
+
+	out, mf := initNet("--shards", "2", "--election", "60:2:10coin:10coin:1coin")
+	cfg := filepath.Join(t.TempDir(), "node.yaml")
+	if e := config(out, "newcomer", fresh, cfg, follow...); e != nil {
+		t.Fatal(e)
+	}
+	g, e := Graph(mf, 1, "newcomer", Node{Directory: fresh, Follow: map[uint64]Endpoint{2: {P2P: "/ip4/127.0.0.1/tcp/39390", API: "127.0.0.1:38390"}}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	u := uses(g)
+	if u["s1-producer"] != "protocol/composed/poa/sealer" || u["s1-voter"] != "protocol/composed/poa/voter" || u["signer"] != "keystore/signer" || u["s1-members"] != "protocol/composed/poa/governed-members" {
+		t.Fatalf("candidate graph signing plugins: %v", u)
+	}
+	if _, ok := u["s2-producer"]; ok {
+		t.Fatal("candidate signs a shard it did not register on")
+	}
+	if p := g["s1-protocol"].(map[string]any)["config"].(map[string]any)["producer"]; p != hex.EncodeToString([]byte("newcomer")) {
+		t.Fatalf("producer header %v", p)
+	}
+	assemble(t, cfg, mf, 1)
+	// A listed member ID keeps its manifest key.
+	if e := config(out, "s1-v00", fresh, filepath.Join(t.TempDir(), "x.yaml"), follow...); e == nil || !strings.Contains(e.Error(), "does not match") {
+		t.Fatalf("listed ID with another key: %v", e)
+	}
+
+	out, mf = initNet("--shards", "2")
+	if e := config(out, "newcomer", fresh, filepath.Join(t.TempDir(), "y.yaml"), follow...); e == nil {
+		t.Fatal("static sharded platform accepted an unlisted member")
+	}
+	if _, e := Graph(mf, 1, "newcomer", Node{Directory: fresh}); e == nil {
+		t.Fatal("static graph for an unlisted member")
+	}
+	out, mf = initNet("--shards", "1")
+	if e := config(out, "newcomer", fresh, filepath.Join(t.TempDir(), "z.yaml")); e == nil {
+		t.Fatal("static single chain accepted an unlisted member")
+	}
+	if g, e := Graph(mf, 1, "s1-v01", Node{Directory: t.TempDir()}); e != nil || uses(g)["producer"] != "protocol/composed/poa/sealer" {
+		t.Fatalf("single chain member graph: %v", e)
+	}
 }

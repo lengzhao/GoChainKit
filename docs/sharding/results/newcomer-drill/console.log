@@ -1,0 +1,27 @@
+== build
+== network: 2 shards × 4 members, full verification, term 80 slots
+== 1. newcomer key and node outside the manifest
+PASS newcomer-config keygen after init; config for member newcomer (not in the manifest) assembles a shard-1 sealer/voter and a shard-2 follower
+== 2. newcomer joins late and syncs
+PASS sync started at shard-1 height ≥3, reached the members' head on shard 1 and shard 2 with identical blocks
+== 3. registration with the fixed bond
+PASS register 9 coin bond refused; v00,v01,v02,newcomer registered with 10 coin; newcomer ID under another key refused; votes 30 20 15
+== 4. impostor with the newcomer's ID and another key
+PASS impostor-up node with member ID newcomer and an unregistered key follows shard 1
+== 5. term 1 elects the newcomer
+PASS term1-lock locked at height 40: s1-v00,s1-v01,s1-v02,newcomer
+-- restart the newcomer before its term
+PASS term1-produce newcomer: 0 blocks below 80, first at 80, 3 in [80,88]; dropped v03 produced none
+PASS v03-follows dropped genesis member v03 keeps the members' head
+-- restart the newcomer inside its term
+PASS restart-in-term restarted at height 88, produced 3 blocks in the next 12
+== 6. term 2 drops the newcomer
+PASS term2-lock locked at height 120: s1-v00,s1-v01,s1-v02,s1-v03
+PASS term2-drop newcomer produced 20 blocks in term 1 and 0 from height 160; still at the members' head
+-- restart the dropped newcomer
+PASS restart-dropped after restart: no signature (slot record unchanged {"View":0,"Height":156}), head follows
+== 4b. impostor never signed
+PASS impostor same member ID with another key: no slot record, never signed; all 20 newcomer blocks were accepted under the registered key
+== 7. genesis processes untouched
+PASS untouched 8 genesis members: same PIDs and node.yaml hashes from start to end
+== all steps passed; report /Users/rock.zheng/.agentdock/instance/work/p0-1-runs/run2/reports/newcomer-drill.json
