@@ -156,7 +156,7 @@ cross_transfer() {
 		--timeout "$WAIT_TIMEOUT" --observe-timeout "$OBSERVE_TIMEOUT"
 	[ "$(field "$OUT" submitted.kind)" = xtransfer ] && [ "$(field "$OUT" submitted.dstShard)" = "$dst" ] && [ "$(field "$OUT" submitted.fee)" = "$fee" ] || die "$src->$dst transaction"
 	[ "$(field "$OUT" transfer.reached)" = True ] && [ "$(field "$OUT" transfer.status.status)" = credited ] && [ "$(field "$OUT" transfer.status.amount)" = "$amount" ] && [ "$(field "$OUT" transfer.status.dst)" = "$dst" ] || die "$src->$dst transfer tracking"
-	XID=$(field "$OUT" submitted.id); XSRC=$src
+	XID=$(field "$OUT" submitted.id); XSRC=$src; XDST=$dst; XAMT=$amount
 	bal
 	echo "Shard $src: $sb -> $(field "$OUT" $(( src - 1 )).balance) | Shard $dst: $db -> $(field "$OUT" $(( dst - 1 )).balance)"
 	[ "$(field "$OUT" $(( src - 1 )).balance)" = "$(sum_units "$sb" "-$amount" "-$fee")" ] && [ "$(field "$OUT" $(( src - 1 )).nonce)" = $((sn + 1)) ] || die "$src->$dst source debit/nonce"
@@ -175,27 +175,31 @@ start_gateway() {
 # accounts: balance and nonce per chain of a `balance --all` answer, without
 # the snapshot (head) each chain answered at.
 accounts() { python3 -c 'import json,sys; print(json.dumps([[a["shard"],a["balance"],a["nonce"]] for a in json.load(sys.stdin)]))' <<<"$1"; }
-# transfer_view: the gateway's per-transaction view of the last cross-shard
-# transfer, reduced to what must survive a restart (status, amount,
-# destination, processing block of every verified hop).
+# transfer_view [file]: the gateway's answer for the last cross-shard transfer
+# (kept in file, default $R/transfer.json), checked by shard-demo-check.py:
+# it is about this origin and transaction, credited with dst and amount,
+# both hops found and verified on the expected shards without conflict or
+# read error. Prints the evidence that must survive a restart (identity and
+# each hop's shard, slot, height and processing block); fails otherwise.
 transfer_view() {
-	curl -fsS "$GATEWAY/v1/transfers/$XSRC/$XID" | python3 -c 'import json,sys; v=json.load(sys.stdin)
-print(json.dumps({"status":v["status"],"amount":v.get("amount"),"dst":v.get("dst"),"blocks":[h.get("block") for h in v.get("hops",[]) if h.get("verified")]}))'
+	local f=${1:-$R/transfer.json}
+	curl -fsS "$GATEWAY/v1/transfers/$XSRC/$XID" >"$f" || return 1
+	python3 "$ROOT/scripts/shard-demo-check.py" transfer "$f" "$XSRC" "$XID" "$XDST" "$XAMT"
 }
 # restart_check: stop every node and the gateway, start them on the same
 # data, and require the same credited view and balances. Nothing about the
 # transfer is kept outside the chains' own blocks, receipts and lists.
 restart_check() {
 	local before after bals
-	before=$(transfer_view); bal; bals=$(accounts "$OUT")
+	before=$(transfer_view "$R/transfer-before-restart.json") || die "transfer not credited with verified hops before restart"
+	bal; bals=$(accounts "$OUT")
 	echo "before restart: $before"
-	grep -q '"status": "credited"' <<<"$before" || die "transfer not credited before restart"
 	kill "$gw" 2>/dev/null || true; wait "$gw" 2>/dev/null || true
 	"$NET" stop >/dev/null
 	"$NET" start >/dev/null
 	start_gateway
 	for _ in $(seq 120); do
-		after=$(transfer_view 2>/dev/null || true)
+		after=$(transfer_view "$R/transfer-after-restart.json" 2>/dev/null || true)
 		[ "$after" = "$before" ] && break
 		sleep 1
 	done
@@ -203,7 +207,15 @@ restart_check() {
 	[ "$after" = "$before" ] || die "transfer view changed across restart"
 	for _ in $(seq 60); do bal 2>/dev/null && [ "$(accounts "$OUT")" = "$bals" ] && break; sleep 1; done
 	[ "$(accounts "$OUT")" = "$bals" ] || die "balances changed across restart"
-	pass "restart of every node and the gateway: same credited view (source and destination blocks, amount) and balances"
+	# Arrival and finality are judged separately: once final, the same answer
+	# must also be final on every hop.
+	for _ in $(seq 120); do
+		transfer_view "$R/transfer-final-after-restart.json" >/dev/null 2>&1 &&
+			python3 "$ROOT/scripts/shard-demo-check.py" transfer "$R/transfer-final-after-restart.json" "$XSRC" "$XID" "$XDST" "$XAMT" --final >/dev/null 2>&1 && break
+		sleep 1
+	done
+	python3 "$ROOT/scripts/shard-demo-check.py" transfer "$R/transfer-final-after-restart.json" "$XSRC" "$XID" "$XDST" "$XAMT" --final >/dev/null || die "transfer not final after restart"
+	pass "restart of every node and the gateway: same transaction, hops and processing blocks, amount and balances; final on every hop afterwards"
 }
 
 echo; echo "== 1. platform, per-chain fees, one address on every chain"
@@ -336,7 +348,13 @@ track() {
 	for _ in $(seq 300); do
 		curl -fsS "$GATEWAY/v1/messages/1/$1/$2" >"$R/message.json" 2>/dev/null || true
 		st=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("status",""))' "$R/message.json" 2>/dev/null || true)
-		[ "$st" = "$3" ] && { echo "\$ curl $GATEWAY/v1/messages/1/$1/$2" >&2; show <"$R/message.json"; return 0; }
+		if [ "$st" = "$3" ]; then
+			echo "\$ curl $GATEWAY/v1/messages/1/$1/$2" >&2; show <"$R/message.json"
+			# The status word is not enough: same message, target, consistent
+			# result and verified hops (shard-demo-check.py).
+			python3 "$ROOT/scripts/shard-demo-check.py" message "$R/message.json" 1 "$1" "$2" 2 "contract_$PP" "$3" || die "message $1/$2 answer does not prove $3"
+			return 0
+		fi
 		case "$st" in success|failed) die "message $1/$2 is $st, want $3" ;; esac
 		sleep 1
 	done
@@ -354,8 +372,10 @@ wallet call --shard 1 --key "$A" --contract "$PP" --function Pongs --gas 2000000
 [ "$(field "$OUT" receipt.result)" = 0 ] || die "chain 1 state changed by its own Ping"
 pass "Ping on chain 1 executed Pong(11) on chain 2 at the same address; chain 1 state untouched"
 wallet call --shard 1 --key "$A" --contract "$PP" --function Ping --arg uint64:2 --arg int64:-1 --gas 2000000 --wait --timeout 5m
+[ "$(field "$OUT" receipt.contract.status)" = success ] || die "second Ping failed on chain 1 itself: no message was sent"
 bad=$(field "$OUT" submitted.id)
 track "$bad" 0 failed
+cp "$R/message.json" "$R/pong-failed.json"
 wallet call --shard 2 --key "$A" --contract "$PP" --function Pongs --gas 2000000 --result int64 --wait --timeout 5m
 [ "$(field "$OUT" receipt.result)" = 11 ] || die "failed Pong changed state"
 wallet call --shard 2 --key "$A" --contract "$PP" --function Pong --arg int64:1 --gas 2000000 --wait --timeout 5m
@@ -367,15 +387,8 @@ for _ in $(seq 300); do
 	sleep 1
 done
 show <"$R/message.json"
-python3 - "$R/message.json" "$ping" "contract_$PP" <<'PYMSG'
-import json, sys
-with open(sys.argv[1]) as f:
-    msg = json.load(f)
-if not (msg.get("final") is True and msg.get("origin") == 1 and msg.get("tx") == sys.argv[2]
-        and msg.get("seq") == 0 and msg.get("dst") == 2 and msg.get("contract") == sys.argv[3]
-        and msg.get("status") == "success" and (msg.get("result") or {}).get("status") == "success"):
-    sys.exit("FAIL expected successful finalized Ping on shard 2")
-PYMSG
+cp "$R/message.json" "$R/ping-final.json"
+python3 "$ROOT/scripts/shard-demo-check.py" message "$R/ping-final.json" 1 "$ping" 0 2 "contract_$PP" success --final || die "expected successful finalized Ping on shard 2"
 pass "finalized message matches Ping and successful target execution"
 
 if [ "${FULL_CHECK:-0}" = 1 ]; then

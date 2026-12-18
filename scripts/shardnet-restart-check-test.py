@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+"""Offline tests of shardnet-restart-check.py against a fake member API."""
+import base64
+import contextlib
+import importlib.util
+import io
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location("rc", Path(__file__).with_name("shardnet-restart-check.py"))
+rc = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(rc)
+
+BINDING = bytes(range(32))
+b64 = lambda b: base64.b64encode(b).decode()
+
+
+def bid(h, branch="m"):
+    return f"{branch}{h:02d}".encode().hex().ljust(64, "0")
+
+
+class Net:
+    """Members with a chain of heights 0..top; each member's head names its
+    own finalized checkpoint (height, branch)."""
+
+    def __init__(self, top=11, members=("a", "b")):
+        self.top, self.members = top, list(members)
+        self.fin = {m: (10, "m") for m in members}
+        self.override = {}  # (member, height) -> block id
+        self.receipts = {}  # (member, tx id) -> reply or None
+        self.tx = {h: [b64(json.dumps({"Nonce": h}).encode())] for h in range(top + 1)}
+
+    def block_id(self, m, h):
+        return self.override.get((m, h), bid(h))
+
+    def envelope(self, m, h):
+        hd = {"Height": h, "Parent": b64(bytes.fromhex(self.block_id(m, h - 1))) if h else ""}
+        if h == self.top:
+            fh, br = self.fin[m]
+            hd["Finality"] = b64(json.dumps({"Finalized": {"Height": fh, "ID": b64(bytes.fromhex(bid(fh, br)))}}).encode())
+        return {"id": self.block_id(m, h), "data": b64(json.dumps({"Header": hd, "Transactions": self.tx[h]}).encode())}
+
+    def get(self, url):
+        api, path = url.split("/v1/", 1)
+        m = api.rsplit("/", 1)[-1]
+        if path == "node":
+            return {"protocol": {"version": "1/" + BINDING.hex()}}
+        if path == "chain/head":
+            return self.envelope(m, self.top)
+        if path.startswith("blocks/"):
+            want = path.split("/")[1]
+            for h in range(self.top + 1):
+                if self.block_id(m, h) == want:
+                    return self.envelope(m, h)
+            raise KeyError("404 " + want)
+        if path.startswith("receipts/"):
+            tid = path.split("/")[1]
+            if (m, tid) in self.receipts:
+                r = self.receipts[(m, tid)]
+                if r is None:
+                    raise KeyError("404 receipt")
+                return r
+            for h in range(self.top + 1):
+                for i, d in enumerate(self.tx[h]):
+                    if rc.tx_id(BINDING, d) == tid:
+                        return {"id": tid, "blockId": self.block_id(m, h), "index": str(i)}
+            raise KeyError("404 receipt")
+        raise KeyError(url)
+
+    def layout(self, tmp):
+        p = Path(tmp) / "network.json"
+        p.write_text(json.dumps({"shards": [{"id": 1, "nodes": [{"member": m, "api": f"http://x/{m}"} for m in self.members]}]}))
+        return str(p)
+
+
+class RestartCheck(unittest.TestCase):
+    def run_check(self, net, *extra, lo=10, hi=10):
+        rc.get = net.get
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()) as out:
+            code = rc.main([net.layout(tmp), str(lo), str(hi), *extra])
+        return code, out.getvalue()
+
+    def test_pass(self):
+        self.assertEqual(self.run_check(Net())[0], 0)
+
+    def test_lagging_replica_fails(self):
+        # The counterexample: heads (10,9) passed under max(); every replica
+        # must cover the window on its own.
+        for fins in [((10, "m"), (9, "m")), ((9, "m"), (9, "m"))]:
+            net = Net()
+            net.fin = dict(zip(net.members, fins))
+            code, out = self.run_check(net)
+            self.assertEqual(code, 1, fins)
+            self.assertIn("finalized height 9 below 10", out)
+
+    def test_checkpoint_on_another_branch_fails(self):
+        net = Net()
+        net.fin["b"] = (10, "x")
+        code, out = self.run_check(net)
+        self.assertEqual(code, 1)
+        self.assertIn("not the reference block", out)
+
+    def test_different_block_fails(self):
+        net = Net()
+        net.override[("b", 10)] = bid(10, "x")
+        net.override[("b", 11)] = bid(11, "x")
+        self.assertEqual(self.run_check(net)[0], 1)
+
+    def test_missing_or_moved_receipt_fails(self):
+        tid = rc.tx_id(BINDING, Net().tx[10][0])
+        for reply in (None, {"id": tid, "blockId": bid(9), "index": "0"}, {"id": tid, "blockId": bid(10), "index": "1"}):
+            net = Net()
+            net.receipts[("b", tid)] = reply
+            code, out = self.run_check(net)
+            self.assertEqual(code, 1, reply)
+            self.assertIn("receipt", out)
+
+    def test_compare_across_restart(self):
+        net = Net()
+        with tempfile.TemporaryDirectory() as tmp:
+            ev = str(Path(tmp) / "ev.json")
+            self.assertEqual(self.run_check(net, "--save", ev)[0], 0)
+            self.assertEqual(self.run_check(net, "--compare", ev)[0], 0)
+            # After the restart every member moved to another block at 10
+            # (consistent with each other, but not what was finalized before).
+            moved = Net()
+            for m in moved.members:
+                moved.override[(m, 10)] = bid(10, "y")
+                moved.override[(m, 11)] = bid(11, "y")
+                moved.fin[m] = (10, "y")
+            code, out = self.run_check(moved, "--compare", ev)
+            self.assertEqual(code, 1)
+            self.assertIn("before", out)
+
+    def test_tx_id_matches_go(self):
+        # model/account.Wrap: sha256("gochainkit/account/tx/v4\\x00" || chain || json)
+        import hashlib
+        raw = b'{"Nonce":1}'
+        self.assertEqual(rc.tx_id(BINDING, b64(raw)), hashlib.sha256(rc.TX_PREFIX + BINDING + raw).hexdigest())
+
+
+if __name__ == "__main__":
+    unittest.main()
