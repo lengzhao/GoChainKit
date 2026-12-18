@@ -229,8 +229,12 @@ def tracking(*stages, tx=TX):
     hist = []
     for st in stages:
         name, *flags = st.split("!")
-        hist.append({"stage": name, **{f: True for f in flags}})
-    return {"origin": 1, "tx": tx, "stage": hist[-1]["stage"] if hist else "", "history": hist}
+        status = {"included": "in_flight", "arrived": "credited", "final": "credited"}.get(name, name)
+        blocks = ["a" * 64] if name in ("included", "incomplete") else ["a" * 64, "b" * 64]
+        hist.append({"stage": name, "status": status, "blocks": blocks, **{f: True for f in flags}})
+    stage = hist[-1]["stage"] if hist else ""
+    return {"origin": 1, "tx": tx, "stage": stage, "history": hist, "reached": True,
+            "status": unreadable() if stage == "incomplete" else transfer(stage == "final")}
 
 
 class Tracking(unittest.TestCase):
@@ -242,6 +246,42 @@ class Tracking(unittest.TestCase):
         for stages in [("final",), ("included", "final"), ("arrived",), ("included", "arrived")]:
             self.assertEqual(dc.check_tracking(tracking(*stages), 1, TX, "arrival"), [])
         self.assertTrue(dc.check_tracking(tracking("final!revoked"), 1, TX, "arrival"))
+
+    def test_history_block_identity_and_order(self):
+        src, dst, other = "a" * 64, "b" * 64, "f" * 64
+        for stage in ("arrived", "final"):
+            for blocks in (None, [], src, [src], [src, dst, other], [dst, src], [src, src],
+                           [other, dst], [src, other], [src, "0" * 64], [src, "bad"]):
+                with self.subTest(stage=stage, blocks=blocks):
+                    v = tracking(stage)
+                    if blocks is None:
+                        del v["history"][-1]["blocks"]
+                    else:
+                        v["history"][-1]["blocks"] = blocks
+                    self.assertTrue(dc.check_tracking(v, 1, TX, "arrival" if stage == "arrived" else "final"))
+
+    def test_source_only_events(self):
+        for stages, pattern in [(("included", "arrived"), "arrival"), (("included", "final"), "arrival"),
+                                (("incomplete",), "incomplete")]:
+            for blocks in ([], ["f" * 64], ["a" * 64, "b" * 64]):
+                with self.subTest(stages=stages, blocks=blocks):
+                    v = tracking(*stages)
+                    v["history"][0]["blocks"] = blocks
+                    self.assertTrue(dc.check_tracking(v, 1, TX, pattern))
+
+    def test_inclusion_status(self):
+        v = tracking("included", "arrived")
+        v["history"][0]["status"] = "credited"
+        self.assertTrue(dc.check_tracking(v, 1, TX, "arrival"))
+
+    def test_history_must_match_observed_hops(self):
+        for field, val in (("verified", False), ("block", "c" * 64)):
+            v = tracking("final")
+            v["status"]["hops"][1][field] = val
+            self.assertTrue(dc.check_tracking(v, 1, TX, "final"))
+        v = tracking("final")
+        v["history"][0]["status"] = "incomplete"
+        self.assertTrue(dc.check_tracking(v, 1, TX, "final"))
 
     def test_rejects(self):
         for v, want in [(tracking("arrived"), "final"), (tracking("incomplete", "final"), "final"),

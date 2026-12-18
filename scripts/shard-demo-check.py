@@ -23,8 +23,8 @@ usage:
       unreadable shard proves neither a revocation nor a second credit.
   shard-demo-check.py tracking <track.json> <origin> <tx> <arrival|final|incomplete> <evidence.json>
       `gochainkit-wallet account track` output for (origin, tx): the
-      comma-joined history stages fully match the regex and no event is a
-      revocation, revoked arrival or re-credit.
+      history must match the expected stages and verified processing blocks
+      in hop order, without revocation, revoked arrival or re-credit.
 Message checks require DEMO_PLATFORM_ID from the local network.json.
 --final additionally requires final == true and every hop final; without
 it finality is not judged (arrival and finality are reported separately).
@@ -137,7 +137,27 @@ def check_tracking(v, origin, tx, pattern):
         errs.append(f"stages {got}, want {pattern}")
     if v.get("stage") != hist[-1].get("stage"):
         errs.append(f"stage {v.get('stage')!r} is not the last history stage")
-    for e in hist:
+    # TransferStatus.blocks() emits only verified hops in route order.
+    # This demo has two adjacent shards and rejects revocations, so the
+    # source block of an earlier inclusion must also match the latest view.
+    status = v.get("status")
+    hops = status.get("hops") if isinstance(status, dict) else None
+    if not isinstance(hops, list) or len(hops) != 2 or not all(isinstance(h, dict) for h in hops):
+        return errs + ["missing adjacent tracking hops"]
+    count = 1 if v.get("stage") == "incomplete" else 2
+    blocks = [h.get("block") for h in hops[:count]]
+    if hops[0].get("verified") is not True or hops[1].get("verified") is not (count == 2) or any(
+            not isinstance(b, str) or not re.fullmatch(r"[0-9a-f]{64}", b) or b == "0" * 64 for b in blocks):
+        errs.append("invalid verified processing blocks in tracking status")
+    if hist[-1].get("status") != status.get("status"):
+        errs.append("last history status disagrees with wallet status")
+    for i, e in enumerate(hist):
+        stage = e.get("stage")
+        if stage == "included" and e.get("status") != "in_flight":
+            errs.append(f"history[{i}] inclusion must be in_flight")
+        expected = blocks[:1] if stage in ("included", "incomplete") else blocks
+        if e.get("blocks") != expected:
+            errs.append(f"history[{i}] {stage} processing blocks {e.get('blocks')!r}, want {expected}")
         flags = [k for k in ("revoked", "arrivalRevoked", "recredited") if e.get(k)]
         if flags:
             errs.append(f"{e.get('stage')} event flagged {','.join(flags)}")

@@ -158,10 +158,35 @@ tx, stages = sys.argv[1], sys.argv[2:]
 hist = []
 for st in stages:
     name, *flags = st.split("!")
-    hist.append(dict(at="t", stage=name, status=name, **{f: True for f in flags}))
+    status = {"included": "in_flight", "arrived": "credited", "final": "credited"}.get(name, name)
+    blocks = ["1"*64] if name in ("included", "incomplete") else ["1"*64, "2"*64]
+    hist.append(dict(at="t", stage=name, status=status, blocks=blocks, **{f: True for f in flags}))
 print(json.dumps(dict(origin=1, tx=tx, stage=hist[-1]["stage"], reached=True, status={}, history=hist)))
 PY
 }
+# Change only the history. Keep both the current status and independent
+# arrival evidence correct so other checks cannot mask this regression.
+for stage in arrived final; do
+	pattern=arrival
+	mutation=pending
+	if [ "$stage" = final ]; then pattern=final; mutation=ok; fi
+	answer 1 "$A" 50 credited "$mutation" >"$R/gw-history"
+	tracking "$stage" >"$R/track-history"
+	( mock_phase=history; wallet; echo "$OUT" ) >"$R/history.json"
+	args=(tracking "$R/history.json" 1 "$A" "$pattern" "$R/transfer-1-evidence.json")
+	python3 scripts/shard-demo-check.py "${args[@]}" >/dev/null
+	python3 - "$R/history.json" <<'PYTHON'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+v = json.loads(p.read_text())
+v["history"][-1]["blocks"][1] = "f"*64
+p.write_text(json.dumps(v))
+PYTHON
+	reject "$stage history with wrong destination block" python3 scripts/shard-demo-check.py "${args[@]}"
+	grep -Fq 'history[0]' "$R/rejected" || die "unexpected failure for $stage history"
+done
+
 outage() { # gw-up gw-down gw-back track-down track-back bal-back
 	answer 1 "$A" 50 credited "$1" >"$R/gw-up"
 	local p m
