@@ -92,6 +92,27 @@ type offlineLedger interface {
 	Block(context.Context, core.ID) (core.Block, error)
 }
 
+// Check every configured Bolt file before opening any ledger. Otherwise
+// Bolt creates missing files and recovery waits for offline dependencies.
+func checkSignerFiles(plugins map[string]any) error {
+	for id, raw := range plugins {
+		p, _ := raw.(map[string]any)
+		if p["use"] != "storage/backend/bolt" {
+			continue
+		}
+		cfg, _ := p["config"].(map[string]any)
+		path, _ := cfg["path"].(string)
+		info, err := os.Stat(path)
+		if err != nil {
+			return fmt.Errorf("offline audit %s: %w", id, err)
+		}
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return fmt.Errorf("offline audit %s: expected nonempty database %q", id, path)
+		}
+	}
+	return nil
+}
+
 func runSigners(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("signers", flag.ContinueOnError)
 	config := f.String("config", "", "node.yaml of a stopped full-verification node (its databases are opened offline)")
@@ -107,6 +128,9 @@ func runSigners(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
+	if mf.Election != nil || mf.Governance != nil {
+		return fmt.Errorf("signers requires static validator sets; use audit for election networks")
+	}
 	file, e := os.Open(*config)
 	if e != nil {
 		return e
@@ -114,6 +138,9 @@ func runSigners(ctx context.Context, args []string) error {
 	cfg, e := assembly.Decode(file)
 	if e = errors.Join(e, file.Close()); e != nil {
 		return e
+	}
+	if err := checkSignerFiles(cfg.Plugins); err != nil {
+		return err
 	}
 	rep := SignersReport{Platform: hexID(mf), Config: *config, Pass: true}
 	for _, j := range mf.IDs() {

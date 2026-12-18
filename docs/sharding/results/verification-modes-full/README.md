@@ -85,3 +85,7 @@ gochainkit-shard signers --config <复制目录>/net/nodes/<成员>/node.yaml --
 ## 说明
 
 阶段 3 中，片 1 的压测进程只连 s1-v00，所以停机后片 1 没有新交易，状态根保持 `56bf65d6…`，`bench-1-2` 没有报告。这是压测工具的限制。本次不涉及局部验证、可信节点、多跳、联动回滚和持续 TPS。
+
+## 离线复核条件
+
+`signers` 使用静态出块人名单。复核前停止节点，在副本中保留各片的 chain.db 和 neighbor.db，并将 node.yaml 内数据库路径指向副本。启动前会拒绝缺失或空的 Bolt 文件。定期换届网络使用 `audit` 按届核对签名。

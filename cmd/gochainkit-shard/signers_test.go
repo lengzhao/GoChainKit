@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -96,5 +98,32 @@ func TestModesSignerCheckRejectsMissingProof(t *testing.T) {
 	h, _ = decodeHeader("x", []byte(`{"Header":{"Height":2}}`))
 	if signerProblem(h, members) != "" {
 		t.Fatal("unsigned empty block rejected")
+	}
+}
+
+func TestSignerFilesRequireExistingDatabases(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]any{}
+	for _, name := range []string{"chain.db", "neighbor.db"} {
+		path := filepath.Join(dir, name)
+		files[name] = plugin("storage/backend/bolt", map[string]any{"path": path}, nil)
+		if err := checkSignerFiles(files); err == nil || !strings.Contains(err.Error(), name) {
+			t.Fatalf("missing %s: %v", name, err)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("created %s", path)
+		}
+		if err := os.WriteFile(path, nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if checkSignerFiles(files) == nil {
+			t.Fatal("accepted empty file")
+		}
+		if err := os.WriteFile(path, []byte("placeholder"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := checkSignerFiles(files); err != nil {
+		t.Fatal(err)
 	}
 }
