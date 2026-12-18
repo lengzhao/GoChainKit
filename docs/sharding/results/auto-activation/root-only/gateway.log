@@ -1,4 +1,4 @@
-gateway for platform 4736004c62ace371ff87e907e872d9b70afbf0d0c33103f4d561829c1427af0c (1 shards) on http://127.0.0.1:28997
+gateway for platform b050c7ef85d535bc9fc3521f3706d249bc680e445ed7cc64eb1ec4ed1587a36d (1 shards) on http://127.0.0.1:28997
 gateway: routes added for shards [3]
 gateway: topology refresh: Get "http://127.0.0.1:28903/v1/shards/topology": dial tcp 127.0.0.1:28903: connect: connection refused
 gateway: topology refresh: Get "http://127.0.0.1:28903/v1/shards/topology": dial tcp 127.0.0.1:28903: connect: connection refused

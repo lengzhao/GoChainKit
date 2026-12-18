@@ -1,29 +1,29 @@
 {
   "receipt": {
-    "id": "4455da49fcd88984237f19ac71565e6e7504dd54a00bffd13f9fe94c378969ff",
+    "id": "44654bdd070976534b7a16fb550c1b7719f4dac0b4e8611c859cbf35f0fedcd1",
     "shard": 1,
-    "blockId": "0fe4dcc8e6b17b7dd1dcb27a6bc41b08722c138dcee32014cf3bda4a440aa57a",
+    "blockId": "e233666187f6d06730504f9b1aa2453de348bdbb6c195c186ec90ea3964c2aa3",
     "index": "0",
-    "raw": "BgMAAUc2AExirONx/4fpB+hy2bcK+/DQwzED9NVhgpwUJ68MAAAAAAAAAAFEVdpJ/NiJhCN/GaxxVl5udQTdVKAL/9E/n+lMN4lp/wAAAAAAAAAAAAAAAwAAAAAAAAADAAAAUBdHk+XEMvzgXCdoK2sQkan3OesUdm04v68ph6F2uRDdF0eT5cQy/OBcJ2graxCRqfc56xR2bTi/rymHoXa5EN0AAAAAAAAAAAAAAAAAAAAy"
+    "raw": "BgMAAbBQx++F1TW8n8NSHzcG0km8aA5EXtfMZOsexO0Vh6NtAAAAAAAAAAFEZUvdBwl2U0t6FvtVDBt3GfTawLToYRyFnL818P7c0QAAAAAAAAAAAAAAAwAAAAAAAAADAAAAUN1ahJqxfpBfsL+i9xSC71j6XFLZvAsr19oV4fckRmjc3VqEmrF+kF+wv6L3FILvWPpcUtm8CyvX2hXh9yRGaNwAAAAAAAAAAAAAAAAAAAAy"
   },
   "submitted": {
-    "id": "4455da49fcd88984237f19ac71565e6e7504dd54a00bffd13f9fe94c378969ff",
+    "id": "44654bdd070976534b7a16fb550c1b7719f4dac0b4e8611c859cbf35f0fedcd1",
     "shard": 1,
     "dstShard": 3,
     "kind": "xtransfer",
     "fee": "0",
     "amount": "50",
     "nonce": 1,
-    "data": "eyJLaW5kIjoyLCJTaGFyZCI6MSwiRHN0U2hhcmQiOjMsIk5vbmNlIjoxLCJUbyI6WzIzLDcxLDE0NywyMjksMTk2LDUwLDI1MiwyMjQsOTIsMzksMTA0LDQzLDEwNywxNiwxNDUsMTY5LDI0Nyw1NywyMzUsMjAsMTE4LDEwOSw1NiwxOTEsMTc1LDQxLDEzNSwxNjEsMTE4LDE4NSwxNiwyMjFdLCJBbW91bnQiOiI1MCIsIkZlZSI6IjAiLCJQdWJsaWNLZXkiOiJIWXpWUzRZek9PZE9BeVZEYmR1c2tNYlpCN2lzL0VOMXc5K0lNU3U4YUxvPSIsIlNpZ25hdHVyZSI6IkJKLytERGIxU2RucTNDQ0NmS0tnbXZna3NKNVAwR2VyNjJJVlVUUGtRdFNQL0hyVzFCMEpHNGJJSW90OVhlUHd5TFhhaWJScjJHeGFwWmtvcEJJRUNnPT0ifQ=="
+    "data": "eyJLaW5kIjoyLCJTaGFyZCI6MSwiRHN0U2hhcmQiOjMsIk5vbmNlIjoxLCJUbyI6WzIyMSw5MCwxMzIsMTU0LDE3NywxMjYsMTQ0LDk1LDE3NiwxOTEsMTYyLDI0NywyMCwxMzAsMjM5LDg4LDI1MCw5Miw4MiwyMTcsMTg4LDExLDQzLDIxNSwyMTgsMjEsMjI1LDI0NywzNiw3MCwxMDQsMjIwXSwiQW1vdW50IjoiNTAiLCJGZWUiOiIwIiwiUHVibGljS2V5IjoieTNVS0FxMUJJWXpKOXpUR1IrMUltT1hHNWZqbEp6RTFmRFpObkQvT2ZGND0iLCJTaWduYXR1cmUiOiJrYTY1OXdlMkc4dGF6MzZFT2V4bFB5U0lkcVo0ZmV6azVrdkcyY0NIMXltMml6UFROV3phZi9Lc0NZdXVzY2hsUVo4TjFkamZNWDVyNS8weU5ySWdBdz09In0="
   },
   "transfer": {
     "origin": 1,
-    "tx": "4455da49fcd88984237f19ac71565e6e7504dd54a00bffd13f9fe94c378969ff",
+    "tx": "44654bdd070976534b7a16fb550c1b7719f4dac0b4e8611c859cbf35f0fedcd1",
     "stage": "arrived",
     "reached": true,
     "status": {
       "origin": 1,
-      "tx": "4455da49fcd88984237f19ac71565e6e7504dd54a00bffd13f9fe94c378969ff",
+      "tx": "44654bdd070976534b7a16fb550c1b7719f4dac0b4e8611c859cbf35f0fedcd1",
       "dst": 3,
       "amount": "50",
       "status": "credited",
@@ -37,9 +37,9 @@
           "role": "sent",
           "actualSlot": "51",
           "height": "51",
-          "block": "0fe4dcc8e6b17b7dd1dcb27a6bc41b08722c138dcee32014cf3bda4a440aa57a",
+          "block": "e233666187f6d06730504f9b1aa2453de348bdbb6c195c186ec90ea3964c2aa3",
           "final": false,
-          "at": "87f4305f8a928a8fbef3c138f7ff3569954645375d3713e2c0d20731f374f5e1"
+          "at": "1eb458ad1636d20694faf6b0f1c3c7fca2fa89ede46ee56d5433233412863c04"
         },
         {
           "shard": 3,
@@ -49,28 +49,28 @@
           "role": "credited",
           "actualSlot": "53",
           "height": "12",
-          "block": "ebed9b4939e2673c456a072409d2a8cf06c3e00e8527f0491b55b69605f00cb2",
+          "block": "a53ddd33cb44cae0e7e31f6b3bc6f753ba3a0af0d680e1f69ffee52d3b3d686f",
           "final": false,
-          "at": "ebed9b4939e2673c456a072409d2a8cf06c3e00e8527f0491b55b69605f00cb2"
+          "at": "a53ddd33cb44cae0e7e31f6b3bc6f753ba3a0af0d680e1f69ffee52d3b3d686f"
         }
       ]
     },
     "history": [
       {
-        "at": "2026-12-18T17:08:42.142002Z",
+        "at": "2026-12-18T17:28:55.549697Z",
         "stage": "included",
         "status": "in_flight",
         "blocks": [
-          "0fe4dcc8e6b17b7dd1dcb27a6bc41b08722c138dcee32014cf3bda4a440aa57a"
+          "e233666187f6d06730504f9b1aa2453de348bdbb6c195c186ec90ea3964c2aa3"
         ]
       },
       {
-        "at": "2026-12-18T17:08:46.157747Z",
+        "at": "2026-12-18T17:28:59.562836Z",
         "stage": "arrived",
         "status": "credited",
         "blocks": [
-          "0fe4dcc8e6b17b7dd1dcb27a6bc41b08722c138dcee32014cf3bda4a440aa57a",
-          "ebed9b4939e2673c456a072409d2a8cf06c3e00e8527f0491b55b69605f00cb2"
+          "e233666187f6d06730504f9b1aa2453de348bdbb6c195c186ec90ea3964c2aa3",
+          "a53ddd33cb44cae0e7e31f6b3bc6f753ba3a0af0d680e1f69ffee52d3b3d686f"
         ]
       }
     ]

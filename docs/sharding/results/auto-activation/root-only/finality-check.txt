@@ -1,1 +1,1 @@
-samples: 19 registered-but-not-final (not adopted, horizon below activation), 5 adopted (root final >= 6)
+samples: 19 registered-but-not-final (not adopted, horizon below activation), 8 adopted (root final >= 6)

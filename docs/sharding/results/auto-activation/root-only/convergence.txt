@@ -1,3 +1,3 @@
-shard 1: 12 replicas agree at finalized height 101: 6e7a87ccc49d6a4a070698db11b0288e7358b544b69375c5b281170a188eca0f (5 common checkpoints verified)
-shard 3: 12 replicas agree at finalized height 60: 1ba845b5f2f5f7ca4430373378eed4ac8cbf768eb30b94911cbb270853be60e4 (4 common checkpoints verified)
-shard 7: 12 replicas agree at finalized height 10: 4a2dd97b6625a11a433830e0d4c8d961f2689864ec17353bbdecff04b5d9ac6c (4 common checkpoints verified)
+shard 1: 12 replicas agree at finalized height 101: 90a1798fa67b8814995fca530d5bcbc03f799e56c5e758690c5af3af6e321a52 (4 common checkpoints verified)
+shard 3: 12 replicas agree at finalized height 60: d83adc0932f5309406a8fcc43620583b2b44cb0661ae9746fbeb60be77c4e816 (4 common checkpoints verified)
+shard 7: 12 replicas agree at finalized height 10: d98ec0d7c4a595e7433e7adb0da72806b32f6bdb92cb53a96410347da781909e (4 common checkpoints verified)

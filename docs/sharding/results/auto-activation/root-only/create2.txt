@@ -1,2 +1,2 @@
-shard 7: requested child of 3, activation slot 91, tx 0dbd8695cbbc9178dd4ef12f7cba4ddff59857527b4060932f7d3b9d6090b922
+shard 7: requested child of 3, activation slot 91, tx 5b748e29be3f8db3425eb36c0df8865dc648d7027e3fbc707609f7b3605724ae
 shard 7 registered on the root; running full nodes adopt it once the root block is final and start it at slot 91; run `gochainkit-shard expand` to configure its members
