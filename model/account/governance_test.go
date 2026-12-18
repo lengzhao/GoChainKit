@@ -57,7 +57,30 @@ func (c *govChain) tx(name string, raw Transaction) core.Transaction {
 	c.t.Helper()
 	c.nonce[name]++
 	raw.Nonce, raw.Fee = c.nonce[name], assetcap.Units(1)
+	if raw.Kind == KindCandidate && raw.Candidate != nil {
+		c.prove(name, &raw, signerKey(strings.TrimPrefix(string(raw.Candidate.Member.ID), "node-")))
+	}
 	return signed(c.t, c.e, c.keys[name], raw)
+}
+
+// txBy is tx with the registration proof signed by member instead.
+func (c *govChain) txBy(name string, raw Transaction, member ed25519.PrivateKey) core.Transaction {
+	c.t.Helper()
+	c.nonce[name]++
+	raw.Nonce, raw.Fee = c.nonce[name], assetcap.Units(1)
+	c.prove(name, &raw, member)
+	return signed(c.t, c.e, c.keys[name], raw)
+}
+
+// prove has member sign raw's registration for account name on this chain.
+func (c *govChain) prove(name string, raw *Transaction, member ed25519.PrivateKey) {
+	c.t.Helper()
+	raw.PublicKey = c.keys[name].Public().(ed25519.PublicKey)
+	raw.Shard = ShardID(c.e.shard.ID)
+	raw.Candidate = raw.Candidate.clone()
+	if err := raw.SignCandidate(context.Background(), gcked.Key(member), c.e.Chain()); err != nil {
+		c.t.Fatal(err)
+	}
 }
 
 // run executes txs as one block at the current slot, child streak faults;

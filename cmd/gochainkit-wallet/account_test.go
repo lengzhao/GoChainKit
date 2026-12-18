@@ -764,15 +764,42 @@ func TestStakeCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	cand := hex.EncodeToString(bytes.Repeat([]byte{5}, 32))
-	signer := hex.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	memberDir, seed := keystoreWith(t, "consensus")
+	// Shard 1 with elections, bound to the same chain, decodes registrations.
+	pid := bytes.Repeat([]byte{7}, 32)
+	elect, err := account.New(account.Config{Network: f.platform.Shards[0].Network, Signatures: gcked.Verifier{}, Verifier: noClaims{},
+		Shard: &account.ShardConfig{Platform: pid, ID: 1, Election: &account.ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: assetcap.Units(100)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = elect.BindChain(f.platform.chain(1)); err != nil {
+		t.Fatal(err)
+	}
+	signer := hex.EncodeToString(ed25519.NewKeyFromSeed(seed)[32:])
+	proved := func(m map[string]any) bool {
+		data, _ := json.Marshal(m)
+		var tx account.Transaction
+		if json.Unmarshal(data, &tx) != nil || tx.Candidate == nil || hex.EncodeToString(tx.Candidate.Member.Key.Bytes) != signer {
+			return false
+		}
+		payload, err := tx.CandidatePayload()
+		if err != nil || (gcked.Verifier{}).Verify(context.Background(), tx.Candidate.Member.Key, account.CandidateDomain(f.platform.chain(1)), payload, tx.Candidate.Proof) != nil {
+			return false
+		}
+		// The executing chain's own decoder checks both signatures.
+		canonical, _ := json.Marshal(tx)
+		_, err = elect.DecodeTransaction(canonical)
+		return err == nil
+	}
 	for _, c := range []struct {
 		args  []string
 		kind  string
 		fee   uint64
 		check func(map[string]any) bool
 	}{
-		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--signer-key", signer, "--amount", "100"}, "candidate", 1,
-			func(m map[string]any) bool { return m["Candidate"] != nil && m["Amount"] == "100" }},
+		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--member-keystore", memberDir, "--amount", "100"}, "candidate", 1,
+			func(m map[string]any) bool { return proved(m) && m["Amount"] == "100" }},
+		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--member-keystore", memberDir, "--signer-key", strings.ToUpper(signer), "--amount", "100"}, "candidate", 1, proved},
 		{[]string{"delegate", "--shard", "2", "--candidate", cand, "--amount", "7"}, "delegate", 2,
 			func(m map[string]any) bool { return m["DstShard"] == nil && m["Amount"] == "7" }},
 		{[]string{"delegate", "--shard", "2", "--dst-shard", "1", "--candidate", cand, "--amount", "7"}, "delegate", 5,
@@ -793,7 +820,10 @@ func TestStakeCommands(t *testing.T) {
 		}
 	}
 	for _, args := range [][]string{
-		{"candidate", "--shard", "1", "--member-id", "x", "--signer-key", "zz", "--amount", "1"},
+		{"candidate", "--shard", "1", "--member-id", "x", "--member-keystore", memberDir, "--signer-key", "zz", "--amount", "1"},
+		{"candidate", "--shard", "1", "--member-id", "x", "--signer-key", signer, "--amount", "1"},
+		{"candidate", "--shard", "1", "--member-id", "x", "--member-keystore", memberDir, "--member-key", "dora", "--amount", "1"},
+		{"candidate", "--shard", "1", "--member-id", "x", "--member-keystore", memberDir, "--member-password-env", "GCK_UNSET_PASSWORD", "--amount", "1"},
 		{"unbond", "--shard", "1", "--candidate", cand, "--shares", "0"},
 		{"redeem", "--shard", "1", "--candidate", cand},
 		{"delegate", "--shard", "1", "--amount", "1"},

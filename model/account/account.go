@@ -343,6 +343,13 @@ func (e *Engine) check(ctx context.Context, t Transaction) error {
 		}
 		e.verified.add(k)
 	}
+	if t.Kind == KindCandidate {
+		// Both keys sign: the account pays and owns the vault, the member
+		// key consents to sign blocks for exactly this registration.
+		if err = e.verifyCandidate(ctx, t, chain); err != nil {
+			return err
+		}
+	}
 	if t.isContract() {
 		if e.contracts == nil {
 			return fmt.Errorf("contract transactions disabled")
@@ -366,7 +373,7 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 		version += "+governance/" + g.binding()
 	}
 	if c := e.election(); c != nil {
-		version += "+election/v2/" + c.binding()
+		version += "+election/v3/" + c.binding() // v3: member proof, re-registration after full exit
 	}
 	if e.shard != nil && e.shard.Management != nil {
 		version += "+management/" + e.shard.Management.binding()

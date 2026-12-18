@@ -53,7 +53,14 @@ func candidateOf(ctx context.Context, st getter, id []byte) (assetcap.Address, b
 	if len(v) != 32 {
 		return assetcap.Address{}, false, fmt.Errorf("corrupt member index")
 	}
-	return assetcap.Address(v), true, nil
+	c := assetcap.Address(v)
+	// A candidate that re-registered with another identity leaves a stale
+	// entry behind (register); it no longer answers for this member.
+	cs, ok, err := readCandidate(ctx, st, c)
+	if err != nil || !ok || cs.Member.ID != core.ID(id) {
+		return assetcap.Address{}, false, err
+	}
+	return c, true, nil
 }
 
 // termStep runs the election and duty rules of block b at local height h,
