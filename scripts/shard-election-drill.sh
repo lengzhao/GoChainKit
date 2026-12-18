@@ -22,7 +22,11 @@
 #   8. every node is restarted: the election state at a fixed block replays
 #      identically and the chains continue;
 #   9. supply: Σ balances + vaults + burned + out − in − rewards + penalties
-#      over both shards equals the genesis allocations.
+#      over both shards equals the genesis allocations;
+#  10. offline audit (gochainkit-shard audit) of every stopped member's
+#      chain database: seals by the announced set of each term, finality
+#      certificates and their progress across the restart, member agreement,
+#      per-vote principal attribution, and altered copies that must fail.
 # Report: $DIR/reports/election-drill.json. KEEP=1 leaves the network up.
 set -euo pipefail
 
@@ -218,6 +222,15 @@ sys.exit(0 if total == genesis else 1)
 EOF
 [ $? = 0 ] || die "supply: $(cat "$R/supply.json")"
 pass supply "Σ over both shards equals genesis $(j genesis <"$R/supply.json")"
+
+echo "== 10. offline audit of every member's chain database"
+# Head heights alone cannot show that blocks were sealed by the term's set
+# or that finality advanced: stop everything and check the stored blocks.
+kill "$gw" 2>/dev/null || true; wait "$gw" 2>/dev/null || true
+"$NET" stop >/dev/null
+"$BIN/gochainkit-shard" audit --net "$NETDIR" --restart-head "$at" --restart-resumed "$h" --out "$R/audit.json" ||
+	die "offline audit: $(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["failures"])' "$R/audit.json")"
+pass audit "seals by each term's announced set, certificates, finality across the restart, per-vote attribution and negative cases"
 
 printf '{"drill":"election","term":%d,"steps":[%s]}\n' "$TERM_SLOTS" "$(IFS=,; echo "${steps[*]}")" >"$R/election-drill.json"
 echo "== all steps passed; report $R/election-drill.json"
