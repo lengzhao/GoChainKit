@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 
-	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/contract"
@@ -62,16 +61,11 @@ func shardConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
 	}
 	if el := mf.Election; el != nil {
 		c.Election = &account.ElectionConfig{TermSlots: el.TermSlots, Seats: el.Seats, MinSelfStake: el.MinSelfStake,
-			Rewards: account.ElectionRewards{Reward: el.Reward, DutyRecover: el.DutyRecover}}
+			Reward: el.Reward, AbsencePPM: el.AbsencePPM}
 		if id == account.RootShard {
 			c.Election.MinSelfStake = el.RootMinSelfStake
 		}
-		if el.DutyDecay != 0 {
-			c.Election.Rewards.DutyDecay = assetcap.Ratio{Num: el.DutyDecay, Den: 1000}
-		}
-		for _, p := range el.Penalties {
-			c.Election.Rewards.Penalties = append(c.Election.Rewards.Penalties, account.Penalty{Streak: p.Streak, Ratio: assetcap.Ratio{Num: p.PerMillion, Den: 1_000_000}})
-		}
+
 	}
 	return c
 }

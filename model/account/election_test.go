@@ -4,17 +4,9 @@ import (
 	"context"
 	"testing"
 
-	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
-
-var testRewards = ElectionRewards{
-	Reward:      u(1_000),
-	DutyDecay:   assetcap.Ratio{Num: 95, Den: 100},
-	DutyRecover: 100,
-	Penalties:   []Penalty{{Streak: 2, Ratio: assetcap.Ratio{Num: 1, Den: 10}}, {Streak: 4, Ratio: assetcap.Ratio{Num: 1, Den: 5}}},
-}
 
 // at runs txs as the block of local slot h produced by member (nil: empty).
 func (c *govChain) at(h uint64, producer []byte, txs ...core.Transaction) {
@@ -69,10 +61,9 @@ func sameNames(t *testing.T, what string, got []Ranked, want ...string) {
 func TestTermLockAtMidpoint(t *testing.T) {
 	cfg := ElectionConfig{TermSlots: 10, Seats: 2, MinSelfStake: u(100)}
 	c := electEngine(t, 2, &cfg, "a", "b", "c", "d", "v")
-	c.at(1, []byte("g"), c.tx("a", registerTx("a", 300)), c.tx("b", registerTx("b", 200)), c.tx("c", registerTx("c", 200)))
-	// d's self-stake drops below the minimum by unbonding: never eligible.
-	c.at(2, []byte("g"), c.tx("d", registerTx("d", 900)))
-	c.at(3, []byte("g"), c.tx("d", unbondTx(c.addr("d"), u(8_500_000))))
+	c.at(1, []byte("g"), c.tx("a", registerTx("a", 100)), c.tx("b", registerTx("b", 100)), c.tx("c", registerTx("c", 100)), c.tx("d", registerTx("d", 100)))
+	c.at(2, []byte("g"), c.tx("a", delegateTx(c.addr("a"), 200)), c.tx("b", delegateTx(c.addr("b"), 100)), c.tx("c", delegateTx(c.addr("c"), 100)))
+	c.at(3, []byte("g"), c.tx("d", Transaction{Kind: KindResign}))
 	// Slot 4 is the last before the midpoint: v's delegation to c counts.
 	c.at(4, []byte("g"), c.tx("v", delegateTx(c.addr("c"), 50)))
 	if _, ok := c.term(1); ok {
@@ -85,11 +76,11 @@ func TestTermLockAtMidpoint(t *testing.T) {
 		t.Fatalf("term 1 %+v", s)
 	}
 	sameNames(t, "members", s.Members, "node-a", "node-c")
-	sameNames(t, "reserves", s.Reserves, "node-b")
-	eq(t, "c weight", s.Members[1].Weight, u(250))
+
+	eq(t, "c weight", s.Members[1].Stake, u(250))
 
 	// Unbonding after the lock does not rewrite the set.
-	c.at(6, []byte("g"), c.tx("a", unbondTx(c.addr("a"), u(3_000_000))))
+	c.at(6, []byte("g"), c.tx("a", unbondTx(c.addr("a"), u(2_000_000))))
 	c.at(9, []byte("g"))
 	if g := c.governed(); g.Pending == nil || g.PendingHeight != 10 || g.Members != nil {
 		t.Fatalf("before the boundary %+v", g)
@@ -110,10 +101,10 @@ func TestTermLockAtMidpoint(t *testing.T) {
 func TestTermInsufficient(t *testing.T) {
 	cfg := ElectionConfig{TermSlots: 10, Seats: 2, MinSelfStake: u(100)}
 	c := electEngine(t, 2, &cfg, "a")
-	c.at(1, nil, c.tx("a", registerTx("a", 300)))
+	c.at(1, nil, c.tx("a", registerTx("a", 100)))
 	c.at(5, nil)
 	s, _ := c.term(1)
-	if s.Status != TermInsufficient || len(s.Reserves) != 1 {
+	if s.Status != TermInsufficient || len(s.Members) != 0 {
 		t.Fatalf("%+v", s)
 	}
 	c.at(10, nil)
@@ -122,79 +113,82 @@ func TestTermInsufficient(t *testing.T) {
 	}
 }
 
-// A parent's emergency change pending at the lock defers the election.
-func TestTermDeferredByEmergency(t *testing.T) {
+// A term is driven by local height, even when every block after
+// registration is empty and no signature can finalize the midpoint.
+func TestTermSwitchOnEmptyBlocksWithoutFinality(t *testing.T) {
 	cfg := ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(100)}
 	c := electEngine(t, 2, &cfg, "a")
-	c.at(1, nil, c.tx("a", registerTx("a", 300)))
-	c.state[shardcap.PendingKey] = shardcap.EncodePending(1, 50, newSet("parent", 2))
-	c.at(5, nil)
-	if s, _ := c.term(1); s.Status != TermDeferred || len(s.Members) != 1 {
-		t.Fatalf("%+v", s)
+	c.at(1, []byte("genesis"), c.tx("a", registerTx("a", 100)))
+	for h := uint64(2); h <= 9; h++ {
+		c.at(h, nil)
+	}
+	g := c.governed()
+	if g.PendingHeight != 10 || len(g.Members) != 0 {
+		t.Fatalf("premature activation: %+v", g)
+	}
+	if epoch, ms := g.At(10); epoch != 1 || len(ms) != 1 || ms[0].ID != "node-a" {
+		t.Fatalf("wrong next signers %+v", g)
+	}
+	c.at(10, nil)
+	g = c.governed()
+	if g.Epoch != 1 || len(g.Members) != 1 || g.Pending != nil {
+		t.Fatalf("switch failed: %+v", g)
+	}
+	c.env = c.env.with(members(1, 2, 1, shardcap.MemberChange{Epoch: 2, Activation: 18, Members: newSet("parent", 1)}))
+	if _, err := c.run(0); err == nil {
+		t.Fatal("parent roster accepted")
 	}
 }
 
-// Rewards go to the producer's vault; empty blocks in a member's slots
-// lower its duty factor and, per run of absences, take each tier once from
-// the whole vault, pending withdrawals included.
-func TestDutyRewardsAndPenalties(t *testing.T) {
-	cfg := ElectionConfig{TermSlots: 10, Seats: 2, MinSelfStake: u(100), Rewards: testRewards}
+func TestServingMemberBondUntilReplacement(t *testing.T) {
+	cfg := ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(100)}
+	c := electEngine(t, 2, &cfg, "a", "b")
+	c.at(1, []byte("genesis"), c.tx("a", registerTx("a", 100)))
+	c.at(5, nil)
+	c.at(6, []byte("genesis"), c.tx("a", Transaction{Kind: KindResign}))
+	leave := func() Transaction { return unbondTx(c.addr("a"), u(1000000)) }
+	c.refused(c.tx("a", leave()), "retain registration bond")
+	c.at(10, []byte("node-a"))
+	c.at(15, []byte("node-a"))
+	c.at(20, []byte("node-a"))
+	c.refused(c.tx("a", leave()), "retain registration bond")
+	eq(t, "still bonded", c.vault("a").Balance, u(100))
+	c.at(22, []byte("node-a"), c.tx("b", registerTx("b", 100)))
+	c.at(25, nil)
+	c.at(30, []byte("node-b"), c.tx("a", leave()))
+	c.at(35, nil)
+	c.at(40, []byte("node-b"), c.tx("a", redeemTx(c.addr("a"), 1)))
+	eq(t, "released", c.vault("a").Balance, u(0))
+}
+
+// All vault shares participate in each reward and missed-slot deduction.
+func TestPerSlotPenaltyAndReelection(t *testing.T) {
+	cfg := ElectionConfig{TermSlots: 20, Seats: 1, MinSelfStake: u(100), Reward: u(100), AbsencePPM: 100000}
 	c := electEngine(t, 2, &cfg, "a", "b", "v")
 	a := c.addr("a")
-	c.at(1, nil, c.tx("a", registerTx("a", 10_000)), c.tx("b", registerTx("b", 5_000)))
-	c.at(2, nil, c.tx("v", delegateTx(a, 10_000)))
-	c.at(3, nil, c.tx("v", unbondTx(a, u(50_000_000)))) // half of v's shares pending
-	c.at(5, nil)
-	c.at(10, []byte("node-a")) // term 1: members a, b; slot h goes to member (h−1) mod 2
-	eq(t, "rewarded a", c.vault("a").Balance, u(21_000))
-	// h=11 belongs to b (index 0 is a: (11−1)%2 = 0 → a). Check the schedule.
-	if i := proposerIndex(11, 0, 2); i != 0 {
-		t.Fatalf("index %d", i)
-	}
-	// a misses 11, 13, 15, 17 (its slots) while b produces 12, 14, 16.
-	c.at(11, nil)
-	d, _ := ReadDuty(context.Background(), c.state, a)
-	if d.Factor != 9_500 || d.Streak != 1 || d.RunStart != 11 {
-		t.Fatalf("duty after one absence %+v", d)
-	}
-	c.at(12, []byte("node-b"))
-	c.at(13, nil) // streak 2: 10% of 21,000
-	eq(t, "after tier 1", c.vault("a").Balance, u(18_900))
-	c.at(14, []byte("node-b"))
-	c.at(15, nil) // streak 3: nothing new
-	eq(t, "no repeat", c.vault("a").Balance, u(18_900))
-	c.at(16, []byte("node-b"))
-	c.at(17, nil) // streak 4: 20% of 18,900
-	eq(t, "after tier 2", c.vault("a").Balance, u(15_120))
-	d, _ = ReadDuty(context.Background(), c.state, a)
-	if d.Factor != 8_144 || d.Streak != 4 || d.Tiers != 3 {
-		t.Fatalf("duty %+v", d)
-	}
-	ev, ok, err := ReadPenalty(context.Background(), c.state, a, 11, 1)
-	if err != nil || !ok || ev.Amount.Cmp(u(3_780)) != 0 || ev.Term != 1 {
-		t.Fatalf("penalty event %+v %v %v", ev, ok, err)
-	}
-	// A normal block ends the run and recovers 1 point; no refund.
-	c.at(19, []byte("node-a"))
-	d, _ = ReadDuty(context.Background(), c.state, a)
-	if d.Factor != 8_244 || d.Streak != 0 || d.Tiers != 0 {
-		t.Fatalf("duty after recovery %+v", d)
-	}
-	eq(t, "rewarded again", c.vault("a").Balance, u(16_120))
-	// v's pending half bore its share of every change: worth half of B·(T share).
-	h := c.holding("a", "v")
-	eq(t, "ticket value", h.Tickets[0].Value, u(4_030))
-	eq(t, "b rewarded", c.vault("b").Balance, u(8_000))
-	// Term 2 is locked at 15 with a's lowered duty: W = floor(V·F/D).
+	c.at(1, []byte("g"), c.tx("a", registerTx("a", 100)), c.tx("b", registerTx("b", 100)))
+	c.at(2, []byte("g"), c.tx("v", delegateTx(a, 900)), c.tx("b", delegateTx(c.addr("b"), 300)))
+	c.at(3, []byte("g"), c.tx("v", unbondTx(a, u(5000000))))
+	c.at(10, nil)
+	c.at(20, []byte("node-a"))
+	eq(t, "reward", c.vault("a").Balance, u(1100))
+	c.at(21, nil)
+	eq(t, "one loss", c.vault("a").Balance, u(990))
+	c.at(22, nil)
+	eq(t, "two losses", c.vault("a").Balance, u(891))
+	eq(t, "pending shares", c.holding("a", "v").Tickets[0].Value, u(445))
+	c.at(23, nil)
+	eq(t, "floor loss", c.vault("a").Balance, u(802))
+	c.at(24, nil)
+	c.at(30, nil)
 	s, _ := c.term(2)
-	for _, r := range s.Members {
-		if r.Candidate == a {
-			w, _ := assetcap.MulDiv(r.Stake, u(r.Duty), u(DutyBase))
-			eq(t, "weight", r.Weight, w)
-			if r.Duty != 9_025 {
-				t.Fatalf("duty at lock %d", r.Duty)
-			}
-		}
+	sameNames(t, "new winner", s.Members, "node-b")
+	if c.governed().Members[0].ID != "node-a" {
+		t.Fatal("replaced before boundary")
+	}
+	c.at(40, []byte("node-b"))
+	if c.governed().Members[0].ID != "node-b" {
+		t.Fatal("no automatic switch")
 	}
 	c.conserved()
 }
@@ -202,12 +196,12 @@ func TestDutyRewardsAndPenalties(t *testing.T) {
 // Executing the same block on the same parent state gives the same writes:
 // replay on restart or another branch neither repeats nor skips a penalty.
 func TestDutyReplay(t *testing.T) {
-	cfg := ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(100), Rewards: testRewards}
+	cfg := ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(5_000), Reward: u(1000), AbsencePPM: 100000}
 	c := electEngine(t, 2, &cfg, "a")
-	c.at(1, nil, c.tx("a", registerTx("a", 10_000)))
+	c.at(1, nil, c.tx("a", registerTx("a", 5_000)))
 	c.at(5, nil)
 	c.at(10, nil)
-	c.at(11, nil) // streak 2 → penalty
+	c.at(11, nil)
 	parent := c.state
 	c.env.block.Slot, c.env.block.Producer, c.env.block.Empty = 12, nil, true
 	first, err := c.e.ExecuteInContext(context.Background(), parent, nil, c.env)

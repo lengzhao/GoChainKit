@@ -67,6 +67,9 @@ func checkShardConfig(c Config) error {
 		return fmt.Errorf("shard network must be %s", ShardNetwork(s.Platform, s.ID))
 	}
 	if s.Election != nil {
+		if s.Governance != nil {
+			return fmt.Errorf("term elections cannot use parent-directed member changes")
+		}
 		if err := s.Election.validate(); err != nil {
 			return err
 		}

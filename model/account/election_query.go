@@ -12,14 +12,13 @@ import (
 // Election queries served by the account API (api/http/account) when the
 // engine has elections enabled; values marshal to JSON.
 
-// CandidateView is one candidate with its vault and duty.
+// CandidateView is one candidate with its vault.
 type CandidateView struct {
 	Address assetcap.Address `json:"address"`
 	CandidateState
 	Vault     Vault           `json:"vault"`
 	Effective assetcap.Amount `json:"effective"` // V
 	SelfStake assetcap.Amount `json:"selfStake"`
-	Duty      Duty            `json:"duty"`
 }
 
 // ElectionView is a shard's election state at one block.
@@ -66,10 +65,14 @@ func (e *Engine) Election(ctx context.Context, s core.StateReader) (any, error) 
 		if err != nil {
 			return nil, err
 		}
-		if v.SelfStake, err = v.Vault.Value(own); err != nil {
+		bond, err := out.Config.bondShares()
+		if err != nil {
 			return nil, err
 		}
-		if v.Duty, err = readDuty(ctx, st, c); err != nil {
+		if own.Cmp(bond) > 0 {
+			own = bond
+		}
+		if v.SelfStake, err = v.Vault.Value(own); err != nil {
 			return nil, err
 		}
 		out.Candidates = append(out.Candidates, v)

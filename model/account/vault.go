@@ -56,18 +56,30 @@ type ElectionConfig struct {
 	TermSlots uint64 `json:"termSlots"`
 	// Seats is the number of members of a term.
 	Seats uint64 `json:"seats"`
-	// MinSelfStake is the least currency value of a candidate's own active
-	// shares to register and to be elected; delegations never replace it.
+	// MinSelfStake is the exact registration bond. Its initial shares stay
+	// locked separately from optional votes, including votes by the owner.
 	MinSelfStake assetcap.Amount `json:"minSelfStake"`
-	// Rewards are the block reward and duty rules (election.go).
-	Rewards ElectionRewards `json:"rewards"`
+	Reward       assetcap.Amount `json:"reward"`
+	AbsencePPM   uint64          `json:"absencePPM"`
 }
 
 func (c *ElectionConfig) validate() error {
 	if c.TermSlots < 2 || c.Seats == 0 || c.Seats > shardcap.MaxMembers || c.MinSelfStake.IsZero() {
 		return fmt.Errorf("election needs termSlots >= 2, 1..%d seats and a positive minSelfStake", shardcap.MaxMembers)
 	}
-	return c.Rewards.validate()
+	if _, err := c.bondShares(); err != nil {
+		return fmt.Errorf("registration bond: %w", err)
+	}
+	if c.AbsencePPM > 1_000_000 {
+		return fmt.Errorf("absencePPM exceeds 1000000")
+	}
+	return nil
+}
+
+// Each candidate opens an empty vault. Its fixed bond can therefore be
+// recovered exactly from the immutable configuration, without a new index.
+func (c *ElectionConfig) bondShares() (assetcap.Shares, error) {
+	return assetcap.Issue(c.MinSelfStake, assetcap.Amount{}, assetcap.Shares{})
 }
 
 func (c *ElectionConfig) binding() string {
@@ -461,7 +473,7 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t T
 		}
 		data = append(data, m.Bytes()...)
 	case KindUnbond:
-		n, err := unbond(ctx, st, t.To, sender, *t.Shares, b.Slot, cfg.TermSlots)
+		n, err := unbond(ctx, st, t.To, sender, *t.Shares, b.Slot, cfg)
 		if err != nil {
 			return reject(core.TransactionRejected, "%v", err)
 		}
@@ -505,8 +517,8 @@ func txHash(tx core.Transaction) ([shardcap.HashSize]byte, error) {
 
 // register records a new candidate and its self-stake.
 func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t Transaction, slot uint64) (assetcap.Shares, error) {
-	if t.Amount.Less(e.election().MinSelfStake) {
-		return assetcap.Shares{}, fmt.Errorf("self-stake %s below the minimum %s", t.Amount, e.election().MinSelfStake)
+	if t.Amount != e.election().MinSelfStake {
+		return assetcap.Shares{}, fmt.Errorf("self-stake %s must equal the registration bond %s", t.Amount, e.election().MinSelfStake)
 	}
 	if _, ok, err := st.Get(ctx, candidateKey(c)); err != nil || ok {
 		if err == nil {
@@ -541,7 +553,7 @@ func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t T
 
 // unbond moves q of owner's active shares in c's vault into the next ticket,
 // redeemable from slot + lock.
-func unbond(ctx context.Context, st store, c, owner assetcap.Address, q assetcap.Shares, slot, lock uint64) (uint64, error) {
+func unbond(ctx context.Context, st store, c, owner assetcap.Address, q assetcap.Shares, slot uint64, cfg *ElectionConfig) (uint64, error) {
 	held, err := readShares(ctx, st, holdingKey(c, owner))
 	if err != nil {
 		return 0, err
@@ -553,10 +565,25 @@ func unbond(ctx context.Context, st store, c, owner assetcap.Address, q assetcap
 	if err != nil {
 		return 0, err
 	}
+	if c == owner {
+		locked, err := bondLocked(ctx, st, c)
+		if err != nil {
+			return 0, err
+		}
+		if locked {
+			bond, err := cfg.bondShares()
+			if err != nil {
+				return 0, err
+			}
+			if held.Cmp(bond) < 0 {
+				return 0, fmt.Errorf("withdrawal must retain registration bond of %s shares", bond)
+			}
+		}
+	}
 	if v.Pending, err = v.Pending.Add(q); err != nil || v.Pending.Cmp(v.Total) > 0 {
 		return 0, fmt.Errorf("corrupt vault: pending shares above total")
 	}
-	unlock := slot + lock
+	unlock := slot + cfg.TermSlots
 	if unlock < slot {
 		return 0, fmt.Errorf("unlock slot overflow")
 	}
@@ -575,6 +602,36 @@ func unbond(ctx context.Context, st store, c, owner assetcap.Address, q assetcap
 		return 0, err
 	}
 	return n, st.Set(ctx, vaultKey(c), v.encode())
+}
+
+// Resignation only takes effect for the bond once neither the current
+// nor the already elected next roster relies on the signer.
+func bondLocked(ctx context.Context, st getter, c assetcap.Address) (bool, error) {
+	candidate, ok, err := readCandidate(ctx, st, c)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, fmt.Errorf("missing candidate")
+	}
+	if candidate.Resigned == 0 {
+		return true, nil
+	}
+	g, err := shardcap.ReadGoverned(ctx, st.Get)
+	if err != nil {
+		return false, err
+	}
+	for _, m := range g.Members {
+		if m.ID == candidate.Member.ID {
+			return true, nil
+		}
+	}
+	for _, m := range g.Pending {
+		if m.ID == candidate.Member.ID {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // redeem pays a matured ticket at the vault's current net value.

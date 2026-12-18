@@ -417,3 +417,15 @@ func TestPerChainAllocationsAndFees(t *testing.T) {
 		t.Fatal("fee table lookup")
 	}
 }
+
+func TestElectionExcludesParentGovernance(t *testing.T) {
+	m := sample(2, 4)
+	m.Election = &Election{TermSlots: 100, Seats: 4, MinSelfStake: assetcap.Units(1), RootMinSelfStake: assetcap.Units(2)}
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	m.Governance = &Governance{MinStake: assetcap.Units(1), RootMinStake: assetcap.Units(2), FaultSlots: 4, ActivationDelay: 100}
+	if err := m.Validate(); err == nil {
+		t.Fatal("accepted two authorities for the same roster")
+	}
+}

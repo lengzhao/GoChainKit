@@ -191,7 +191,7 @@ func runInit(ctx context.Context, args []string) error {
 	followAPI := f.Int("follow-api-port", 28600, "first API port of followed shards on full nodes")
 	gov := f.String("governance", "", "enable stake governance as minStake:rootMinStake:faultSlots:activationDelay (stakes in smallest units or with the \"coin\" suffix; slots; activationDelay > K)")
 	elect := f.String("election", "", "enable candidate vaults and term elections as termSlots:seats:minSelfStake:rootMinSelfStake[:reward] (stakes and reward in smallest units or with the \"coin\" suffix; termSlots/2 > K)")
-	duty := f.String("election-duty", "", "election duty rules as decayPerMille:recoverPoints[:streak/perMillion,...], e.g. 950:100:10/1000,30/5000,60/10000 (trial values, not final)")
+	penalty := f.Uint64("absence-ppm", 100, "parts per million of the entire elected vault deducted per missed slot")
 	createFee := asset.Flag{Amount: assetcap.Units(shard.DefaultCreateFee)}
 	f.Var(&createFee, "create-fee", "amount a root shard-creation request burns: smallest units or coins with the \"coin\" suffix")
 	publicity := f.Uint64("publicity-slots", 0, "minimum notice in slots between registering a shard and its activation (default 24 h)")
@@ -230,13 +230,14 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	var election *shard.Election
 	if *elect != "" {
-		el, e := parseElection(*elect, *duty)
+		el, e := parseElection(*elect)
 		if e != nil {
 			return e
 		}
+		el.AbsencePPM = *penalty
 		election = &el
-	} else if *duty != "" {
-		return fmt.Errorf("--election-duty needs --election")
+	} else if *penalty != 100 {
+		return fmt.Errorf("--absence-ppm needs --election")
 	}
 	if e := requirePassword(ctx); e != nil {
 		return e
@@ -655,8 +656,8 @@ func parseGovernance(v string) (shard.Governance, error) {
 }
 
 // parseElection reads termSlots:seats:minSelfStake:rootMinSelfStake[:reward]
-// and the optional duty rules decayPerMille:recoverPoints[:streak/perMillion,...].
-func parseElection(v, duty string) (shard.Election, error) {
+
+func parseElection(v string) (shard.Election, error) {
 	var el shard.Election
 	bad := fmt.Errorf("--election must be termSlots:seats:minSelfStake:rootMinSelfStake[:reward]")
 	parts := strings.Split(v, ":")
@@ -679,33 +680,6 @@ func parseElection(v, duty string) (shard.Election, error) {
 	if len(parts) == 5 {
 		if el.Reward, e = asset.ParseQuantity(parts[4]); e != nil {
 			return el, fmt.Errorf("%w: %v", bad, e)
-		}
-	}
-	if duty == "" {
-		return el, nil
-	}
-	bad = fmt.Errorf("--election-duty must be decayPerMille:recoverPoints[:streak/perMillion,...]")
-	parts = strings.Split(duty, ":")
-	if len(parts) != 2 && len(parts) != 3 {
-		return el, bad
-	}
-	if el.DutyDecay, e = strconv.ParseUint(parts[0], 10, 64); e != nil {
-		return el, bad
-	}
-	if el.DutyRecover, e = strconv.ParseUint(parts[1], 10, 64); e != nil {
-		return el, bad
-	}
-	if len(parts) == 3 {
-		for _, tier := range strings.Split(parts[2], ",") {
-			a, b, ok := strings.Cut(tier, "/")
-			var p shard.ElectionPenalty
-			if p.Streak, e = strconv.ParseUint(a, 10, 64); !ok || e != nil {
-				return el, bad
-			}
-			if p.PerMillion, e = strconv.ParseUint(b, 10, 64); e != nil {
-				return el, bad
-			}
-			el.Penalties = append(el.Penalties, p)
 		}
 	}
 	return el, nil

@@ -159,12 +159,11 @@ type setInfo struct {
 	Normal  int      `json:"normalBlocks"`
 	Empty   int      `json:"emptyBlocks"`
 	Certs   int      `json:"certificates"`
-	// Term, Keys and Reserves come from the term snapshot in state.
+	// Term and Keys come from the term snapshot in state.
 	// EmptyBy counts empty blocks by the member the schedule assigned.
-	EmptyBy  map[string]int `json:"emptyBy,omitempty"`
-	Term     string         `json:"term,omitempty"`
-	Keys     []string       `json:"keys,omitempty"`
-	Reserves []string       `json:"reserves,omitempty"`
+	EmptyBy map[string]int `json:"emptyBy,omitempty"`
+	Term    string         `json:"term,omitempty"`
+	Keys    []string       `json:"keys,omitempty"`
 }
 
 type blockRow struct {
@@ -632,9 +631,7 @@ func runAudit(ctx context.Context, args []string) error {
 				for _, r := range term.Members {
 					set.Keys = append(set.Keys, string(r.Member.ID)+":"+hex.EncodeToString(r.Member.Key.Bytes)[:12])
 				}
-				for _, r := range term.Reserves {
-					set.Reserves = append(set.Reserves, string(r.Member.ID))
-				}
+
 			}
 		}
 		sr["sets"] = refAudit.Sets

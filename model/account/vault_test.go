@@ -17,7 +17,7 @@ import (
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
-var testElection = ElectionConfig{TermSlots: 100, Seats: 2, MinSelfStake: assetcap.Units(100)}
+var testElection = ElectionConfig{TermSlots: 100, Seats: 2, MinSelfStake: assetcap.Units(1_000)}
 
 const fund = 1_000_000
 
@@ -199,7 +199,7 @@ func TestVaultLifecycle(t *testing.T) {
 // The worked example of validator-election.md §5: rewards and penalties
 // touch B only, so a pending withdrawal shares both.
 func TestVaultWorkedExample(t *testing.T) {
-	c := electEngine(t, 2, &ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(1)}, "cand", "user")
+	c := electEngine(t, 2, &ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(70_000)}, "cand", "user")
 	cand := c.addr("cand")
 	c.ok(c.tx("cand", registerTx("cand", 70_000)))
 	c.ok(c.tx("user", delegateTx(cand, 30_000)))
@@ -246,8 +246,8 @@ func TestVaultBoundaries(t *testing.T) {
 	c := electEngine(t, 2, &ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(1)}, "cand", "user")
 	cand := c.addr("cand")
 	c.ok(c.tx("cand", registerTx("cand", 1)))
-	c.refused(c.tx("user", registerTx("cand", 5)), "member ID or key already registered")
-	c.refused(c.tx("cand", registerTx("other", 5)), "already registered")
+	c.refused(c.tx("user", registerTx("cand", 1)), "member ID or key already registered")
+	c.refused(c.tx("cand", registerTx("other", 1)), "already registered")
 	ctx := context.Background()
 
 	// 1 unit = 10,000 shares; a gain of 20,000 makes a share worth 2 units.
@@ -261,7 +261,7 @@ func TestVaultBoundaries(t *testing.T) {
 	eq(t, "user shares", c.holding("cand", "user").Active, assetcap.SharesOf(u(1)))
 
 	// A redemption worth zero keeps the ticket; shares are never burned for nothing.
-	c.ok(c.tx("cand", unbondTx(cand, u(10_000))))
+	c.ok(c.tx("user", unbondTx(cand, u(1))))
 	st = viewStore{view.New(c.state)}
 	if _, err := slashVault(ctx, st, cand, assetcap.Ratio{Num: 1, Den: 1}); err != nil {
 		t.Fatal(err)
@@ -269,21 +269,22 @@ func TestVaultBoundaries(t *testing.T) {
 	c.commit(st)
 	c.refused(c.tx("user", delegateTx(cand, 5)), "deposits are paused")
 	c.env.block.Slot += 10
-	c.refused(c.tx("cand", redeemTx(cand, 1)), "worth zero")
-	h := c.holding("cand", "cand")
+	c.refused(c.tx("user", redeemTx(cand, 1)), "worth zero")
+	h := c.holding("cand", "user")
 	if len(h.Tickets) != 1 || h.Tickets[0].Redeemed {
 		t.Fatalf("ticket consumed: %+v", h.Tickets)
 	}
 	c.conserved()
 
 	// Last-out takes the remainder: floor(T·B/T) = B.
-	d := electEngine(t, 2, &ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(1)}, "cand", "user")
+	d := electEngine(t, 2, &ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(7)}, "cand", "user")
 	cand = d.addr("cand")
 	d.ok(d.tx("cand", registerTx("cand", 7)))
 	d.ok(d.tx("user", delegateTx(cand, 3)))
 	st = viewStore{view.New(d.state)}
 	_ = rewardVault(ctx, st, cand, u(1))
 	d.commit(st)
+	d.ok(d.tx("cand", Transaction{Kind: KindResign}))
 	d.ok(d.tx("user", unbondTx(cand, u(30_000))), d.tx("cand", unbondTx(cand, u(70_000))))
 	d.env.block.Slot += 10
 	d.ok(d.tx("user", redeemTx(cand, 1)), d.tx("cand", redeemTx(cand, 1)))
@@ -428,6 +429,7 @@ func TestVaultAdmission(t *testing.T) {
 	c := electEngine(t, 2, &testElection, "alice", "bob")
 	alice := c.addr("alice")
 	c.ok(c.tx("alice", registerTx("alice", 1_000)))
+	c.ok(c.tx("alice", delegateTx(alice, 1)))
 	c.ok(c.tx("alice", unbondTx(alice, u(1_000))))
 	ctx := context.Background()
 	early := c.tx("alice", redeemTx(alice, 1))
@@ -445,4 +447,18 @@ func TestVaultAdmission(t *testing.T) {
 	if a, err := c.e.CheckAdmission(ctx, c.state, later, c.env); err != nil || !a.Deferred {
 		t.Fatalf("later nonce: %+v %v", a, err)
 	}
+}
+
+func TestFixedRegistrationBondAndFreeVotes(t *testing.T) {
+	c := electEngine(t, 2, &testElection, "a", "b")
+	a := c.addr("a")
+	c.refused(c.tx("a", registerTx("a", 999)), "must equal")
+	c.refused(c.tx("a", registerTx("a", 1001)), "must equal")
+	c.ok(c.tx("a", registerTx("a", 1000)))
+	c.ok(c.tx("b", delegateTx(a, 5000)), c.tx("a", delegateTx(a, 200)))
+	c.refused(c.tx("a", unbondTx(a, u(2000001))), "retain registration bond")
+	c.ok(c.tx("a", unbondTx(a, u(2000000))), c.tx("b", unbondTx(a, u(50000000))))
+	c.refused(c.tx("a", unbondTx(a, u(1))), "retain registration bond")
+	eq(t, "locked shares", c.holding("a", "a").Active, assetcap.SharesOf(u(10000000)))
+	c.conserved()
 }

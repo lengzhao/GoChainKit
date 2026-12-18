@@ -340,6 +340,9 @@ func (e *Engine) governance() *GovernanceConfig {
 // a change that does not continue the epoch sequence or activates too late
 // is ignored, never failing the block. Returns whether it was accepted.
 func (e *Engine) applyMembers(ctx context.Context, st store, b *shardcap.Block, m shardcap.Envelope) error {
+	if e.election() != nil {
+		return fmt.Errorf("parent-directed member changes disabled under term elections")
+	}
 	if m.Origin != e.shard.ID>>1 || e.shard.ID == 1 {
 		return fmt.Errorf("member change from shard %d is not from the parent of shard %d", m.Origin, e.shard.ID)
 	}

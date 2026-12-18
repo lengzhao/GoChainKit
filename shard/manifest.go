@@ -121,18 +121,7 @@ type Election struct {
 	MinSelfStake     assetcap.Amount `yaml:"minSelfStake" json:"minSelfStake"`
 	RootMinSelfStake assetcap.Amount `yaml:"rootMinSelfStake" json:"rootMinSelfStake"`
 	Reward           assetcap.Amount `yaml:"reward,omitempty" json:"reward"`
-	// DutyDecay is the factor kept per absence in per mille (950 = 95%);
-	// DutyRecover the points of 10,000 regained per normal block.
-	DutyDecay   uint64            `yaml:"dutyDecay,omitempty" json:"dutyDecay"`
-	DutyRecover uint64            `yaml:"dutyRecover,omitempty" json:"dutyRecover"`
-	Penalties   []ElectionPenalty `yaml:"penalties,omitempty" json:"penalties,omitempty"`
-}
-
-// ElectionPenalty takes PerMillion parts per million of a vault when an
-// absence run reaches Streak.
-type ElectionPenalty struct {
-	Streak     uint64 `yaml:"streak" json:"streak"`
-	PerMillion uint64 `yaml:"perMillion" json:"perMillion"`
+	AbsencePPM       uint64          `yaml:"absencePPM" json:"absencePPM"`
 }
 
 type Limits struct {
@@ -365,6 +354,9 @@ func (m *Manifest) Validate() error {
 	if n == 0 {
 		return fail("shards need members")
 	}
+	if m.Election != nil && m.Governance != nil {
+		return fail("election and legacy governance are mutually exclusive")
+	}
 	if g := m.Governance; g != nil {
 		k := uint64(m.DelaySeconds / m.SlotSeconds)
 		if g.MinStake.IsZero() || g.RootMinStake.Less(g.MinStake) || g.FaultSlots == 0 || g.ActivationDelay <= k {
@@ -379,13 +371,11 @@ func (m *Manifest) Validate() error {
 		if el.TermSlots/2 <= k || el.Seats == 0 || el.Seats > shardcap.MaxMembers || el.MinSelfStake.IsZero() || el.RootMinSelfStake.Less(el.MinSelfStake) {
 			return fail("election needs termSlots/2 above K=%d, 1..%d seats, positive minSelfStake and rootMinSelfStake >= minSelfStake", k, shardcap.MaxMembers)
 		}
-		if el.DutyDecay > 1000 || el.DutyRecover > 10_000 {
-			return fail("election dutyDecay is per mille (<= 1000) and dutyRecover at most 10000")
+		if el.AbsencePPM > 1_000_000 {
+			return fail("absencePPM exceeds 1000000")
 		}
-		for i, p := range el.Penalties {
-			if p.Streak == 0 || i > 0 && p.Streak <= el.Penalties[i-1].Streak || p.PerMillion > 1_000_000 || i >= 8 {
-				return fail("election penalties need at most 8 increasing streaks and perMillion <= 1000000")
-			}
+		if _, err := el.RootMinSelfStake.MulUint64(assetcap.InitialShareRate); err != nil {
+			return fail("registration bond exceeds share capacity")
 		}
 		if n > shardcap.MaxMembers {
 			return fail("elected shards have at most %d genesis members", shardcap.MaxMembers)

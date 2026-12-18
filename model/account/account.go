@@ -366,7 +366,7 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 		version += "+governance/" + g.binding()
 	}
 	if c := e.election(); c != nil {
-		version += "+election/" + c.binding()
+		version += "+election/v2/" + c.binding()
 	}
 	if e.shard != nil && e.shard.Management != nil {
 		version += "+management/" + e.shard.Management.binding()

@@ -2,22 +2,21 @@
 # Multi-process election drill (docs/sharding/validator-election.md) on a
 # fresh full-verification network: 2 shards × 5 members, one process each,
 # 2 s slots, K = 2, terms of TERM slots (default 90), 4 seats, reward 1 coin
-# per normal block, trial duty rules 95% / +1 point and penalties of 1% at 3
-# and 5% at 6 consecutive absences. Through the wallet and gateway:
+# per normal block, accelerated trial penalty of 5% per missed slot. Through the wallet and gateway:
 #   1. five funded accounts on shard 1 register the five members' signing
-#      keys as candidates with distinct self-stakes;
+#      keys with equal 10 coin bonds and cast separate votes;
 #   2. a shard-2 account votes for the weakest candidate across the edge
 #      (real principal; the vote lifts it into the elected set) and votes
 #      for an unknown candidate (principal credited on shard 1);
-#   3. the midpoint of term 0 locks term 1: four members, one reserve;
+#   3. the midpoint of term 0 locks term 1: the top four members;
 #      shard 2 has no candidates and keeps its genesis set;
 #   4. a delegation after the lock counts only for term 2; unbonding stops
 #      its vote at once, redemption fails before one full term and pays the
 #      then net value after;
 #   5. term 1 starts on the boundary; producers' vaults gain rewards;
 #   6. one elected member is stopped: its slots become empty blocks, its
-#      duty factor decays and each penalty tier is taken once from the vault;
-#   7. term 2, locked with the lowered factor, replaces it by the reserve;
+#      each missed slot reduces the whole vault balance;
+#   7. term 2, ranked by effective stake, replaces the absent member;
 #      the network keeps finalizing with the new set;
 #   8. every node is restarted: the election state at a fixed block replays
 #      identically and the chains continue;
@@ -62,7 +61,7 @@ echo "== network: 2 shards × 5 members, full verification, term $TERM_SLOTS slo
 "$NET" init --shards 2 --validators 5 --accounts 8 --balance 1000coin --genesis-delay 12s \
 	--slot-seconds 2 --delay-seconds 4 --p2p-port "${P2P_PORT:-19700}" --api-port "${API_PORT:-18700}" \
 	--follow-p2p-port "${FOLLOW_P2P_PORT:-29700}" --follow-api-port "${FOLLOW_API_PORT:-28700}" \
-	--election "$TERM_SLOTS:4:10coin:10coin:1coin" --election-duty 950:100:3/10000,6/50000 >"$R/init.log"
+	--election "$TERM_SLOTS:4:10coin:10coin:1coin" --absence-ppm 50000 >"$R/init.log"
 "$NET" start >/dev/null
 start_gateway() {
 	"$BIN/gochainkit-shard" gateway --network "$NETDIR/network.json" --listen "$GATEWAY_LISTEN" >>"$R/gateway.log" 2>&1 &
@@ -98,17 +97,23 @@ for c in json.load(sys.stdin)["election"]["candidates"]:
 member_ids() { python3 -c 'import json,sys; print(",".join(r["member"]["ID"] for r in json.load(sys.stdin)["term"][sys.argv[1]]))' "$1"; }
 
 echo "== 1. candidates on shard 1"
-stakes=(40 30 25 20 15)
+votes=(30 20 15 10 5)
 pids=()
 for i in 0 1 2 3 4; do
-	wallet candidate --shard 1 --key "account-00$i" --member-id "s1-v0$i" --signer-key "$(signer "s1-v0$i")" --amount "${stakes[$i]}coin" --wait >"$R/candidate-$i.json" &
+	wallet candidate --shard 1 --key "account-00$i" --member-id "s1-v0$i" --signer-key "$(signer "s1-v0$i")" --amount 10coin --wait >"$R/candidate-$i.json" &
 	pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p" || die "candidate registration failed"; done
 for i in 0 1 2 3 4; do grep -q '"blockId"' "$R/candidate-$i.json" || die "candidate $i: $(cat "$R/candidate-$i.json")"; done
 n=$(election 1 "" | python3 -c 'import json,sys; print(len(json.load(sys.stdin)["election"]["candidates"]))')
 [ "$n" = 5 ] || die "$n candidates registered"
-pass candidates "5 registered, self-stakes ${stakes[*]} coin"
+pids=()
+for i in 0 1 2 3 4; do
+    wallet delegate --shard 1 --key "account-00$i" --candidate "$(addr "$i")" --amount "${votes[$i]}coin" --wait >"$R/vote-$i.json" &
+    pids+=($!)
+done
+for p in "${pids[@]}"; do wait "$p" || die "self-vote failed"; done
+pass candidates "5 registered, bonds 10 coin each, separate votes ${votes[*]} coin"
 
 [ "${STOP_AFTER:-}" = 1 ] && { KEEP=1; exit 0; }
 echo "== 2. neighbor votes from shard 2"
@@ -132,9 +137,9 @@ wait_height 1 $((mid + 1))
 t1=$(election 1 /terms/1)
 echo "$t1" >"$R/term1.json"
 [ "$(j term.status <<<"$t1")" = elected ] && [ "$(j term.lockedAt <<<"$t1")" = "$mid" ] || die "term 1: $t1"
-[ "$(member_ids members <<<"$t1")" = "s1-v00,s1-v01,s1-v02,s1-v04" ] && [ "$(member_ids reserves <<<"$t1")" = s1-v03 ] || die "term 1 order: $t1"
+[ "$(member_ids members <<<"$t1")" = "s1-v00,s1-v01,s1-v02,s1-v04" ] || die "term 1 order: $t1"
 [ "$(election 2 /terms/1 | j term.status)" = insufficient ] || die "shard 2 term 1"
-pass term1-lock "locked at height $mid: members v00,v01,v02,v04 (v04 lifted by the neighbor vote), reserve v03; shard 2 keeps its genesis set"
+pass term1-lock "locked at height $mid: members v00,v01,v02,v04 (v04 lifted by the neighbor vote); shard 2 keeps its genesis set"
 
 echo "== 4. delegation after the lock, unbonding"
 C1=$(addr 1)
@@ -161,11 +166,9 @@ pass term1-start "epoch 1 active from height $TERM_SLOTS; rewards so far $reward
 wait_height 1 $((stopped + 30))
 d=$(vault s1-v02)
 echo "$d" >"$R/v02-absent.json"
-f=$(j duty.factor <<<"$d"); streak=$(j duty.streak <<<"$d")
-[ "$f" -lt 10000 ] && [ "$streak" -ge 6 ] || die "duty after absence: $d"
 slashed=$(election 1 "" | j election.flow.slashed)
 [ "$slashed" != 0 ] || die "no penalty"
-pass absence "duty factor $f, streak $streak, penalties taken $slashed"
+pass absence "cumulative deductions $slashed"
 
 echo "== 7. term 2 replaces the absent member"
 wait_height 1 $((TERM_SLOTS + mid + 1))
@@ -176,7 +179,7 @@ grep -q s1-v03 <<<"$m2" && ! grep -q s1-v02 <<<"$m2" || die "term 2 members $m2"
 wait_height 1 $((2 * TERM_SLOTS + 8))
 [ "$(election 1 "" | j election.governed.Epoch)" = 2 ] || die "term 2 not active"
 "$NET" start s1-v02 >/dev/null
-pass term2 "members $m2; reserve v03 took the seat of the absent v02"
+pass term2 "members $m2; newly elected v03 took the seat of the absent v02"
 
 echo "== 4b. redemption after one full term"
 wait_height 1 $((UNBOND_AT + TERM_SLOTS + 2))
