@@ -8,6 +8,7 @@
 //	gateway route transactions and account queries to their shard; per-shard reads
 //	isolation multi-shard acceptance checks against a running network and gateway
 //	modes   full/local verification checks: state roots, signers, trusted checks, catch-up
+//	signers offline audit of a stopped full node: authorized producer, proof present, proof verified
 package main
 
 import (
@@ -18,7 +19,7 @@ import (
 	"syscall"
 )
 
-const usage = "usage: gochainkit-shard init|keygen|config|probe|bench|gateway|isolation|modes|registry|create|expand|audit [flags]"
+const usage = "usage: gochainkit-shard init|keygen|config|probe|bench|gateway|isolation|modes|signers|registry|create|expand|audit [flags]"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -45,6 +46,8 @@ func main() {
 		e = runIsolation(ctx, os.Args[2:])
 	case "modes":
 		e = runModes(ctx, os.Args[2:])
+	case "signers":
+		e = runSigners(ctx, os.Args[2:])
 	case "create":
 		e = runCreate(ctx, os.Args[2:])
 	case "expand":

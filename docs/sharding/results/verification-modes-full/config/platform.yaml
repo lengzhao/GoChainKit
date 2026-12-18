@@ -1,0 +1,123 @@
+version: 5
+name: gck-local
+genesisTime: 1797521883
+slotSeconds: 2
+delaySeconds: 10
+topology: binary-tree/v2
+quorum: 3
+stateCommitment: state-tree/v1
+limits:
+    maxBlockTransactions: 4000
+    maxBlockBytes: 3145728
+    maxClaimMessages: 256
+    pairMessages: 16
+    maxInboundMessages: 4000
+management:
+    createFee: "1000000"
+    publicitySlots: 43200
+shards:
+    - id: 1
+      members:
+        - id: s1-v00
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: BSskwAjQ+1oCrVjfEUtkA1r/shL5braHjHz3yWhmMHY=
+        - id: s1-v01
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: 8jERI16U8s0MQpuTM/iAfRW2qiWR83WqygeuCwJHwmI=
+        - id: s1-v02
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: lPjNloeMTHXX1xPAqMs3rzdghkNH0AIdYyoLNuLJrjk=
+        - id: s1-v03
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: y3XwooKqzmMoYD2euZ1KM386CVCPAfCozy67ZWmN/Iw=
+      allocations:
+        - address: 1d52f111a0d1be33335fcc5cf9014d6856af92f523e39a63f0e1ff17b917e410
+          amount: "1000000000000"
+        - address: 4d505cceb1edfeea136bc32bd6ae766978667e0f9bc5d07f173fc8643a66b182
+          amount: "1000000000000"
+        - address: ff9e9675acd2de903ff3750cb7437b0a37d18326c8e80b357fadbc926575b816
+          amount: "1000000000000"
+        - address: 2f2a03c695e975d30d56d919adbdb282435390e6d203481f4be4a7548adf34c9
+          amount: "1000000000000"
+        - address: 85e71cdd2c770cc4491b3c7e7674138fb2da79f87f6fae99d058d29d2fb5aac5
+          amount: "1000000000000"
+        - address: 8d9d29709ff71738552fc91f9455f408a577a5140f058ae6037ed46f9dadac3f
+          amount: "1000000000000"
+        - address: a8bfaf5c90a601bc9133821724e13f5d9429894799ff984d487f4dfc9800b30d
+          amount: "1000000000000"
+        - address: 2911a913625ae5a2229d0be2399041cc100c469cb85b4156176ea1cb422a6bd0
+          amount: "1000000000000"
+    - id: 2
+      members:
+        - id: s2-v00
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: a7v0+yK9ATVTykzc9py/7DgRG6iZthSXsrnFNv32zlY=
+        - id: s2-v01
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: MG09KMiWYEDXp4Y6JADY6leCEmOFnxm69OWjTCH0RP4=
+        - id: s2-v02
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: 9GeLMEOdk9MiqJ3ZE5XdCEgOADVJi6AnvvNtFD6B75o=
+        - id: s2-v03
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: PmfgSssjDjZfMLptvQCNW1I/W7i/lACNL74+GiNZ+p4=
+      allocations:
+        - address: 1d52f111a0d1be33335fcc5cf9014d6856af92f523e39a63f0e1ff17b917e410
+          amount: "1000000000000"
+        - address: 4d505cceb1edfeea136bc32bd6ae766978667e0f9bc5d07f173fc8643a66b182
+          amount: "1000000000000"
+        - address: ff9e9675acd2de903ff3750cb7437b0a37d18326c8e80b357fadbc926575b816
+          amount: "1000000000000"
+        - address: 2f2a03c695e975d30d56d919adbdb282435390e6d203481f4be4a7548adf34c9
+          amount: "1000000000000"
+        - address: 85e71cdd2c770cc4491b3c7e7674138fb2da79f87f6fae99d058d29d2fb5aac5
+          amount: "1000000000000"
+        - address: 8d9d29709ff71738552fc91f9455f408a577a5140f058ae6037ed46f9dadac3f
+          amount: "1000000000000"
+        - address: a8bfaf5c90a601bc9133821724e13f5d9429894799ff984d487f4dfc9800b30d
+          amount: "1000000000000"
+        - address: 2911a913625ae5a2229d0be2399041cc100c469cb85b4156176ea1cb422a6bd0
+          amount: "1000000000000"
+    - id: 3
+      members:
+        - id: s3-v00
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: 08NdJ+tEoaKN/Hqg5r/OTWQtNiY0jIiR5B8I6T859sk=
+        - id: s3-v01
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: OFp4qrcd4Rf/474hkbIl5KsEvsO9lLjcMmtFp5WYyS4=
+        - id: s3-v02
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: rassXlhWYkq2nqAh4bRc19QHuHhWYHeqmc73EfBRuIA=
+        - id: s3-v03
+          key:
+            algorithm: ed25519/gck-domain-v1
+            bytes: pPgdB+sVD9pFuF15afvotdsq2UC10WesKn3g/XTqUbY=
+      allocations:
+        - address: 1d52f111a0d1be33335fcc5cf9014d6856af92f523e39a63f0e1ff17b917e410
+          amount: "1000000000000"
+        - address: 4d505cceb1edfeea136bc32bd6ae766978667e0f9bc5d07f173fc8643a66b182
+          amount: "1000000000000"
+        - address: ff9e9675acd2de903ff3750cb7437b0a37d18326c8e80b357fadbc926575b816
+          amount: "1000000000000"
+        - address: 2f2a03c695e975d30d56d919adbdb282435390e6d203481f4be4a7548adf34c9
+          amount: "1000000000000"
+        - address: 85e71cdd2c770cc4491b3c7e7674138fb2da79f87f6fae99d058d29d2fb5aac5
+          amount: "1000000000000"
+        - address: 8d9d29709ff71738552fc91f9455f408a577a5140f058ae6037ed46f9dadac3f
+          amount: "1000000000000"
+        - address: a8bfaf5c90a601bc9133821724e13f5d9429894799ff984d487f4dfc9800b30d
+          amount: "1000000000000"
+        - address: 2911a913625ae5a2229d0be2399041cc100c469cb85b4156176ea1cb422a6bd0
+          amount: "1000000000000"

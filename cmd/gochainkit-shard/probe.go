@@ -38,6 +38,8 @@ type header struct {
 	StateRoot string
 	View      uint64 // proposer rotation; blocks after a fill inherit it (S2)
 	Fill      bool   // carries a timeout certificate: proposed after a view change
+	Empty     bool   // deterministic empty block: no producer, no timeout certificate
+	Signed    bool   // carries a producer proof
 }
 
 func decodeHeader(id string, data []byte) (header, error) {
@@ -46,7 +48,7 @@ func decodeHeader(id string, data []byte) (header, error) {
 		return header{}, e
 	}
 	h := env.Header
-	return header{ID: id, Height: h.Height, Parent: hex.EncodeToString(h.Parent), Timestamp: h.Timestamp, Producer: string(h.Producer), StateRoot: hex.EncodeToString(h.StateRoot), View: h.View, Fill: len(h.Timeout) > 0}, nil
+	return header{ID: id, Height: h.Height, Parent: hex.EncodeToString(h.Parent), Timestamp: h.Timestamp, Producer: string(h.Producer), StateRoot: hex.EncodeToString(h.StateRoot), View: h.View, Fill: len(h.Timeout) > 0, Empty: composed.IsEmpty(env), Signed: len(env.Proof) > 0}, nil
 }
 
 type client struct{ http *http.Client }

@@ -1,0 +1,76 @@
+{
+  "platform": "f5e5c33045c4d835a281132606825a6c829135f9ee4e171e31cb3bdfc5c8285b",
+  "config": "/tmp/s12f/net/nodes/s2-v02/node.yaml",
+  "shards": [
+    {
+      "id": 1,
+      "authorized": [
+        "s1-v00",
+        "s1-v01",
+        "s1-v02",
+        "s1-v03"
+      ],
+      "head": 116,
+      "headId": "7827aa4efcc6c9e8213ec77061dac8b88a3481498ea16d520cb6aa0d37436035",
+      "blocks": 116,
+      "empty": 11,
+      "listed": 105,
+      "withProof": 105,
+      "verified": 105,
+      "producers": {
+        "s1-v00": 19,
+        "s1-v01": 29,
+        "s1-v02": 28,
+        "s1-v03": 29
+      },
+      "violations": []
+    },
+    {
+      "id": 2,
+      "authorized": [
+        "s2-v00",
+        "s2-v01",
+        "s2-v02",
+        "s2-v03"
+      ],
+      "head": 116,
+      "headId": "8a63b2375748cf58f9d8fcd387b59f42a2a9c0b29e4b6653f87e13285e71fbd5",
+      "blocks": 116,
+      "empty": 0,
+      "listed": 116,
+      "withProof": 116,
+      "verified": 116,
+      "producers": {
+        "s2-v00": 29,
+        "s2-v01": 29,
+        "s2-v02": 29,
+        "s2-v03": 29
+      },
+      "violations": []
+    },
+    {
+      "id": 3,
+      "authorized": [
+        "s3-v00",
+        "s3-v01",
+        "s3-v02",
+        "s3-v03"
+      ],
+      "head": 116,
+      "headId": "ddae94cceebe2d04b58d8f7f1537b1fb20112b5de58c54874e81db30a7818afb",
+      "blocks": 116,
+      "empty": 0,
+      "listed": 116,
+      "withProof": 116,
+      "verified": 116,
+      "producers": {
+        "s3-v00": 29,
+        "s3-v01": 29,
+        "s3-v02": 29,
+        "s3-v03": 29
+      },
+      "violations": []
+    }
+  ],
+  "pass": true
+}

@@ -10,9 +10,9 @@
 #      members, the other shards' full nodes) holds the same block and state
 #      root at one height; every block is sealed by a member of its shard;
 #      local nodes report confirmed trusted checks and no conflict;
-#   3. trusted node outage: stop one full member that local nodes trust for
+#   3. full node outage: stop one full member (trusted by local nodes, if any) for
 #      OUTAGE seconds under load; every other member keeps running and the
-#      network keeps advancing; restart it and check again;
+#      network keeps advancing; restart it, time its catch-up and check again;
 #   4. catch-up: stop that member, wipe its chain databases (own shard and
 #      followed shards; keys, vote lock and sealer slot stay), restart and time
 #      it back to every shard's head (blocks/s, CPU);
@@ -20,7 +20,7 @@
 #
 # Reports: $DIR/reports/{modes-*.json,bench-*.json,summary.txt}.
 # Environment: MODES_DIR (default data/modes), SHARDS (3), VALIDATORS (4),
-# LOCALS (1), DELAY_SECONDS (10), RATE (tx/s per shard, 20), LOAD (seconds,
+# LOCALS (1), CROSS (1; 0 skips the cross-shard transfers), DELAY_SECONDS (10), RATE (tx/s per shard, 20), LOAD (seconds,
 # 120), OUTAGE (60), port bases P2P_PORT/API_PORT/FOLLOW_P2P/FOLLOW_API,
 # KEEP=1 leaves the network running.
 set -euo pipefail
@@ -73,12 +73,13 @@ say "network: $SHARDS shards × $VALIDATORS members ($LOCALS local per shard), D
 gw=$!
 sleep 40
 
-say "1. load: $RATE tx/s per shard for ${LOAD}s, cross-shard transfers"
+if [ "${CROSS:-1}" = 1 ]; then cross=", cross-shard transfers"; else cross=", no cross-shard transfers (CROSS=0)"; fi
+say "1. load: $RATE tx/s per shard for ${LOAD}s$cross"
 load "$LOAD" 1
 # account-007 is not a load sender (bench --accounts 6); the recipient is a
 # fresh address, so its balance grows only by these transfers.
 TO=$(printf 'ab%.0s' $(seq 32))
-for pair in 1:2 2:1 1:3 3:1; do
+for pair in $([ "${CROSS:-1}" = 1 ] && echo 1:2 2:1 1:3 3:1); do
 	src=${pair%:*} dst=${pair#*:}
 	[ "$dst" -le "$SHARDS" ] && [ "$src" -le "$SHARDS" ] || continue
 	out=$("$BIN/gochainkit-wallet" account transfer --api "http://$GATEWAY_LISTEN" --keystore "$SHARDNET_DIR/faucet/keys" \
@@ -97,7 +98,7 @@ d=json.load(open(sys.argv[1]))
 for s in d["shards"]:
     for n in s["nodes"]:
         if n.get("verify")=="full": print(n["member"]); raise SystemExit' "$SHARDNET_DIR/network.json")
-say "3. trusted full node $TRUSTED down for ${OUTAGE}s under load"
+say "3. full node $TRUSTED down for ${OUTAGE}s under load"
 load "$OUTAGE" 2
 "$NET" stop "$TRUSTED"
 before=$("$NET" status | awk 'NR>1 && $3!="-" {print $1, $3}')
@@ -115,10 +116,11 @@ if stuck:
 EOF
 dead=$("$NET" status | awk -v t="$TRUSTED" 'NR>1 && $2=="-" && $1!=t {print $1}')
 [ -z "$dead" ] || { say "FAIL members exited during the outage: $dead"; exit 1; }
+# The lagging full node restarts on its own databases and is timed back to
+# every shard's head.
 "$NET" start "$TRUSTED"
-sleep 30
+modes --catchup "$TRUSTED" --timeout 15m --report "$R/modes-2.json"
 alive
-modes --report "$R/modes-2.json"
 
 say "4. catch-up: $TRUSTED restarts on empty chain databases"
 "$NET" stop "$TRUSTED"
@@ -128,7 +130,7 @@ print([n["directory"] for s in d["shards"] for n in s["nodes"] if n["member"]==s
 du -sh "$D"/chain.db "$D"/shards/*/chain.db | tee -a "$R/summary.txt"
 rm -rf "$D"/chain.db "$D"/neighbor.db "$D"/shards
 "$NET" start "$TRUSTED"
-modes --catchup "$TRUSTED" --timeout 15m --report "$R/modes-3.json"
+modes --catchup "$TRUSTED" --wiped --timeout 15m --report "$R/modes-3.json"
 
 say "5. final modes check"
 sleep 10

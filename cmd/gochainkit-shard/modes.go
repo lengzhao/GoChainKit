@@ -39,6 +39,7 @@ type ShardModes struct {
 	Sources   []ModeSource   `json:"sources"`
 	Producers map[string]int `json:"producers"` // blocks 1..Height by producer
 	Fills     int            `json:"fills"`     // blocks carrying a timeout certificate
+	Empty     int            `json:"empty"`     // deterministic empty blocks (no producer, no signature)
 }
 
 // ModeSource is one node's view of the shard.
@@ -73,6 +74,7 @@ type CatchUp struct {
 
 type ShardCatch struct {
 	ID      uint64  `json:"id"`
+	From    uint64  `json:"from"` // height at the node's first API answer after restart
 	Target  uint64  `json:"target"`
 	Seconds float64 `json:"seconds"`
 	Rate    float64 `json:"blocksPerSecond"`
@@ -100,6 +102,7 @@ func runModes(ctx context.Context, args []string) error {
 	layoutPath := f.String("network", "data/shardnet/network.json", "network.json from init")
 	catchup := f.String("catchup", "", "member whose (freshly wiped and restarted) full node is timed until it reaches every shard's head")
 	timeout := f.Duration("timeout", 10*time.Minute, "catch-up limit")
+	wiped := f.Bool("wiped", false, "catch-up starts from genesis (databases removed); default: from the node's first answer")
 	out := f.String("report", "", "write the JSON report here")
 	if e := f.Parse(args); e != nil {
 		return e
@@ -117,7 +120,7 @@ func runModes(ctx context.Context, args []string) error {
 	}
 	d.rep = &ModesReport{Platform: d.layout.PlatformID, At: time.Now(), Shards: []ShardModes{}, Locals: []LocalTrust{}}
 	if *catchup != "" {
-		if e := d.catchUp(ctx, *catchup, *timeout); e != nil {
+		if e := d.catchUp(ctx, *catchup, *timeout, *wiped); e != nil {
 			return e
 		}
 	}
@@ -249,13 +252,35 @@ func (d *modes) compare(ctx context.Context, j uint64) {
 		if h.Fill {
 			sm.Fills++
 		}
-		if !members[h.Producer] {
+		if h.Empty {
+			sm.Empty++
+		}
+		if signerProblem(h, members) != "" {
 			bad++
 		}
 		h, e = d.c.block(ctx, api, h.Parent)
 	}
-	d.check(fmt.Sprintf("shard %d signers", j), e == nil && bad == 0, "%d blocks, producers %v, outsiders %d (%v)", height, sm.Producers, bad, e)
+	// Over the API this checks the authorized list and the presence of a
+	// proof; `signers` verifies the proofs offline.
+	d.check(fmt.Sprintf("shard %d signers", j), e == nil && bad == 0, "%d blocks, producers %v, unsigned empty %d, unlisted or unproven %d (%v)", height, sm.Producers, sm.Empty, bad, e)
 	d.rep.Shards = append(d.rep.Shards, sm)
+}
+
+// signerProblem judges one header against its shard's authorized members: an
+// empty block (every node derives it) must carry no proof; any other block
+// must name an authorized producer and carry a proof.
+func signerProblem(h header, members map[string]bool) string {
+	switch {
+	case h.Empty && h.Signed:
+		return "empty block carries a proof"
+	case h.Empty:
+		return ""
+	case !members[h.Producer]:
+		return fmt.Sprintf("producer %q not authorized", h.Producer)
+	case !h.Signed:
+		return "normal block without proof"
+	}
+	return ""
 }
 
 func (d *modes) hasLocal(j uint64) bool {
@@ -310,7 +335,7 @@ func (d *modes) trust(ctx context.Context) {
 
 // catchUp times member's full node (just restarted on empty databases) until
 // it holds every shard up to the head the network had when timing started.
-func (d *modes) catchUp(ctx context.Context, member string, limit time.Duration) error {
+func (d *modes) catchUp(ctx context.Context, member string, limit time.Duration, wiped bool) error {
 	var node *NodeLayout
 	for s := range d.layout.Shards {
 		for i := range d.layout.Shards[s].Nodes {
@@ -346,6 +371,7 @@ func (d *modes) catchUp(ctx context.Context, member string, limit time.Duration)
 	}
 	start := time.Now()
 	done := map[uint64]float64{}
+	from := map[uint64]uint64{}
 	var cpu []float64
 	for len(done) < len(apis) {
 		if time.Since(start) > limit {
@@ -355,7 +381,14 @@ func (d *modes) catchUp(ctx context.Context, member string, limit time.Duration)
 			if _, ok := done[j]; ok {
 				continue
 			}
-			if h, _, e := d.c.head(ctx, api); e == nil && h.Height >= targets[j] {
+			h, _, e := d.c.head(ctx, api)
+			if e != nil {
+				continue
+			}
+			if _, ok := from[j]; !ok && !wiped {
+				from[j] = min(h.Height, targets[j])
+			}
+			if h.Height >= targets[j] {
 				done[j] = time.Since(start).Seconds()
 			}
 		}
@@ -374,8 +407,9 @@ func (d *modes) catchUp(ctx context.Context, member string, limit time.Duration)
 	}
 	for _, j := range d.mf.IDs() {
 		sec := done[j]
-		cu.Shards = append(cu.Shards, ShardCatch{ID: j, Target: targets[j], Seconds: sec, Rate: float64(targets[j]) / max(sec, 0.001)})
-		cu.Blocks += targets[j]
+		n := targets[j] - from[j]
+		cu.Shards = append(cu.Shards, ShardCatch{ID: j, From: from[j], Target: targets[j], Seconds: sec, Rate: float64(n) / max(sec, 0.001)})
+		cu.Blocks += n
 		cu.Seconds = max(cu.Seconds, sec)
 	}
 	cu.Rate = float64(cu.Blocks) / max(cu.Seconds, 0.001)
@@ -383,6 +417,6 @@ func (d *modes) catchUp(ctx context.Context, member string, limit time.Duration)
 		cu.CPU += v / float64(len(cpu))
 	}
 	d.rep.CatchUp = cu
-	d.check("catch-up "+member, true, "%d blocks of %d shards in %.1fs (%.1f blocks/s, avg CPU %.0f%%)", cu.Blocks, len(apis), cu.Seconds, cu.Rate, cu.CPU)
+	d.check("catch-up "+member, true, "%d missing blocks of %d shards in %.1fs (%.1f blocks/s, avg CPU %.0f%%)", cu.Blocks, len(apis), cu.Seconds, cu.Rate, cu.CPU)
 	return nil
 }
