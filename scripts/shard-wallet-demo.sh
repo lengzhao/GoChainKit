@@ -48,6 +48,14 @@ if [ "${QUICK:-0}" = 1 ] && [ -z "${DEMO_DIR:-}" ]; then
 fi
 BIN="$DIR/bin"
 NETDIR="$DIR/net"
+# Both initial shards have activation slot zero. Derive K from the same
+# parameters used for init, independently of the gateway's response.
+SLOT_SECONDS=2
+DELAY_SECONDS=${DELAY_SECONDS:-4}
+if ! [[ "$DELAY_SECONDS" =~ ^[0-9]+$ ]]; then echo "invalid DELAY_SECONDS" >&2; exit 1; fi
+DELAY_SECONDS=$((10#$DELAY_SECONDS))
+if [ "$DELAY_SECONDS" = 0 ]; then DELAY_SECONDS=60; fi # shard.DefaultDelaySeconds
+export DEMO_DELAY_SLOTS=$((DELAY_SECONDS / SLOT_SECONDS))
 SHARDS=2 # the fee and transfer checks below are written for two chains
 VALIDATORS=${VALIDATORS:-4}
 GATEWAY_LISTEN=${GATEWAY_LISTEN:-127.0.0.1:28999}
@@ -77,7 +85,7 @@ echo "== build"
 
 echo "== network: $SHARDS shards × $VALIDATORS members, contracts on, neighbor delay ${DELAY_SECONDS:-4}s"
 "$NET" init --shards "$SHARDS" --validators "$VALIDATORS" --accounts 2 --balance 100coin --contracts --genesis-delay 6s \
-	--delay-seconds "${DELAY_SECONDS:-4}" --fee 1:1:3:1 --fee 2:2:5:2 \
+	--slot-seconds "$SLOT_SECONDS" --delay-seconds "$DELAY_SECONDS" --fee 1:1:3:1 --fee 2:2:5:2 \
 	--p2p-port "${P2P_PORT:-19600}" --api-port "${API_PORT:-18600}"
 "$NET" start
 "$BIN/gochainkit-shard" gateway --network "$NETDIR/network.json" --listen "$GATEWAY_LISTEN" >"$R/gateway.log" 2>&1 &

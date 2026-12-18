@@ -22,12 +22,12 @@ def hop(shard, block, final=False, **kw):
 
 def transfer(final=False):
     return {"origin": 1, "tx": TX, "dst": 2, "amount": "50", "status": "credited", "final": final,
-            "hops": [hop(1, "a" * 64, final), hop(2, "b" * 64, final, role="credited", slot="102", actualSlot="102")]}
+            "hops": [hop(1, "a" * 64, final), hop(2, "b" * 64, final, role="credited", height="102", slot="102", actualSlot="102")]}
 
 
 def message(status="success", final=False):
     return {"origin": 1, "tx": TX, "seq": 0, "dst": 2, "contract": "contract_pp", "status": status, "final": final,
-            "result": {"status": status, "gasUsed": 10}, "hops": [hop(1, "a" * 64, final), hop(2, "b" * 64, final, role="executed", slot="102", actualSlot="102")]}
+            "result": {"status": status, "gasUsed": 10}, "hops": [hop(1, "a" * 64, final), hop(2, "b" * 64, final, role="executed", height="102", slot="102", actualSlot="102")]}
 
 
 class Transfer(unittest.TestCase):
@@ -50,6 +50,23 @@ class Transfer(unittest.TestCase):
                     v = message("failed")
                     v["hops"][i].update(change)
                     self.assertTrue(dc.check_message(v, 1, TX, 0, 2, "contract_pp", "failed"))
+
+    def test_nondefault_delay(self):
+        v = transfer(True)
+        v["hops"][1].update(slot="130", actualSlot="130", height="130")
+        self.assertEqual(dc.check_transfer(v, 1, TX, 2, "50", True, delay_slots=30)[0], [])
+        self.assertTrue(self.errs(v, final=True))
+
+    def test_schedule_is_independent_of_gateway(self):
+        for mutation in ({"slot": "103", "actualSlot": "103", "height": "103"},
+                         {"height": "103"}, {"block": "0" * 64}):
+            for v in (transfer(True), message("success", True), message("failed", True)):
+                v["hops"][1].update(mutation)
+                with self.subTest(mutation=mutation, status=v["status"]):
+                    if "amount" in v:
+                        self.assertTrue(self.errs(v, final=True))
+                    else:
+                        self.assertTrue(dc.check_message(v, 1, TX, 0, 2, "contract_pp", v["status"], True))
 
     def test_restart_counterexample(self):
         # Review of 878401a: after the restart the gateway answered for

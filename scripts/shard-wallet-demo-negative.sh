@@ -6,6 +6,7 @@ ROOT=$PWD
 R=$(mktemp -d)
 trap 'rm -rf "$R"' EXIT
 GATEWAY=mock
+export DEMO_DELAY_SLOTS=2
 PP=pp
 die() { echo "FAIL $*" >&2; exit 1; }
 show() { cat >/dev/null; }

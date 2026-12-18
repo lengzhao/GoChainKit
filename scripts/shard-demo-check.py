@@ -17,11 +17,12 @@ it finality is not judged (arrival and finality are reported separately).
 Exit 1 with the reasons on any mismatch.
 """
 import json
-import sys
+import os
 import re
+import sys
 
 
-def _hops(v, origin, dst, errs, final, target_role):
+def _hops(v, origin, dst, errs, final, target_role, delay_slots):
     hops = v.get("hops")
     if not isinstance(hops, list) or len(hops) != 2:
         errs.append(f"want 2 hops (adjacent {origin}->{dst}), got {hops!r:.80}")
@@ -41,16 +42,19 @@ def _hops(v, origin, dst, errs, final, target_role):
             errs.append(f"hop {i} not found and verified: found={h.get('found')} verified={h.get('verified')}")
         if h.get("conflict") or h.get("error"):
             errs.append(f"hop {i} conflict={h.get('conflict')!r} error={h.get('error')!r}")
-        if not re.fullmatch(r"[a-f0-9]{64}", str(h.get("block"))) or not re.fullmatch(r"[1-9][0-9]*", str(h.get("height"))):
+        if not re.fullmatch(r"[a-f0-9]{64}", str(h.get("block"))) or h.get("block") == "0" * 64:
             errs.append(f"hop {i} has no processing block")
         if final and h.get("final") is not True:
             errs.append(f"hop {i} not final")
-    if not errs and int(hops[1]["slot"]) <= int(hops[0]["slot"]):
-        errs.append("target slot must follow source slot")
+        # Both demo shards start at genesis, so their activation slots are zero.
+        if str(h.get("height")) != slot:
+            errs.append(f"hop {i} height {h.get('height')} does not match slot {slot}")
+    if not errs and (delay_slots <= 0 or int(hops[1]["slot"]) != int(hops[0]["slot"]) + delay_slots):
+        errs.append(f"destination slot does not match configured delay of {delay_slots} slots")
     return hops
 
 
-def check_transfer(v, origin, tx, dst, amount, final=False):
+def check_transfer(v, origin, tx, dst, amount, final=False, delay_slots=2):
     errs = []
     if v.get("origin") != origin or str(v.get("tx", "")).lower() != tx.lower():
         errs.append(f"answer is about {v.get('origin')}/{v.get('tx')}, asked {origin}/{tx}")
@@ -60,13 +64,13 @@ def check_transfer(v, origin, tx, dst, amount, final=False):
         errs.append(f"status {v.get('status')!r}, want credited")
     if final and v.get("final") is not True:
         errs.append(f"final {v.get('final')!r}, want true")
-    hops = _hops(v, origin, dst, errs, final, "credited")
+    hops = _hops(v, origin, dst, errs, final, "credited", delay_slots)
     evidence = {"origin": v.get("origin"), "tx": str(v.get("tx", "")).lower(), "dst": v.get("dst"), "amount": str(v.get("amount")),
                 "status": v.get("status"), "hops": [[h.get("shard"), str(h.get("slot")), str(h.get("height")), h.get("block")] for h in hops]}
     return errs, evidence
 
 
-def check_message(v, origin, tx, seq, dst, contract, want, final=False):
+def check_message(v, origin, tx, seq, dst, contract, want, final=False, delay_slots=2):
     errs = []
     if v.get("origin") != origin or str(v.get("tx", "")).lower() != tx.lower() or v.get("seq") != seq:
         errs.append(f"answer is about {v.get('origin')}/{v.get('tx')}/{v.get('seq')}, asked {origin}/{tx}/{seq}")
@@ -79,21 +83,22 @@ def check_message(v, origin, tx, seq, dst, contract, want, final=False):
         errs.append(f"result.status {result.get('status')!r} disagrees with wanted {want}")
     if final and v.get("final") is not True:
         errs.append(f"final {v.get('final')!r}, want true")
-    _hops(v, origin, dst, errs, final, "executed")
+    _hops(v, origin, dst, errs, final, "executed", delay_slots)
     return errs
 
 
 def main(argv):
+    delay_slots = int(os.environ.get("DEMO_DELAY_SLOTS", "2"))
     final = "--final" in argv
     args = [a for a in argv if a != "--final"]
     kind, path = args[0], args[1]
     with open(path) as f:
         v = json.load(f)
     if kind == "transfer":
-        errs, ev = check_transfer(v, int(args[2]), args[3], int(args[4]), args[5], final)
+        errs, ev = check_transfer(v, int(args[2]), args[3], int(args[4]), args[5], final, delay_slots)
 
     elif kind == "message":
-        errs = check_message(v, int(args[2]), args[3], int(args[4]), int(args[5]), args[6], args[7], final)
+        errs = check_message(v, int(args[2]), args[3], int(args[4]), int(args[5]), args[6], args[7], final, delay_slots)
     else:
         sys.exit(f"unknown check {kind}")
     if errs:
