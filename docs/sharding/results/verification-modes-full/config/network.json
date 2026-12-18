@@ -1,0 +1,393 @@
+{
+  "platformId": "f5e5c33045c4d835a281132606825a6c829135f9ee4e171e31cb3bdfc5c8285b",
+  "manifest": "/tmp/s12f/net/platform.yaml",
+  "shards": [
+    {
+      "id": 1,
+      "network": "gck-shard/f5e5c33045c4d835a281132606825a6c829135f9ee4e171e31cb3bdfc5c8285b/1",
+      "faucet": {
+        "keystore": "/tmp/s12f/net/faucet",
+        "amount": "1000000000000",
+        "accounts": [
+          {
+            "key": "account-000",
+            "address": "1d52f111a0d1be33335fcc5cf9014d6856af92f523e39a63f0e1ff17b917e410"
+          },
+          {
+            "key": "account-001",
+            "address": "4d505cceb1edfeea136bc32bd6ae766978667e0f9bc5d07f173fc8643a66b182"
+          },
+          {
+            "key": "account-002",
+            "address": "ff9e9675acd2de903ff3750cb7437b0a37d18326c8e80b357fadbc926575b816"
+          },
+          {
+            "key": "account-003",
+            "address": "2f2a03c695e975d30d56d919adbdb282435390e6d203481f4be4a7548adf34c9"
+          },
+          {
+            "key": "account-004",
+            "address": "85e71cdd2c770cc4491b3c7e7674138fb2da79f87f6fae99d058d29d2fb5aac5"
+          },
+          {
+            "key": "account-005",
+            "address": "8d9d29709ff71738552fc91f9455f408a577a5140f058ae6037ed46f9dadac3f"
+          },
+          {
+            "key": "account-006",
+            "address": "a8bfaf5c90a601bc9133821724e13f5d9429894799ff984d487f4dfc9800b30d"
+          },
+          {
+            "key": "account-007",
+            "address": "2911a913625ae5a2229d0be2399041cc100c469cb85b4156176ea1cb422a6bd0"
+          }
+        ]
+      },
+      "nodes": [
+        {
+          "member": "s1-v00",
+          "peerId": "12D3KooWAn8QUQebJMa8iESsANLPUiXyNXxc3DLVQ7sMyCW4d1eA",
+          "p2p": "/ip4/127.0.0.1/tcp/41600",
+          "api": "http://127.0.0.1:42600",
+          "directory": "/tmp/s12f/net/nodes/s1-v00",
+          "config": "/tmp/s12f/net/nodes/s1-v00/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 2,
+              "p2p": "/ip4/127.0.0.1/tcp/43600",
+              "api": "http://127.0.0.1:44600"
+            },
+            {
+              "shard": 3,
+              "p2p": "/ip4/127.0.0.1/tcp/43601",
+              "api": "http://127.0.0.1:44601"
+            }
+          ]
+        },
+        {
+          "member": "s1-v01",
+          "peerId": "12D3KooWN3wQQR5KPJ4DHs5exDFtAqwyjcjn84ZbauEdUvNrcega",
+          "p2p": "/ip4/127.0.0.1/tcp/41601",
+          "api": "http://127.0.0.1:42601",
+          "directory": "/tmp/s12f/net/nodes/s1-v01",
+          "config": "/tmp/s12f/net/nodes/s1-v01/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 2,
+              "p2p": "/ip4/127.0.0.1/tcp/43602",
+              "api": "http://127.0.0.1:44602"
+            },
+            {
+              "shard": 3,
+              "p2p": "/ip4/127.0.0.1/tcp/43603",
+              "api": "http://127.0.0.1:44603"
+            }
+          ]
+        },
+        {
+          "member": "s1-v02",
+          "peerId": "12D3KooWJenF1wkw3or3g5RquHxqj4jSyS7Pc1wjzPf3ZTUQwpAZ",
+          "p2p": "/ip4/127.0.0.1/tcp/41602",
+          "api": "http://127.0.0.1:42602",
+          "directory": "/tmp/s12f/net/nodes/s1-v02",
+          "config": "/tmp/s12f/net/nodes/s1-v02/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 2,
+              "p2p": "/ip4/127.0.0.1/tcp/43604",
+              "api": "http://127.0.0.1:44604"
+            },
+            {
+              "shard": 3,
+              "p2p": "/ip4/127.0.0.1/tcp/43605",
+              "api": "http://127.0.0.1:44605"
+            }
+          ]
+        },
+        {
+          "member": "s1-v03",
+          "peerId": "12D3KooWNo67YYYTTc5APuoghfLMAVWoXsKwVSe5e7kUoVTkFYZz",
+          "p2p": "/ip4/127.0.0.1/tcp/41603",
+          "api": "http://127.0.0.1:42603",
+          "directory": "/tmp/s12f/net/nodes/s1-v03",
+          "config": "/tmp/s12f/net/nodes/s1-v03/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 2,
+              "p2p": "/ip4/127.0.0.1/tcp/43606",
+              "api": "http://127.0.0.1:44606"
+            },
+            {
+              "shard": 3,
+              "p2p": "/ip4/127.0.0.1/tcp/43607",
+              "api": "http://127.0.0.1:44607"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "network": "gck-shard/f5e5c33045c4d835a281132606825a6c829135f9ee4e171e31cb3bdfc5c8285b/2",
+      "faucet": {
+        "keystore": "/tmp/s12f/net/faucet",
+        "amount": "1000000000000",
+        "accounts": [
+          {
+            "key": "account-000",
+            "address": "1d52f111a0d1be33335fcc5cf9014d6856af92f523e39a63f0e1ff17b917e410"
+          },
+          {
+            "key": "account-001",
+            "address": "4d505cceb1edfeea136bc32bd6ae766978667e0f9bc5d07f173fc8643a66b182"
+          },
+          {
+            "key": "account-002",
+            "address": "ff9e9675acd2de903ff3750cb7437b0a37d18326c8e80b357fadbc926575b816"
+          },
+          {
+            "key": "account-003",
+            "address": "2f2a03c695e975d30d56d919adbdb282435390e6d203481f4be4a7548adf34c9"
+          },
+          {
+            "key": "account-004",
+            "address": "85e71cdd2c770cc4491b3c7e7674138fb2da79f87f6fae99d058d29d2fb5aac5"
+          },
+          {
+            "key": "account-005",
+            "address": "8d9d29709ff71738552fc91f9455f408a577a5140f058ae6037ed46f9dadac3f"
+          },
+          {
+            "key": "account-006",
+            "address": "a8bfaf5c90a601bc9133821724e13f5d9429894799ff984d487f4dfc9800b30d"
+          },
+          {
+            "key": "account-007",
+            "address": "2911a913625ae5a2229d0be2399041cc100c469cb85b4156176ea1cb422a6bd0"
+          }
+        ]
+      },
+      "nodes": [
+        {
+          "member": "s2-v00",
+          "peerId": "12D3KooWQLsDQ1EtxMVRAQC1XZrDENqPfhG38vgruX1EAdPJw4aQ",
+          "p2p": "/ip4/127.0.0.1/tcp/41700",
+          "api": "http://127.0.0.1:42700",
+          "directory": "/tmp/s12f/net/nodes/s2-v00",
+          "config": "/tmp/s12f/net/nodes/s2-v00/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 1,
+              "p2p": "/ip4/127.0.0.1/tcp/43608",
+              "api": "http://127.0.0.1:44608"
+            },
+            {
+              "shard": 3,
+              "p2p": "/ip4/127.0.0.1/tcp/43609",
+              "api": "http://127.0.0.1:44609"
+            }
+          ]
+        },
+        {
+          "member": "s2-v01",
+          "peerId": "12D3KooWSkQzhiudNwYzaWmc3YSStAySdRQVKDPScnroq42bfgpK",
+          "p2p": "/ip4/127.0.0.1/tcp/41701",
+          "api": "http://127.0.0.1:42701",
+          "directory": "/tmp/s12f/net/nodes/s2-v01",
+          "config": "/tmp/s12f/net/nodes/s2-v01/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 1,
+              "p2p": "/ip4/127.0.0.1/tcp/43610",
+              "api": "http://127.0.0.1:44610"
+            },
+            {
+              "shard": 3,
+              "p2p": "/ip4/127.0.0.1/tcp/43611",
+              "api": "http://127.0.0.1:44611"
+            }
+          ]
+        },
+        {
+          "member": "s2-v02",
+          "peerId": "12D3KooWKUF5vUGEfGvUuivmhB4dhu9pswc6gB1qJQxYd6EycbGZ",
+          "p2p": "/ip4/127.0.0.1/tcp/41702",
+          "api": "http://127.0.0.1:42702",
+          "directory": "/tmp/s12f/net/nodes/s2-v02",
+          "config": "/tmp/s12f/net/nodes/s2-v02/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 1,
+              "p2p": "/ip4/127.0.0.1/tcp/43612",
+              "api": "http://127.0.0.1:44612"
+            },
+            {
+              "shard": 3,
+              "p2p": "/ip4/127.0.0.1/tcp/43613",
+              "api": "http://127.0.0.1:44613"
+            }
+          ]
+        },
+        {
+          "member": "s2-v03",
+          "peerId": "12D3KooWStM9TD5JpSUjBx547ZV9RKBjnqBV8NDKQ2qAH45g5J9s",
+          "p2p": "/ip4/127.0.0.1/tcp/41703",
+          "api": "http://127.0.0.1:42703",
+          "directory": "/tmp/s12f/net/nodes/s2-v03",
+          "config": "/tmp/s12f/net/nodes/s2-v03/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 1,
+              "p2p": "/ip4/127.0.0.1/tcp/43614",
+              "api": "http://127.0.0.1:44614"
+            },
+            {
+              "shard": 3,
+              "p2p": "/ip4/127.0.0.1/tcp/43615",
+              "api": "http://127.0.0.1:44615"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "network": "gck-shard/f5e5c33045c4d835a281132606825a6c829135f9ee4e171e31cb3bdfc5c8285b/3",
+      "faucet": {
+        "keystore": "/tmp/s12f/net/faucet",
+        "amount": "1000000000000",
+        "accounts": [
+          {
+            "key": "account-000",
+            "address": "1d52f111a0d1be33335fcc5cf9014d6856af92f523e39a63f0e1ff17b917e410"
+          },
+          {
+            "key": "account-001",
+            "address": "4d505cceb1edfeea136bc32bd6ae766978667e0f9bc5d07f173fc8643a66b182"
+          },
+          {
+            "key": "account-002",
+            "address": "ff9e9675acd2de903ff3750cb7437b0a37d18326c8e80b357fadbc926575b816"
+          },
+          {
+            "key": "account-003",
+            "address": "2f2a03c695e975d30d56d919adbdb282435390e6d203481f4be4a7548adf34c9"
+          },
+          {
+            "key": "account-004",
+            "address": "85e71cdd2c770cc4491b3c7e7674138fb2da79f87f6fae99d058d29d2fb5aac5"
+          },
+          {
+            "key": "account-005",
+            "address": "8d9d29709ff71738552fc91f9455f408a577a5140f058ae6037ed46f9dadac3f"
+          },
+          {
+            "key": "account-006",
+            "address": "a8bfaf5c90a601bc9133821724e13f5d9429894799ff984d487f4dfc9800b30d"
+          },
+          {
+            "key": "account-007",
+            "address": "2911a913625ae5a2229d0be2399041cc100c469cb85b4156176ea1cb422a6bd0"
+          }
+        ]
+      },
+      "nodes": [
+        {
+          "member": "s3-v00",
+          "peerId": "12D3KooWGqWvyzXGae3QXV4ukgn2dEY76ZqgMxLxyoHPXJNXQUmE",
+          "p2p": "/ip4/127.0.0.1/tcp/41800",
+          "api": "http://127.0.0.1:42800",
+          "directory": "/tmp/s12f/net/nodes/s3-v00",
+          "config": "/tmp/s12f/net/nodes/s3-v00/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 1,
+              "p2p": "/ip4/127.0.0.1/tcp/43616",
+              "api": "http://127.0.0.1:44616"
+            },
+            {
+              "shard": 2,
+              "p2p": "/ip4/127.0.0.1/tcp/43617",
+              "api": "http://127.0.0.1:44617"
+            }
+          ]
+        },
+        {
+          "member": "s3-v01",
+          "peerId": "12D3KooWHKbSFQBVdDobfoKhDBmS8TMz2AkLaotuUsZGVG3bPYfi",
+          "p2p": "/ip4/127.0.0.1/tcp/41801",
+          "api": "http://127.0.0.1:42801",
+          "directory": "/tmp/s12f/net/nodes/s3-v01",
+          "config": "/tmp/s12f/net/nodes/s3-v01/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 1,
+              "p2p": "/ip4/127.0.0.1/tcp/43618",
+              "api": "http://127.0.0.1:44618"
+            },
+            {
+              "shard": 2,
+              "p2p": "/ip4/127.0.0.1/tcp/43619",
+              "api": "http://127.0.0.1:44619"
+            }
+          ]
+        },
+        {
+          "member": "s3-v02",
+          "peerId": "12D3KooWDt6xKppPGHu6nwpGdyBdzUfDYXkrnKXs3R9Bo7UT6smc",
+          "p2p": "/ip4/127.0.0.1/tcp/41802",
+          "api": "http://127.0.0.1:42802",
+          "directory": "/tmp/s12f/net/nodes/s3-v02",
+          "config": "/tmp/s12f/net/nodes/s3-v02/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 1,
+              "p2p": "/ip4/127.0.0.1/tcp/43620",
+              "api": "http://127.0.0.1:44620"
+            },
+            {
+              "shard": 2,
+              "p2p": "/ip4/127.0.0.1/tcp/43621",
+              "api": "http://127.0.0.1:44621"
+            }
+          ]
+        },
+        {
+          "member": "s3-v03",
+          "peerId": "12D3KooW9rdaNGNfL5jirhU7H8Ha4S83EWC1Fv7vjKgRC9iVJ64L",
+          "p2p": "/ip4/127.0.0.1/tcp/41803",
+          "api": "http://127.0.0.1:42803",
+          "directory": "/tmp/s12f/net/nodes/s3-v03",
+          "config": "/tmp/s12f/net/nodes/s3-v03/node.yaml",
+          "verify": "full",
+          "follow": [
+            {
+              "shard": 1,
+              "p2p": "/ip4/127.0.0.1/tcp/43622",
+              "api": "http://127.0.0.1:44622"
+            },
+            {
+              "shard": 2,
+              "p2p": "/ip4/127.0.0.1/tcp/43623",
+              "api": "http://127.0.0.1:44623"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "followP2pPort": 43600,
+  "followApiPort": 44600,
+  "nextFollow": 24
+}

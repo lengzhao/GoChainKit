@@ -252,20 +252,35 @@ func (d *modes) compare(ctx context.Context, j uint64) {
 		if h.Fill {
 			sm.Fills++
 		}
-		switch {
-		case h.Empty:
-			// Every node derives the empty block itself; nobody signs it.
+		if h.Empty {
 			sm.Empty++
-			if h.Signed {
-				bad++
-			}
-		case !members[h.Producer]:
+		}
+		if signerProblem(h, members) != "" {
 			bad++
 		}
 		h, e = d.c.block(ctx, api, h.Parent)
 	}
-	d.check(fmt.Sprintf("shard %d signers", j), e == nil && bad == 0, "%d blocks, producers %v, unsigned empty %d, outsiders %d (%v)", height, sm.Producers, sm.Empty, bad, e)
+	// Over the API this checks the authorized list and the presence of a
+	// proof; `signers` verifies the proofs offline.
+	d.check(fmt.Sprintf("shard %d signers", j), e == nil && bad == 0, "%d blocks, producers %v, unsigned empty %d, unlisted or unproven %d (%v)", height, sm.Producers, sm.Empty, bad, e)
 	d.rep.Shards = append(d.rep.Shards, sm)
+}
+
+// signerProblem judges one header against its shard's authorized members: an
+// empty block (every node derives it) must carry no proof; any other block
+// must name an authorized producer and carry a proof.
+func signerProblem(h header, members map[string]bool) string {
+	switch {
+	case h.Empty && h.Signed:
+		return "empty block carries a proof"
+	case h.Empty:
+		return ""
+	case !members[h.Producer]:
+		return fmt.Sprintf("producer %q not authorized", h.Producer)
+	case !h.Signed:
+		return "normal block without proof"
+	}
+	return ""
 }
 
 func (d *modes) hasLocal(j uint64) bool {

@@ -73,7 +73,8 @@ say "network: $SHARDS shards × $VALIDATORS members ($LOCALS local per shard), D
 gw=$!
 sleep 40
 
-say "1. load: $RATE tx/s per shard for ${LOAD}s, cross-shard transfers"
+if [ "${CROSS:-1}" = 1 ]; then cross=", cross-shard transfers"; else cross=", no cross-shard transfers (CROSS=0)"; fi
+say "1. load: $RATE tx/s per shard for ${LOAD}s$cross"
 load "$LOAD" 1
 # account-007 is not a load sender (bench --accounts 6); the recipient is a
 # fresh address, so its balance grows only by these transfers.
@@ -97,7 +98,7 @@ d=json.load(open(sys.argv[1]))
 for s in d["shards"]:
     for n in s["nodes"]:
         if n.get("verify")=="full": print(n["member"]); raise SystemExit' "$SHARDNET_DIR/network.json")
-say "3. trusted full node $TRUSTED down for ${OUTAGE}s under load"
+say "3. full node $TRUSTED down for ${OUTAGE}s under load"
 load "$OUTAGE" 2
 "$NET" stop "$TRUSTED"
 before=$("$NET" status | awk 'NR>1 && $3!="-" {print $1, $3}')
