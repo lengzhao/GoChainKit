@@ -53,6 +53,7 @@ type Layout struct {
 
 // ExpandStride bounds the shards a network can register at run time.
 const ExpandStride = 100
+
 type ShardLayout struct {
 	ID      uint64       `json:"id"`
 	Network string       `json:"network"`

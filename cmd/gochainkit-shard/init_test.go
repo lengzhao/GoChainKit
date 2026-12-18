@@ -91,9 +91,10 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			// Seeds: the other members, one reverse dial to a follower, plus every
-			// member of the other shard it follows as a full node.
-			if c := strings.Count(string(cfg), "/p2p/"); c != 3+1+4 || n.Verify != shard.VerifyFull || len(n.Follow) != 1 {
+			// Seeds: the other members, one reverse dial to a follower, every
+			// member of the other shard it follows as a full node, and the
+			// other 7 full nodes' expansion bases.
+			if c := strings.Count(string(cfg), "/p2p/"); c != 3+1+4+7 || n.Verify != shard.VerifyFull || len(n.Follow) != 1 || n.Expand == nil {
 				t.Fatalf("%s has %d seeds", n.Member, c)
 			}
 			other := layout.Shards[2-sl.ID].Nodes[i]

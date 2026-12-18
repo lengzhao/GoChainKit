@@ -101,10 +101,13 @@ func (p *Protocol) Layout() *shardcap.Layout {
 // node's adopted activation table under a dynamic topology. Beyond the
 // adopted horizon it fails with shardcap.ErrUnavailable: the block must wait
 // rather than be built or judged on a topology that may miss a shard.
+//
+// The genesis (height 0) is fixed by the configured layout, which lists the
+// shard itself and every neighbor active at its activation slot.
 func (p *Protocol) layoutAt(height uint64) (*shardcap.Layout, uint64, error) {
 	slot, e := p.cfg.Shard.Slot(height)
-	if e != nil {
-		return nil, 0, e
+	if e != nil || height == 0 {
+		return p.cfg.Shard, slot, e
 	}
 	l, e := shardcap.At(p.cfg.Shard, p.cfg.Topology, slot)
 	return l, slot, e

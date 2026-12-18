@@ -82,10 +82,11 @@ func NewTopology(c TopologyConfig, _ struct{}) (*Topology, error) {
 		if f.Platform != t.platform {
 			return nil, fmt.Errorf("topology %s belongs to platform %s, not %s", c.File, f.Platform, t.platform)
 		}
-		if t.mf, e = Adopt(mf, f.Registrations); e != nil {
+		t.horizon = max(t.horizon, f.Horizon)
+		if t.mf, e = AdoptThrough(mf, f.Registrations, t.horizon); e != nil {
 			return nil, fmt.Errorf("topology %s: %w", c.File, e)
 		}
-		t.regs, t.horizon = f.Registrations, max(t.horizon, f.Horizon)
+		t.regs = f.Registrations
 	}
 	if t.table, t.specs, e = identityTable(t.mf); e != nil {
 		return nil, fmt.Errorf("topology: %w", e)
@@ -188,7 +189,8 @@ func (t *Topology) Ordinal(id uint64) (int, bool) {
 // Advance adopts regs, the complete registry in the state of the root block
 // finalized at slot final, and moves the horizon to final + publicity. The
 // registry only grows; a registration that contradicts an adopted one, or a
-// configured shard the finalized root does not list, is an error and leaves
+// configured shard the finalized root does not list by the time the horizon
+// reaches its activation, is an error and leaves
 // the topology (and so every shard's progress past the horizon) unchanged.
 // It returns the shards it added. Repeating a notification is a no-op.
 func (t *Topology) Advance(ctx context.Context, regs []account.Registration, final uint64) ([]uint64, error) {
@@ -196,7 +198,7 @@ func (t *Topology) Advance(ctx context.Context, regs []account.Registration, fin
 	mf, old, oldHorizon := t.mf, t.regs, t.horizon
 	t.mu.RUnlock()
 	next := horizon(final, t.publicity)
-	grown, e := Adopt(mf, regs)
+	grown, e := AdoptThrough(mf, regs, max(next, oldHorizon))
 	if e != nil {
 		return nil, e
 	}

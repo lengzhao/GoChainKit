@@ -344,7 +344,13 @@ func NestedGraph(mf *Manifest, id uint64, dir string, ep Endpoint, key string) (
 	p["keys"] = plugin("keystore/encrypted-file", map[string]any{"directory": filepath.Join(dir, "keys")}, m("secret", "key-secret"))
 	p["neighbor-hub"] = plugin("shard/attached-hub", map[string]any{"key": key}, nil)
 	p["topology"] = plugin("shard/attached-topology", map[string]any{"key": key}, nil)
-	return p, nil
+	// The same plain JSON shapes a node config decodes to.
+	raw, e := json.Marshal(p)
+	if e != nil {
+		return nil, e
+	}
+	var out map[string]any
+	return out, json.Unmarshal(raw, &out)
 }
 
 type attachConfig struct {
