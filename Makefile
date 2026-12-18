@@ -1,4 +1,4 @@
-.PHONY: build vet test race fmt bench bench-smoke rules dependencies dependencies-test dependencies-negative ci
+.PHONY: build vet test race fmt bench bench-smoke rules dependencies dependencies-test dependencies-negative convergence-test ci
 
 # Pinned Prometheus tooling. Override with a docker wrapper, e.g.
 #   make rules PROMTOOL="docker run --rm -v $$PWD:/w -w /w --entrypoint promtool prom/prometheus:$(PROMETHEUS_VERSION)"
@@ -65,7 +65,10 @@ dependencies:
 dependencies-test:
 	python3 scripts/check-dependencies-test.py
 
+convergence-test:
+	python3 scripts/shardnet-convergence-test.py
+
 dependencies-negative:
 	python3 scripts/check-dependencies-negative.py
 
-ci: dependencies dependencies-test fmt build vet race rules
+ci: dependencies dependencies-test convergence-test fmt build vet race rules
