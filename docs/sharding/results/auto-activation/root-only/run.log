@@ -1,0 +1,70 @@
+== build
+== network: root only x 4 full members, neighbor delay 4s, publicity 15 slots
+platform 4736004c62ace371ff87e907e872d9b70afbf0d0c33103f4d561829c1427af0c: 1 shard(s) × 4 members, genesis 2026-12-19T01:07:00+08:00 (slot 2s)
+manifest: ~/.agentdock/instance/work/p03-runs/run5/net/platform.yaml
+layout:   ~/.agentdock/instance/work/p03-runs/run5/net/network.json
+started 4 member(s)
+
+== 1. root registers shard 3; nodes adopt it from finalized root blocks only
+shard 3: requested child of 1, activation slot 41, tx c8c90cd6bc9e3f0e11548f621c9972770e22cc3e8ea20c90bd95d34e337e8da8
+shard 3 registered on the root; running full nodes adopt it once the root block is final and start it at slot 41; run `gochainkit-shard expand` to configure its members
+registered at root slot 6, activation 41
+samples: 19 registered-but-not-final (not adopted, horizon below activation), 5 adopted (root final >= 6)
+PASS shard 3 (right child of 1; IDs {1,3}) registered at root slot 6 for slot 41; early activation rejected (422); every root node adopted it only from a finalized root block: samples: 19 registered-but-not-final (not adopted, horizon below activation), 5 adopted (root final >= 6)
+
+== 2. s1-v03 goes offline before slot 41
+s1-v03 stopped (TERM)
+PASS s1-v03 stopped at root height 9 < 41
+
+== 3. configure and start only the new members
+platform 4736004c62ace371ff87e907e872d9b70afbf0d0c33103f4d561829c1427af0c unchanged; shards [1 3] (added [3]); running nodes adopted them already, start the new members
+started 4 member(s)
+PASS expand wrote configs only for s3-v00 s3-v01 s3-v02 s3-v03; running members untouched
+
+== 4. shard 3 activates at slot 41
+s1-v00 serves shard 3 at http://127.0.0.1:38900 (height 8)
+s1-v01 serves shard 3 at http://127.0.0.1:39000 (height 9)
+s1-v02 serves shard 3 at http://127.0.0.1:39100 (height 9)
+40 right link: None
+41 right link: {'ref': '', 'out': 'chN5d4uDrP9IQLiw'}
+43 right link: {'ref': 'rA/+/JCAunmXXkVF', 'out': 'rUA5oT5pK09Twg4j'}
+49 right link: {'ref': 'tl50iM7WJq/VDhFK', 'out': '0gmw7EyDbocv9bhX'}
+$ gochainkit-wallet account balance --all --key account-000
+$ gochainkit-wallet account transfer --shard 1 --dst-shard 3 --key account-000 --to 174793e5c432fce05c27682b6b1091a9f739eb14766d38bfaf2987a176b910dd --amount 50 --wait --timeout 2m --observe-timeout 3m
+$ gochainkit-wallet account balance --all --key account-000
+PASS shard 3 producing on its members and executed by every running node; root links reference it from slot 41; gateway routes to it; 1 -> 3 transfer of 50 credited and tracked
+
+== 5. s1-v03 restarts after the activation slot
+started 1 member(s)
+PASS s1-v03 caught up on root (54) and adopted shard 3 after restart (height 13 at http://127.0.0.1:39200)
+
+== 6. shard 3 registers its right child 7
+shard 7: requested child of 3, activation slot 91, tx 0dbd8695cbbc9178dd4ef12f7cba4ddff59857527b4060932f7d3b9d6090b922
+shard 7 registered on the root; running full nodes adopt it once the root block is final and start it at slot 91; run `gochainkit-shard expand` to configure its members
+platform 4736004c62ace371ff87e907e872d9b70afbf0d0c33103f4d561829c1427af0c unchanged; shards [1 3 7] (added [7]); running nodes adopted them already, start the new members
+started 4 member(s)
+s1-v00 serves shard 7 at http://127.0.0.1:38901 (height 8)
+s1-v01 serves shard 7 at http://127.0.0.1:39001 (height 8)
+s1-v02 serves shard 7 at http://127.0.0.1:39101 (height 8)
+s1-v03 serves shard 7 at http://127.0.0.1:39201 (height 8)
+PASS shard 7 (IDs {1,3,7}) activated at slot 91 under a shard that was itself adopted at run time; second expansion port offset in use
+
+== 7. no restarts, same topology, convergence
+s1-v00 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+s1-v01 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+s1-v02 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+s1-v03 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+s3-v00 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+s3-v01 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+s3-v02 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+s3-v03 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+s7-v00 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+s7-v01 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+s7-v02 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+s7-v03 [(1, 0, '5f1052b3f8351ee999914f0c55a58ba315168af4eccaefa1da89003658785ae1', None), (3, 41, 'ac0ffefc9080ba79975e454531f6f211bd9d8311d575d3b20d7270a8a5701452', 6), (7, 91, '6a08388cfc9f839733d10b1d8ab43a35d3560f13309ebcbff5f5720dac767eb5', 56)]
+shard 1: 12 replicas agree at finalized height 101: 6e7a87ccc49d6a4a070698db11b0288e7358b544b69375c5b281170a188eca0f (5 common checkpoints verified)
+shard 3: 12 replicas agree at finalized height 60: 1ba845b5f2f5f7ca4430373378eed4ac8cbf768eb30b94911cbb270853be60e4 (4 common checkpoints verified)
+shard 7: 12 replicas agree at finalized height 10: 4a2dd97b6625a11a433830e0d4c8d961f2689864ec17353bbdecff04b5d9ac6c (4 common checkpoints verified)
+PASS original members kept their processes; 12 nodes report one topology; every replica of every shard finalized and agreed on new blocks
+Auto-activation demo complete: ~/.agentdock/instance/work/p03-runs/run5/reports/auto-activate.json
+scripts/shard-auto-activate-demo.sh: line 55: 84414 Terminated: 15          sample_topology > "$R/topology-samples.jsonl"

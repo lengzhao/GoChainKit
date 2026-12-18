@@ -1,0 +1,2 @@
+shard 3: requested child of 1, activation slot 41, tx c8c90cd6bc9e3f0e11548f621c9972770e22cc3e8ea20c90bd95d34e337e8da8
+shard 3 registered on the root; running full nodes adopt it once the root block is final and start it at slot 41; run `gochainkit-shard expand` to configure its members

@@ -1,29 +1,30 @@
 #!/usr/bin/env bash
 # Automatic shard activation drill (docs/sharding/root-management.md §3,
 # 分片 P0-3). Full verification only: every node runs every shard. Starts a
-# root-only network of VALIDATORS members and, without restarting or
-# reconfiguring any running node:
-#   1. the root registers shard CHILD (3, right child of 1: sparse IDs);
+# network of SHARDS initial shards (default 1: root only) × VALIDATORS
+# members and, without restarting or reconfiguring any running node:
+#   1. the root registers shard CHILD = 2·PARENT+1 (right child: sparse IDs);
 #      every root node's GET /v1/shards/topology lists it only once its
 #      registering root block is final on that node (sampled throughout);
 #   2. member OFFLINE stops before the activation slot;
 #   3. `gochainkit-shard expand` only configures the new members, which
 #      start; the running nodes already execute CHILD on their expansion
 #      ports, and the gateway routes to it after its next refresh;
-#   4. CHILD produces from its activation slot; a 1 -> CHILD transfer is
-#      credited and tracked by the gateway; parent links reference CHILD;
+#   4. CHILD produces from its activation slot; a PARENT -> CHILD transfer is
+#      credited and tracked by the gateway; PARENT's links reference CHILD;
 #   5. OFFLINE restarts after the activation slot and catches up on both
 #      shards with the same topology;
-#   6. (SECOND=1) CHILD registers its own right child GRANDCHILD
-#      (2·CHILD+1 = 7), which the same running nodes start on the next
-#      expansion ports;
+#   6. (SECOND=1) CHILD registers its own right child GRANDCHILD =
+#      2·CHILD+1, which the same running nodes start on the next expansion
+#      ports;
 #   7. every original node kept its process (PID) and kept producing; all
 #      replicas agree on new finalized blocks of every shard
 #      (shardnet-convergence.py) and report the same topology.
 # Report: $DIR/reports/auto-activate.json. Environment: DEMO_DIR,
-# VALIDATORS (4), PUBLICITY (15 slots), EXTRA (20 slots), DELAY_SECONDS (4),
+# SHARDS (1), PARENT (1), VALIDATORS (4), PUBLICITY (15 slots), EXTRA (20
+# slots), DELAY_SECONDS (4),
 # OFFLINE (s1-v03), SECOND (1), P2P_PORT/API_PORT, FOLLOW_P2P/FOLLOW_API,
-# EXPAND_P2P/EXPAND_API, GATEWAY_LISTEN; KEEP=1 leaves the network running.
+# EXPAND_PORT, GATEWAY_LISTEN; KEEP=1 leaves the network running.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -36,8 +37,10 @@ EXTRA=${EXTRA:-20}
 DELAY_SECONDS=${DELAY_SECONDS:-4}
 OFFLINE=${OFFLINE:-s1-v03}
 SECOND=${SECOND:-1}
-CHILD=3
-GRANDCHILD=7
+SHARDS=${SHARDS:-1}
+PARENT=${PARENT:-1}
+CHILD=$((2 * PARENT + 1))
+GRANDCHILD=$((2 * CHILD + 1))
 GATEWAY_LISTEN=${GATEWAY_LISTEN:-127.0.0.1:28997}
 GATEWAY="http://$GATEWAY_LISTEN"
 export GOCHAINKIT_KEYSTORE_PASSWORD=${GOCHAINKIT_KEYSTORE_PASSWORD:-development-only-change-me}
@@ -68,6 +71,12 @@ json_of() { curl -fsS --max-time 3 "$1"; }
 shard_api() { python3 -c 'import json,sys; s=[x for x in json.load(open(sys.argv[1]))["shards"] if x["id"]==int(sys.argv[2])][0]; print(s["nodes"][int(sys.argv[3])]["api"])' "$NETDIR/network.json" "$1" "$2"; }
 members_of() { python3 -c 'import json,sys; print(" ".join(n["member"] for s in json.load(open(sys.argv[1]))["shards"] if s["id"]==int(sys.argv[2]) for n in s["nodes"]))' "$NETDIR/network.json" "$1"; }
 root_apis() { python3 -c 'import json,sys; print(" ".join(n["api"] for s in json.load(open(sys.argv[1]))["shards"] if s["id"]==1 for n in s["nodes"]))' "$NETDIR/network.json"; }
+# root_of <member>: the API where the member's node serves the root chain,
+# next to GET /v1/shards/topology.
+root_of() { python3 -c 'import json,sys
+for s in json.load(open(sys.argv[1]))["shards"]:
+    for n in s["nodes"]:
+        if n["member"]==sys.argv[2]: print(n["api"] if s["id"]==1 else [f["api"] for f in n["follow"] if f["shard"]==1][0])' "$NETDIR/network.json" "$1"; }
 api_of() { python3 -c 'import json,sys; print([n["api"] for s in json.load(open(sys.argv[1]))["shards"] for n in s["nodes"] if n["member"]==sys.argv[2]][0])' "$NETDIR/network.json" "$1"; }
 account_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["shards"][0]["faucet"]["accounts"][int(sys.argv[2])][sys.argv[3]])' "$NETDIR/network.json" "$1" "$2"; }
 row_of() { python3 -c 'import json,sys; print([r for r in json.load(sys.stdin) if r["shard"]==int(sys.argv[1])][0][sys.argv[2]])' "$1" "$2"; }
@@ -135,27 +144,28 @@ PY
 echo "== build"
 (cd "$ROOT" && go build -o "$BIN/" ./cmd/gochainkit ./cmd/gochainkit-shard ./cmd/gochainkit-wallet)
 
-echo "== network: root only x $VALIDATORS full members, neighbor delay ${DELAY_SECONDS}s, publicity $PUBLICITY slots"
-"$NET" init --shards 1 --validators "$VALIDATORS" --accounts 2 --genesis-delay 6s --delay-seconds "$DELAY_SECONDS" \
+echo "== network: $SHARDS initial shard(s) x $VALIDATORS full members, neighbor delay ${DELAY_SECONDS}s, publicity $PUBLICITY slots"
+"$NET" init --shards "$SHARDS" --validators "$VALIDATORS" --accounts 2 --genesis-delay 6s --delay-seconds "$DELAY_SECONDS" \
 	--publicity-slots "$PUBLICITY" --create-fee 1000 --p2p-port "${P2P_PORT:-29900}" --api-port "${API_PORT:-28900}" \
 	--follow-p2p-port "${FOLLOW_P2P:-29950}" --follow-api-port "${FOLLOW_API:-28950}" \
-	--expand-p2p-port "${EXPAND_P2P:-39900}" --expand-api-port "${EXPAND_API:-38900}"
+	--expand-port "${EXPAND_PORT:-40000}"
 "$NET" start
 API=$(shard_api 1 0)
-for m in $(members_of 1); do wait_height "$(api_of "$m")" 3 120; done
+PAPI=$(shard_api "$PARENT" 0)
+ORIGINAL=$(for s in $(seq 1 "$SHARDS"); do members_of "$s"; done | tr '\n' ' ')
+for m in $ORIGINAL; do wait_height "$(api_of "$m")" 3 120; done
 start_gateway
-ORIGINAL=$(members_of 1)
 for m in $ORIGINAL; do pid_of "$m" >"$R/pid-$m"; done
 A=$(account_of 0 key); AADDR=$(account_of 0 address)
 sample_topology >"$R/topology-samples.jsonl" &
 sampler=$!
 
 echo; echo "== 1. root registers shard $CHILD; nodes adopt it from finalized root blocks only"
-if out=$("$SHARD" create --network "$NETDIR/network.json" --wait 0 --parent 1 --right --account 1 --activation "$(( $(height "$API") + 2 ))" 2>&1); then
+if out=$("$SHARD" create --network "$NETDIR/network.json" --wait 0 --parent "$PARENT" --right --account 1 --activation "$(( $(height "$API") + 2 ))" 2>&1); then
 	die "activation inside the publicity period accepted: $out"
 fi
 grep -q 422 <<<"$out" || die "early activation: $out"
-"$SHARD" create --network "$NETDIR/network.json" --parent 1 --right --account 1 --extra-slots "$EXTRA" | tee "$R/create.txt"
+"$SHARD" create --network "$NETDIR/network.json" --parent "$PARENT" --right --account 1 --extra-slots "$EXTRA" | tee "$R/create.txt"
 ACT=$(sed -n 's/.*activation slot \([0-9]*\).*/\1/p' "$R/create.txt" | head -1)
 [ -n "$ACT" ] || die "no activation slot"
 REG=$(json_of "$API/v1/shards/registry")
@@ -183,7 +193,7 @@ for line in open(path):
 print(f"samples: {pending} registered-but-not-final (not adopted, horizon below activation), {adopted} adopted (root final >= {rslot})")
 PY
 cat "$R/finality-check.txt"
-pass "shard $CHILD (right child of 1; IDs {1,$CHILD}) registered at root slot $RSLOT for slot $ACT; early activation rejected (422); every root node adopted it only from a finalized root block: $(cat "$R/finality-check.txt")"
+pass "shard $CHILD (right child of $PARENT; IDs {$(seq 1 "$SHARDS" | paste -sd, -),$CHILD}) registered at root slot $RSLOT for slot $ACT; early activation rejected (422); every root node adopted it only from a finalized root block: $(cat "$R/finality-check.txt")"
 
 echo; echo "== 2. $OFFLINE goes offline before slot $ACT"
 "$NET" stop "$OFFLINE"
@@ -205,20 +215,20 @@ wait_height "$API" $((ACT + 2 * (DELAY_SECONDS / 2) + 4)) $(( (ACT - NOW) * 3 + 
 for m in $(members_of "$CHILD"); do wait_height "$(api_of "$m")" 3 90; done
 for m in $ORIGINAL; do
 	[ "$m" = "$OFFLINE" ] && continue
-	u=$(wait_served "$(api_of "$m")" "$CHILD" 60)
+	u=$(wait_served "$(root_of "$m")" "$CHILD" 60)
 	echo "$m serves shard $CHILD at $u (height $(height "$u"))"
 done
 for _ in $(seq 30); do curl -fsS "$GATEWAY/v1/shards/$CHILD/chain/head" >/dev/null 2>&1 && break; sleep 1; done
 curl -fsS "$GATEWAY/v1/shards/$CHILD/chain/head" >"$R/gateway-child-head.json" || die "gateway has no route to shard $CHILD"
-# Parent links: the root block at slot ACT+K references CHILD's genesis and
+# Parent links: PARENT's block at slot ACT+K references CHILD's genesis and
 # later ones CHILD's blocks (header Links[Right]).
-python3 - "$API" "$ACT" "$((DELAY_SECONDS / 2))" "$(height "$API")" >"$R/links.txt" <<'PY' || die "root links to shard 3"
+python3 - "$PAPI" "$ACT" "$((DELAY_SECONDS / 2))" "$(height "$PAPI")" "$PARENT" >"$R/links.txt" <<'PY' || die "shard $PARENT links to shard $CHILD"
 import json, sys, base64, urllib.request
-api, act, k, top = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4])
+api, act, k, top, parent = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 def block(h):
-    with urllib.request.urlopen(f"{api}/v1/shards/1/heights/{h}", timeout=3) as r:
+    with urllib.request.urlopen(f"{api}/v1/shards/{parent}/heights/{h}", timeout=3) as r:
         c = json.load(r)
-    with urllib.request.urlopen(f"{api}/v1/shards/1/blocks/{c['ids'][0]}", timeout=3) as r:
+    with urllib.request.urlopen(f"{api}/v1/shards/{parent}/blocks/{c['ids'][0]}", timeout=3) as r:
         return json.load(r)
 for h in (act - 1, act, act + k, top - 1):
     links = json.loads(base64.b64decode(block(h)["raw"]))["Header"]["Links"]
@@ -233,18 +243,18 @@ for h in (act - 1, act, act + k, top - 1):
 PY
 cat "$R/links.txt"
 wallet balance --all --key "$A" >"$R/balances-before.json"
-wallet transfer --shard 1 --dst-shard "$CHILD" --key "$A" --to "$AADDR" --amount 50 --wait --timeout 2m --observe-timeout 3m >"$R/xtransfer.json"
+wallet transfer --shard "$PARENT" --dst-shard "$CHILD" --key "$A" --to "$AADDR" --amount 50 --wait --timeout 2m --observe-timeout 3m >"$R/xtransfer.json"
 wallet balance --all --key "$A" >"$R/balances-after.json"
 [ "$(row_of "$CHILD" balance <"$R/balances-after.json")" = 50 ] || die "shard $CHILD credit"
 X=$(cat "$R/xtransfer.json")
 [ "$(field "$X" transfer.status.status)" = credited ] && [ "$(( $(field "$X" transfer.status.hops.1.height) + ACT ))" -eq "$(field "$X" transfer.status.hops.1.slot)" ] || die "gateway tracking of the credit on shard $CHILD"
-pass "shard $CHILD producing on its members and executed by every running node; root links reference it from slot $ACT; gateway routes to it; 1 -> $CHILD transfer of 50 credited and tracked"
+pass "shard $CHILD producing on its members and executed by every running node; shard $PARENT links reference it from slot $ACT; gateway routes to it; $PARENT -> $CHILD transfer of 50 credited and tracked"
 
 echo; echo "== 5. $OFFLINE restarts after the activation slot"
 "$NET" start "$OFFLINE"
 OAPI=$(api_of "$OFFLINE")
 wait_height "$OAPI" "$(height "$API")" 180
-OU=$(wait_served "$OAPI" "$CHILD" 180)
+OU=$(wait_served "$(root_of "$OFFLINE")" "$CHILD" 180)
 wait_height "$OU" "$(( $(height "$(api_of "$(members_of "$CHILD" | cut -d' ' -f1)")") - 2 ))" 180
 pass "$OFFLINE caught up on root ($(height "$OAPI")) and adopted shard $CHILD after restart (height $(height "$OU") at $OU)"
 
@@ -257,10 +267,10 @@ if [ "$SECOND" = 1 ]; then
 	wait_height "$API" $((ACT2 + 2 * (DELAY_SECONDS / 2) + 4)) $(( PUBLICITY * 3 + EXTRA * 3 + 120 ))
 	for m in $(members_of "$GRANDCHILD"); do wait_height "$(api_of "$m")" 3 90; done
 	for m in $ORIGINAL; do
-		u=$(wait_served "$(api_of "$m")" "$GRANDCHILD" 60)
+		u=$(wait_served "$(root_of "$m")" "$GRANDCHILD" 60)
 		echo "$m serves shard $GRANDCHILD at $u (height $(height "$u"))"
 	done
-	pass "shard $GRANDCHILD (IDs {1,$CHILD,$GRANDCHILD}) activated at slot $ACT2 under a shard that was itself adopted at run time; second expansion port offset in use"
+	pass "shard $GRANDCHILD (IDs {$(seq 1 "$SHARDS" | paste -sd, -),$CHILD,$GRANDCHILD}) activated at slot $ACT2 under a shard that was itself adopted at run time; second expansion port offset in use"
 fi
 
 echo; echo "== 7. no restarts, same topology, convergence"
@@ -289,5 +299,5 @@ python3 "$ROOT/scripts/shardnet-convergence.py" "$NETDIR/network.json" 120 | tee
 pass "original members kept their processes; $(wc -l <"$R/topologies.txt" | tr -d ' ') nodes report one topology; every replica of every shard finalized and agreed on new blocks"
 
 completed=1
-printf '{"child":%s,"activation":%s,"registeredSlot":%s,"steps":[%s]}\n' "$CHILD" "$ACT" "$RSLOT" "$(IFS=,; echo "${steps[*]}")" >"$R/auto-activate.json"
+printf '{"shards":%s,"parent":%s,"child":%s,"activation":%s,"registeredSlot":%s,"steps":[%s]}\n' "$SHARDS" "$PARENT" "$CHILD" "$ACT" "$RSLOT" "$(IFS=,; echo "${steps[*]}")" >"$R/auto-activate.json"
 echo "Auto-activation demo complete: $R/auto-activate.json"

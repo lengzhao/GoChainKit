@@ -145,8 +145,8 @@ func runSigners(ctx context.Context, args []string) error {
 	rep := SignersReport{Platform: shard.PlatformHex(mf), Config: *config, Pass: true}
 	for _, j := range mf.IDs() {
 		id := shard.ShardPrefix(j) + "ledger"
-		if len(mf.Shards) == 1 {
-			id = "ledger"
+		if _, ok := cfg.Plugins[id]; !ok && len(mf.Shards) == 1 {
+			id = "ledger" // local verification graphs are not prefixed
 		}
 		sh, e := mf.Shard(j)
 		if e != nil {

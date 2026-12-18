@@ -43,11 +43,11 @@ type Layout struct {
 	FollowP2P  int `json:"followP2pPort,omitempty"`
 	FollowAPI  int `json:"followApiPort,omitempty"`
 	NextFollow int `json:"nextFollow,omitempty"`
-	// ExpandP2P/ExpandAPI are the expansion port bases and NextExpand the
-	// next free block: full node n listens for the k-th shard registered
-	// at run time on base + ExpandStride·n + k (shard.Expand).
-	ExpandP2P  int `json:"expandP2pPort,omitempty"`
-	ExpandAPI  int `json:"expandApiPort,omitempty"`
+	// ExpandPort is the first expansion port and NextExpand the next free
+	// block: full node n listens for the k-th shard registered at run time
+	// on P2P port base + 2·ExpandStride·n + k and API port
+	// base + 2·ExpandStride·n + ExpandStride + k (shard.Expand).
+	ExpandPort int `json:"expandPort,omitempty"`
 	NextExpand int `json:"nextExpand,omitempty"`
 }
 
@@ -197,8 +197,7 @@ func runInit(ctx context.Context, args []string) error {
 	locals := f.Int("local", 0, "members per shard (the last ones) running local verification against the full members; the rest verify every shard")
 	followP2P := f.Int("follow-p2p-port", 29600, "first P2P port of followed shards on full nodes")
 	followAPI := f.Int("follow-api-port", 28600, "first API port of followed shards on full nodes")
-	expandP2P := f.Int("expand-p2p-port", 39600, fmt.Sprintf("first P2P port of shards registered at run time; full node n uses base+%d·n+k for the k-th registration", ExpandStride))
-	expandAPI := f.Int("expand-api-port", 38600, fmt.Sprintf("first API port of shards registered at run time; full node n uses base+%d·n+k", ExpandStride))
+	expandPort := f.Int("expand-port", 40000, fmt.Sprintf("first port for shards registered at run time: full node n serves the k-th registration on P2P base+%d·n+k and API base+%d·n+%d+k (0: none)", 2*ExpandStride, 2*ExpandStride, ExpandStride))
 	gov := f.String("governance", "", "enable stake governance as minStake:rootMinStake:faultSlots:activationDelay (stakes in smallest units or with the \"coin\" suffix; slots; activationDelay > K)")
 	elect := f.String("election", "", "enable candidate vaults and term elections as termSlots:seats:minSelfStake:rootMinSelfStake[:reward] (stakes and reward in smallest units or with the \"coin\" suffix; termSlots/2 > K)")
 	penalty := f.Uint64("absence-ppm", 100, "parts per million of the entire elected vault deducted per missed slot")
@@ -339,7 +338,7 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	layout.Locals = *locals
 	layout.FollowP2P, layout.FollowAPI = *followP2P, *followAPI
-	layout.ExpandP2P, layout.ExpandAPI = *expandP2P, *expandAPI
+	layout.ExpandPort = *expandPort
 	if e = writeConfigs(&mf, &layout, writeNew); e != nil {
 		return e
 	}
@@ -529,7 +528,7 @@ func (f *feeFlags) Set(v string) error {
 // of the shard, plus a share of its followers. overwrite replaces
 // existing configs (expand).
 //
-// Every full node also gets expansion bases (Layout.ExpandP2P/ExpandAPI)
+// Every full node also gets an expansion port block (Layout.ExpandPort)
 // where it runs the shards the root registers while it runs, seeded with
 // the other full nodes' bases.
 func writeConfigs(mf *shard.Manifest, layout *Layout, mode writeMode) error {
@@ -551,16 +550,16 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, mode writeMode) error {
 		sl := &layout.Shards[s]
 		for i := range sl.Nodes {
 			n := &sl.Nodes[i]
-			if !full(i, len(sl.Nodes)) || layout.ExpandP2P == 0 || layout.ExpandAPI == 0 {
+			if !full(i, len(sl.Nodes)) || layout.ExpandPort == 0 {
 				continue
 			}
 			if n.Expand == nil {
-				off := ExpandStride * layout.NextExpand
-				if layout.ExpandP2P+off+ExpandStride > 65536 || layout.ExpandAPI+off+ExpandStride > 65536 {
-					return fmt.Errorf("expansion ports exceed 65535; lower --expand-p2p-port/--expand-api-port")
+				base := layout.ExpandPort + 2*ExpandStride*layout.NextExpand
+				if base+2*ExpandStride > 65536 {
+					return fmt.Errorf("expansion ports exceed 65535; lower --expand-port")
 				}
 				layout.NextExpand++
-				n.Expand = &FollowLayout{P2P: fmt.Sprintf("/ip4/%s/tcp/%d", host, layout.ExpandP2P+off), API: fmt.Sprintf("http://%s:%d", host, layout.ExpandAPI+off)}
+				n.Expand = &FollowLayout{P2P: fmt.Sprintf("/ip4/%s/tcp/%d", host, base), API: fmt.Sprintf("http://%s:%d", host, base+ExpandStride)}
 			}
 			expandSeeds = append(expandSeeds, n.Expand.P2P+"/p2p/"+n.PeerID)
 		}
