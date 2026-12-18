@@ -1,0 +1,413 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/modeltest"
+	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	"github.com/lengzhao/GoChainKit/replication/neighbor"
+	"github.com/lengzhao/GoChainKit/shard"
+	"github.com/lengzhao/GoChainKit/storage/backend"
+	"github.com/lengzhao/pluginkit/build"
+
+	_ "github.com/lengzhao/GoChainKit/api"
+	_ "github.com/lengzhao/GoChainKit/api/http"
+	_ "github.com/lengzhao/GoChainKit/api/http/account"
+	_ "github.com/lengzhao/GoChainKit/api/http/ops"
+	_ "github.com/lengzhao/GoChainKit/builder"
+	_ "github.com/lengzhao/GoChainKit/builder/selector"
+	_ "github.com/lengzhao/GoChainKit/consensus"
+	_ "github.com/lengzhao/GoChainKit/keystore"
+	_ "github.com/lengzhao/GoChainKit/keystore/secret"
+	_ "github.com/lengzhao/GoChainKit/keystore/signer"
+	_ "github.com/lengzhao/GoChainKit/mempool"
+	_ "github.com/lengzhao/GoChainKit/network"
+	_ "github.com/lengzhao/GoChainKit/network/identity"
+	_ "github.com/lengzhao/GoChainKit/network/router"
+	_ "github.com/lengzhao/GoChainKit/node"
+	_ "github.com/lengzhao/GoChainKit/replication"
+)
+
+// Automatic activation (root-management.md §3, 分片 P0-3): nodes adopt the
+// root's registrations from finalized root state only, the activation table
+// is certain only through root finality + publicity, and every consumer of
+// the table waits beyond that horizon instead of guessing.
+
+func newTopology(t *testing.T, mf *shard.Manifest, file string) *shard.Topology {
+	t.Helper()
+	raw, e := mf.Marshal()
+	if e != nil {
+		t.Fatal(e)
+	}
+	topo, e := shard.NewTopology(shard.TopologyConfig{Manifest: string(raw), File: file}, struct{}{})
+	if e != nil {
+		t.Fatal(e)
+	}
+	return topo
+}
+
+func registrations(t *testing.T, state map[string][]byte) []account.Registration {
+	t.Helper()
+	regs, e := account.ReadRegistrations(context.Background(), modeltest.Reader(state))
+	if e != nil {
+		t.Fatal(e)
+	}
+	return regs
+}
+
+func snapshot(m map[string][]byte) map[string][]byte {
+	out := make(map[string][]byte, len(m))
+	for k, v := range m {
+		out[k] = v
+	}
+	return out
+}
+
+func beyond(t *testing.T, topo *shard.Topology, slot uint64) {
+	t.Helper()
+	if _, e := topo.Table(slot); !errors.Is(e, shardcap.ErrUnavailable) {
+		t.Fatalf("slot %d (horizon %d): %v, want ErrUnavailable", slot, topo.Horizon(), e)
+	}
+}
+
+// TestTopologyAdoptsFinalizedRegistrations walks one node's topology
+// through the root's life: registrations visible only in unfinalized state
+// are not adopted; adoption moves the horizon to root finality + publicity;
+// repeated and stale notifications change nothing; sparse IDs (6, then 13
+// under it) take registration-order ordinals; the adoption survives a
+// restart; and a contradicting registry leaves the horizon where it was.
+func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
+	f := newGrowFixture(t, false) // shards 1–3, publicity 100
+	ctx := context.Background()
+	file := filepath.Join(t.TempDir(), "topology.json")
+	topo := newTopology(t, f.mf, file)
+	var seen [][]uint64
+	topo.Watch(func(_ map[uint64]shardcap.Chain, added []shardcap.Spec) {
+		var ids []uint64
+		for _, s := range added {
+			ids = append(ids, s.ID)
+		}
+		seen = append(seen, ids)
+	})
+	if topo.Horizon() != 100 {
+		t.Fatalf("fresh horizon %d, want publicity 100 (root final at genesis)", topo.Horizon())
+	}
+	if _, e := topo.Table(100); e != nil {
+		t.Fatal(e)
+	}
+	beyond(t, topo, 101)
+
+	// Shard 6 (left child of 3) registered by the root block of slot 10.
+	before := snapshot(f.state)
+	if id, e := f.create(10, 3, false, 150); e != nil || id != 6 {
+		t.Fatalf("create 6: %d %v", id, e)
+	}
+	// Not final yet: the finalized state (slot 9) has no registration.
+	if added, e := topo.Advance(ctx, registrations(t, before), 9); e != nil || len(added) != 0 {
+		t.Fatalf("unfinalized registration adopted: %v %v", added, e)
+	}
+	if topo.Horizon() != 109 || topo.Manifest().Has(6) {
+		t.Fatalf("horizon %d, has 6 %v", topo.Horizon(), topo.Manifest().Has(6))
+	}
+	beyond(t, topo, 150)
+	// Final: adopted, with the genesis the offline derivation computes.
+	regs := registrations(t, f.state)
+	added, e := topo.Advance(ctx, regs, 10)
+	if e != nil || !slices.Equal(added, []uint64{6}) {
+		t.Fatalf("adopt 6: %v %v", added, e)
+	}
+	table, e := topo.Table(110)
+	if e != nil {
+		t.Fatal(e)
+	}
+	layouts, e := shard.Layouts(f.adopt())
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !reflect.DeepEqual(table, layouts[6].Chains) || table[6].Activation != 150 {
+		t.Fatalf("adopted table %v, want %v", table, layouts[6].Chains)
+	}
+	beyond(t, topo, 111)
+	// Repeated and stale notifications are no-ops.
+	for _, final := range []uint64{10, 10, 5} {
+		if added, e := topo.Advance(ctx, regs, final); e != nil || len(added) != 0 {
+			t.Fatalf("repeat at %d: %v %v", final, added, e)
+		}
+	}
+	if topo.Horizon() != 110 || len(seen) != 2 || !slices.Equal(seen[1], []uint64{6}) {
+		t.Fatalf("horizon %d, watcher calls %v", topo.Horizon(), seen)
+	}
+	if _, e := topo.Advance(ctx, regs, 60); e != nil || topo.Horizon() != 160 {
+		t.Fatalf("horizon %d: %v", topo.Horizon(), e)
+	}
+
+	// Sparse IDs: 13 (right child of 6) once 6 is active.
+	if id, e := f.create(160, 6, true, 300); e != nil || id != 13 {
+		t.Fatalf("create 13: %d %v", id, e)
+	}
+	regs = registrations(t, f.state)
+	if added, e := topo.Advance(ctx, regs, 161); e != nil || !slices.Equal(added, []uint64{13}) {
+		t.Fatalf("adopt 13: %v %v", added, e)
+	}
+	if k6, _ := topo.Ordinal(6); k6 != 0 {
+		t.Fatalf("ordinal of 6: %d", k6)
+	}
+	if k13, _ := topo.Ordinal(13); k13 != 1 {
+		t.Fatalf("ordinal of 13: %d", k13)
+	}
+	if _, ok := topo.Ordinal(3); ok {
+		t.Fatal("initial shard 3 has a registration ordinal")
+	}
+	if got := topo.Manifest().IDs(); !slices.Equal(got, []uint64{1, 2, 3, 6, 13}) {
+		t.Fatalf("shards %v", got)
+	}
+
+	// Restart: the persisted adoption is the starting point.
+	again := newTopology(t, f.mf, file)
+	t1, _ := topo.Table(0)
+	t2, _ := again.Table(0)
+	if again.Horizon() != topo.Horizon() || !reflect.DeepEqual(t1, t2) || !reflect.DeepEqual(again.Registrations(), topo.Registrations()) {
+		t.Fatalf("restart: horizon %d/%d", again.Horizon(), topo.Horizon())
+	}
+
+	// A registry contradicting the adoption fails and moves nothing: no
+	// shard may build or judge a block past the old horizon.
+	h := topo.Horizon()
+	bad := slices.Clone(regs)
+	bad[0].Activation++
+	for name, r := range map[string][]account.Registration{"changed activation": bad, "shrunk": regs[:1]} {
+		if _, e := topo.Advance(ctx, r, 500); e == nil {
+			t.Fatalf("%s accepted", name)
+		}
+		if topo.Horizon() != h {
+			t.Fatalf("%s moved the horizon to %d", name, topo.Horizon())
+		}
+		beyond(t, topo, h+1)
+	}
+}
+
+// TestTopologyPendingConfiguredShards: a member configured from a grown
+// manifest syncs the root from genesis. Its configured shards wait for
+// their registrations until the horizon would reach their activation; a
+// shard the finalized root never registered stops the horizon there.
+func TestTopologyPendingConfiguredShards(t *testing.T) {
+	f := newGrowFixture(t, false)
+	ctx := context.Background()
+	if _, e := f.create(10, 3, false, 150); e != nil {
+		t.Fatal(e)
+	}
+	grown := f.adopt()
+	topo := newTopology(t, grown, filepath.Join(t.TempDir(), "topology.json"))
+	if _, e := topo.Advance(ctx, nil, 40); e != nil || topo.Horizon() != 140 {
+		t.Fatalf("pending shard 6: horizon %d, %v", topo.Horizon(), e)
+	}
+	if _, e := topo.Advance(ctx, nil, 60); e == nil || !strings.Contains(e.Error(), "not registered") {
+		t.Fatalf("unregistered shard 6 past its activation: %v", e)
+	}
+	beyond(t, topo, 141)
+	if _, e := topo.Advance(ctx, registrations(t, f.state), 60); e != nil || topo.Horizon() != 160 {
+		t.Fatalf("confirmed: horizon %d, %v", topo.Horizon(), e)
+	}
+}
+
+// TestDynamicTopologyConsumers: the protocol of shard 3 waits beyond the
+// horizon and sees its new child's edge from the activation slot; the
+// neighbor verifier and the neighbor sync of shard 3 add shard 6 when it is
+// adopted, before the horizon admits its activation slot.
+func TestDynamicTopologyConsumers(t *testing.T) {
+	f := newGrowFixture(t, false)
+	ctx := context.Background()
+	topo := newTopology(t, f.mf, filepath.Join(t.TempDir(), "topology.json"))
+	layouts, e := shard.Layouts(f.mf)
+	if e != nil {
+		t.Fatal(e)
+	}
+	l3 := layouts[3]
+
+	// Protocol of shard 3 under the topology.
+	s3, _ := f.mf.Shard(3)
+	engine, e := account.New(account.Config{Network: f.mf.Network(3), Allocations: s3.AssetAllocations(), Signatures: &gcked.Verifier{}, Shard: shard.ChainConfig(f.mf, 3), Fees: shard.ModelFees(s3)})
+	if e != nil {
+		t.Fatal(e)
+	}
+	members, e := poa.NewMembers(poa.MembersConfig{Members: s3.Validators()})
+	if e != nil {
+		t.Fatal(e)
+	}
+	rule, e := poa.New(poa.Config{GenesisTime: f.mf.GenesisTime, SlotSeconds: f.mf.SlotSeconds, EmptyBlocks: true}, poa.Deps{Members: members, Verifier: &gcked.Verifier{}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	choice, e := poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: members, Verifier: &gcked.Verifier{}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	p, e := composed.New(composed.Config{Network: f.mf.Network(3), GenesisTime: f.mf.GenesisTime, StateCommitment: f.mf.StateCommitment, Shard: l3, Topology: topo}, engine, rule, choice)
+	if e != nil {
+		t.Fatalf("genesis under a topology: %v", e)
+	}
+	if _, e := p.Outputs(100, nil); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := p.Outputs(101, nil); !errors.Is(e, shardcap.ErrUnavailable) {
+		t.Fatalf("height beyond the horizon: %v", e)
+	}
+
+	// Neighbor verifier and sync of shard 3.
+	raws := map[uint64][]byte{}
+	_, envs, e := shard.Identities(f.mf)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for id, env := range envs {
+		if raws[id], e = composed.EncodeNeighbor(env); e != nil {
+			t.Fatal(e)
+		}
+	}
+	s1, _ := f.mf.Shard(1)
+	v, e := poa.NewNeighborVerifier(poa.NeighborVerifierConfig{GenesisTime: f.mf.GenesisTime, SlotSeconds: f.mf.SlotSeconds, Self: l3,
+		Shards: []poa.NeighborShard{{Layout: layouts[1], Members: s1.Validators(), Genesis: raws[1], EmptyBlocks: true}}},
+		poa.NeighborVerifierDeps{Verifier: &gcked.Verifier{}, Topology: topo})
+	if e != nil {
+		t.Fatal(e)
+	}
+	hub, _ := neighbor.NewHub(struct{}{}, struct{}{})
+	svc, e := neighbor.NewService(neighbor.ServiceConfig{Layout: l3, Endpoints: map[string][]string{}}, neighbor.ServiceDeps{Verifier: v, Backend: backend.NewMemory(), Hub: hub, Topology: topo})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := svc.Start(ctx); e != nil {
+		t.Fatal(e)
+	}
+	defer svc.Stop(ctx)
+	if _, e := v.Genesis(6); e == nil {
+		t.Fatal("verifier knows shard 6 before its registration")
+	}
+	if _, e := f.create(10, 3, false, 150); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := topo.Advance(ctx, registrations(t, f.state), 60); e != nil {
+		t.Fatal(e)
+	}
+	g, e := v.Genesis(6)
+	if e != nil || g.Height != 0 || g.Shard != 6 {
+		t.Fatalf("verifier genesis of 6: %+v %v", g, e)
+	}
+	if got := svc.Sync().Neighbors(); len(got) != 2 || got[1] != (neighbor.Peer{Shard: 6, Activation: 150}) {
+		t.Fatalf("sync neighbors %v", got)
+	}
+	// The protocol's table now has the edge 3→6 from slot 150.
+	l, e := shardcap.At(l3, topo, 150)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if edge := l.Edge(150, shardcap.Left); edge.State != shardcap.Early || edge.Neighbor != 6 {
+		t.Fatalf("edge at activation %+v", edge)
+	}
+	if edge := l.Edge(149, shardcap.Left); edge.State != shardcap.Absent {
+		t.Fatalf("edge before activation %+v", edge)
+	}
+	// Shard 6's references are unavailable (wait), never invalid, until its
+	// chain joins the hub.
+	if _, e := svc.Reference(ctx, 6, 151); !errors.Is(e, shardcap.ErrUnavailable) {
+		t.Fatalf("reference to a shard without data: %v", e)
+	}
+}
+
+// TestNestedGraphAssembles: the graph a full node assembles for an adopted
+// shard type-checks and uses the node's own keystore and the lent topology.
+func TestNestedGraphAssembles(t *testing.T) {
+	f := newGrowFixture(t, false)
+	if _, e := f.create(10, 3, false, 150); e != nil {
+		t.Fatal(e)
+	}
+	dir := t.TempDir()
+	g, e := shard.NestedGraph(f.adopt(), 6, dir, shard.Endpoint{P2P: "/ip4/127.0.0.1/tcp/1", API: "127.0.0.1:2", Seeds: []string{}}, "k")
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := build.ValidatePlan(g, "node", reflect.TypeOf((*core.Node)(nil)).Elem()); e != nil {
+		t.Fatal(e)
+	}
+	keys := g["keys"].(map[string]any)["config"].(map[string]any)["directory"]
+	ledger := g["backend"].(map[string]any)["config"].(map[string]any)["path"]
+	if keys != filepath.Join(dir, "keys") || ledger != filepath.Join(dir, "shards", "6", "chain.db") {
+		t.Fatalf("keys %v, ledger %v", keys, ledger)
+	}
+	for _, k := range []string{"topology", "neighbor-hub"} {
+		if use := g[k].(map[string]any)["use"]; !strings.HasPrefix(use.(string), "shard/attached-") {
+			t.Fatalf("%s is %v", k, use)
+		}
+	}
+	if _, ok := g["producer"]; ok {
+		t.Fatal("an adopted shard signs")
+	}
+	_ = os.Remove(dir)
+}
+
+// TestGatewayRoutesAdoptedShards: the gateway adds a route once a root node
+// reports the shard adopted and served, never for one only registered.
+func TestGatewayRoutesAdoptedShards(t *testing.T) {
+	f := newGrowFixture(t, false)
+	if _, e := f.create(10, 3, false, 150); e != nil {
+		t.Fatal(e)
+	}
+	regs := registrations(t, f.state)
+	child := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"shard":6,"path":"` + r.URL.Path + `"}`))
+	}))
+	defer child.Close()
+	served := ""
+	root := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/shards/registry":
+			_ = json.NewEncoder(w).Encode(map[string]any{"shards": regs})
+		case "/v1/shards/topology":
+			v := shard.TopologyView{Platform: shard.PlatformHex(f.mf), Shards: []shard.TopologyShard{{ID: 1, Initial: true}}}
+			if served != "" {
+				slot := uint64(10)
+				v.Shards = append(v.Shards, shard.TopologyShard{ID: 6, Activation: 150, Registered: &slot, API: served})
+			}
+			_ = json.NewEncoder(w).Encode(v)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer root.Close()
+	g, e := NewGateway(f.mf, [][]string{{root.URL}, {root.URL}, {root.URL}}, http.DefaultClient)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ctx := context.Background()
+	// Registered but not adopted by any node: no route.
+	if added, e := g.Refresh(ctx); len(added) != 0 || e != nil {
+		t.Fatalf("route before adoption: %v %v", added, e)
+	}
+	served = "0.0.0.0:" + child.URL[strings.LastIndex(child.URL, ":")+1:]
+	if added, e := g.Refresh(ctx); e != nil || !slices.Equal(added, []uint64{6}) {
+		t.Fatalf("refresh: %v %v", added, e)
+	}
+	rec := httptest.NewRecorder()
+	g.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/shards/6/chain/head", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"path":"/v1/chain/head"`) {
+		t.Fatalf("routed: %d %s", rec.Code, rec.Body)
+	}
+	if added, e := g.Refresh(ctx); len(added) != 0 || e != nil {
+		t.Fatalf("repeat refresh: %v %v", added, e)
+	}
+}

@@ -274,7 +274,9 @@ l = json.load(open(sys.argv[1]))
 views = {}
 for s in l["shards"]:
     for n in s["nodes"]:
-        with urllib.request.urlopen(n["api"] + "/v1/shards/topology", timeout=3) as r:
+        # The topology is served next to the node's root chain.
+        api = n["api"] if s["id"] == 1 else [f["api"] for f in n["follow"] if f["shard"] == 1][0]
+        with urllib.request.urlopen(api + "/v1/shards/topology", timeout=3) as r:
             v = json.load(r)
         views[n["member"]] = sorted((x["id"], x["activation"], x["genesis"], x.get("registered")) for x in v["shards"])
 first = next(iter(views.values()))
