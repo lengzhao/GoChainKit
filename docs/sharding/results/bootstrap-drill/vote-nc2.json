@@ -1,0 +1,78 @@
+{
+  "receipt": {
+    "id": "c41f73148e0275f1c11e4c7655a11ae3690e37b98fadc79dba3fcd2bfea31550",
+    "shard": 1,
+    "blockId": "e127cf34eb2305d042d02fa72a84b70a4a4d84fe7a279c213d04e8e3b7e0e54b",
+    "index": "0",
+    "raw": "BgMABLp2smnd2u00yC1ISbtbOQ9uz04G0l7+9gH/KP0ccHLqAAAAAAAAAAHEH3MUjgJ18cEeTHZVoRrjaQ43uY+tx526P80r/qMVUAAAAAAAAAAAAAAAAwAAAAAAAAADAAAAULfW6WMoCKaevkEPvDHFLjlhS4MoT5YQTqa8UoIaQjTYEYFqldj1Wd2UuB8rwUUzdmYCPAUPMWkHokNS5iq9RYQAAAAAAAAAACmiJBr2LAAA"
+  },
+  "submitted": {
+    "id": "c41f73148e0275f1c11e4c7655a11ae3690e37b98fadc79dba3fcd2bfea31550",
+    "shard": 1,
+    "dstShard": 3,
+    "kind": "delegate",
+    "fee": "0",
+    "amount": "3000000000000000000",
+    "nonce": 2,
+    "data": "eyJLaW5kIjoxMSwiU2hhcmQiOjEsIkRzdFNoYXJkIjozLCJOb25jZSI6MiwiVG8iOlsxNywxMjksMTA2LDE0OSwyMTYsMjQ1LDg5LDIyMSwxNDgsMTg0LDMxLDQzLDE5Myw2OSw1MSwxMTgsMTAyLDIsNjAsNSwxNSw0OSwxMDUsNywxNjIsNjcsODIsMjMwLDQyLDE4OSw2OSwxMzJdLCJBbW91bnQiOiIzMDAwMDAwMDAwMDAwMDAwMDAwIiwiRmVlIjoiMCIsIlB1YmxpY0tleSI6InBYZ21zZEppb3FtTlYxcU1NN2hINnQveWk4UXNuaDV1eWlpTkZ2TElRZVU9IiwiU2lnbmF0dXJlIjoieFZsOXpvMDBFcmRJbEVxSVlxRHlMbktRUGszd0xyUjg3cVlUa1Rad0RZczg5VmJLOW1XSGxMUWFPSlg4LzlxbzBtZEhWWVJSZ3d1akxUa0ZGNWoyREE9PSJ9"
+  },
+  "transfer": {
+    "origin": 1,
+    "tx": "c41f73148e0275f1c11e4c7655a11ae3690e37b98fadc79dba3fcd2bfea31550",
+    "stage": "arrived",
+    "reached": true,
+    "status": {
+      "origin": 1,
+      "tx": "c41f73148e0275f1c11e4c7655a11ae3690e37b98fadc79dba3fcd2bfea31550",
+      "dst": 3,
+      "amount": "3000000000000000000",
+      "status": "credited",
+      "final": false,
+      "hops": [
+        {
+          "shard": 1,
+          "slot": "77",
+          "verified": true,
+          "found": true,
+          "role": "sent",
+          "actualSlot": "77",
+          "height": "77",
+          "block": "e127cf34eb2305d042d02fa72a84b70a4a4d84fe7a279c213d04e8e3b7e0e54b",
+          "final": true,
+          "at": "8b95337a23b51c5122f13404480ecaa93d922bdace3252e5d3ebd767d892f0da"
+        },
+        {
+          "shard": 3,
+          "slot": "79",
+          "verified": true,
+          "found": true,
+          "role": "credited",
+          "actualSlot": "79",
+          "height": "49",
+          "block": "9a8f488218cdbfac12035fc31e6db4df52f4ec1ce6d7da5bcf750d77b0f382e9",
+          "final": false,
+          "at": "9a8f488218cdbfac12035fc31e6db4df52f4ec1ce6d7da5bcf750d77b0f382e9"
+        }
+      ]
+    },
+    "history": [
+      {
+        "at": "2026-12-19T02:36:39.152753Z",
+        "stage": "included",
+        "status": "in_flight",
+        "blocks": [
+          "e127cf34eb2305d042d02fa72a84b70a4a4d84fe7a279c213d04e8e3b7e0e54b"
+        ]
+      },
+      {
+        "at": "2026-12-19T02:36:45.18733Z",
+        "stage": "arrived",
+        "status": "credited",
+        "blocks": [
+          "e127cf34eb2305d042d02fa72a84b70a4a4d84fe7a279c213d04e8e3b7e0e54b",
+          "9a8f488218cdbfac12035fc31e6db4df52f4ec1ce6d7da5bcf750d77b0f382e9"
+        ]
+      }
+    ]
+  }
+}

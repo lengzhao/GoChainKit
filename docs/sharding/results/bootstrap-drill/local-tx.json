@@ -1,0 +1,18 @@
+{
+  "receipt": {
+    "id": "54e386b2262b94bf85ab022fc3143f3c677f32804acdf49a86937594ec2a20fc",
+    "shard": 3,
+    "blockId": "7136ee3ad7b45b6c773b6bacc8d484e35dd5d89c056193fc48954a88302e25fb",
+    "index": "0",
+    "raw": "CwAAAAAAAAFpZpXb0cwqqqo="
+  },
+  "submitted": {
+    "id": "54e386b2262b94bf85ab022fc3143f3c677f32804acdf49a86937594ec2a20fc",
+    "shard": 3,
+    "kind": "delegate",
+    "fee": "0",
+    "amount": "1000000000000000000",
+    "nonce": 1,
+    "data": "eyJLaW5kIjoxMSwiU2hhcmQiOjMsIk5vbmNlIjoxLCJUbyI6WzIzOCwxNTksMjA3LDI1MCw2OCwzOSwyMTEsMTE0LDY2LDEyNCwyNTMsMTQ3LDE0OSwxNzYsMjAxLDE4Miw5MiwxLDEwNCwxNSwyMDEsNjEsMjIwLDU5LDg3LDIzNywxNTAsMjAxLDIzMyw3MCwxMTAsMjUwXSwiQW1vdW50IjoiMTAwMDAwMDAwMDAwMDAwMDAwMCIsIkZlZSI6IjAiLCJQdWJsaWNLZXkiOiJwWGdtc2RKaW9xbU5WMXFNTTdoSDZ0L3lpOFFzbmg1dXlpaU5GdkxJUWVVPSIsIlNpZ25hdHVyZSI6Ind4eUcyUFlrU1NwaXFkR1Q5T0RmV3Qra2F5YUVnR3ZJZFNQZTNrRGdHWE1SNGlOZnVQNUNQZmJ4bTlKLzQzVHZxQ0dmVVJlUnhmUFR5dWJjWnNLUkFnPT0ifQ=="
+  }
+}

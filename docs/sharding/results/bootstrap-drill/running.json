@@ -1,0 +1,156 @@
+{
+ "platformId": "ba76b269dddaed34c82d4849bb5b390f6ecf4e06d25efef601ff28fd1c7072ea",
+ "manifest": "/Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/net/platform.yaml",
+ "shards": [
+  {
+   "id": 1,
+   "network": "gck-shard/ba76b269dddaed34c82d4849bb5b390f6ecf4e06d25efef601ff28fd1c7072ea/1",
+   "faucet": {
+    "keystore": "/Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/net/faucet",
+    "amount": "1000000000000000000000",
+    "accounts": [
+     {
+      "key": "account-000",
+      "address": "b7d6e9632808a69ebe410fbc31c52e39614b83284f96104ea6bc52821a4234d8"
+     },
+     {
+      "key": "account-001",
+      "address": "ee9fcffa4427d372427cfd9395b0c9b65c01680fc93ddc3b57ed96c9e9466efa"
+     },
+     {
+      "key": "account-002",
+      "address": "11816a95d8f559dd94b81f2bc145337666023c050f316907a24352e62abd4584"
+     },
+     {
+      "key": "account-003",
+      "address": "31f712e33ab94c822108d910b509f0b9d6add2ae06989a575b5e4f84dc384165"
+     }
+    ]
+   },
+   "nodes": [
+    {
+     "member": "s1-v00",
+     "peerId": "12D3KooWRAh5tR2EN1dJGhrwLkkHy164Rrhe5WqNrkLFgxetRCkT",
+     "p2p": "/ip4/127.0.0.1/tcp/31100",
+     "api": "http://127.0.0.1:30100",
+     "directory": "/Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/net/nodes/s1-v00",
+     "config": "/Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/net/nodes/s1-v00/node.yaml",
+     "verify": "full",
+     "follow": [
+      {
+       "shard": 3,
+       "p2p": "/ip4/127.0.0.1/tcp/33100",
+       "api": "http://127.0.0.1:33200"
+      }
+     ],
+     "expand": {
+      "shard": 0,
+      "p2p": "/ip4/127.0.0.1/tcp/33100",
+      "api": "http://127.0.0.1:33200"
+     }
+    },
+    {
+     "member": "s1-v01",
+     "peerId": "12D3KooWJWTp5rjdByqxCb8H3B3YRfJGQQndJzeyFcGuBPnAuzbJ",
+     "p2p": "/ip4/127.0.0.1/tcp/31101",
+     "api": "http://127.0.0.1:30101",
+     "directory": "/Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/net/nodes/s1-v01",
+     "config": "/Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/net/nodes/s1-v01/node.yaml",
+     "verify": "full",
+     "follow": [
+      {
+       "shard": 3,
+       "p2p": "/ip4/127.0.0.1/tcp/33300",
+       "api": "http://127.0.0.1:33400"
+      }
+     ],
+     "expand": {
+      "shard": 0,
+      "p2p": "/ip4/127.0.0.1/tcp/33300",
+      "api": "http://127.0.0.1:33400"
+     }
+    },
+    {
+     "member": "s1-v02",
+     "peerId": "12D3KooWCg18HGDU6LUDEQvUbkeAuxVcXS51h8JfL8J9LShPeYw1",
+     "p2p": "/ip4/127.0.0.1/tcp/31102",
+     "api": "http://127.0.0.1:30102",
+     "directory": "/Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/net/nodes/s1-v02",
+     "config": "/Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/net/nodes/s1-v02/node.yaml",
+     "verify": "full",
+     "follow": [
+      {
+       "shard": 3,
+       "p2p": "/ip4/127.0.0.1/tcp/33500",
+       "api": "http://127.0.0.1:33600"
+      }
+     ],
+     "expand": {
+      "shard": 0,
+      "p2p": "/ip4/127.0.0.1/tcp/33500",
+      "api": "http://127.0.0.1:33600"
+     }
+    },
+    {
+     "member": "s1-v03",
+     "peerId": "12D3KooWSmSufSVsCfCeeDpo1tn4Z9LgwMBuYuFPPyGkFvRDH3W8",
+     "p2p": "/ip4/127.0.0.1/tcp/31103",
+     "api": "http://127.0.0.1:30103",
+     "directory": "/Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/net/nodes/s1-v03",
+     "config": "/Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/net/nodes/s1-v03/node.yaml",
+     "verify": "full",
+     "follow": [
+      {
+       "shard": 3,
+       "p2p": "/ip4/127.0.0.1/tcp/33700",
+       "api": "http://127.0.0.1:33800"
+      }
+     ],
+     "expand": {
+      "shard": 0,
+      "p2p": "/ip4/127.0.0.1/tcp/33700",
+      "api": "http://127.0.0.1:33800"
+     }
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "network": "gck-shard/ba76b269dddaed34c82d4849bb5b390f6ecf4e06d25efef601ff28fd1c7072ea/3",
+   "faucet": {
+    "keystore": "",
+    "amount": "0",
+    "accounts": null
+   },
+   "nodes": [
+    {
+     "member": "nc1",
+     "verify": "full",
+     "api": "http://127.0.0.1:30191",
+     "follow": [
+      {
+       "shard": 1,
+       "api": "http://127.0.0.1:30791"
+      }
+     ]
+    },
+    {
+     "member": "nc2",
+     "verify": "full",
+     "api": "http://127.0.0.1:30192",
+     "follow": [
+      {
+       "shard": 1,
+       "api": "http://127.0.0.1:30792"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "followP2pPort": 31600,
+ "followApiPort": 30600,
+ "nextFollow": 4,
+ "expandPort": 33100,
+ "nextExpand": 8
+}

@@ -1,0 +1,78 @@
+{
+  "receipt": {
+    "id": "3939d8c05348772a53c773ade28212f9a173332758592c7c84df07c85e508837",
+    "shard": 1,
+    "blockId": "c8cf36d4ba5e3e0c5225eff172ff6a15a199784aa62702411c061a6393404a70",
+    "index": "0",
+    "raw": "BgMABbp2smnd2u00yC1ISbtbOQ9uz04G0l7+9gH/KP0ccHLqAAAAAAAAAAE5OdjAU0h3KlPHc63ighL5oXMzJ1hZLHyE3wfIXlCINwAAAAAAAAAAAAAAAwAAAAAAAAADAAAAthGBapXY9VndlLgfK8FFM3ZmAjwFDzFpB6JDUuYqvUWEAAAAAAAAAAB85mxQ4oQAAAAAAAAAAAABAQNuYzIVZWQyNTUxOS9nY2stZG9tYWluLXYxID01ZI6mJuGJCndWPgikwEwrg/IPRzyEM5DX6t0otV/GAEAp3N99tGGPNBi/0/dBXybYVAMgFG2o+8rdJCBm+J+1vQ/gpmrHJzzUP8hjMJWzLhhRqGfj5MaJyEwGJ0Y2D1sJ"
+  },
+  "submitted": {
+    "id": "3939d8c05348772a53c773ade28212f9a173332758592c7c84df07c85e508837",
+    "shard": 1,
+    "dstShard": 3,
+    "kind": "candidate",
+    "fee": "0",
+    "amount": "9000000000000000000",
+    "nonce": 1,
+    "data": "eyJLaW5kIjoxMCwiU2hhcmQiOjEsIkRzdFNoYXJkIjozLCJOb25jZSI6MSwiVG8iOlswLDAsMCwwLDAsMCwwLDAsMCwwLDAsMCwwLDAsMCwwLDAsMCwwLDAsMCwwLDAsMCwwLDAsMCwwLDAsMCwwLDBdLCJBbW91bnQiOiI5MDAwMDAwMDAwMDAwMDAwMDAwIiwiRmVlIjoiMCIsIlB1YmxpY0tleSI6ImF0REl2ZlRIRXFITTluVUE3ZGJRVVp3ajVNejUxVGhCRzBUWXQwZmhxMEU9IiwiU2lnbmF0dXJlIjoiSXBFMXlSQzNDdHFNdXhOd2ZVY3JGRTlHK0h2SjNpOC9VN3FwM1AwdnN5cXNrMTdtcFRQV1g4djQwelFkRDJlWi94b0RGZHhxNU5nd2E4bGNWaE55Qnc9PSIsIkNhbmRpZGF0ZSI6eyJNZW1iZXIiOnsiSUQiOiJuYzIiLCJLZXkiOnsiQWxnb3JpdGhtIjoiZWQyNTUxOS9nY2stZG9tYWluLXYxIiwiQnl0ZXMiOiJQVFZranFZbTRZa0tkMVkrQ0tUQVRDdUQ4ZzlIUElRemtOZnEzU2kxWDhZPSJ9fSwiUHJvb2YiOiJLZHpmZmJSaGp6UVl2OVAzUVY4bTJGUURJQlJ0cVB2SzNTUWdadmlmdGIwUDRLWnF4eWM4MUQvSVl6Q1ZzeTRZVWFobjQrVEdpY2hNQmlkR05nOWJDUT09In19"
+  },
+  "transfer": {
+    "origin": 1,
+    "tx": "3939d8c05348772a53c773ade28212f9a173332758592c7c84df07c85e508837",
+    "stage": "arrived",
+    "reached": true,
+    "status": {
+      "origin": 1,
+      "tx": "3939d8c05348772a53c773ade28212f9a173332758592c7c84df07c85e508837",
+      "dst": 3,
+      "amount": "9000000000000000000",
+      "status": "credited",
+      "final": false,
+      "hops": [
+        {
+          "shard": 1,
+          "slot": "39",
+          "verified": true,
+          "found": true,
+          "role": "sent",
+          "actualSlot": "39",
+          "height": "39",
+          "block": "c8cf36d4ba5e3e0c5225eff172ff6a15a199784aa62702411c061a6393404a70",
+          "final": true,
+          "at": "534e413246d63ce2fd6a2d5976b02cbc6fa2a19ba85eb7f2fb5f7c6480753644"
+        },
+        {
+          "shard": 3,
+          "slot": "41",
+          "verified": true,
+          "found": true,
+          "role": "credited",
+          "actualSlot": "41",
+          "height": "11",
+          "block": "9c607226bc287170a776951141be541c04e7712ae88737504d6c11381f86cadf",
+          "final": false,
+          "at": "9c607226bc287170a776951141be541c04e7712ae88737504d6c11381f86cadf"
+        }
+      ]
+    },
+    "history": [
+      {
+        "at": "2026-12-19T02:35:23.686982Z",
+        "stage": "included",
+        "status": "in_flight",
+        "blocks": [
+          "c8cf36d4ba5e3e0c5225eff172ff6a15a199784aa62702411c061a6393404a70"
+        ]
+      },
+      {
+        "at": "2026-12-19T02:35:29.726151Z",
+        "stage": "arrived",
+        "status": "credited",
+        "blocks": [
+          "c8cf36d4ba5e3e0c5225eff172ff6a15a199784aa62702411c061a6393404a70",
+          "9c607226bc287170a776951141be541c04e7712ae88737504d6c11381f86cadf"
+        ]
+      }
+    ]
+  }
+}

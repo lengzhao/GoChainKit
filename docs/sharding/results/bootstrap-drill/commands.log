@@ -1,0 +1,6 @@
+$ gochainkit-wallet account transfer --shard 1 --dst-shard 3 --key account-000 --to b7d6e9632808a69ebe410fbc31c52e39614b83284f96104ea6bc52821a4234d8 --amount 5coin --wait --timeout 2m --observe-timeout 3m
+$ gochainkit-wallet account candidate --shard 1 --dst-shard 3 --key account-002 --member-id nc2 --member-keystore /Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/nc2/keys --amount 9coin --wait
+$ gochainkit-wallet account candidate --shard 1 --dst-shard 3 --key account-001 --member-id nc1 --member-keystore /Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/nc1/keys --amount 10coin --wait
+$ gochainkit-wallet account candidate --shard 1 --dst-shard 3 --key account-002 --member-id nc2 --member-keystore /Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/nc2/keys --amount 10coin --wait
+$ gochainkit-wallet account delegate --shard 1 --dst-shard 3 --key account-000 --candidate 11816a95d8f559dd94b81f2bc145337666023c050f316907a24352e62abd4584 --amount 3coin --wait
+$ gochainkit-wallet account delegate --shard 3 --key account-000 --candidate ee9fcffa4427d372427cfd9395b0c9b65c01680fc93ddc3b57ed96c9e9466efa --amount 1coin --wait --timeout 2m

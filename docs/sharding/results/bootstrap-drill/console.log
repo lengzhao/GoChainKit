@@ -1,0 +1,24 @@
+== build
+== 1. root-only network, register shard 3
+PASS create shard 3 registered for slot 30, adopted (expand), genesis members [s3-v00 s3-v01 s3-v02 s3-v03] never started
+== 2. newcomer keys and nodes
+PASS newcomers nc1/nc2 keys outside the manifest; full-verification nodes for shard 3 sync it from the root members' expansion ports
+== 3. the root funds shard 3
+PASS fund 5 coin root -> shard 3 credited while shard 3 produced only empty blocks
+== 4. term 1: one registration only
+PASS term1-insufficient nc1 registered from the root at child height ≤11 (bond 10 coin); 9 coin bond credited back as a shard-3 balance; term 1 locked at 40: insufficient, genesis set continues
+== 5. term 2: nc2 and a cross-shard vote
+PASS term2-lock nc2 registered, 3 coin cross-shard vote; term 2 locked at 120: nc2,nc1 (start 160)
+== 6. the new keys produce from height 160
+PASS term2-produce heights 1..159 all empty; from 160 nc1/nc2 signed 9 of 9 blocks, nobody else signed
+PASS local-tx account-000 delegated 1 coin on shard 3 (funds from the root) in block at height 169 signed by nc2
+-- restart nc1 inside its term
+PASS restart nc1 restarted at child height 169 and signed 5 blocks in the next 10
+== 7. agreement and conservation
+PASS agree 4 root-member replicas and both newcomers hold the same election state at block 6c1890af9595ba79
+shard 1: 6 replicas agree at finalized height 215: c97502cd603eecc1cf1301d8bcd9b244404cc3c89bc96e710d8ea1c111f238a7 (4 common checkpoints verified)
+shard 3: 6 replicas agree at finalized height 185: 2985d82a6a2cd942b1eee43a69d172ed440c3c596ce56039ad2ae2a6e59bb8f0 (4 common checkpoints verified)
+PASS convergence 6 replicas of shard 1 and 6 of shard 3 (4 root members + nc1 + nc2) finalized and agreed on new blocks: shard 1: 6 replicas agree at finalized height 215: c97502cd603eecc1cf1301d8bcd9b244404cc3c89bc96e710d8ea1c111f238a7 (4 common checkpoints verified) shard 3: 6 replicas agree at finalized height 185: 2985d82a6a2cd942b1eee43a69d172ed440c3c596ce56039ad2ae2a6e59bb8f0 (4 common checkpoints verified) 
+PASS supply Σ balances + vaults + burned + out − in − rewards + penalties over both shards = genesis 4000000000000000000000 (snapshot heads; in-flight messages would show here)
+PASS untouched 4 root members kept their PIDs from start to end
+== all steps passed; report /Users/rock.zheng/.agentdock/instance/work/p04-runs/run6/reports/bootstrap-drill.json
