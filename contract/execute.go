@@ -2,20 +2,20 @@ package contract
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
+	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
+	"github.com/lengzhao/GoChainKit/cap/model"
+	capstate "github.com/lengzhao/GoChainKit/cap/state"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+	"github.com/lengzhao/GoChainKit/contract/codec"
 	capcall "github.com/lengzhao/vm/cap/call"
 	capexecution "github.com/lengzhao/vm/cap/execution"
 	caphost "github.com/lengzhao/vm/cap/host"
 	capobjects "github.com/lengzhao/vm/cap/objects"
 	capprotocol "github.com/lengzhao/vm/cap/protocol"
 	capvmstate "github.com/lengzhao/vm/cap/state"
-
-	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
-	"github.com/lengzhao/GoChainKit/cap/model"
-	capstate "github.com/lengzhao/GoChainKit/cap/state"
 )
 
 // EventKind prefixes every event this runtime emits; Data is the canonical
@@ -33,7 +33,7 @@ func (r *Runtime) Execute(ctx context.Context, req capcontract.Request, host cap
 		return capcontract.Result{}, errors.New("contract: host with state required")
 	}
 	j := host.State()
-	in, err := decodeCall(req.Input)
+	in, err := codec.DecodeCall(req.Input)
 	if err != nil || req.Contract == "" {
 		return capcontract.Result{Status: capcontract.Revert}, nil
 	}
@@ -54,7 +54,7 @@ func (r *Runtime) Execute(ctx context.Context, req capcontract.Request, host cap
 	return result, j.Release(ctx, cp)
 }
 
-func (r *Runtime) run(ctx context.Context, req capcontract.Request, in call, host capcontract.Host) (capcontract.Result, error) {
+func (r *Runtime) run(ctx context.Context, req capcontract.Request, in codec.Call, host capcontract.Host) (capcontract.Result, error) {
 	address := string(req.Contract)
 	if req.Code != "" {
 		c, err := r.code.Get(ctx, address)
@@ -89,7 +89,7 @@ func (r *Runtime) run(ctx context.Context, req capcontract.Request, in call, hos
 	}
 	result.Output = out.Data
 	for _, e := range out.Events {
-		data, err := json.Marshal(struct {
+		data, err := wirecodec.Marshal(struct {
 			Name   string         `json:"name"`
 			Fields map[string]any `json:"fields"`
 		}{e.Name, e.Fields})

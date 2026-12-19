@@ -3,8 +3,9 @@ package system
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/shard"
@@ -39,11 +40,14 @@ func TestMethodBoundaries(t *testing.T) {
 				}
 			}
 			var in NativeInput
-			if err := json.Unmarshal(p.Input, &in); err != nil {
+			if err := wirecodec.Unmarshal(p.Input, &in); err != nil {
 				t.Fatal(err)
 			}
-			in.Args = []byte(`{"Op":7}`)
-			p.Input, err = json.Marshal(in)
+			in.Args, err = wirecodec.Marshal(struct{ Op uint64 }{7})
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.Input, err = wirecodec.Marshal(in)
 			if err != nil {
 				t.Fatal(err)
 			}

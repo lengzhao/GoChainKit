@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests of shardnet-restart-check.py against a fake member API."""
 import base64
+import shard_wire
 import contextlib
 import importlib.util
 import io
@@ -30,7 +31,7 @@ class Net:
         self.fin = {m: (10, "m") for m in members}
         self.override = {}  # (member, height) -> block id
         self.receipts = {}  # (member, tx id) -> reply or None
-        self.tx = {h: [b64(json.dumps({"Nonce": h}).encode())] for h in range(top + 1)}
+        self.tx = {h: [b64(shard_wire.dumps({"Nonce": h}))] for h in range(top + 1)}
 
     def block_id(self, m, h):
         return self.override.get((m, h), bid(h))
@@ -38,11 +39,11 @@ class Net:
     def envelope(self, m, h):
         fh, br = self.fin[m]
         parent = bid(fh, br) if h == fh + 1 else self.block_id(m, h - 1)
-        hd = {"Version": 3, "NeighborRefs": [b64(bytes(32))] * 3, "Height": h, "ParentHash": b64(bytes.fromhex(parent)) if h else "",
-              "Committee": b64(bytes([0, 1]) + bytes(32)), "ChainID": b64(BINDING),
+        hd = {"Version": 3, "NeighborRefs": [bytes(32)] * 3, "Height": h, "ParentHash": bytes.fromhex(parent) if h else b"",
+              "Committee": bytes([0, 1]) + bytes(32), "ChainID": BINDING,
               "ProducerIndex": 0 if h == fh + 1 else None}
-        block = {"Header": hd, "Transactions": self.tx[h], "Signature": "AQ==" if h == fh + 1 else None}
-        return {"id": self.block_id(m, h), "data": b64(json.dumps(block).encode())}
+        block = {"Header": hd, "Transactions": [base64.b64decode(x) for x in self.tx[h]], "Signature": b"\x01" if h == fh + 1 else None}
+        return {"id": self.block_id(m, h), "data": b64(shard_wire.dumps(block))}
 
     def get(self, url):
         api, path = url.split("/v1/", 1)
@@ -178,10 +179,22 @@ class RestartCheck(unittest.TestCase):
             self.assertIn("before", out)
 
     def test_tx_id_matches_go(self):
-        # model/account.Wrap: sha256("gochainkit/account/tx/v8\\x00" || chain || json)
+        # model/account.Wrap: sha256("gochainkit/account/tx/v9\\x00" || chain || CBOR)
         import hashlib
-        raw = b'{"Nonce":1}'
-        self.assertEqual(rc.tx_id(BINDING, b64(raw)), hashlib.sha256(rc.TX_PREFIX + BINDING + raw).hexdigest())
+        raw = bytes.fromhex("a1654e6f6e636501")
+        self.assertEqual(rc.tx_id(BINDING, b64(raw)), hashlib.sha256(b"gochainkit/account/tx/v9\x00" + BINDING + raw).hexdigest())
+
+
+class WireTest(unittest.TestCase):
+    def test_fields(self):
+        raw = bytes.fromhex("a2616142ff00626262190100")
+        self.assertEqual(shard_wire.loads(raw), {"a": b"\xff\x00", "bb": 256})
+        self.assertEqual(shard_wire.dumps(shard_wire.loads(raw)), raw)
+
+    def test_invalid(self):
+        for raw in (b'{}', b'\xa1', b'\x00\x01', b'\xa2aa\x01aa\x02', b'\x81' * 33 + b'\x00'):
+            with self.assertRaises(ValueError):
+                shard_wire.loads(raw)
 
 
 if __name__ == "__main__":

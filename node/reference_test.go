@@ -10,7 +10,7 @@ import (
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
-	"github.com/lengzhao/GoChainKit/internal/asset"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/model/account"

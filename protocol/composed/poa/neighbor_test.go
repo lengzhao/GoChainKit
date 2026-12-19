@@ -16,11 +16,11 @@ import (
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 )

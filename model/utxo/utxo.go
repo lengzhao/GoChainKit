@@ -7,17 +7,17 @@ import (
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/utxo"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
@@ -74,7 +74,7 @@ func (t Transaction) payload() ([]byte, error) {
 		seen[input.Previous] = true
 		input.Signature = nil
 	}
-	data, err := json.Marshal(t)
+	data, err := wirecodec.Marshal(t)
 	return append([]byte("gochainkit/utxo/sign/v1\x00"), data...), err
 }
 func (t *Transaction) Sign(keys ...ed25519.PrivateKey) error {
@@ -115,7 +115,7 @@ func Wrap(t Transaction) (core.Transaction, error) {
 	if err := verify(t, t.Network); err != nil {
 		return nil, err
 	}
-	data, err := json.Marshal(t)
+	data, err := wirecodec.Marshal(t)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +161,7 @@ func New(c Config) (*Engine, error) {
 	}
 	var supply uint64
 	for _, a := range c.Allocations {
-		v, err := asset.Uint64(a.Amount)
+		v, err := nativeAmount(a.Amount)
 		if err != nil {
 			return nil, err
 		}
@@ -173,7 +173,7 @@ func New(c Config) (*Engine, error) {
 			return nil, err
 		}
 	}
-	data, _ := json.Marshal(c)
+	data, _ := wirecodec.Marshal(c)
 	id := sha256.Sum256(append([]byte("gochainkit/utxo/genesis/v1\x00"), data...))
 	return &Engine{c.Network, append([]assetcap.Allocation(nil), c.Allocations...), id, c.CoinbaseMaturity}, nil
 }
@@ -237,14 +237,14 @@ func (e *Engine) EncodeTransaction(tx core.Transaction) ([]byte, error) {
 	if err := verify(t, e.network); err != nil {
 		return nil, err
 	}
-	return json.Marshal(t)
+	return wirecodec.Marshal(t)
 }
 func (e *Engine) DecodeTransaction(data []byte) (core.Transaction, error) {
 	if len(data) > 1<<20 {
 		return nil, fmt.Errorf("utxo transaction too large")
 	}
 	var t Transaction
-	if err := jsoncodec.Canonical(data, &t); err != nil {
+	if err := wirecodec.Unmarshal(data, &t); err != nil {
 		return nil, err
 	}
 
@@ -407,7 +407,7 @@ func (e *Engine) CreditAtHeight(ctx context.Context, parent core.StateReader, mi
 	if err := ctx.Err(); err != nil {
 		return model.Transition{}, err
 	}
-	amount, err := asset.Uint64(mint.Amount)
+	amount, err := nativeAmount(mint.Amount)
 	if err != nil {
 		return model.Transition{}, err
 	}
@@ -472,4 +472,13 @@ var _ model.Admitter = (*Engine)(nil)
 
 func (e *Engine) Lookup(ctx context.Context, s core.StateReader, p Outpoint) (Output, error) {
 	return Lookup(ctx, s, p)
+}
+
+// nativeAmount narrows an amount for a 64-bit model, refusing larger values.
+func nativeAmount(a assetcap.Amount) (uint64, error) {
+	v, ok := a.Uint64()
+	if !ok {
+		return 0, fmt.Errorf("%w: %s exceeds this model's 64-bit values", assetcap.ErrAmountOverflow, a)
+	}
+	return v, nil
 }

@@ -6,11 +6,12 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	query "github.com/lengzhao/GoChainKit/cap/query/evm"
 	"math/big"
 	"strings"
+
+	query "github.com/lengzhao/GoChainKit/cap/query/evm"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -136,7 +137,7 @@ func New(c Config) (*Engine, error) {
 		allocations[normalized] = a
 	}
 	c.Allocations = allocations
-	encoded, err := json.Marshal(c)
+	encoded, err := wirecodec.Marshal(c)
 	if err != nil {
 		return nil, err
 	}

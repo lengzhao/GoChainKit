@@ -7,7 +7,7 @@ import (
 	"sync"
 
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
-	"github.com/lengzhao/GoChainKit/internal/statetree"
+	"github.com/lengzhao/GoChainKit/common/statetree"
 )
 
 // DefaultNodeCacheBytes bounds the decoded-node cache per ledger.

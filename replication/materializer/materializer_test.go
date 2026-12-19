@@ -5,7 +5,7 @@ import (
 	"errors"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"testing"
 )
 

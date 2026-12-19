@@ -13,9 +13,8 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/model"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	"github.com/lengzhao/GoChainKit/keystore"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	custody "github.com/lengzhao/GoChainKit/keystore/signer"
@@ -27,6 +26,7 @@ import (
 	seal "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	static "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {

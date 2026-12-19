@@ -15,13 +15,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
-	"github.com/lengzhao/GoChainKit/replication/neighbor"
+
 	"github.com/lengzhao/pluginkit"
 	"github.com/lengzhao/pluginkit/build"
 )
@@ -42,13 +39,20 @@ type ExpanderConfig struct {
 	Interval string `json:"interval,omitempty"`
 }
 
+// RootProtocol supplies confirmation progress for the expander's ledger.
+type RootProtocol interface {
+	core.ProtocolBound
+	shardcap.ConfirmationProvider
+}
+
 // ExpanderDeps: the topology it grows, the root chain it reads finality and
 // registrations from, and the process hub new shards join.
 type ExpanderDeps struct {
-	Topology *Topology         `json:"topology"`
-	Root     core.LedgerReader `json:"root"`
-	Protocol core.Protocol     `json:"protocol"`
-	Hub      *neighbor.Hub     `json:"hub"`
+	Registry shardcap.RegistryReader `json:"registry"`
+	Topology *Topology               `json:"topology"`
+	Root     core.LedgerReader       `json:"root"`
+	Protocol RootProtocol            `json:"protocol"`
+	Hub      shardcap.NeighborHub    `json:"hub"`
 }
 
 // Expander adopts the root management contract's registrations once their
@@ -58,12 +62,12 @@ type ExpanderDeps struct {
 // was, so no shard builds or accepts a block past it; a shard that fails to
 // start is retried and its neighbors wait for its data.
 type Expander struct {
-	confirmations poa.Confirmations
-	cfg           ExpanderConfig
-	d             ExpanderDeps
-	key           string
-	interval      time.Duration
-	static        map[uint64]bool
+	confirmed shardcap.ConfirmationReader
+	cfg       ExpanderConfig
+	d         ExpanderDeps
+	key       string
+	interval  time.Duration
+	static    map[uint64]bool
 
 	mu      sync.Mutex
 	final   uint64 // last root finalized slot adopted
@@ -96,7 +100,17 @@ func NewExpander(c ExpanderConfig, d ExpanderDeps) (*Expander, error) {
 			return nil, fmt.Errorf("shard expander: invalid interval %q", c.Interval)
 		}
 	}
-	x := &Expander{cfg: c, d: d, interval: iv, static: map[uint64]bool{}, running: map[uint64]*nested{}}
+	if d.Registry == nil {
+		return nil, fmt.Errorf("shard expander: registry reader required")
+	}
+	confirmed, err := d.Protocol.NewConfirmationReader(d.Root)
+	if err != nil {
+		return nil, fmt.Errorf("shard expander: %w", err)
+	}
+	if confirmed == nil {
+		return nil, fmt.Errorf("shard expander: missing confirmation reader")
+	}
+	x := &Expander{confirmed: confirmed, cfg: c, d: d, interval: iv, static: map[uint64]bool{}, running: map[uint64]*nested{}}
 	for k := range c.Endpoints {
 		id, e := strconv.ParseUint(k, 10, 64)
 		if e != nil {
@@ -150,32 +164,7 @@ func (x *Expander) rootFinal(ctx context.Context) (uint64, core.ID, error) {
 	if e != nil {
 		return 0, "", e
 	}
-	if cache, ok := x.d.Protocol.(interface {
-		CachedConfirmation(core.ID) (uint64, core.ID, bool)
-	}); ok {
-		if h, id, hit := cache.CachedConfirmation(head); hit {
-			return h, id, nil
-		}
-	}
-	b, e := x.d.Root.Block(ctx, head)
-	if e != nil {
-		return 0, "", e
-	}
-	env, e := composed.Unwrap(b)
-	if e != nil {
-		return 0, "", e
-	}
-	if env.Header.Version != composed.ShardHeaderVersion {
-		return 0, "", fmt.Errorf("expected shard header")
-	}
-	cp, err := x.confirmations.Update(ctx, env, func(id core.ID) (composed.Envelope, error) {
-		b, err := x.d.Root.Block(ctx, id)
-		if err != nil {
-			return composed.Envelope{}, err
-		}
-		return composed.Unwrap(b)
-	})
-	return cp.Height, core.ID(cp.ID), err
+	return x.confirmed(ctx, head)
 }
 
 // Observe adopts the registry of the root block finalized at slot final
@@ -191,7 +180,7 @@ func (x *Expander) Observe(ctx context.Context, final uint64, id core.ID) ([]uin
 	if e != nil {
 		return nil, e
 	}
-	regs, e := system.ReadRegistrations(ctx, snap)
+	regs, e := x.d.Registry(ctx, snap)
 	if ce := snap.Close(); e == nil {
 		e = ce
 	}
@@ -270,7 +259,7 @@ func (x *Expander) ensure(ctx context.Context, id uint64) {
 func (x *Expander) run(ctx context.Context, id uint64, ep Endpoint, n *nested) {
 	defer close(n.stopped)
 	e := func() error {
-		g, e := NestedGraph(x.d.Topology.Manifest(), id, x.cfg.Directory, ep, x.key)
+		g, e := x.d.Topology.platformPlan().nestedGraph(id, x.cfg.Directory, ep, x.key)
 		if e != nil {
 			return e
 		}
@@ -348,15 +337,26 @@ func offsetHostPort(a string, k int) (string, error) {
 // (never signs) with its ledger in dir/shards/<id>, the node's own keystore
 // and p2p identity, and the process topology and hub lent under key.
 func NestedGraph(mf *Manifest, id uint64, dir string, ep Endpoint, key string) (map[string]any, error) {
-	sdir := filepath.Join(dir, "shards", fmt.Sprint(id))
-	p, e := shardGraph(mf, id, "", sdir, ep)
+	plan, e := BuildPlatformPlan(mf)
 	if e != nil {
 		return nil, e
 	}
-	if e := neighborGraph(p, mf, id, sdir, nil, nil, true); e != nil {
+	return plan.nestedGraph(id, dir, ep, key)
+}
+
+func (plan *PlatformPlan) nestedGraph(id uint64, dir string, ep Endpoint, key string) (map[string]any, error) {
+	sdir := filepath.Join(dir, "shards", fmt.Sprint(id))
+	scope := GraphScope{profile: plan.profile}
+	p, e := scope.shardGraph(plan.mf, id, "", sdir, ep)
+	if e != nil {
 		return nil, e
 	}
-	p["keys"] = plugin("keystore/encrypted-file", map[string]any{"directory": filepath.Join(dir, "keys")}, m("secret", "key-secret"))
+	if e := scope.neighborGraph(p, plan, id, sdir, nil, nil, true); e != nil {
+		return nil, e
+	}
+	for name, v := range plan.profile.Plugins.processPlugins(dir, false) {
+		p[name] = v
+	}
 	p["neighbor-hub"] = plugin("shard/attached-hub", map[string]any{"key": key}, nil)
 	p["topology"] = plugin("shard/attached-topology", map[string]any{"key": key}, nil)
 	// The same plain JSON shapes a node config decodes to.
@@ -380,7 +380,7 @@ func attached(key string) (*Expander, error) {
 	return v.(*Expander), nil
 }
 
-func attachedHub(c attachConfig, _ struct{}) (*neighbor.Hub, error) {
+func attachedHub(c attachConfig, _ struct{}) (shardcap.NeighborHub, error) {
 	x, e := attached(c.Key)
 	if e != nil {
 		return nil, e
@@ -427,7 +427,7 @@ func (x *Expander) View() TopologyView {
 	out := TopologyView{Platform: PlatformHex(mf), RootFinal: x.final, Horizon: horizon, Shards: []TopologyShard{}}
 	for _, s := range mf.Shards {
 		ts := TopologyShard{ID: s.ID, Activation: s.Activation, Genesis: hex.EncodeToString([]byte(table[s.ID].Genesis)), Initial: s.Initial()}
-		if i := slices.IndexFunc(regs, func(r system.Registration) bool { return r.ID == s.ID }); i >= 0 {
+		if i := slices.IndexFunc(regs, func(r shardcap.Registration) bool { return r.ID == s.ID }); i >= 0 {
 			slot := regs[i].Slot
 			ts.Registered = &slot
 		}

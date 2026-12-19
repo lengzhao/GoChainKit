@@ -27,7 +27,6 @@ import (
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	_ "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	_ "github.com/lengzhao/GoChainKit/keystore"
 	_ "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	_ "github.com/lengzhao/GoChainKit/keystore/secret"
@@ -35,8 +34,9 @@ import (
 	_ "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/node/assembly"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 
-	"github.com/lengzhao/GoChainKit/internal/asset"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	_ "github.com/lengzhao/GoChainKit/model/bitcoin"
 	_ "github.com/lengzhao/GoChainKit/model/bitcoin/adapter"
 	_ "github.com/lengzhao/GoChainKit/model/evm"

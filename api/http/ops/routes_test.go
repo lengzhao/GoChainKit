@@ -15,9 +15,9 @@ import (
 	metrics "github.com/lengzhao/GoChainKit/api/metrics"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
 type ledger struct {

@@ -6,12 +6,13 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"math"
 	"math/big"
 	"sort"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
@@ -100,7 +101,7 @@ func New(c Config) (*Rules, error) {
 	if c.Clock == nil {
 		c.Clock = time.Now
 	}
-	data, _ := json.Marshal(c)
+	data, _ := wirecodec.Marshal(c)
 	return &Rules{cfg: c, limit: limit, identity: "bitcoin-style-pow/v1/" + hex.EncodeToString(composed.DoubleHash(data))}, nil
 }
 func (r *Rules) ID() string    { return r.identity }

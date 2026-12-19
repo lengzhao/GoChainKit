@@ -7,7 +7,7 @@ import (
 	"flag"
 	"fmt"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
-	"github.com/lengzhao/GoChainKit/internal/asset"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/keystore"
 	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
 	"io"

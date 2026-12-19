@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"net/http"
 	"net/http/httptest"
 	"testing"

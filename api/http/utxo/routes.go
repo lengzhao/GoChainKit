@@ -13,8 +13,8 @@ import (
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/utxo"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 )
 
 type Config struct{}

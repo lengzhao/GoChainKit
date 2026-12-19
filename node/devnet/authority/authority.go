@@ -7,6 +7,9 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
+	"os"
+	"path/filepath"
+
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
@@ -14,8 +17,6 @@ import (
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	secret "github.com/lengzhao/GoChainKit/keystore/secret"
 	"gopkg.in/yaml.v3"
-	"os"
-	"path/filepath"
 )
 
 // Initialize creates an operator-owned, single-authority development chain in
@@ -112,8 +113,8 @@ func Configuration(dir string, genesis int64, member valcap.Member) map[string]a
 		"key-secret":  plugin("keystore/secret/env", map[string]any{"environment": "GOCHAINKIT_KEYSTORE_PASSWORD"}, nil),
 		"keys":        plugin("keystore/encrypted-file", map[string]any{"directory": filepath.Join(dir, "keys")}, m("secret", "key-secret")),
 		"signer":      plugin("keystore/signer", map[string]any{"keyID": "consensus"}, m("store", "keys")),
-		"producer":    plugin("protocol/composed/poa/sealer", map[string]any{"slotFile": filepath.Join(dir, "sealer-slot.json")}, m("rule", "rule", "signer", "signer", "observer", "metrics")),
-		"voter":       plugin("protocol/composed/poa/voter", map[string]any{"lockFile": filepath.Join(dir, "vote-lock.json"), "evidenceFile": filepath.Join(dir, "evidence.jsonl")}, m("choice", "choice", "ledger", "ledger", "router", "router", "signer", "signer", "rules", "rule", "inputs", "protocol")),
+		"producer":    plugin("protocol/composed/poa/sealer", map[string]any{"slotFile": filepath.Join(dir, "sealer-slot.cbor")}, m("rule", "rule", "signer", "signer", "observer", "metrics")),
+		"voter":       plugin("protocol/composed/poa/voter", map[string]any{"lockFile": filepath.Join(dir, "vote-lock.cbor"), "evidenceFile": filepath.Join(dir, "evidence.cborseq")}, m("choice", "choice", "ledger", "ledger", "router", "router", "signer", "signer", "rules", "rule", "inputs", "protocol")),
 		"identity":    plugin("network/identity", map[string]any{"keyID": "p2p"}, m("store", "keys")),
 		"network":     plugin("network/libp2p", map[string]any{"listen": []string{"/ip4/127.0.0.1/tcp/0"}, "seeds": []string{}}, m("protocol", "protocol", "identity", "identity")),
 		"importer":    plugin("replication/importer", nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "pool", "pool", "observer", "metrics")),

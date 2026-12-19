@@ -2,8 +2,9 @@ package powkv
 
 import (
 	"crypto/ed25519"
-	"encoding/json"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -18,8 +19,8 @@ func TestTrustedDecodeSkipsOnlySignatures(t *testing.T) {
 	tx.Signature[0] ^= 1
 	root, _ := TransactionRoot([]Transaction{tx})
 	raw := Block{Header: BlockHeader{Version: 1, ChainID: "test", TransactionRoot: root}, Transactions: []Transaction{tx}, Nonce: 7}
-	data, _ := json.Marshal(raw)
-	txData, _ := json.Marshal(tx)
+	data, _ := wirecodec.Marshal(raw)
+	txData, _ := wirecodec.Marshal(tx)
 	if _, err := pr.DecodeBlock(data); err == nil {
 		t.Fatal("verifying decoder accepted a bad signature")
 	}
@@ -48,12 +49,12 @@ func TestTrustedDecodeSkipsOnlySignatures(t *testing.T) {
 		t.Fatal("trusted decoder accepted noncanonical bytes")
 	}
 	raw.Transactions[0].Value = []byte("w")
-	forged, _ := json.Marshal(raw)
+	forged, _ := wirecodec.Marshal(raw)
 	if _, err := p.DecodeTrustedBlock(forged); err == nil {
 		t.Fatal("trusted decoder accepted a transaction outside the root")
 	}
 	raw.Header.ChainID = "other"
-	foreign, _ := json.Marshal(raw)
+	foreign, _ := wirecodec.Marshal(raw)
 	if _, err := p.DecodeTrustedBlock(foreign); err == nil {
 		t.Fatal("trusted decoder accepted a foreign chain")
 	}

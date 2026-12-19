@@ -1,9 +1,9 @@
 package shard
 
 import (
+	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -12,10 +12,10 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/lengzhao/GoChainKit/model/system"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
-	"github.com/lengzhao/GoChainKit/protocol/composed"
+
 	"github.com/lengzhao/pluginkit"
 )
 
@@ -43,8 +43,8 @@ type Topology struct {
 	platform  string
 	publicity uint64
 	mu        sync.RWMutex
-	mf        *Manifest
-	regs      []system.Registration // registration order: (Slot, ID)
+	plan      *PlatformPlan
+	regs      []shardcap.Registration // registration order: (Slot, ID)
 	snapshot  *shardcap.TopologySnapshot
 	specs     map[uint64]shardcap.Spec
 	horizon   uint64
@@ -53,9 +53,9 @@ type Topology struct {
 
 // topologyFile is the persisted adoption state.
 type topologyFile struct {
-	Platform      string                `json:"platform"`
-	Horizon       uint64                `json:"horizon"`
-	Registrations []system.Registration `json:"registrations"`
+	Platform      string                  `json:"platform"`
+	Horizon       uint64                  `json:"horizon"`
+	Registrations []shardcap.Registration `json:"registrations"`
 }
 
 // NewTopology loads the manifest and any persisted adoption.
@@ -67,7 +67,7 @@ func NewTopology(c TopologyConfig, _ struct{}) (*Topology, error) {
 	if c.File == "" {
 		return nil, fmt.Errorf("topology: file required")
 	}
-	t := &Topology{file: c.File, platform: PlatformHex(mf), publicity: mf.Management.PublicitySlots, mf: mf}
+	t := &Topology{file: c.File, platform: PlatformHex(mf), publicity: mf.Management.PublicitySlots}
 	// Root finality starts at genesis (slot 0).
 	t.horizon = horizon(0, t.publicity)
 	data, e := os.ReadFile(c.File)
@@ -77,23 +77,24 @@ func NewTopology(c TopologyConfig, _ struct{}) (*Topology, error) {
 		return nil, fmt.Errorf("topology: %w", e)
 	default:
 		var f topologyFile
-		if e := json.Unmarshal(data, &f); e != nil {
+		if e := wirecodec.Unmarshal(data, &f); e != nil {
 			return nil, fmt.Errorf("topology %s: %w", c.File, e)
 		}
 		if f.Platform != t.platform {
 			return nil, fmt.Errorf("topology %s belongs to platform %s, not %s", c.File, f.Platform, t.platform)
 		}
 		t.horizon = max(t.horizon, f.Horizon)
-		if t.mf, e = AdoptThrough(mf, f.Registrations, t.horizon); e != nil {
+		if mf, e = AdoptThrough(mf, f.Registrations, t.horizon); e != nil {
 			return nil, fmt.Errorf("topology %s: %w", c.File, e)
 		}
 		t.regs = f.Registrations
 	}
-	var table map[uint64]shardcap.Chain
-	if table, t.specs, e = identityTable(t.mf); e != nil {
-		return nil, fmt.Errorf("topology: %w", e)
+	t.plan, e = BuildPlatformPlan(mf)
+	if e != nil {
+		return nil, e
 	}
-	t.snapshot = shardcap.NewTopologySnapshot(table)
+	t.specs = t.plan.specs()
+	t.snapshot = shardcap.NewTopologySnapshot(t.plan.base.Chains)
 	return t, nil
 }
 
@@ -104,29 +105,16 @@ func horizon(final, publicity uint64) uint64 {
 	return final + publicity
 }
 
-// identityTable is the activation table of mf with genesis IDs and the
-// neighbor identity of every created shard.
-func identityTable(mf *Manifest) (map[uint64]shardcap.Chain, map[uint64]shardcap.Spec, error) {
-	layouts, envs, e := Identities(mf)
-	if e != nil {
-		return nil, nil, e
-	}
-	table := map[uint64]shardcap.Chain{}
-	for k, c := range layouts[1].Chains {
-		table[k] = c
-	}
+func (plan *PlatformPlan) specs() map[uint64]shardcap.Spec {
 	specs := map[uint64]shardcap.Spec{}
-	for _, s := range mf.Shards {
+	for _, s := range plan.mf.Shards {
 		if s.Initial() {
 			continue
 		}
-		raw, e := composed.EncodeNeighbor(envs[s.ID])
-		if e != nil {
-			return nil, nil, e
-		}
+		raw := bytes.Clone(plan.genesis[s.ID].Neighbor)
 		specs[s.ID] = shardcap.Spec{ID: s.ID, Activation: s.Activation, Genesis: raw, Members: s.Validators()}
 	}
-	return table, specs, nil
+	return specs
 }
 
 // Table returns a detached copy for management queries.
@@ -174,14 +162,16 @@ func (t *Topology) Horizon() uint64 {
 }
 
 // Manifest returns the adopted manifest (do not modify).
-func (t *Topology) Manifest() *Manifest {
+func (t *Topology) Manifest() *Manifest { return t.platformPlan().mf }
+
+func (t *Topology) platformPlan() *PlatformPlan {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return t.mf
+	return t.plan
 }
 
 // Registrations returns the adopted registrations in registration order.
-func (t *Topology) Registrations() []system.Registration {
+func (t *Topology) Registrations() []shardcap.Registration {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return slices.Clone(t.regs)
@@ -192,7 +182,7 @@ func (t *Topology) Registrations() []system.Registration {
 func (t *Topology) Ordinal(id uint64) (int, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	i := slices.IndexFunc(t.regs, func(r system.Registration) bool { return r.ID == id })
+	i := slices.IndexFunc(t.regs, func(r shardcap.Registration) bool { return r.ID == id })
 	return i, i >= 0
 }
 
@@ -203,9 +193,10 @@ func (t *Topology) Ordinal(id uint64) (int, bool) {
 // reaches its activation, is an error and leaves
 // the topology (and so every shard's progress past the horizon) unchanged.
 // It returns the shards it added. Repeating a notification is a no-op.
-func (t *Topology) Advance(ctx context.Context, regs []system.Registration, final uint64) ([]uint64, error) {
+func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, final uint64) ([]uint64, error) {
 	t.mu.RLock()
-	mf, old, oldHorizon := t.mf, t.regs, t.horizon
+	plan, old, oldHorizon, specs := t.plan, t.regs, t.horizon, t.specs
+	mf := plan.mf
 	t.mu.RUnlock()
 	next := horizon(final, t.publicity)
 	grown, e := AdoptThrough(mf, regs, max(next, oldHorizon))
@@ -213,7 +204,7 @@ func (t *Topology) Advance(ctx context.Context, regs []system.Registration, fina
 		return nil, e
 	}
 	ordered := slices.Clone(regs)
-	slices.SortFunc(ordered, func(a, b system.Registration) int {
+	slices.SortFunc(ordered, func(a, b shardcap.Registration) int {
 		return cmp.Or(cmp.Compare(a.Slot, b.Slot), cmp.Compare(a.ID, b.ID))
 	})
 	// A finalized registry never loses or reorders entries.
@@ -234,17 +225,18 @@ func (t *Topology) Advance(ctx context.Context, regs []system.Registration, fina
 	if len(added) == 0 && len(ordered) == len(old) && next <= oldHorizon {
 		return nil, ctx.Err()
 	}
-	var table map[uint64]shardcap.Chain
-	specs := t.specs
 	if len(added) > 0 {
-		if table, specs, e = identityTable(grown); e != nil {
+		prev := plan
+		plan, e = BuildPlatformPlan(grown)
+		if e != nil {
 			return nil, e
 		}
-		for id, c := range t.snapshot.Copy() {
-			if table[id] != c {
+		for id, c := range prev.base.Chains {
+			if plan.base.Chains[id] != c {
 				return nil, fmt.Errorf("topology: adopting %v changed shard %d's identity", added, id)
 			}
 		}
+		specs = plan.specs()
 	}
 	if e := ctx.Err(); e != nil {
 		return nil, e
@@ -256,9 +248,9 @@ func (t *Topology) Advance(ctx context.Context, regs []system.Registration, fina
 	// Watchers (neighbor verifiers and syncs) learn the new shards before
 	// the horizon admits their activation slots.
 	t.mu.Lock()
-	t.mf, t.regs, t.specs = grown, ordered, specs
+	t.plan, t.regs, t.specs = plan, ordered, specs
 	if len(added) > 0 {
-		t.snapshot = shardcap.NewTopologySnapshot(table)
+		t.snapshot = shardcap.NewTopologySnapshot(t.plan.base.Chains)
 	}
 	snap := t.snapshot
 	watchers := slices.Clone(t.watchers)
@@ -276,7 +268,7 @@ func (t *Topology) Advance(ctx context.Context, regs []system.Registration, fina
 }
 
 func (t *Topology) save(f topologyFile) error {
-	data, e := json.MarshalIndent(f, "", "  ")
+	data, e := wirecodec.Marshal(f)
 	if e != nil {
 		return e
 	}
@@ -288,7 +280,7 @@ func (t *Topology) save(f topologyFile) error {
 	if e != nil {
 		return e
 	}
-	_, e = fd.Write(append(data, '\n'))
+	_, e = fd.Write(data)
 	if e == nil {
 		e = fd.Sync()
 	}

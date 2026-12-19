@@ -11,8 +11,8 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
 	btc "github.com/lengzhao/GoChainKit/model/bitcoin"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
 type execution struct {

@@ -26,7 +26,7 @@ type Header struct {
 	Finality []byte `json:",omitempty"`
 
 	// NeighborRefs are parent, left, right. Zero until the reference period.
-	NeighborRefs NeighborRefs `json:"-"`
+	NeighborRefs NeighborRefs `json:"-" cbor:"-"`
 	// View and Timeout belong to rules implementing ViewRule (consensus.md
 	// §2): the view number and an encoded timeout certificate authorizing a
 	// fill block. They stay zero under other rules, keeping IDs stable.

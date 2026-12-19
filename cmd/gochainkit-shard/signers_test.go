@@ -4,11 +4,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
@@ -80,7 +81,7 @@ func TestModesSignerCheckRejectsMissingProof(t *testing.T) {
 	members := map[string]bool{idx: true}
 	makeHeader := func(producer, proof []byte) header {
 		env := composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Height: 1, Producer: producer}, Proof: proof}
-		raw, err := json.Marshal(env)
+		raw, err := wirecodec.Marshal(env)
 		if err != nil {
 			t.Fatal(err)
 		}

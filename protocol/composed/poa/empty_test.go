@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/system"
 
@@ -17,11 +18,11 @@ import (
 	cmodel "github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 // Deterministic empty blocks (2026-12-16-architecture.md §2, §4 故障恢复):
@@ -110,7 +111,7 @@ func TestEmptyBlockRules(t *testing.T) {
 	certified := cloneEnv(e)
 	f, _ := HeaderFinality(certified)
 	f.Certificate = &Certificate{Vote: Vote{Source: f.Justified, Target: checkpointOf(pe)}}
-	certified.Header.Finality, _ = json.Marshal(f)
+	certified.Header.Finality, _ = wirecodec.Marshal(f)
 	if err := n.choice.ValidateFinality(c.ctx, pe, certified); err == nil {
 		t.Fatal("empty block with a certificate accepted")
 	}

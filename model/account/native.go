@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/execution"
@@ -39,7 +40,7 @@ func (e *Engine) ElectionHolding(ctx context.Context, s core.StateReader, c, own
 	return e.native.ElectionHolding(ctx, s, c, owner)
 }
 
-func (e *Engine) ShardRegistry(ctx context.Context, s core.StateReader) (any, error) {
+func (e *Engine) ShardRegistry(ctx context.Context, s core.StateReader) ([]shardcap.Registration, error) {
 	return e.native.ShardRegistry(ctx, s)
 }
 func (e *Engine) ReadSystem(ctx context.Context, s core.StateReader, address assetcap.Address, method string, id uint64) (any, error) {

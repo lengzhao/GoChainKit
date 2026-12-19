@@ -10,9 +10,8 @@ import (
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
@@ -20,6 +19,7 @@ import (
 	materializer "github.com/lengzhao/GoChainKit/replication/materializer"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	transactions "github.com/lengzhao/GoChainKit/storage/archive"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 type switchSource struct {

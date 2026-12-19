@@ -6,19 +6,20 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math/bits"
 	"slices"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	"github.com/lengzhao/GoChainKit/model/execution"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 )
 
 // Root shard management contract (2026-12-16-architecture.md §4 创建分片).
@@ -48,13 +49,7 @@ type CreateShard struct {
 	// Activation is the global slot of the new shard's genesis.
 	Activation uint64
 	// Members is the new shard's PoA roster in schedule order.
-	Members []ShardMember
-}
-
-// ShardMember is one member of a created shard.
-type ShardMember struct {
-	ID  string
-	Key []byte // 32-byte ed25519/gck-domain-v1 public key
+	Members []shardcap.ShardMember
 }
 
 // Child returns the ID the request creates, or an error when Parent is zero
@@ -79,9 +74,9 @@ func (c *CreateShard) clone() *CreateShard {
 		return nil
 	}
 	out := *c
-	out.Members = make([]ShardMember, len(c.Members))
+	out.Members = make([]shardcap.ShardMember, len(c.Members))
 	for i, m := range c.Members {
-		out.Members[i] = ShardMember{ID: m.ID, Key: bytes.Clone(m.Key)}
+		out.Members[i] = shardcap.ShardMember{ID: m.ID, Key: bytes.Clone(m.Key)}
 	}
 	return &out
 }
@@ -160,18 +155,6 @@ func (m *Management) Binding() string {
 		h.Write(k)
 	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// Registration is a shard the root management contract registered.
-type Registration struct {
-	ID, Parent uint64
-	Activation uint64
-	Members    []ShardMember
-	Requester  assetcap.Address
-	Burned     assetcap.Amount
-	// Slot is the root slot of the registering block; Tx its transaction.
-	Slot uint64
-	Tx   []byte
 }
 
 const (
@@ -280,8 +263,8 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 		return nil, assetcap.Amount{}, assetcap.Amount{}, err
 	}
 	topo[id] = c.Activation
-	r := Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Members: c.clone().Members, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
-	data, err := json.Marshal(r)
+	r := shardcap.Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Members: c.clone().Members, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
+	data, err := wirecodec.Marshal(r)
 	if err != nil {
 		return nil, assetcap.Amount{}, assetcap.Amount{}, err
 	}
@@ -375,7 +358,7 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 
 // ReadRegistrations returns every shard the root management contract has
 // registered in state s, ascending by ID.
-func ReadRegistrations(ctx context.Context, s core.StateReader) ([]Registration, error) {
+func ReadRegistrations(ctx context.Context, s core.StateReader) ([]shardcap.Registration, error) {
 	data, err := s.Get(ctx, []byte(topologyKey))
 	if errors.Is(err, core.ErrNotFound) {
 		return nil, nil
@@ -392,14 +375,14 @@ func ReadRegistrations(ctx context.Context, s core.StateReader) ([]Registration,
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	out := make([]Registration, 0, len(ids))
+	out := make([]shardcap.Registration, 0, len(ids))
 	for _, id := range ids {
 		raw, err := s.Get(ctx, []byte(registryKey(id)))
 		if err != nil {
 			return nil, fmt.Errorf("registration of shard %d: %w", id, err)
 		}
-		var r Registration
-		if err := json.Unmarshal(raw, &r); err != nil || r.ID != id || r.Activation != topo[id] {
+		var r shardcap.Registration
+		if err := wirecodec.Unmarshal(raw, &r); err != nil || r.ID != id || r.Activation != topo[id] {
 			return nil, fmt.Errorf("corrupt registration of shard %d", id)
 		}
 		out = append(out, r)
@@ -418,13 +401,13 @@ func CreatedShard(receipt []byte) (uint64, bool) {
 
 // ShardRegistry serves the root registry query (GET /v1/shards/registry):
 // the registrations in s, or core.ErrNotFound off the root management chain.
-func (e *Engine) ShardRegistry(ctx context.Context, s core.StateReader) (any, error) {
+func (e *Engine) ShardRegistry(ctx context.Context, s core.StateReader) ([]shardcap.Registration, error) {
 	if e.shard == nil || e.shard.Management == nil {
 		return nil, core.ErrNotFound
 	}
 	r, err := ReadRegistrations(ctx, s)
 	if r == nil {
-		r = []Registration{}
+		r = []shardcap.Registration{}
 	}
 	return r, err
 }

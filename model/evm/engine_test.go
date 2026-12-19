@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"math/big"
 	"testing"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/ethereum/go-ethereum/common"
 	geth "github.com/ethereum/go-ethereum/core"
@@ -17,8 +18,8 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
 	model "github.com/lengzhao/GoChainKit/model/evm"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
 type block core.ID
@@ -105,7 +106,7 @@ func TestTransferGasNonceAndIsolation(t *testing.T) {
 		t.Fatal("parent mutated")
 	}
 	var receipt types.Receipt
-	if err := json.Unmarshal(tr.Receipts[0].Data, &receipt); err != nil {
+	if err := wirecodec.Unmarshal(tr.Receipts[0].Data, &receipt); err != nil {
 		t.Fatal(err)
 	}
 	if receipt.Status != 1 || receipt.GasUsed != 21000 || receipt.TxHash != common.BytesToHash([]byte(tx.ID())) {
@@ -144,7 +145,7 @@ func TestDeployCallStorageAndRevert(t *testing.T) {
 		t.Fatalf("storage %v %v", slot, err)
 	}
 	var receipt types.Receipt
-	if err := json.Unmarshal(tr.Receipts[0].Data, &receipt); err != nil || receipt.Status != 1 {
+	if err := wirecodec.Unmarshal(tr.Receipts[0].Data, &receipt); err != nil || receipt.Status != 1 {
 		t.Fatalf("receipt %v %v", receipt.Status, err)
 	}
 	// Runtime writes a slot then REVERTs. The transaction remains valid and consumes gas/nonce.
@@ -162,7 +163,7 @@ func TestDeployCallStorageAndRevert(t *testing.T) {
 		t.Fatalf("revert call error not preserved/classified: %v", callErr)
 	}
 	ns, tr := apply(t, e2, gs, []core.Transaction{signed(t, e2, 0, &address, nil, 100000, 0)}, 1)
-	if err := json.Unmarshal(tr.Receipts[0].Data, &receipt); err != nil || receipt.Status != 0 || receipt.GasUsed <= 21000 {
+	if err := wirecodec.Unmarshal(tr.Receipts[0].Data, &receipt); err != nil || receipt.Status != 0 || receipt.GasUsed <= 21000 {
 		t.Fatalf("revert receipt %+v %v", receipt, err)
 	}
 	slot, err = e2.Storage(context.Background(), modeltest.Reader(ns), address, common.Hash{})

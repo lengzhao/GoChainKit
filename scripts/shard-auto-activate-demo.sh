@@ -28,6 +28,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}"
 DIR=${DEMO_DIR:-$(mktemp -d)/auto-activate}
 BIN="$DIR/bin"
 NETDIR="$DIR/net"
@@ -80,7 +81,7 @@ for s in json.load(open(sys.argv[1]))["shards"]:
 api_of() { python3 -c 'import json,sys; print([n["api"] for s in json.load(open(sys.argv[1]))["shards"] for n in s["nodes"] if n["member"]==sys.argv[2]][0])' "$NETDIR/network.json" "$1"; }
 account_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["shards"][0]["faucet"]["accounts"][int(sys.argv[2])][sys.argv[3]])' "$NETDIR/network.json" "$1" "$2"; }
 row_of() { python3 -c 'import json,sys; print([r for r in json.load(sys.stdin) if r["shard"]==int(sys.argv[1])][0][sys.argv[2]])' "$1" "$2"; }
-height() { json_of "$1/v1/chain/head" | python3 -c 'import json,sys,base64; print(json.loads(base64.b64decode(json.load(sys.stdin)["data"]))["Header"]["Height"])'; }
+height() { json_of "$1/v1/chain/head" | python3 -c 'import json,sys,base64,shard_wire; print(shard_wire.view(base64.b64decode(json.load(sys.stdin)["data"]))["Header"]["Height"])'; }
 topology() { json_of "$1/v1/shards/topology"; }
 pid_of() { cat "$NETDIR/nodes/$1/node.pid"; }
 wait_height() { # api height timeout-seconds
@@ -223,7 +224,7 @@ curl -fsS "$GATEWAY/v1/shards/$CHILD/chain/head" >"$R/gateway-child-head.json" |
 # Parent links: PARENT's block at slot ACT+K references CHILD's genesis and
 # later ones CHILD's blocks (header Links[Right]).
 python3 - "$PAPI" "$ACT" "$((DELAY_SECONDS / 2))" "$(height "$PAPI")" "$PARENT" >"$R/links.txt" <<'PY' || die "shard $PARENT links to shard $CHILD"
-import json, sys, base64, urllib.request
+import json, sys, base64, urllib.request, shard_wire
 api, act, k, top, parent = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 def block(h):
     with urllib.request.urlopen(f"{api}/v1/shards/{parent}/heights/{h}", timeout=3) as r:
@@ -231,7 +232,7 @@ def block(h):
     with urllib.request.urlopen(f"{api}/v1/shards/{parent}/blocks/{c['ids'][0]}", timeout=3) as r:
         return json.load(r)
 for h in (act - 1, act, act + k, top - 1):
-    links = json.loads(base64.b64decode(block(h)["raw"]))["Header"]["NeighborRefs"]
+    links = shard_wire.view(base64.b64decode(block(h)["raw"]))["Header"]["NeighborRefs"]
     right = links[2]
     print(h, "right reference:", None if right is None else right[:16])
     if h < act:

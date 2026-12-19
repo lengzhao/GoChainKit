@@ -1,0 +1,36 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/lengzhao/GoChainKit/shard
+cpu: Apple M4
+BenchmarkFullGraph/shards=1/vm=false         	    4429	     78543 ns/op	  169172 B/op	    1126 allocs/op
+BenchmarkFullGraph/shards=1/vm=false         	    4790	     78386 ns/op	  169154 B/op	    1126 allocs/op
+BenchmarkFullGraph/shards=1/vm=false         	    4198	     79557 ns/op	  169154 B/op	    1126 allocs/op
+BenchmarkFullGraph/shards=1/vm=false         	    4707	     77063 ns/op	  169154 B/op	    1126 allocs/op
+BenchmarkFullGraph/shards=1/vm=false         	    4690	     76310 ns/op	  169155 B/op	    1126 allocs/op
+BenchmarkFullGraph/shards=1/vm=false         	    4765	     76031 ns/op	  169154 B/op	    1126 allocs/op
+BenchmarkFullGraph/shards=4/vm=false         	     818	    455554 ns/op	  878440 B/op	    7046 allocs/op
+BenchmarkFullGraph/shards=4/vm=false         	     775	    460895 ns/op	  878438 B/op	    7046 allocs/op
+BenchmarkFullGraph/shards=4/vm=false         	     769	    457121 ns/op	  878442 B/op	    7046 allocs/op
+BenchmarkFullGraph/shards=4/vm=false         	     810	    445801 ns/op	  878439 B/op	    7046 allocs/op
+BenchmarkFullGraph/shards=4/vm=false         	     808	    442424 ns/op	  878439 B/op	    7046 allocs/op
+BenchmarkFullGraph/shards=4/vm=false         	     817	    442313 ns/op	  878439 B/op	    7046 allocs/op
+BenchmarkFullGraph/shards=8/vm=false         	     249	   1438865 ns/op	 2747417 B/op	   22584 allocs/op
+BenchmarkFullGraph/shards=8/vm=false         	     250	   1469808 ns/op	 2747414 B/op	   22584 allocs/op
+BenchmarkFullGraph/shards=8/vm=false         	     246	   1442438 ns/op	 2747417 B/op	   22584 allocs/op
+BenchmarkFullGraph/shards=8/vm=false         	     250	   1431741 ns/op	 2747412 B/op	   22584 allocs/op
+BenchmarkFullGraph/shards=8/vm=false         	     247	   1464917 ns/op	 2747414 B/op	   22584 allocs/op
+BenchmarkFullGraph/shards=8/vm=false         	     231	   1504176 ns/op	 2747413 B/op	   22584 allocs/op
+BenchmarkFullGraph/shards=16/vm=false        	      64	   5563237 ns/op	10388554 B/op	   82511 allocs/op
+BenchmarkFullGraph/shards=16/vm=false        	      63	   5548394 ns/op	10388551 B/op	   82511 allocs/op
+BenchmarkFullGraph/shards=16/vm=false        	      64	   5603408 ns/op	10388558 B/op	   82511 allocs/op
+BenchmarkFullGraph/shards=16/vm=false        	      64	   5921402 ns/op	10388554 B/op	   82511 allocs/op
+BenchmarkFullGraph/shards=16/vm=false        	      60	   6449085 ns/op	10388617 B/op	   82512 allocs/op
+BenchmarkFullGraph/shards=16/vm=false        	      63	   6113113 ns/op	10388619 B/op	   82512 allocs/op
+BenchmarkFullGraph/shards=4/vm=true          	     247	   1244109 ns/op	 1054775 B/op	    8936 allocs/op
+BenchmarkFullGraph/shards=4/vm=true          	     322	   1101474 ns/op	 1054558 B/op	    8933 allocs/op
+BenchmarkFullGraph/shards=4/vm=true          	     328	   1092147 ns/op	 1054550 B/op	    8933 allocs/op
+BenchmarkFullGraph/shards=4/vm=true          	     327	   1087943 ns/op	 1054555 B/op	    8933 allocs/op
+BenchmarkFullGraph/shards=4/vm=true          	     325	   1115754 ns/op	 1054556 B/op	    8933 allocs/op
+BenchmarkFullGraph/shards=4/vm=true          	     320	   1133710 ns/op	 1054571 B/op	    8933 allocs/op
+PASS
+ok  	github.com/lengzhao/GoChainKit/shard	11.578s

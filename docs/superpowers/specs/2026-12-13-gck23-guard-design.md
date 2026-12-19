@@ -16,7 +16,7 @@ The current production import graph already conflicts with the literal task rule
 - `protocol/internal/scheme` imports `storage/statetree`; `storage` imports `protocol/work`.
 - `protocol/composed` imports `model/asset`.
 - `node/devnet` and `node/devnet/authority` construct concrete keystore/model/network/protocol objects outside cmd or tests.
-- Multiple domains use `internal/jsoncodec`, a shared utility rather than a contract package.
+- Multiple domains use `common/jsoncodec`, a shared utility rather than a contract package.
 
 Go list completed with a writable build cache and the installed Go 1.26.1 binary. It emitted a module-cache write warning. This was import inspection, not a passing CI/test claim. Same-domain subpackages are treated as one implementation domain in this analysis; enforcing separation between every individual package is stricter still and needs explicit agreement.
 

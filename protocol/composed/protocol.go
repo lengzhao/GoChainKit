@@ -6,15 +6,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
-	"errors"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/protocol/internal/scheme"
 
 	"math"
@@ -71,7 +70,7 @@ func DoubleHash(data []byte) []byte {
 	return bytes.Clone(b[:])
 }
 func (e Envelope) ID() core.ID {
-	data, err := json.Marshal(e.Header)
+	data, err := wirecodec.Marshal(e.Header)
 	if err != nil {
 		return ""
 	}
@@ -181,7 +180,7 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	} else {
 		root = stateHash(state)
 	}
-	bindingData, e := json.Marshal(struct {
+	bindingData, e := wirecodec.Marshal(struct {
 		Network      string
 		GenesisTime  int64
 		Model        core.ProtocolDescriptor
@@ -249,14 +248,14 @@ func (p *Protocol) EncodeBlock(b core.Block) ([]byte, error) {
 	if p.cfg.ReferenceBody {
 		e.Transactions = nil
 	}
-	return json.Marshal(e)
+	return wirecodec.Marshal(e)
 }
 func (p *Protocol) DecodeBlock(raw []byte) (core.Block, error) {
 	if len(raw) > 4<<20 {
 		return nil, core.ErrFull
 	}
 	var e Envelope
-	if err := jsoncodec.Canonical(raw, &e); err != nil {
+	if err := wirecodec.Unmarshal(raw, &e); err != nil {
 		return nil, err
 	}
 	if err := p.restoreShard(&e.Header); err != nil {
@@ -308,19 +307,11 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
-	old, e := Unwrap(parent)
+	old, b, e := p.nextBlock(parent)
 	if e != nil {
 		return nil, e
 	}
-	if old.Header.Height == math.MaxUint64 || !bytes.Equal(old.Header.Binding, p.binding) {
-		return nil, fmt.Errorf("invalid parent")
-	}
-	// Auxiliary parent certificates may vary without changing parent identity.
-	old.Proof = nil
-	b := Envelope{Header: Header{Version: p.genesis.Header.Version, Binding: bytes.Clone(p.binding), Parent: []byte(parent.ID()), Height: old.Header.Height + 1, Timestamp: p.cfg.Clock().Unix(), Producer: bytes.Clone(p.cfg.Producer)}}
-	if b.Header.Timestamp <= old.Header.Timestamp {
-		b.Header.Timestamp = old.Header.Timestamp + 1
-	}
+	p.localPosition(old.Header, &b.Header)
 	if v, ok := p.rule.(ViewRule); ok {
 		if e = v.Position(ctx, old, &b.Header); e != nil {
 			return nil, e
@@ -342,13 +333,7 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 			b.References = append(b.References, []byte(t.ID()))
 		}
 	}
-	b.Header.TransactionsRoot = p.bodyRoot(b)
-	if b.Header.NeighborRefs, e = p.draftLinks(ctx, &old.Header, b.Header.Height); e != nil {
-		if errors.Is(e, shardcap.ErrUnavailable) {
-			// Waiting for neighbor data is not a fault (consensus.md
-			// WaitDeps): no proposal now, the producer retries next tick.
-			return nil, fmt.Errorf("%w: %v", core.ErrNoProposal, e)
-		}
+	if e = p.draftBody(ctx, &old.Header, &b); e != nil {
 		return nil, e
 	}
 	if f, ok := p.choice.(FinalityChoice); ok && p.genesis.Header.Version != ShardHeaderVersion {
@@ -565,15 +550,6 @@ func receiptRoot(rs []core.Receipt) []byte {
 	return DoubleHash(data)
 }
 
-// CachedConfirmation exposes advisory progress for the exact requested head.
-func (p *Protocol) CachedConfirmation(id core.ID) (uint64, core.ID, bool) {
-	if c, ok := p.choice.(interface {
-		CachedConfirmation(core.ID) (uint64, core.ID, bool)
-	}); ok {
-		return c.CachedConfirmation(id)
-	}
-	return 0, "", false
-}
 func (p *Protocol) Score(ctx context.Context, h core.ChainStore, b core.Block, parent []byte) ([]byte, error) {
 	e, err := Unwrap(b)
 	if err != nil {
@@ -708,4 +684,13 @@ func (p *Protocol) AllowsSideBranchPruning() bool {
 func allowsPruning(v any) bool {
 	safe, ok := v.(interface{ AllowsSideBranchPruning() bool })
 	return ok && safe.AllowsSideBranchPruning()
+}
+
+// NewConfirmationReader delegates branch confirmation to the selected choice.
+func (p *Protocol) NewConfirmationReader(chain core.ChainStore) (shardcap.ConfirmationReader, error) {
+	provider, ok := p.choice.(shardcap.ConfirmationProvider)
+	if !ok {
+		return nil, fmt.Errorf("composed: choice does not support shard confirmations")
+	}
+	return provider.NewConfirmationReader(chain)
 }

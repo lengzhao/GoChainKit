@@ -2,8 +2,9 @@ package kv
 
 import (
 	"crypto/ed25519"
-	"encoding/json"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -22,8 +23,8 @@ func badSignatureBlock(t *testing.T, chain string) ([]byte, []byte, Block) {
 		t.Fatal(err)
 	}
 	b := Block{Header: BlockHeader{Version: 1, ChainID: chain, TransactionRoot: root}, Transactions: []Transaction{tx}}
-	data, _ := json.Marshal(b)
-	txData, _ := json.Marshal(tx)
+	data, _ := wirecodec.Marshal(b)
+	txData, _ := wirecodec.Marshal(tx)
 	return data, txData, b
 }
 
@@ -69,7 +70,7 @@ func TestTrustedDecodeSkipsOnlySignatures(t *testing.T) {
 		t.Fatal("trusted decoder accepted trailing data")
 	}
 	raw.Transactions[0].Value = []byte("w") // breaks the transaction root
-	forged, _ := json.Marshal(raw)
+	forged, _ := wirecodec.Marshal(raw)
 	if _, err := p.DecodeTrustedBlock(forged); err == nil {
 		t.Fatal("trusted decoder accepted a transaction outside the root")
 	}

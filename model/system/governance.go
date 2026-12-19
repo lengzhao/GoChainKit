@@ -5,16 +5,17 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
@@ -57,7 +58,7 @@ func (g *GovernanceConfig) Validate() error {
 }
 
 func (g *GovernanceConfig) Binding() string {
-	data, _ := json.Marshal(g)
+	data, _ := wirecodec.Marshal(g)
 	h := sha256.Sum256(data)
 	return fmt.Sprintf("%x", h[:8])
 }

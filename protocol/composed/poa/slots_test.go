@@ -3,11 +3,12 @@ package poa
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/core"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
@@ -199,11 +200,11 @@ func TestDoubleBlockEvidence(t *testing.T) {
 		}
 	}
 	raw, e := os.ReadFile(path)
-	if e != nil || strings.Count(string(raw), "\n") != 1 {
+	if e != nil || len(raw) == 0 {
 		t.Fatalf("evidence file %q %v", raw, e)
 	}
 	var stored BlockEvidence
-	if e = json.Unmarshal(bytes.TrimSpace(raw), &stored); e != nil || string(stored.Member) != string(member.ID) {
+	if e = wirecodec.Unmarshal(raw, &stored); e != nil || string(stored.Member) != string(member.ID) {
 		t.Fatal("evidence file content", e)
 	}
 	// The next view at the same height is no equivocation.

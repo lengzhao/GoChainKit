@@ -3,16 +3,13 @@ package account
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
-	"github.com/lengzhao/GoChainKit/model/execution"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
-
 	"github.com/lengzhao/GoChainKit/cap/model"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+	"github.com/lengzhao/GoChainKit/model/execution"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 // Per-chain pricing (protocol.md 各链独立定价): every chain sets its own
@@ -53,7 +50,7 @@ func (t FeeTable) At(height uint64) FeeRule {
 // binding commits the table into the engine's protocol version: fees are
 // consensus rules.
 func (t FeeTable) binding() string {
-	data, _ := json.Marshal(t)
+	data, _ := wirecodec.Marshal(t)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
@@ -71,12 +68,16 @@ func (e *Engine) feesAt(env model.ExecutionContext) (FeeRule, error) {
 	return e.fees.At(h.Height()), nil
 }
 
-// gasPrice is the contract gas price under rule.
-func (e *Engine) gasPrice(rule FeeRule) assetcap.Amount {
+// effectiveGasPrice resolves a zero table entry against the caller's gas schedule.
+func effectiveGasPrice(rule FeeRule, fallback assetcap.Amount) assetcap.Amount {
 	if !rule.GasPrice.IsZero() {
 		return rule.GasPrice
 	}
-	return e.contracts.gas.GasPrice
+	return fallback
+}
+
+func (e *Engine) gasPrice(rule FeeRule) assetcap.Amount {
+	return effectiveGasPrice(rule, e.contracts.gas.GasPrice)
 }
 
 // staticGasPrice is the gas price when it cannot change with height, for the
@@ -88,20 +89,60 @@ func (e *Engine) staticGasPrice() assetcap.Amount {
 	return e.gasPrice(e.fees.At(0))
 }
 
-// checkFee rejects a transaction paying less than rule requires.
-func (e *Engine) checkFee(t Transaction, native *system.Invocation, rule FeeRule) error {
-	var least assetcap.Amount
-	switch {
-	case t.isContract():
-		var err error
-		if least, err = e.gasPrice(rule).MulUint64(t.Gas()); err != nil {
-			return fmt.Errorf("gas limit times gas price overflows")
-		}
+// MinimumFee quotes the reservation, before refunding unused contract gas.
+// The caller supplies the schedule price for rules without an override.
+func MinimumFee(t Transaction, rule FeeRule, fallback assetcap.Amount) (assetcap.Amount, error) {
+	return minimumFee(t, nil, rule, fallback)
+}
 
-	case native != nil:
-		return native.CheckFee(rule)
+// Admission already decoded the native invocation during preparation.
+func minimumFee(t Transaction, native *system.Invocation, rule FeeRule, fallback assetcap.Amount) (assetcap.Amount, error) {
+	if native != nil {
+		return native.MinimumFee(rule), nil
+	}
+	switch t.Kind {
+	case KindTransfer:
+		return rule.Transfer, nil
+	case KindCall:
+		p, ok := t.Payload.(*CallPayload)
+		if !ok || p == nil {
+			return assetcap.Amount{}, fmt.Errorf("expected call payload")
+		}
+		if t.nativeAddress() {
+			call, err := t.decodeNative()
+			if err != nil {
+				return assetcap.Amount{}, err
+			}
+			return call.MinimumFee(rule), nil
+		}
+		return gasFee(p.GasLimit, effectiveGasPrice(rule, fallback))
+	case KindDeploy:
+		p, ok := t.Payload.(*DeployPayload)
+		if !ok || p == nil {
+			return assetcap.Amount{}, fmt.Errorf("expected deploy payload")
+		}
+		return gasFee(p.GasLimit, effectiveGasPrice(rule, fallback))
 	default:
-		least = rule.Transfer
+		return assetcap.Amount{}, fmt.Errorf("no quote for kind %d", t.Kind)
+	}
+}
+
+func gasFee(limit uint64, price assetcap.Amount) (assetcap.Amount, error) {
+	fee, err := price.MulUint64(limit)
+	if err != nil {
+		return assetcap.Amount{}, fmt.Errorf("gas limit times gas price overflows")
+	}
+	return fee, nil
+}
+
+func (e *Engine) checkFee(t Transaction, native *system.Invocation, rule FeeRule) error {
+	var fallback assetcap.Amount
+	if e.contracts != nil {
+		fallback = e.contracts.gas.GasPrice
+	}
+	least, err := minimumFee(t, native, rule, fallback)
+	if err != nil {
+		return err
 	}
 	if t.Fee.Less(least) {
 		return fmt.Errorf("fee %s below this chain's minimum %s", t.Fee, least)

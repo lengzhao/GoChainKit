@@ -3,14 +3,14 @@ package composed
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	querycap "github.com/lengzhao/GoChainKit/cap/query"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 )
 
 // NeighborEnvelope is the header material a block offers neighbor shards
@@ -22,13 +22,13 @@ type NeighborEnvelope struct {
 
 // EncodeNeighbor returns the canonical neighbor material of v.
 func EncodeNeighbor(v Envelope) ([]byte, error) {
-	return json.Marshal(NeighborEnvelope{Header: v.Header, Proof: v.Proof})
+	return wirecodec.Marshal(NeighborEnvelope{Header: v.Header, Proof: v.Proof})
 }
 
 // DecodeNeighbor inverts EncodeNeighbor, rejecting non-canonical encodings.
 func DecodeNeighbor(raw []byte) (Envelope, error) {
 	var n NeighborEnvelope
-	if e := jsoncodec.Canonical(raw, &n); e != nil {
+	if e := wirecodec.Unmarshal(raw, &n); e != nil {
 		return Envelope{}, fmt.Errorf("neighbor header: %w", e)
 	}
 	if n.Header.Version != ShardHeaderVersion || len(n.Header.Binding) != 32 {

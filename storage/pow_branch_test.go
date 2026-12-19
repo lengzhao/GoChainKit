@@ -8,9 +8,9 @@ import (
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 	"path/filepath"
 	"testing"
 )

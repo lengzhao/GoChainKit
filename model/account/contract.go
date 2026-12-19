@@ -6,12 +6,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math/bits"
 	"strings"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 
@@ -51,7 +52,7 @@ import (
 //     discarded, while the nonce and fee stay. A failing nested call fails the
 //     whole call tree in the vm, so it rolls back the entire transaction.
 //     Earlier transactions of the block are unaffected.
-//   - Receipt: canonical JSON Receipt. Shared by all transaction kinds.
+//   - Receipt: canonical CBOR Receipt. Shared by all transaction kinds.
 //   - Local faults (storage, cancellation, timeouts) abort block execution and
 //     never become receipts.
 
@@ -136,7 +137,7 @@ func newContracts(c ContractConfig) (*contracts, error) {
 	if g.MaxGas > g.BlockGas {
 		return nil, errors.New("account contracts: maxGas exceeds blockGas")
 	}
-	data, err := json.Marshal(struct {
+	data, err := wirecodec.Marshal(struct {
 		Runtime capcontract.RuntimeID
 		Gas     GasSchedule
 	}{c.Runtime.Identity(), g})
@@ -150,7 +151,7 @@ func newContracts(c ContractConfig) (*contracts, error) {
 // validate applies the stateless contract rules; price is the gas price when
 // it does not depend on the height, else 0 and execution checks the fee.
 func (c *contracts) validate(t Transaction, price assetcap.Amount) error {
-	least, err := price.MulUint64(t.Gas())
+	least, err := gasFee(t.Gas(), price)
 	switch {
 	case t.Gas() > c.gas.MaxGas:
 		return fmt.Errorf("gas limit above %d", c.gas.MaxGas)
@@ -243,7 +244,7 @@ func SenderID(address assetcap.Address) core.ID { return core.ID(hex.EncodeToStr
 func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, call *execution.Context, input []byte, blockGas *uint64, bc *blockCross) (Receipt, assetcap.Amount, error) {
 	tx := call.Tx
 	price := e.gasPrice(call.Rule)
-	least, err := price.MulUint64(call.GasLimit)
+	least, err := gasFee(call.GasLimit, price)
 	if err != nil || call.Fee.Less(least) {
 		return Receipt{}, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("fee below gas limit times gas price")}
 	}

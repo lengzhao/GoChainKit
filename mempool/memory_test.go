@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"sync"
 	"testing"
 )

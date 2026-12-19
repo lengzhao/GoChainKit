@@ -17,9 +17,9 @@ import (
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
 func TestBranchLinkEncoding(t *testing.T) {

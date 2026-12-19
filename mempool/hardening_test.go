@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
 func executableLabels(t *testing.T, p core.ExecutableMempool) map[string]bool {

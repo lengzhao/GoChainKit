@@ -20,6 +20,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	"github.com/lengzhao/GoChainKit/core"
@@ -43,7 +45,7 @@ type header struct {
 
 func decodeHeader(id string, data []byte) (header, error) {
 	var env composed.Envelope
-	if e := json.Unmarshal(data, &env); e != nil {
+	if e := wirecodec.Unmarshal(data, &env); e != nil {
 		return header{}, e
 	}
 	h := env.Header
@@ -730,7 +732,7 @@ func (p *probe) load(ctx context.Context, f Faucet, rate float64, st *TxStats) [
 			note(e)
 			return ids
 		}
-		data, _ := json.Marshal(raw)
+		data, _ := wirecodec.Marshal(raw)
 		if e = p.submit(ctx, s, data); e != nil {
 			if ctx.Err() == nil {
 				note(e)

@@ -8,20 +8,21 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"math/bits"
 	"os"
 	"slices"
 	"strconv"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 	"gopkg.in/yaml.v3"
 )
 
@@ -59,6 +60,8 @@ const (
 )
 
 type Manifest struct {
+	// Profile selects the assembly plugin shared by offline and running shards.
+	Profile     string `yaml:"profile,omitempty" json:"profile,omitempty" cbor:",omitempty"`
 	Version     int    `yaml:"version" json:"version"`
 	Name        string `yaml:"name" json:"name"`
 	GenesisTime int64  `yaml:"genesisTime" json:"genesisTime"`
@@ -166,30 +169,6 @@ type Fees struct {
 	CrossTransfer assetcap.Amount `yaml:"crossTransfer,omitempty" json:"crossTransfer"`
 	GasPrice      assetcap.Amount `yaml:"gasPrice,omitempty" json:"gasPrice"`
 }
-
-// FeeRule is one fee table version, effective from local height From.
-type FeeRule struct {
-	From uint64
-	Fees Fees
-}
-
-// FeeTable is a chain's fee schedule ordered by From, starting at 0.
-type FeeTable []FeeRule
-
-// At returns the fees in force at height; replay uses the original height.
-func (t FeeTable) At(height uint64) Fees {
-	var f Fees
-	for _, r := range t {
-		if r.From > height {
-			break
-		}
-		f = r.Fees
-	}
-	return f
-}
-
-// FeeTable is the chain's schedule as defined by the manifest.
-func (s *Shard) FeeTable() FeeTable { return FeeTable{{From: 0, Fees: s.Fees}} }
 
 type Member struct {
 	ID  string `yaml:"id" json:"id"`
@@ -427,15 +406,18 @@ func (m *Manifest) Validate() error {
 	return nil
 }
 
-// PlatformID = sha256("gochainkit/shard/platform/v4\0" ‖ canonical JSON of
+// PlatformID = sha256("gochainkit/shard/platform/v5\0" ‖ canonical CBOR of
 // the stable parameters). Every consensus constant (clock, delay, topology,
-// capacity, contracts, management) is included; the shard list is not: each
+// capacity, contracts, management, profile) is included; the shard list is not: each
 // shard's genesis binds its own members, allocations, fees and activation
 // slot, so registering a shard never changes another chain's identity.
 func (m *Manifest) PlatformID() [32]byte {
 	stable := *m
+	if stable.Profile == DefaultProfile {
+		stable.Profile = ""
+	}
 	stable.Shards = nil
-	data, e := json.Marshal(stable)
+	data, e := wirecodec.Marshal(stable)
 	if e != nil {
 		panic(e) // only plain fields
 	}
@@ -452,7 +434,11 @@ func (m *Manifest) Network(shard uint64) string {
 // 1..N platform. Accounts are per chain now; only test tooling (probe,
 // isolation) calls it, never consensus or validation.
 func (m *Manifest) Home(a assetcap.Address) uint64 {
-	return asset.Home(a, uint64(len(m.Shards)))
+	count := uint64(len(m.Shards))
+	if count == 0 {
+		return 0
+	}
+	return 1 + binary.BigEndian.Uint64(a[:8])%count
 }
 
 // Shard returns shard id, or an error when it is not registered.

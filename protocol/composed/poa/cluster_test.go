@@ -16,13 +16,13 @@ import (
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	"github.com/lengzhao/GoChainKit/keystore"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	custody "github.com/lengzhao/GoChainKit/keystore/signer"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 // The cluster is a deterministic, slot-stepped simulation of an n-member PoA

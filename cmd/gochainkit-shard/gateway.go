@@ -20,12 +20,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 
 	"github.com/lengzhao/GoChainKit/model/system"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/shard"
 )
@@ -41,11 +42,11 @@ import (
 // report them adopted (Refresh, GET /v1/shards/topology).
 type Gateway struct {
 	routes atomic.Pointer[routes]
-	http   *http.Client
 }
 
 // routes is one immutable routing table.
 type routes struct {
+	http   *http.Client
 	mf     *shard.Manifest
 	shards []*upstream // manifest order
 	by     map[uint64]*upstream
@@ -68,7 +69,7 @@ func NewGateway(mf *shard.Manifest, endpoints [][]string, c *http.Client) (*Gate
 	if len(mf.Shards) != len(endpoints) {
 		return nil, fmt.Errorf("gateway needs endpoints for all %d shards", len(mf.Shards))
 	}
-	g, r := &Gateway{http: c}, &routes{mf: mf, by: map[uint64]*upstream{}}
+	g, r := &Gateway{}, &routes{http: c, mf: mf, by: map[uint64]*upstream{}}
 	for i, nodes := range endpoints {
 		id := mf.Shards[i].ID
 		if len(nodes) == 0 {
@@ -94,7 +95,7 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 	adopted := map[uint64]bool{}
 	var errs []error
 	for _, node := range root.nodes {
-		v, e := FetchTopology(ctx, g.http, node)
+		v, e := FetchTopology(ctx, cur.http, node)
 		if e != nil {
 			errs = append(errs, e)
 			continue
@@ -127,11 +128,11 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 	if len(adopted) == 0 {
 		return nil, errors.Join(errs...)
 	}
-	regs, e := FetchRegistry(ctx, g.http, root.nodes[0])
+	regs, e := FetchRegistry(ctx, cur.http, root.nodes[0])
 	if e != nil {
 		return nil, e
 	}
-	var keep []system.Registration
+	var keep []shardcap.Registration
 	for _, r := range regs {
 		if cur.mf.Has(r.ID) || (adopted[r.ID] && len(serving[r.ID]) > 0) {
 			keep = append(keep, r)
@@ -141,7 +142,7 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 	if e != nil {
 		return nil, e
 	}
-	next := &routes{mf: mf, by: map[uint64]*upstream{}}
+	next := &routes{http: cur.http, mf: mf, by: map[uint64]*upstream{}}
 	var added []uint64
 	for _, s := range mf.Shards {
 		u := cur.by[s.ID]
@@ -159,15 +160,19 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/transfers/{origin}/{tx}", g.transfer)
-	mux.HandleFunc("GET /v1/messages/{id}", g.messageByID)
-	mux.HandleFunc("GET /v1/messages/{origin}/{tx}/{seq}", g.message)
-	mux.HandleFunc("GET /v1/shards", g.list)
-	mux.HandleFunc("GET /v1/shards/{id}/{path...}", g.perShard)
-	mux.HandleFunc("GET /v1/accounts/{address}", g.account)
-	mux.HandleFunc("GET /v1/fees", g.fees)
-	mux.HandleFunc("POST /v1/transactions", g.submit)
-	mux.HandleFunc("GET /v1/transactions/{id}", g.transaction)
+	// Pin the snapshot for the whole request, including concurrent fan-out.
+	handle := func(pattern string, serve func(*routes, http.ResponseWriter, *http.Request)) {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) { serve(g.view(), w, r) })
+	}
+	handle("GET /v1/transfers/{origin}/{tx}", (*routes).transfer)
+	handle("GET /v1/messages/{id}", (*routes).messageByID)
+	handle("GET /v1/messages/{origin}/{tx}/{seq}", (*routes).message)
+	handle("GET /v1/shards", (*routes).list)
+	handle("GET /v1/shards/{id}/{path...}", (*routes).perShard)
+	handle("GET /v1/accounts/{address}", (*routes).account)
+	handle("GET /v1/fees", (*routes).fees)
+	handle("POST /v1/transactions", (*routes).submit)
+	handle("GET /v1/transactions/{id}", (*routes).transaction)
 	return mux
 }
 
@@ -186,7 +191,7 @@ type reply struct {
 }
 
 // do sends to the shard's members in turn until one answers.
-func (g *Gateway) do(ctx context.Context, u *upstream, method, path string, body []byte) (*reply, error) {
+func (g *routes) do(ctx context.Context, u *upstream, method, path string, body []byte) (*reply, error) {
 	start := u.next.Load()
 	var errs []error
 	for i := range uint32(len(u.nodes)) {
@@ -223,8 +228,8 @@ func (g *Gateway) do(ctx context.Context, u *upstream, method, path string, body
 	return nil, fmt.Errorf("shard %d unreachable: %w", u.id, errors.Join(errs...))
 }
 
-func (g *Gateway) forward(w http.ResponseWriter, r *http.Request, s uint64, method, path string, body []byte) {
-	rep, e := g.do(r.Context(), g.view().by[s], method, path, body)
+func (g *routes) forward(w http.ResponseWriter, r *http.Request, s uint64, method, path string, body []byte) {
+	rep, e := g.do(r.Context(), g.by[s], method, path, body)
 	if e != nil {
 		gatewayError(w, http.StatusBadGateway, "shard_unavailable", e.Error())
 		return
@@ -241,10 +246,10 @@ func writeReply(w http.ResponseWriter, s uint64, rep *reply) {
 	_, _ = w.Write(rep.body)
 }
 
-func (g *Gateway) shardID(w http.ResponseWriter, raw string) (uint64, bool) {
+func (g *routes) shardID(w http.ResponseWriter, raw string) (uint64, bool) {
 	v, e := strconv.ParseUint(raw, 10, 64)
-	if e != nil || !g.view().mf.Has(v) {
-		gatewayError(w, http.StatusNotFound, "unknown_shard", fmt.Sprintf("platform has shards %v", g.view().mf.IDs()))
+	if e != nil || !g.mf.Has(v) {
+		gatewayError(w, http.StatusNotFound, "unknown_shard", fmt.Sprintf("platform has shards %v", g.mf.IDs()))
 		return 0, false
 	}
 	return v, true
@@ -258,7 +263,7 @@ func withQuery(path string, r *http.Request) string {
 }
 
 // perShard exposes one shard's read API: /v1/shards/1/chain/head → /v1/chain/head.
-func (g *Gateway) perShard(w http.ResponseWriter, r *http.Request) {
+func (g *routes) perShard(w http.ResponseWriter, r *http.Request) {
 	s, ok := g.shardID(w, r.PathValue("id"))
 	if !ok {
 		return
@@ -268,7 +273,7 @@ func (g *Gateway) perShard(w http.ResponseWriter, r *http.Request) {
 
 // queryShard reads the required ?shard= parameter (protocol.md D4: queries
 // name their chain explicitly). A missing parameter is an error, never 0.
-func (g *Gateway) queryShard(w http.ResponseWriter, r *http.Request) (uint64, bool) {
+func (g *routes) queryShard(w http.ResponseWriter, r *http.Request) (uint64, bool) {
 	q := r.URL.Query()
 	if !q.Has("shard") {
 		gatewayError(w, http.StatusBadRequest, "shard_required", "query needs ?shard=<id>: accounts and fees are per chain")
@@ -284,7 +289,7 @@ func (g *Gateway) queryShard(w http.ResponseWriter, r *http.Request) (uint64, bo
 
 // account reads (shard, address) from that shard: balance and nonce of one
 // chain's account. The same address on another shard is another account.
-func (g *Gateway) account(w http.ResponseWriter, r *http.Request) {
+func (g *routes) account(w http.ResponseWriter, r *http.Request) {
 	raw, e := hex.DecodeString(r.PathValue("address"))
 	if e != nil || len(raw) != 32 {
 		gatewayError(w, http.StatusBadRequest, "invalid_input", "address must be 64 hex digits")
@@ -305,12 +310,12 @@ func (g *Gateway) account(w http.ResponseWriter, r *http.Request) {
 
 // fees answers one shard's fee table from the manifest (protocol.md 各链独立
 // 定价): the initial entry, in force from height 0.
-func (g *Gateway) fees(w http.ResponseWriter, r *http.Request) {
+func (g *routes) fees(w http.ResponseWriter, r *http.Request) {
 	s, ok := g.queryShard(w, r)
 	if !ok {
 		return
 	}
-	sh, e := g.view().mf.Shard(s)
+	sh, e := g.mf.Shard(s)
 	if e != nil {
 		gatewayError(w, http.StatusNotFound, "unknown_shard", e.Error())
 		return
@@ -323,7 +328,7 @@ func (g *Gateway) fees(w http.ResponseWriter, r *http.Request) {
 // submit routes an account transaction to tx.Shard. Signature and the full
 // D6 rule are checked by the shard; the gateway only needs the routing field.
 // A node response of 421 is returned to the caller.
-func (g *Gateway) submit(w http.ResponseWriter, r *http.Request) {
+func (g *routes) submit(w http.ResponseWriter, r *http.Request) {
 	body, e := io.ReadAll(http.MaxBytesReader(w, r.Body, maxGatewayBody))
 	if e != nil {
 		gatewayError(w, http.StatusRequestEntityTooLarge, "too_large", e.Error())
@@ -339,7 +344,7 @@ func (g *Gateway) submit(w http.ResponseWriter, r *http.Request) {
 	data, e := base64.StdEncoding.DecodeString(in.Data)
 	var tx account.Transaction
 	if e == nil {
-		e = jsoncodec.Canonical(data, &tx)
+		e = wirecodec.Unmarshal(data, &tx)
 	}
 	if e != nil {
 		gatewayError(w, http.StatusBadRequest, "invalid_input", "data must be a canonical account transaction")
@@ -347,16 +352,16 @@ func (g *Gateway) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	// The signed Shard is the only routing input (protocol.md D4–D8): the
 	// gateway never infers a shard from an address or rewrites a transaction.
-	if tx.Shard == nil || !g.view().mf.Has(*tx.Shard) {
+	if tx.Shard == nil || !g.mf.Has(*tx.Shard) {
 		gatewayError(w, http.StatusUnprocessableEntity, "invalid_transaction", "transaction needs a shard of this platform")
 		return
 	}
 	s := *tx.Shard
-	if tx.CrossTransfer() && (tx.Destination() == nil || !g.view().mf.Has(*tx.Destination()) || !shardcap.Adjacent(s, *tx.Destination())) {
+	if tx.CrossTransfer() && (tx.Destination() == nil || !g.mf.Has(*tx.Destination()) || !shardcap.Adjacent(s, *tx.Destination())) {
 		gatewayError(w, http.StatusUnprocessableEntity, "invalid_transaction", "cross-shard transfer requires an adjacent destination on this platform")
 		return
 	}
-	rep, e := g.do(r.Context(), g.view().by[s], "POST", "/v1/transactions", body)
+	rep, e := g.do(r.Context(), g.by[s], "POST", "/v1/transactions", body)
 	if e != nil {
 		gatewayError(w, http.StatusBadGateway, "shard_unavailable", e.Error())
 		return
@@ -365,7 +370,7 @@ func (g *Gateway) submit(w http.ResponseWriter, r *http.Request) {
 }
 
 // transaction looks a transaction up on ?shard=k, or on every shard.
-func (g *Gateway) transaction(w http.ResponseWriter, r *http.Request) {
+func (g *routes) transaction(w http.ResponseWriter, r *http.Request) {
 	path := "/v1/transactions/" + r.PathValue("id")
 	if v := r.URL.Query().Get("shard"); v != "" {
 		s, ok := g.shardID(w, v)
@@ -374,9 +379,9 @@ func (g *Gateway) transaction(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	replies := make([]*reply, len(g.view().shards))
+	replies := make([]*reply, len(g.shards))
 	var wg sync.WaitGroup
-	for i, u := range g.view().shards {
+	for i, u := range g.shards {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -386,7 +391,7 @@ func (g *Gateway) transaction(w http.ResponseWriter, r *http.Request) {
 	wg.Wait()
 	for i, rep := range replies {
 		if rep != nil && rep.status == http.StatusOK {
-			writeReply(w, uint64(i+1), rep)
+			writeReply(w, g.shards[i].id, rep)
 			return
 		}
 	}
@@ -405,14 +410,14 @@ type ShardStatus struct {
 	Error     string   `json:"error,omitempty"`
 }
 
-func (g *Gateway) list(w http.ResponseWriter, r *http.Request) {
-	out := make([]ShardStatus, len(g.view().shards))
+func (g *routes) list(w http.ResponseWriter, r *http.Request) {
+	out := make([]ShardStatus, len(g.shards))
 	var wg sync.WaitGroup
-	for i, u := range g.view().shards {
+	for i, u := range g.shards {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			st := ShardStatus{ID: u.id, Network: g.view().mf.Network(u.id), Endpoints: u.nodes}
+			st := ShardStatus{ID: u.id, Network: g.mf.Network(u.id), Endpoints: u.nodes}
 			defer func() { out[i] = st }()
 			rep, e := g.do(r.Context(), u, "GET", "/v1/node", nil)
 			if e == nil && rep.status != http.StatusOK {
@@ -447,7 +452,7 @@ func (g *Gateway) list(w http.ResponseWriter, r *http.Request) {
 	}
 	wg.Wait()
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(map[string]any{"platform": shard.PlatformHex(g.view().mf), "shardCount": len(g.view().mf.Shards), "shards": out})
+	_ = json.NewEncoder(w).Encode(map[string]any{"platform": shard.PlatformHex(g.mf), "shardCount": len(g.mf.Shards), "shards": out})
 }
 
 func runGateway(ctx context.Context, args []string) error {

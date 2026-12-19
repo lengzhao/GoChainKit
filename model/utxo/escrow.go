@@ -9,8 +9,8 @@ import (
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
@@ -27,7 +27,7 @@ func (e *Engine) Lock(ctx context.Context, parent core.StateReader, lock assetca
 	if err := ctx.Err(); err != nil {
 		return model.Transition{}, err
 	}
-	amount, err := asset.Uint64(lock.Amount)
+	amount, err := nativeAmount(lock.Amount)
 	if err != nil {
 		return model.Transition{}, err
 	}

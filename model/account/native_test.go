@@ -2,13 +2,14 @@ package account
 
 import (
 	"context"
-	"encoding/json"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/system"
 
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
 func TestNativeManagementAndGovernance(t *testing.T) {
@@ -82,13 +83,13 @@ func TestNativeWireAndReservedAddresses(t *testing.T) {
 		Shard                *uint64
 		Nonce                uint64
 		Fee                  asset.Amount
-		Payload              json.RawMessage
+		Payload              []byte
 		PublicKey, Signature []byte
 	}
 	var call CallPayload
 	var in system.NativeInput
 	var args system.CreatePayload
-	if json.Unmarshal(data, &w) != nil || w.Kind != KindCall || json.Unmarshal(w.Payload, &call) != nil || call.Contract != system.ShardManager.Address() || json.Unmarshal(call.Input, &in) != nil || in.Method != "CreateShard" || json.Unmarshal(in.Args, &args) != nil || args.ID != 5 {
+	if wirecodec.Unmarshal(data, &w) != nil || w.Kind != KindCall || wirecodec.Unmarshal(w.Payload, &call) != nil || call.Contract != system.ShardManager.Address() || wirecodec.Unmarshal(call.Input, &in) != nil || in.Method != "CreateShard" || wirecodec.Unmarshal(in.Args, &args) != nil || args.ID != 5 {
 		t.Fatalf("invalid call %s", data)
 	}
 	got, err := f.e.DecodeTransaction(data)
@@ -97,9 +98,9 @@ func TestNativeWireAndReservedAddresses(t *testing.T) {
 	}
 	for _, k := range []uint8{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 255} {
 		w.Kind = k
-		bad, _ := json.Marshal(w)
+		bad, _ := wirecodec.Marshal(w)
 		var v Transaction
-		if json.Unmarshal(bad, &v) == nil {
+		if wirecodec.Unmarshal(bad, &v) == nil {
 			t.Fatalf("accepted kind %d", k)
 		}
 	}

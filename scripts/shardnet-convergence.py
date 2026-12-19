@@ -13,6 +13,7 @@ Every sampled finality checkpoint (height, ID) of every replica is kept:
   replicas agree on the canonical block at the target height.
 """
 import base64
+import shard_wire
 import concurrent.futures
 import json
 import sys
@@ -29,7 +30,7 @@ def get(url):
 
 def head(api):
     reply = get(api + "/v1/chain/head")
-    header = json.loads(base64.b64decode(reply["data"]))["Header"]
+    header = shard_wire.view(base64.b64decode(reply["data"]))["Header"]
     height = header["Height"]
     if not height:
         return 0, 0, reply["id"]

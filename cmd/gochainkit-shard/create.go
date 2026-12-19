@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"io"
 	"net/http"
 	"os"
@@ -18,9 +19,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+
 	"github.com/lengzhao/GoChainKit/model/system"
 
-	"github.com/lengzhao/GoChainKit/internal/asset"
+	"github.com/lengzhao/GoChainKit/cmd/amountcli"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
@@ -80,8 +84,8 @@ func rootHead(ctx context.Context, c client, api string) (uint64, error) {
 	if e != nil {
 		return 0, e
 	}
-	var b struct{ Header struct{ Height uint64 } }
-	if e = json.Unmarshal(raw, &b); e != nil {
+	var b composed.Envelope
+	if e = wirecodec.Unmarshal(raw, &b); e != nil {
 		return 0, e
 	}
 	return b.Header.Height, nil
@@ -89,7 +93,7 @@ func rootHead(ctx context.Context, c client, api string) (uint64, error) {
 
 // postTx submits a signed account transaction to api and returns its ID.
 func postTx(ctx context.Context, c client, api string, raw account.Transaction) (string, error) {
-	data, e := json.Marshal(raw)
+	data, e := wirecodec.Marshal(raw)
 	if e != nil {
 		return "", e
 	}
@@ -140,7 +144,7 @@ func runCreate(ctx context.Context, args []string) error {
 	right := f.Bool("right", false, "create the right child 2·parent+1 (default left 2·parent)")
 	extra := f.Uint64("extra-slots", 0, "activation slots beyond the minimum notice")
 	activation := f.Uint64("activation", 0, "explicit activation slot (default: root head + 1 + publicity + extra)")
-	var amount, fee asset.Flag
+	var amount, fee amountcli.Flag
 	f.Var(&amount, "amount", "amount to burn in smallest units or with the \"coin\" suffix (default: the platform create fee)")
 	f.Var(&fee, "fee", "transaction fee in smallest units or with the \"coin\" suffix")
 	faucetIndex := f.Int("account", -1, "root faucet account index (default: the last one)")
@@ -189,7 +193,7 @@ func runCreate(ctx context.Context, args []string) error {
 		if e != nil {
 			return fmt.Errorf("%s: %w", member, e)
 		}
-		req.Members = append(req.Members, system.ShardMember{ID: member, Key: key.Bytes})
+		req.Members = append(req.Members, shardcap.ShardMember{ID: member, Key: key.Bytes})
 	}
 	req.Activation = *activation
 	if req.Activation == 0 {
@@ -308,7 +312,7 @@ func runExpand(ctx context.Context, args []string) error {
 		return e
 	}
 	order := adoptedOrder(view)
-	var adopted []system.Registration
+	var adopted []shardcap.Registration
 	for _, r := range regs {
 		if slices.Contains(order, r.ID) {
 			adopted = append(adopted, r)
@@ -436,7 +440,7 @@ func FetchTopology(ctx context.Context, c *http.Client, api string) (shard.Topol
 }
 
 // waitAdopted waits until the node at api adopted every registration.
-func waitAdopted(ctx context.Context, c *http.Client, api string, regs []system.Registration, wait time.Duration) (shard.TopologyView, error) {
+func waitAdopted(ctx context.Context, c *http.Client, api string, regs []shardcap.Registration, wait time.Duration) (shard.TopologyView, error) {
 	deadline := time.Now().Add(wait)
 	for {
 		v, e := FetchTopology(ctx, c, api)

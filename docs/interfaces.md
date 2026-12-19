@@ -109,7 +109,7 @@ Bolt 格式 5 保存协议身份与创世绑定。打开时拒绝身份、创世
 
 定义自己的 Transaction、Block，实现配套 Protocol 与 Executor，再通过 PluginKit 将它们注入通用模块。无需继承默认 KV 交易或区块头。
 
-internal/testprotocol 提供测试样例：自定义 Label/Body 交易，无签名和 nonce，使用带前缀的二进制 SHA-512 标识、自定义区块字段与附加引用、64 字节状态承诺。tests/integration 验证它通过同一套交易池、构块、协调和 Bolt 后端完成出块、落盘、重开与继续提交。
+tests/testprotocol 提供测试样例：自定义 Label/Body 交易，无签名和 nonce，使用带前缀的二进制 SHA-512 标识、自定义区块字段与附加引用、64 字节状态承诺。tests/integration 验证它通过同一套交易池、构块、协调和 Bolt 后端完成出块、落盘、重开与继续提交。
 
 ## API 读取与受理
 
@@ -152,7 +152,7 @@ KV 执行语义由 `protocol/kv.NewExecutor` 提供，对应的配置适配与�
 
 composed 的执行统一通过 `composed.NewExecutor(protocol, history)` 创建；Protocol 本身不再实现 Executor，也不公开 Base 具体类型桥接。模型上下文、奖励应用和执行结果整理归入独立 Executor，普通模型和上下文模型使用同一入口。
 
-严格 JSON 解码 mechanics 复用 `internal/jsoncodec`；每种协议继续决定大小上限、是否要求规范字节及签名和交易语义。KV 保留原有严格解码策略，不能因公共助手而改变历史编码接受规则。
+严格 JSON 解码 mechanics 复用 `common/jsoncodec`；每种协议继续决定大小上限、是否要求规范字节及签名和交易语义。KV 保留原有严格解码策略，不能因公共助手而改变历史编码接受规则。
 
 
 `cap/replication.BlockImporter` 是验证、执行、分支提交及提交后交易池维护的独立能力，`cap/replication.Replicator` 是链追赶与交易传播的独立运行能力。两者都绑定协议和账本 owner。`replication/importer` 与 `replication/sync` 通过依赖图装配；PoW 调度器只依赖构块、封印和这些运行能力。同步插件拥有唯一网络消息 handler，不要求工作量证明能力。

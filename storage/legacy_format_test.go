@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 	bolt "go.etcd.io/bbolt"
 )
 

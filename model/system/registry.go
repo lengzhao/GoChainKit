@@ -2,8 +2,9 @@ package system
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
@@ -11,7 +12,6 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 )
 
 // SystemContract selects a fixed Go implementation. Addresses are values,
@@ -36,7 +36,7 @@ func IsSystemAddress(a assetcap.Address) bool {
 
 type CreatePayload struct {
 	ID, Activation uint64
-	Members        []ShardMember
+	Members        []shardcap.ShardMember
 	Burn           assetcap.Amount
 }
 type CandidatePayload struct {
@@ -64,10 +64,19 @@ type VoteArgs struct {
 
 type NativeInput struct {
 	Method string
-	Args   json.RawMessage
+	Args   []byte
 }
 
+type feePolicy uint8
+
+const (
+	localFee feePolicy = iota
+	routedFee
+	noMinimum
+)
+
 type method struct {
+	fee      feePolicy
 	contract SystemContract
 
 	args func() any
@@ -76,17 +85,17 @@ type method struct {
 func argument[T any]() any { return new(T) }
 
 var methods = map[string]method{
-	"Transfer":          {CrossShard, argument[TransferArgs]},
-	"CreateShard":       {ShardManager, argument[CreatePayload]},
-	"SetCreateFee":      {Governance, argument[SetCreateFeeArgs]},
-	"Stake":             {Election, argument[StakeArgs]},
-	"Unstake":           {Election, argument[StakeArgs]},
-	"Vote":              {Election, argument[VoteArgs]},
-	"RegisterCandidate": {Election, argument[CandidatePayload]},
-	"Delegate":          {Election, argument[DelegatePayload]},
-	"Unbond":            {Election, argument[UnbondPayload]},
-	"Redeem":            {Election, argument[RedeemPayload]},
-	"Resign":            {Election, argument[struct{}]},
+	"Transfer":          {routedFee, CrossShard, argument[TransferArgs]},
+	"CreateShard":       {localFee, ShardManager, argument[CreatePayload]},
+	"SetCreateFee":      {localFee, Governance, argument[SetCreateFeeArgs]},
+	"Stake":             {noMinimum, Election, argument[StakeArgs]},
+	"Unstake":           {noMinimum, Election, argument[StakeArgs]},
+	"Vote":              {noMinimum, Election, argument[VoteArgs]},
+	"RegisterCandidate": {localFee, Election, argument[CandidatePayload]},
+	"Delegate":          {routedFee, Election, argument[DelegatePayload]},
+	"Unbond":            {localFee, Election, argument[UnbondPayload]},
+	"Redeem":            {localFee, Election, argument[RedeemPayload]},
+	"Resign":            {localFee, Election, argument[struct{}]},
 }
 
 type Invocation struct {
@@ -101,11 +110,11 @@ func (c SystemContract) Call(name string, args any) (execution.CallPayload, erro
 	if !ok || m.contract != c {
 		return execution.CallPayload{}, fmt.Errorf("unknown native method %q", name)
 	}
-	raw, err := json.Marshal(args)
+	raw, err := wirecodec.Marshal(args)
 	if err != nil {
 		return execution.CallPayload{}, err
 	}
-	input, err := json.Marshal(NativeInput{name, raw})
+	input, err := wirecodec.Marshal(NativeInput{name, raw})
 	return execution.CallPayload{Contract: c.Address(), Input: input}, err
 }
 
@@ -115,7 +124,7 @@ func Decode(meta execution.Metadata, p execution.CallPayload) (Invocation, error
 		return t, fmt.Errorf("native calls require zero gas limit")
 	}
 	var in NativeInput
-	if err := jsoncodec.Canonical(p.Input, &in); err != nil {
+	if err := wirecodec.Unmarshal(p.Input, &in); err != nil {
 		return t, err
 	}
 	m, ok := methods[in.Method]
@@ -123,7 +132,7 @@ func Decode(meta execution.Metadata, p execution.CallPayload) (Invocation, error
 		return t, fmt.Errorf("unknown system contract method %q", in.Method)
 	}
 	args := m.args()
-	if err := jsoncodec.Canonical(in.Args, args); err != nil {
+	if err := wirecodec.Unmarshal(in.Args, args); err != nil {
 		return t, err
 	}
 	return Invocation{meta, in.Method, args, m}, nil
@@ -180,14 +189,23 @@ func (t Invocation) Cost() (assetcap.Amount, error) {
 	}
 	return t.Amount().Add(t.Fee)
 }
+func (t Invocation) routed() bool {
+	return t.spec.fee == routedFee && t.Destination() != nil
+}
+
+// MinimumFee is shared by wallet quotes and on-chain validation.
+func (t Invocation) MinimumFee(rule FeeRule) assetcap.Amount {
+	if t.spec.fee == noMinimum {
+		return assetcap.Amount{}
+	}
+	if t.routed() {
+		return rule.CrossTransfer
+	}
+	return rule.Transfer
+}
+
 func (t Invocation) CheckFee(rule FeeRule) error {
-	if t.isGovernance() {
-		return nil
-	}
-	min := rule.Transfer
-	if (t.Method == "Delegate" || t.Method == "Transfer") && t.Destination() != nil {
-		min = rule.CrossTransfer
-	}
+	min := t.MinimumFee(rule)
 	if t.Fee.Less(min) {
 		return fmt.Errorf("fee %s below this chain's minimum %s", t.Fee, min)
 	}
@@ -272,7 +290,7 @@ func (e *Engine) Preflight(ctx context.Context, s core.StateReader, tx core.Tran
 			return &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 		}
 	}
-	if (t.Method == "Delegate" || t.Method == "Transfer") && t.Destination() != nil {
+	if t.routed() {
 		dst := *t.Destination()
 		m, err := b.Layout.Route(b.Slot, [shardcap.HashSize]byte{}, dst, shardcap.Call{From: t.spec.contract.Address(), Contract: t.spec.contract.Address(), Input: []byte{1}}.Encode())
 		if err == nil && m.NextHop != dst {

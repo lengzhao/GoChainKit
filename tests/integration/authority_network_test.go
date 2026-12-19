@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/internal/routertest"
+	"github.com/lengzhao/GoChainKit/tests/routertest"
 
 	"github.com/lengzhao/GoChainKit/api"
 	apihttp "github.com/lengzhao/GoChainKit/api/http"
@@ -22,10 +22,9 @@ import (
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	consensus "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	"github.com/lengzhao/GoChainKit/keystore"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	custody "github.com/lengzhao/GoChainKit/keystore/signer"
@@ -40,6 +39,7 @@ import (
 	static "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	replication "github.com/lengzhao/GoChainKit/replication"
 	store "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 const authorityGenesis int64 = 1000000000

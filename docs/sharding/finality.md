@@ -13,7 +13,7 @@
 | `Checkpoint` | `{Height, ID}` | 区块高度与 32 字节区块 ID |
 | `Vote` | `{Source, Target}` | 签名域为 `{Chain: 链 binding (ShardChainID), Purpose: "shard/vote", Version: "1"}`，签名内容是 Vote 的 JSON |
 | `Certificate` | `Vote` + `Signers`（按成员顺序的位图，高位在前）+ `Signatures`（按置位顺序） | 签名数 ≥ `Quorum(n) = ⌊2n/3⌋+1`（n=21 时为 15）|
-| `Header.Finality` | `{Justified, Finalized, Certificate?}` 的规范 JSON | 创世块为空，含义是“创世即证成、即终局” |
+| `Header.Finality` | `{Justified, Finalized, Certificate?}` 的确定性 CBOR | 创世块为空，含义是“创世即证成、即终局” |
 
 **确定性规则**（`poa.Choice.ValidateFinality`，只依赖父块头）：
 1. 不带证书时，子块继承父块的 `Justified` 和 `Finalized`。
@@ -53,7 +53,7 @@
 | 重复消息（块、票） | 块重复导入是空操作（`ErrAlreadyCommitted`）；重复票在验签前就被去重，不计票，也不转发 |
 | 进程崩溃 / kill -9 | bolt 原子提交，重启后链头和终局与崩溃前一致。投票锁与 slot 记录在签名前落盘，所以重启后不会双投或双签。节点通过同步追平链头后继续投票 |
 | 投票锁或 slot 记录损坏 | 节点拒绝启动（安全失败），需要人工处理 |
-| 从备份恢复（T-RC-2） | **必须同时保留 `vote-lock.json` 和 `sealer-slot.json`**，或者恢复后等终局越过备份时刻再启用签名者。否则可能对旧高度二次投票（可检测，但违反 F4）|
+| 从备份恢复（T-RC-2） | **必须同时保留 `vote-lock.cbor` 和 `sealer-slot.cbor`**，或者恢复后等终局越过备份时刻再启用签名者。否则可能对旧高度二次投票（可检测，但违反 F4）|
 
 **活性说明**：Source 不减的规则在极端分叉下可能让成员暂时无法投票，直到它所在的分支出现更高的证成块。这时选链的“证成优先”会把诚实成员拉回证成更高的分支。
 

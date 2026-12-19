@@ -7,9 +7,9 @@ import (
 	"testing"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
 func TestSpendDeletesInputPreservesChangeAndPaysFee(t *testing.T) {
@@ -145,5 +145,14 @@ func TestRepeatedSpendOfIntermediateOutputIsRejected(t *testing.T) {
 	_, err := e.Execute(ctx, modeltest.Reader(state), []core.Transaction{tx1, tx2, tx3})
 	if !errors.Is(err, core.ErrInvalidTransaction) {
 		t.Fatal("known double spend not rejected", err)
+	}
+}
+
+func TestNativeAmountBounds(t *testing.T) {
+	if got, err := nativeAmount(assetcap.Units(^uint64(0))); err != nil || got != ^uint64(0) {
+		t.Fatal(got, err)
+	}
+	if _, err := nativeAmount(assetcap.AmountFromParts(1, 0)); !errors.Is(err, assetcap.ErrAmountOverflow) {
+		t.Fatalf("expected overflow for 2^64, got %v", err)
 	}
 }

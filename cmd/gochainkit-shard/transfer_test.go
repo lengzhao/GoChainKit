@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
 
@@ -101,21 +103,21 @@ func TestAdjacentTransferQuery(t *testing.T) {
 						if tc.mode == "badList" {
 							items = append(items, items[0])
 						}
-						enc.Encode(neighbor.Page{Block: src.ID(), NextHop: 2, Pages: 1, Count: uint32(len(items)), Items: items})
+						writePeer(w, neighbor.Page{Block: src.ID(), NextHop: 2, Pages: 1, Count: uint32(len(items)), Items: items})
 					case strings.Contains(r.URL.Path, "/heights/"):
 						v := neighbor.Candidate{Height: b.Header.Height, Head: head.ID(), HeadHeight: head.Header.Height, IDs: []core.ID{b.ID()}}
 						if id == 2 && (tc.mode == "pending" || behind) {
 							v.IDs = nil
 							v.HeadHeight = b.Header.Height - 1
 						}
-						enc.Encode(v)
+						writePeer(w, v)
 					default:
 						env := b
 						if strings.HasSuffix(r.URL.Path, fmt.Sprintf("%x", head.ID())) {
 							env = head
 						}
 						raw, _ := composed.EncodeNeighbor(env)
-						enc.Encode(map[string]any{"shard": id, "hash": fmt.Sprintf("%x", env.ID()), "raw": raw})
+						writePeer(w, peerBlock{id, fmt.Sprintf("%x", env.ID()), raw})
 					}
 				}))
 				t.Cleanup(server.Close)
@@ -184,14 +186,14 @@ func TestOutboxPageLimits(t *testing.T) {
 				} else if mode == "limit" {
 					p.Count = 3
 				}
-				_ = json.NewEncoder(w).Encode(p)
+				writePeer(w, p)
 			}))
 			defer srv.Close()
 			c, e := neighbor.NewClient(srv.URL, srv.Client())
 			if e != nil {
 				t.Fatal(e)
 			}
-			got, e := outbox(t.Context(), c, 1, id, 2, 2)
+			got, e := neighbor.ReadOutbox(t.Context(), c, 1, id, 2, neighbor.OutboxLimits{MaxItems: 2})
 			if mode == "valid" {
 				if e != nil || len(got) != 2 {
 					t.Fatal(len(got), e)
@@ -204,6 +206,21 @@ func TestOutboxPageLimits(t *testing.T) {
 }
 
 func sendReceipt(m sc.Envelope) []byte {
-	raw, _ := json.Marshal(account.Receipt{Status: account.StatusSuccess, Messages: [][]byte{m.Encode()}})
+	raw, _ := wirecodec.Marshal(account.Receipt{Status: account.StatusSuccess, Messages: [][]byte{m.Encode()}})
 	return raw
+}
+
+type peerBlock struct {
+	Shard uint64 `cbor:"shard"`
+	Hash  string `cbor:"hash"`
+	Raw   []byte `cbor:"raw"`
+}
+
+func writePeer(w http.ResponseWriter, v any) {
+	data, err := wirecodec.Marshal(v)
+	if err != nil {
+		panic(err)
+	}
+	w.Header().Set("Content-Type", "application/cbor")
+	_, _ = w.Write(data)
 }

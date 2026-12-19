@@ -18,16 +18,18 @@ Rules apply to resolved module import paths:
 - Implementation test files may compose domains. Production packages below
   cmd and tests are composition and integration entry points.
 
-The following exact pure utility packages are available across domains:
-`internal/asset` (asset identifiers and balances), `internal/jsoncodec` (strict
-JSON decoding), `internal/resource` (OS resource limit inspection), and
-`internal/statetree` (deterministic state tree). These utilities may import only
-standard library packages, core/cap and these exact pure utilities. They cannot
-import third-party packages or implementation domains. Moving an implementation
-under internal does not make it exempt.
+Only four shared helpers are available across implementation domains:
+`common/asset`, `common/jsoncodec`, `common/statetree` and `common/wirecodec`.
+They may import the standard library, core/cap and these helpers. Only
+wirecodec and its test fixture may import fxamacker/cbor directly.
 
-The exact test fixture packages `internal/modeltest`, `internal/routertest`,
-`internal/testbackend`, and `internal/testprotocol` are test fixtures.
+The ops adapter owns `api/http/ops/resource`. Command-line tools share
+`cmd/amountcli`. The UTXO model handles narrowing to its native amount,
+and the shard manifest owns address placement. Gateway response types live
+in `cap/query/transferapi` so client and server share the HTTP contract.
+
+The fixtures are `tests/modeltest`, `tests/routertest`, `tests/wiretest`,
+`tests/testbackend` and `tests/testprotocol`.
 Their only implementation imports are the exact edges routertest →
 network/router and testbackend → storage/backend. New implementation edges are
 rejected. Only actual test files and tests/* packages may import fixtures;
@@ -37,7 +39,7 @@ Two exact configuration-generation entry points have explicit composition
 imports: node/devnet may import keystore, model/utxo/wallet, network/identity and protocol/composed/pow;
 node/devnet/authority may import keystore, keystore/ed25519 and keystore/secret.
 These exceptions do not cover descendants, other node packages, or newly added
-implementation dependencies. Their pure asset helpers use internal/asset.
+implementation dependencies. Their pure asset helpers use common/asset.
 node/assembly and node/startup require no exception: their node dependencies
 remain in the same domain.
 
@@ -46,3 +48,53 @@ injected policy. It does not construct protocol/work. powkv advertises that
 capability itself and delegates to the same cumulative-work/v1 implementation,
 preserving the policy identity and big-endian cumulative score. Composed
 protocols already advertise their own policy.
+
+## Shard profiles
+
+The platform manifest selects a PluginKit constructor named
+`shard/profile/<profile>`. Both command binaries import `shard/accountpoa`
+to register the default `account-poa` profile. A binary embedding the shard
+package must import the chosen profile. Constructors return a fresh
+`*shard.Profile` and must not open resources. Missing profiles fail planning.
+
+The root `shard` package depends on core, cap and shared helpers within this
+module. Only `shard/accountpoa` has composition exceptions for the concrete
+model, signature verifier, composed protocol, PoA, VM and journal. It owns
+the matching offline genesis and online chain configuration. The planner
+opens a genesis builder once per plan, shares a frozen topology across shards
+and releases resources on success and failure. Each result carries a block
+ID, binding, timestamp and encoded neighbor header.
+
+To customize node roles, start with `accountpoa.NewProfile()` in a new
+profile constructor, set `Plugins` and `Policy`, and register the constructor
+in every binary that derives identities or builds graphs. Roles must support
+the configuration and dependency types supplied by the graph. A new chain
+implementation must supply matching `OpenGenesis` and `ConfigureChain`
+functions. Full, local and dynamically adopted shards use the selected profile.
+The default and its explicit spelling share a platform ID. A different profile
+name changes the platform ID, including when it only changes local policy.
+
+The expander shares a `cap/shard.NeighborHub` with dynamically adopted nodes.
+The neighbor server registers a `LocalChain` and releases its registration
+when closed. The hub must reject duplicate registrations and make each
+release idempotent, even after another server registers the same shard.
+
+## Shard expansion
+
+The expander asks the root protocol for a `cap/shard.ConfirmationReader`.
+Composed protocols delegate to their choice plugin. Each PoA reader reuses
+the exact-head cache and keeps its own replay state for cache misses. A
+custom root protocol must implement `cap/shard.ConfirmationProvider` to
+support expansion. Ordinary nodes do not need this capability.
+
+The expander's `registry` dependency reads a finalized snapshot. Generated
+graphs select `model/account/shard-registry`. The registry dependency is required. A replacement reader
+must return the complete registry and leave snapshot ownership to the caller.
+Topology adoption consumes the records defined in `cap/shard`.
+
+## Offline assembly
+
+`node/assembly.LoadFile[T]` decodes the same bounded graph as node startup
+and builds the named plugin with its dependencies. Verify, prune and restore
+request only the ledger capabilities each operation uses. The caller manages
+the resulting lifecycle, including whether to start the ledger.

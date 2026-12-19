@@ -14,10 +14,8 @@ package composed
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 
-	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -44,14 +42,10 @@ func (p *Protocol) Empty(ctx context.Context, parent core.Block) (core.Block, er
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
-	old, e := Unwrap(parent)
+	old, b, e := p.nextBlock(parent)
 	if e != nil {
 		return nil, e
 	}
-	if !bytes.Equal(old.Header.Binding, p.binding) {
-		return nil, fmt.Errorf("invalid parent")
-	}
-	old.Proof = nil
 	v, ok := p.rule.(ViewRule)
 	if !ok {
 		return nil, fmt.Errorf("empty block: rule has no slot positions")
@@ -60,16 +54,11 @@ func (p *Protocol) Empty(ctx context.Context, parent core.Block) (core.Block, er
 	if !ok {
 		return nil, fmt.Errorf("empty block: choice has no empty-block finality")
 	}
-	b := Envelope{Header: Header{Version: p.genesis.Header.Version, Binding: bytes.Clone(p.binding), Parent: []byte(parent.ID()), Height: old.Header.Height + 1}}
 	if e = v.Position(ctx, old, &b.Header); e != nil {
 		return nil, e
 	}
 	b.Header.View, b.Header.Timeout = old.Header.View, nil // never a view change
-	b.Header.TransactionsRoot = p.bodyRoot(b)
-	if b.Header.NeighborRefs, e = p.draftLinks(ctx, &old.Header, b.Header.Height); e != nil {
-		if errors.Is(e, shardcap.ErrUnavailable) {
-			return nil, fmt.Errorf("%w: %v", core.ErrNoProposal, e)
-		}
+	if e = p.draftBody(ctx, &old.Header, &b); e != nil {
 		return nil, e
 	}
 	if b.Header.Version != ShardHeaderVersion {

@@ -4,11 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
 	"strings"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/ethereum/go-ethereum/common"
 	geth "github.com/ethereum/go-ethereum/core"
@@ -130,12 +131,11 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		if err != nil {
 			return model.Transition{}, disposition(tx, err)
 		}
-		// Geth's JSON decoder requires the logs array even for transactions that
-		// emit no logs. Preserve an empty array rather than JSON null.
+		// Keep the logs array present even when the transaction emits no logs.
 		if receipt.Logs == nil {
 			receipt.Logs = []*types.Log{}
 		}
-		data, err := json.Marshal(receipt)
+		data, err := wirecodec.Marshal(receipt)
 		if err != nil {
 			return model.Transition{}, err
 		}

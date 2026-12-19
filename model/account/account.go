@@ -7,10 +7,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
@@ -20,9 +21,8 @@ import (
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
-	capstate "github.com/lengzhao/GoChainKit/cap/state"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
@@ -88,7 +88,7 @@ func (e *WrongShardError) WrongShard() uint64 { return e.Expected }
 
 // Domain is the signing domain of account transactions on chain.
 func Domain(chain core.ID) signcap.Domain {
-	return signcap.Domain{Chain: chain, Purpose: "account/tx", Version: "8"}
+	return signcap.Domain{Chain: chain, Purpose: "account/tx", Version: "9"}
 }
 
 func (t *transaction) ID() core.ID { return t.id }
@@ -112,7 +112,7 @@ func (t Transaction) signingBytes() ([]byte, error) {
 		return nil, fmt.Errorf("invalid account transaction")
 	}
 	t.Signature = nil
-	return json.Marshal(t)
+	return wirecodec.Marshal(t)
 }
 
 // Sign sets PublicKey and Signature with s for chain: the shard's genesis
@@ -139,7 +139,7 @@ func (t *Transaction) Sign(ctx context.Context, s signcap.Signer, chain core.ID)
 }
 
 // Wrap checks the structure and derives the chain-bound transaction ID:
-// sha256("gochainkit/account/tx/v8\0" ‖ chain ‖ canonical JSON). It does not
+// sha256("gochainkit/account/tx/v9\0" ‖ chain ‖ canonical CBOR). It does not
 // verify the signature; the engine does on decode and validation.
 func Wrap(t Transaction, chain core.ID) (core.Transaction, error) {
 	if chain == "" {
@@ -173,18 +173,22 @@ func prepare(t Transaction, chain core.ID, raw []byte) (*transaction, error) {
 	if t.Nonce == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("invalid account transaction")
 	}
-	data, err := json.Marshal(t)
-	if err != nil {
-		return nil, err
-	}
-	if raw != nil && !bytes.Equal(data, raw) {
-		return nil, fmt.Errorf("noncanonical JSON encoding")
+	// decodeBinaryBody checked both layers. Keep private bytes because the
+	// caller can reuse its buffer as soon as DecodeTransaction returns.
+	var data []byte
+	if raw != nil {
+		data = bytes.Clone(raw)
+	} else {
+		data, err = wirecodec.Marshal(t)
+		if err != nil {
+			return nil, err
+		}
 	}
 	p.sender = t.Sender()
 	p.encoded = data
 	p.chain = chain
 	h := sha256.New()
-	h.Write([]byte("gochainkit/account/tx/v8\x00"))
+	h.Write([]byte("gochainkit/account/tx/v9\x00"))
 	h.Write([]byte(chain))
 	h.Write(data)
 	p.id = core.ID(h.Sum(nil))
@@ -215,7 +219,7 @@ func New(c Config) (*Engine, error) {
 		}
 		seen[a.Address] = true
 		var err error
-		supply, err = asset.Add(supply, a.Amount)
+		supply, err = supply.Add(a.Amount)
 		if err != nil {
 			return nil, err
 		}
@@ -311,7 +315,7 @@ func (e *Engine) check(ctx context.Context, p *transaction) error {
 // Protocol binds contract support: the runtime identity and gas schedule are
 // consensus rules, so they enter the version and thereby the genesis binding.
 func (e *Engine) Protocol() core.ProtocolDescriptor {
-	version := "9" // unified message state and signed transactions
+	version := "10" // unified message state and signed transactions
 	if e.contracts != nil {
 		version += "+contract/" + e.contracts.binding
 	}
@@ -377,7 +381,7 @@ func (e *Engine) DecodeTransaction(data []byte) (core.Transaction, error) {
 	if p := e.verified.get(data); p != nil {
 		return p, nil
 	}
-	t, err := decodeBody(data)
+	t, err := decodeBinaryBody(data)
 	if err != nil {
 		return nil, err
 	}
@@ -410,145 +414,6 @@ func (e *Engine) ValidateTransaction(ctx context.Context, tx core.Transaction) e
 
 func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []core.Transaction) (model.Transition, error) {
 	return e.ExecuteInContext(ctx, parent, txs, nil)
-}
-
-// ExecuteInContext runs a batch in order. Batches without contract
-// transactions use a plain read-through view; a batch with one runs on a
-// journal so each contract transaction can be rolled back on its own.
-func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, txs []core.Transaction, env model.ExecutionContext) (model.Transition, error) {
-	var (
-		st      store
-		journal capstate.Journal
-		v       *view.View
-	)
-	b, err := e.block(env)
-	if err != nil {
-		return model.Transition{}, err
-	}
-	if e.contracts != nil && (hasContract(txs) || hasCall(b)) {
-		if journal, err = e.contracts.journals.New(ctx, stateReader{parent}); err != nil {
-			return model.Transition{}, err
-		}
-		st = journal
-	} else {
-		v = view.New(parent)
-		st = viewStore{v}
-	}
-	out := model.Transition{}
-	var fees, created assetcap.Amount
-	var gas uint64
-	var flow system.Flow
-	var bc *blockCross
-	if b != nil {
-		b.Output = new(shardcap.OutputBuilder)
-		bc = &blockCross{e: e, b: b, quota: b.Layout.Quota(), gas: map[uint64]uint64{}, limit: e.crossGas()}
-		if err = e.native.BeginBlock(ctx, st, b); err != nil {
-			return model.Transition{}, err
-		}
-	}
-	if flow.In, err = e.consume(ctx, st, journal, env, bc); err != nil {
-		return model.Transition{}, err
-	}
-	rule, err := e.feesAt(env)
-	if err != nil {
-		return model.Transition{}, err
-	}
-	for _, tx := range txs {
-		if err := e.ValidateTransaction(ctx, tx); err != nil {
-			if ctx.Err() != nil {
-				return model.Transition{}, err
-			}
-			// Builders drop rejected transactions; importers reject the block.
-			return model.Transition{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
-		}
-		prepared := tx.(*transaction)
-		t := prepared.value
-		var (
-			receipt Receipt
-			fee     assetcap.Amount
-			err     error
-		)
-		switch t.Kind {
-		case KindDeploy, KindCall:
-			c := &execution.Context{Metadata: t.metadata(), Tx: tx, Store: st, GasLimit: t.Gas(), Deploy: t.Kind == KindDeploy, Block: b, Rule: rule, Env: env}
-			if bc != nil {
-				c.Outbound = &execution.Sender{Block: b, Tx: tx, Quota: bc.quota, UsedGas: bc.gas, Limit: bc.limit}
-			}
-			var handler execution.Contract = &vmExecution{engine: e, gas: &gas, cross: bc}
-			var input []byte
-			if t.Kind == KindCall {
-				p := t.Payload.(*CallPayload)
-				c.Contract, input = p.Contract, p.Input
-				if system.IsSystemAddress(c.Contract) {
-					handler = e.native.Prepared(*prepared.native)
-				}
-			} else {
-				input = t.Payload.(*DeployPayload).Code
-			}
-			var result execution.Result
-			result, err = handler.Call(ctx, c, input)
-			receipt, fee = result.Receipt, result.Fee
-			if err == nil {
-				if sends := c.Outbound; sends != nil && len(sends.Messages) > 0 {
-					if err := sends.Commit(); err != nil {
-						return model.Transition{}, err
-					}
-					for _, m := range sends.Messages {
-						raw, err := b.Output.Append(b.Layout, b.Slot, m)
-						if err != nil {
-							return model.Transition{}, err
-						}
-						receipt.Messages = append(receipt.Messages, raw)
-					}
-				}
-
-				if flow.Out, err = flow.Out.Add(result.Out); err == nil {
-					created, err = created.Add(result.Burn)
-				}
-				if err != nil {
-					err = &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
-				}
-			}
-		case KindTransfer:
-			fee, err = e.transfer(ctx, st, tx, t, rule)
-		default:
-			return model.Transition{}, fmt.Errorf("unsupported operation %d", t.Kind)
-		}
-		if err != nil {
-			return model.Transition{}, err
-		}
-		if fees, err = asset.Add(fees, fee); err != nil {
-			return model.Transition{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("fee total overflow")}
-		}
-		if receipt.Status == "" {
-			receipt.Status = StatusSuccess
-		}
-		receipt.Fee = fee
-		data, err := json.Marshal(receipt)
-		if err != nil {
-			return model.Transition{}, err
-		}
-		out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: data})
-	}
-	if e.shard != nil {
-		if err := system.SettleTreasury(ctx, st, flow, fees, created); err != nil {
-			return model.Transition{}, err
-		}
-	}
-	if journal != nil {
-		changes, err := journal.Changes(ctx)
-		if err != nil {
-			return model.Transition{}, err
-		}
-		out.Writes, out.Deletes = changes.Writes, changes.Deletes
-	} else {
-		out.Writes, out.Deletes = v.Changes()
-	}
-	if out.Writes == nil {
-		out.Writes = map[string][]byte{}
-	}
-	out.Effects = []model.Effect{asset.Fee(fees)}
-	return out, nil
 }
 
 // RequiresExecutionContext reports whether contracts, which see the block
@@ -619,7 +484,7 @@ func (e *Engine) Credit(ctx context.Context, parent core.StateReader, mint asset
 	if err != nil {
 		return model.Transition{}, err
 	}
-	balance, err = asset.Add(balance, mint.Amount)
+	balance, err = balance.Add(mint.Amount)
 	if err != nil {
 		return model.Transition{}, err
 	}
@@ -647,19 +512,24 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 	if a.Nonce == ^uint64(0) || t.Nonce <= a.Nonce {
 		return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("nonce already consumed")}
 	}
-	if err := e.admitRules(prepared, execution); err != nil {
+	rule, err := e.feesAt(execution)
+	if err == nil {
+		err = e.checkFee(t, call, rule)
+	}
+	var b *shardcap.Block
+	if err == nil {
+		b, err = e.block(execution)
+	}
+	if err != nil {
 		return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 	}
-	if call != nil {
-		if b, err := e.block(execution); err == nil && b != nil {
-			rule, _ := e.feesAt(execution)
-			if err = e.native.Preflight(ctx, s, tx, *call, rule, b, t.Nonce == a.Nonce+1); err != nil {
-				return core.Admission{}, err
-			}
+	if call != nil && b != nil {
+		if err = e.native.Preflight(ctx, s, tx, *call, rule, b, t.Nonce == a.Nonce+1); err != nil {
+			return core.Admission{}, err
 		}
 	}
 	out := core.Admission{Sender: string(sender[:]), Gap: t.Nonce - a.Nonce - 1}
-	cost := tx.(*transaction).cost
+	cost := prepared.cost
 	out.Deferred = out.Gap != 0 || a.Balance.Less(cost)
 	return out, nil
 }

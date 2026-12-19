@@ -5,9 +5,9 @@ import (
 	"errors"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	pool "github.com/lengzhao/GoChainKit/mempool"
 	store "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"testing"
 	"time"
 )

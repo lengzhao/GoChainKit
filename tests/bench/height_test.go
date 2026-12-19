@@ -2,7 +2,6 @@ package bench
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strings"
 	"testing"
@@ -10,6 +9,7 @@ import (
 
 	height "github.com/lengzhao/GoChainKit/api/height"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	router "github.com/lengzhao/GoChainKit/network/router"
 	replication "github.com/lengzhao/GoChainKit/replication"
@@ -128,7 +128,7 @@ func (n *loopNetwork) Request(ctx context.Context, peer string, b []byte) ([]byt
 	return n.handler(ctx, peer, b)
 }
 
-// syncWire mirrors the chain/sync/v1 JSON message.
+// syncWire mirrors the CBOR message on replication.SyncRoute.
 type syncWire struct {
 	Descriptor   core.ProtocolDescriptor
 	Cursor       []byte
@@ -164,7 +164,10 @@ func startSync(b *testing.B, n *node) *syncServer {
 	go func() { _ = rep.Run(ctx); close(done) }()
 	// Wait for the route: a request with a foreign descriptor is rejected by
 	// the handler before it touches the chain index.
-	probe, _ := json.Marshal(syncWire{})
+	probe, err := wirecodec.Marshal(syncWire{})
+	if err != nil {
+		b.Fatal(err)
+	}
 	for deadline := time.Now().Add(5 * time.Second); ; {
 		_, err := r.Request(context.Background(), "peer", replication.SyncRoute, probe)
 		if err != nil && !strings.Contains(err.Error(), "route unavailable") {
@@ -184,7 +187,7 @@ func startSync(b *testing.B, n *node) *syncServer {
 
 func (s *syncServer) page(b *testing.B, n *node, req syncWire) syncWire {
 	req.Descriptor = n.proto.Protocol()
-	raw, err := json.Marshal(req)
+	raw, err := wirecodec.Marshal(req)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -193,7 +196,7 @@ func (s *syncServer) page(b *testing.B, n *node, req syncWire) syncWire {
 		b.Fatal(err)
 	}
 	var resp syncWire
-	if err := json.Unmarshal(out, &resp); err != nil {
+	if err := wirecodec.Unmarshal(out, &resp); err != nil {
 		b.Fatal(err)
 	}
 	if len(resp.Blocks) == 0 {

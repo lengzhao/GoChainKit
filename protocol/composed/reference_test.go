@@ -6,6 +6,8 @@ import (
 	"crypto/ed25519"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
@@ -73,7 +75,15 @@ func TestReferenceWireRejectsEmptyAttachedArray(t *testing.T) {
 	p, _ := composed.NewPoW(composed.Config{Network: "wire", GenesisTime: 1700000000, ReferenceBody: true}, m, rule, rule)
 	g, _, _ := p.Genesis(context.Background())
 	raw, _ := p.EncodeBlock(g)
-	raw = bytes.Replace(raw, []byte(`"Transactions":null`), []byte(`"Transactions":[]`), 1)
+	var env composed.Envelope
+	if err := wirecodec.Unmarshal(raw, &env); err != nil {
+		t.Fatal(err)
+	}
+	env.Transactions = [][]byte{}
+	raw, err := wirecodec.Marshal(env)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if _, e := p.DecodeBlock(raw); e == nil {
 		t.Fatal("noncanonical auxiliary array accepted")
 	}

@@ -4,17 +4,18 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"encoding/json"
 	"fmt"
+	"path/filepath"
+	"testing"
+
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/keystore"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	custody "github.com/lengzhao/GoChainKit/keystore/signer"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"path/filepath"
-	"testing"
 )
 
 type committee struct {
@@ -218,7 +219,7 @@ func TestValidateFinalityRejectsTampering(t *testing.T) {
 		cert := *f.Certificate
 		g.Certificate = &cert
 		edit(&g)
-		raw, _ := json.Marshal(g)
+		raw, _ := wirecodec.Marshal(g)
 		b := head
 		b.Header.Finality = raw
 		if e := n.choice.ValidateFinality(ctx, parent, b); e == nil {
@@ -253,8 +254,8 @@ func TestChoiceOrdering(t *testing.T) {
 		t.Fatal(e)
 	}
 	env := func(h, j uint64, ts int64) composed.Envelope {
-		f, _ := json.Marshal(Finality{Justified: Checkpoint{j, id32(byte(j))}, Finalized: Checkpoint{0, id32(0)}})
-		return composed.Envelope{Header: composed.Header{Height: h, Timestamp: ts, Finality: f}}
+		f, _ := wirecodec.Marshal(Finality{Justified: Checkpoint{j, id32(byte(j))}, Finalized: Checkpoint{0, id32(0)}})
+		return composed.Envelope{Header: composed.Header{Version: 1, Height: h, Timestamp: ts, Finality: f}}
 	}
 	viewed := func(e composed.Envelope, v uint64) composed.Envelope { e.Header.View = v; return e }
 	score := func(e composed.Envelope) []byte {

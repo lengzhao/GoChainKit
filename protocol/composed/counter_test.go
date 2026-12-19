@@ -3,20 +3,21 @@ package composed_test
 import (
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
 type counterModel struct{ *testprotocol.Format }
@@ -172,7 +173,7 @@ func (m identityCounter) ExecuteInContext(ctx context.Context, s core.StateReade
 	if e != nil {
 		return model.Transition{}, e
 	}
-	data, e := json.Marshal(header.Header)
+	data, e := wirecodec.Marshal(header.Header)
 	if e != nil {
 		return model.Transition{}, e
 	}

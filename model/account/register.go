@@ -4,12 +4,17 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/pluginkit"
 )
 
-func init() { pluginkit.Register("model/account", newFactory) }
+func init() {
+	pluginkit.Register("model/account", newFactory)
+	pluginkit.Register("model/account/shard-registry", func() (shardcap.RegistryReader, error) { return system.ReadRegistrations, nil })
+}
 
 // newFactory defers network-bound construction to the composed protocol.
 type pluginConfig struct {

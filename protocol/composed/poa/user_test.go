@@ -5,7 +5,7 @@ import (
 	"crypto/sha256"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
-	"github.com/lengzhao/GoChainKit/internal/asset"
+	"github.com/lengzhao/GoChainKit/common/asset"
 )
 
 type user struct {

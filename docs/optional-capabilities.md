@@ -75,10 +75,9 @@ HTTP query contracts live in `cap/query/{account,bitcoin,evm,utxo}`. Existing mo
 query types are aliases of those DTOs, retaining their fields and JSON encoding;
 HTTP adapters accept capabilities of the active model rather than its concrete
 engine pointer. UTXO wallet callers update the import from `keystore/wallet` to
-`model/utxo/wallet`. Pure asset, OS resource and state-tree implementations moved
-from domain packages to `internal/{asset,resource,statetree}`; external consumers
-cannot import these internal helpers. There are no compatibility packages at
-the removed paths. The branch policy/state formats and query wire formats are
+`model/utxo/wallet`. Shared asset and state-tree helpers live in
+`common/asset` and `common/statetree`. OS metrics belong to
+`api/http/ops/resource`. The branch policy/state formats and query wire formats are
 unchanged; storage accepts BranchPolicy via cap/chain instead of constructing
 protocol/work. Custom WorkProtocol wrappers must expose BranchPolicy or inject
 a policy explicitly, otherwise storage remains linear.

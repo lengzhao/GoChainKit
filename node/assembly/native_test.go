@@ -37,7 +37,6 @@ import (
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	_ "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
 	_ "github.com/lengzhao/GoChainKit/keystore"
 	_ "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	_ "github.com/lengzhao/GoChainKit/keystore/secret"
@@ -68,6 +67,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/storage/archive"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
 	_ "github.com/lengzhao/GoChainKit/storage/journal"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 	"github.com/lengzhao/pluginkit/build"
 )
 

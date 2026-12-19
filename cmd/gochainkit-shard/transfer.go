@@ -10,14 +10,14 @@ import (
 	"net/http"
 	"strings"
 
+	api "github.com/lengzhao/GoChainKit/cap/query/transferapi"
 	sc "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	api "github.com/lengzhao/GoChainKit/internal/transferapi"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 )
 
-func (g *Gateway) transfer(w http.ResponseWriter, r *http.Request) {
+func (g *routes) transfer(w http.ResponseWriter, r *http.Request) {
 	origin, ok := g.shardID(w, r.PathValue("origin"))
 	if !ok {
 		return
@@ -48,7 +48,7 @@ func readHeader(ctx context.Context, c *neighbor.Client, shard uint64, id core.I
 
 // The local height endpoint returns the canonical ID and its snapshot head
 // together. Read finality from that exact head, never a later chain tip.
-func (g *Gateway) canonical(ctx context.Context, c *neighbor.Client, h *api.TransferHop, height uint64) (core.ID, bool) {
+func (g *routes) canonical(ctx context.Context, c *neighbor.Client, h *api.TransferHop, height uint64) (core.ID, bool) {
 	v, e := c.Height(ctx, h.Shard, height)
 	if e != nil || v.Height != height || len(v.Head) != sc.HashSize {
 		return "", false
@@ -83,7 +83,7 @@ func (g *Gateway) canonical(ctx context.Context, c *neighbor.Client, h *api.Tran
 		return "", false
 	}
 
-	cp, err := g.view().by[h.Shard].confirmations.Update(ctx, head, func(id core.ID) (composed.Envelope, error) { return readHeader(ctx, c, h.Shard, id) })
+	cp, err := g.by[h.Shard].confirmations.Update(ctx, head, func(id core.ID) (composed.Envelope, error) { return readHeader(ctx, c, h.Shard, id) })
 	if err != nil {
 		return "", false
 	}
@@ -92,7 +92,7 @@ func (g *Gateway) canonical(ctx context.Context, c *neighbor.Client, h *api.Tran
 	return id, true
 }
 
-func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
+func (g *routes) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 	m := api.MessageStatus{Origin: s.Origin, Tx: s.Tx, Status: api.MessageIncomplete}
 	g.lookupMessage(ctx, &m, s)
 	s.MessageID, s.Dst, s.Hops = m.ID, m.Dst, m.Hops
@@ -123,7 +123,7 @@ func carries(ctx context.Context, providers []*neighbor.Client, b composed.Envel
 	want := m.Encode()
 	var errs []error
 	for _, p := range providers {
-		items, e := outbox(ctx, p, origin, b.ID(), m.Dst, limit)
+		items, e := neighbor.ReadOutbox(ctx, p, origin, b.ID(), m.Dst, neighbor.OutboxLimits{MaxItems: limit})
 		if e != nil {
 			errs = append(errs, e)
 			continue
@@ -153,32 +153,4 @@ func carries(ctx context.Context, providers []*neighbor.Client, b composed.Envel
 		return nil
 	}
 	return fmt.Errorf("message list unavailable: %w", errors.Join(errs...))
-}
-
-// outbox reads every page of the list block id of shard sends to nextHop.
-func outbox(ctx context.Context, c *neighbor.Client, shard uint64, id core.ID, nextHop, limit uint64) ([][]byte, error) {
-	var count, pages uint32
-	var items [][]byte
-	for page := uint32(0); ; page++ {
-		p, e := c.Outbox(ctx, shard, id, nextHop, page)
-		if e != nil {
-			return nil, e
-		}
-		if p.Block != id || p.NextHop != nextHop || p.Index != page || p.Pages == 0 {
-			return nil, fmt.Errorf("%s: outbox page for another list", c.Name())
-		}
-		if page == 0 {
-			count, pages = p.Count, p.Pages
-		}
-		if p.Pages != pages || p.Count != count || uint64(count) > limit || pages > max(1, count) || (count > 0 && len(p.Items) == 0) || uint64(len(items))+uint64(len(p.Items)) > uint64(count) {
-			return nil, fmt.Errorf("%s: inconsistent or oversized outbox", c.Name())
-		}
-		items = append(items, p.Items...)
-		if page+1 >= p.Pages {
-			if uint32(len(items)) != p.Count {
-				return nil, fmt.Errorf("%s: outbox has %d of %d items", c.Name(), len(items), p.Count)
-			}
-			return items, nil
-		}
-	}
 }

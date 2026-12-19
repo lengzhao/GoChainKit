@@ -14,8 +14,8 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
 const (
@@ -46,10 +46,10 @@ func memberKey(shard uint64, i int) []byte {
 	return bytes.Repeat([]byte{byte(shard*16) + byte(i) + 1}, 32)
 }
 
-func creationMembers(shard uint64, n int) []system.ShardMember {
-	out := make([]system.ShardMember, n)
+func creationMembers(shard uint64, n int) []shardcap.ShardMember {
+	out := make([]shardcap.ShardMember, n)
 	for i := range out {
-		out[i] = system.ShardMember{ID: fmt.Sprintf("s%d-%d", shard, i), Key: memberKey(shard, i)}
+		out[i] = shardcap.ShardMember{ID: fmt.Sprintf("s%d-%d", shard, i), Key: memberKey(shard, i)}
 	}
 	return out
 }
@@ -106,7 +106,7 @@ func (f *mgmtFixture) try(slot uint64, raw Transaction) ([]byte, error) {
 	return tr.Receipts[0].Data, nil
 }
 
-func (f *mgmtFixture) registrations() []system.Registration {
+func (f *mgmtFixture) registrations() []shardcap.Registration {
 	f.t.Helper()
 	r, err := system.ReadRegistrations(context.Background(), modeltest.Reader(f.state))
 	if err != nil {

@@ -2,8 +2,10 @@ package system
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/sha256"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -37,6 +39,54 @@ type TermSnapshot struct {
 	Status   string   `json:"status"`
 	Epoch    uint64   `json:"epoch,omitempty"` // governed epoch of an elected set
 	Members  []Ranked `json:"members,omitempty"`
+}
+
+// ElectionConfig enables candidate vaults and term elections on a shard. It
+// is a chain rule and enters the protocol version.
+type ElectionConfig struct {
+	// TermSlots is the term length in slots; the next term's set is locked
+	// at the midpoint TermSlots/2. Unbonding locks for TermSlots.
+	TermSlots uint64 `json:"termSlots"`
+	// Seats is the number of members of a term.
+	Seats uint64 `json:"seats"`
+	// MinSelfStake is the exact registration bond. Its initial shares stay
+	// locked separately from optional votes, including votes by the owner.
+	MinSelfStake assetcap.Amount `json:"minSelfStake"`
+	Reward       assetcap.Amount `json:"reward"`
+	AbsencePPM   uint64          `json:"absencePPM"`
+}
+
+func (c *ElectionConfig) Validate() error {
+	if c.TermSlots < 2 || c.Seats == 0 || c.Seats > shardcap.MaxMembers || c.MinSelfStake.IsZero() {
+		return fmt.Errorf("election needs termSlots >= 2, 1..%d seats and a positive minSelfStake", shardcap.MaxMembers)
+	}
+	if _, err := c.bondShares(); err != nil {
+		return fmt.Errorf("registration bond: %w", err)
+	}
+	if c.AbsencePPM > 1_000_000 {
+		return fmt.Errorf("absencePPM exceeds 1000000")
+	}
+	return nil
+}
+
+// Each candidate opens an empty vault. Its fixed bond can therefore be
+// recovered exactly from the immutable configuration, without a new index.
+func (c *ElectionConfig) bondShares() (assetcap.Shares, error) {
+	return assetcap.Issue(c.MinSelfStake, assetcap.Amount{}, assetcap.Shares{})
+}
+
+func (c *ElectionConfig) Binding() string {
+	data, _ := wirecodec.Marshal(c)
+	h := sha256.Sum256(data)
+	return fmt.Sprintf("%x", h[:8])
+}
+
+// election returns the configuration, nil when disabled.
+func (e *Engine) election() *ElectionConfig {
+	if e.shard == nil {
+		return nil
+	}
+	return e.shard.Election
 }
 
 func termKey(n uint64) string { return seqKey("shard/elect/term/", n) }
@@ -122,7 +172,7 @@ func (e *Engine) lock(ctx context.Context, st store, n, h uint64) error {
 			return err
 		}
 	}
-	data, err := json.Marshal(s)
+	data, err := wirecodec.Marshal(s)
 	if err != nil {
 		return err
 	}
@@ -173,7 +223,7 @@ func ReadTerm(ctx context.Context, s core.StateReader, n uint64) (TermSnapshot, 
 		return TermSnapshot{}, false, err
 	}
 	var t TermSnapshot
-	if err := json.Unmarshal(v, &t); err != nil {
+	if err := wirecodec.Unmarshal(v, &t); err != nil {
 		return TermSnapshot{}, false, fmt.Errorf("corrupt term snapshot: %w", err)
 	}
 	return t, true, nil

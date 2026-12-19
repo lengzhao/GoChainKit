@@ -24,14 +24,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"sync"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
 
@@ -66,7 +66,7 @@ func VoteSigning(binding []byte, v Vote) (signer.Domain, []byte, error) {
 	if len(binding) != 32 || len(v.Source.ID) != 32 || len(v.Target.ID) != 32 || v.Target.Height <= v.Source.Height {
 		return signer.Domain{}, nil, fmt.Errorf("invalid vote")
 	}
-	payload, e := json.Marshal(v)
+	payload, e := wirecodec.Marshal(v)
 	return signer.Domain{Chain: core.ID(string(binding)), Purpose: VotePurpose, Version: VoteVersion}, payload, e
 }
 
@@ -141,7 +141,7 @@ func HeaderFinality(e composed.Envelope) (Finality, error) {
 		return Finality{Justified: g, Finalized: g}, nil
 	}
 	var f Finality
-	if e := jsoncodec.Canonical(e.Header.Finality, &f); e != nil {
+	if e := wirecodec.Unmarshal(e.Header.Finality, &f); e != nil {
 		return Finality{}, fmt.Errorf("finality field: %w", e)
 	}
 	return f, nil
@@ -333,7 +333,7 @@ func (c *Choice) ValidateFinality(ctx context.Context, parent, b composed.Envelo
 			return e
 		}
 	}
-	raw, e := json.Marshal(want)
+	raw, e := wirecodec.Marshal(want)
 	if e != nil {
 		return e
 	}
@@ -363,7 +363,7 @@ func (c *Choice) Certificate(ctx context.Context, parent composed.Envelope) ([]b
 	if e != nil {
 		return nil, e
 	}
-	return json.Marshal(f)
+	return wirecodec.Marshal(f)
 }
 
 // EmptyFinality is an empty block's field: the parent's state carried
@@ -376,7 +376,7 @@ func (c *Choice) EmptyFinality(ctx context.Context, parent composed.Envelope) ([
 	if e != nil {
 		return nil, e
 	}
-	return json.Marshal(f)
+	return wirecodec.Marshal(f)
 }
 
 var _ composed.EmptyChoice = (*Choice)(nil)

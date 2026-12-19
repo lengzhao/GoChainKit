@@ -2,7 +2,7 @@ package network
 
 import (
 	"context"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"os"
 	"path/filepath"
 	"sync/atomic"

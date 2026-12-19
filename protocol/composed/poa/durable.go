@@ -1,15 +1,15 @@
 package poa
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"os"
 	"path/filepath"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 )
 
-// durable is a small JSON record replaced atomically: write a temporary file,
+// durable is a small CBOR record replaced atomically: write a temporary file,
 // fsync it, rename over the target and fsync the directory. A record that
 // returned from store survives a crash; a crash before rename keeps the old one.
 type durable struct{ path string }
@@ -25,7 +25,7 @@ func (d durable) load(out any) (bool, error) {
 	if e != nil {
 		return false, e
 	}
-	if e = jsoncodec.Strict(raw, out); e != nil {
+	if e = wirecodec.Unmarshal(raw, out); e != nil {
 		return false, fmt.Errorf("%s: %w", d.path, e)
 	}
 	return true, nil
@@ -35,7 +35,7 @@ func (d durable) store(v any) error {
 	if d.path == "" {
 		return nil
 	}
-	raw, e := json.Marshal(v)
+	raw, e := wirecodec.Marshal(v)
 	if e != nil {
 		return e
 	}

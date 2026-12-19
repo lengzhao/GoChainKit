@@ -2,15 +2,13 @@
 package kv
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
-	"github.com/lengzhao/GoChainKit/protocol/internal/scheme"
 	"github.com/lengzhao/GoChainKit/protocol/internal/trusted"
-	"math"
 )
 
 type Config struct {
@@ -20,10 +18,7 @@ type Config struct {
 	// ("1" / "2") and every block header version.
 	StateCommitment string `json:"stateCommitment,omitempty"`
 }
-type protocol struct {
-	network string
-	scheme  scheme.Scheme
-}
+type protocol struct{ Rules }
 type transaction struct {
 	value Transaction
 	id    core.ID
@@ -113,22 +108,17 @@ func UnwrapBlock(b core.Block) (Block, error) {
 	return v.value.Clone(), nil
 }
 func New(c Config) (core.Protocol, error) {
-	if c.ChainID == "" || len(c.ChainID) > MaxChainIDBytes {
-		return nil, fmt.Errorf("invalid chainID")
+	rules, err := NewRules(c)
+	if err != nil {
+		return nil, err
 	}
-	sc, e := scheme.Parse(c.StateCommitment)
-	if e != nil {
-		return nil, e
-	}
-	return &protocol{network: c.ChainID, scheme: sc}, nil
+	return &protocol{rules}, nil
 }
-func (p *protocol) Protocol() core.ProtocolDescriptor {
-	return core.ProtocolDescriptor{Name: "kv", Version: fmt.Sprint(uint32(p.scheme)), Network: p.network}
-}
+func (p *protocol) Protocol() core.ProtocolDescriptor { return p.Descriptor("kv") }
 
 // EncodeTransaction checks the chain binding only: every transaction value was
 // signature-checked when it was wrapped, or is a trusted read (TrustedDecoder).
-func (p *protocol) EncodeTransaction(t core.Transaction) ([]byte, error) {
+func (p *Rules) EncodeTransaction(t core.Transaction) ([]byte, error) {
 	v, e := UnwrapTransaction(t)
 	if e != nil {
 		return nil, e
@@ -136,18 +126,27 @@ func (p *protocol) EncodeTransaction(t core.Transaction) ([]byte, error) {
 	if v.ChainID != p.network {
 		return nil, fmt.Errorf("wrong chain ID")
 	}
-	return json.Marshal(v)
+	return wirecodec.Marshal(v)
 }
 
-// DecodeTrustedTransaction implements core.TrustedDecoder: DecodeTransaction
-// without signature verification, for records this node already validated.
-func (p *protocol) DecodeTrustedTransaction(data []byte) (core.Transaction, error) {
+func (p *Rules) decodeTransaction(data []byte) (Transaction, error) {
 	var t Transaction
-	if e := jsoncodec.Strict(data, &t); e != nil {
-		return nil, e
+	if err := wirecodec.Unmarshal(data, &t); err != nil {
+		return Transaction{}, err
 	}
 	if t.ChainID != p.network {
-		return nil, fmt.Errorf("wrong chain ID")
+		return Transaction{}, fmt.Errorf("wrong chain ID")
+	}
+	if t.Value == nil {
+		return Transaction{}, fmt.Errorf("noncanonical null transaction value")
+	}
+	return t, nil
+}
+
+func (p *Rules) DecodeTrustedTransaction(data []byte) (core.Transaction, error) {
+	t, err := p.decodeTransaction(data)
+	if err != nil {
+		return nil, err
 	}
 	return wrapTrustedTransaction(t)
 }
@@ -156,33 +155,20 @@ func (p *protocol) DecodeTrustedTransaction(data []byte) (core.Transaction, erro
 // transaction signature verification, for blocks this node already validated.
 func (p *protocol) DecodeTrustedBlock(data []byte) (core.Block, error) {
 	var b Block
-	if e := jsoncodec.Strict(data, &b); e != nil {
+	if e := wirecodec.Unmarshal(data, &b); e != nil {
 		return nil, e
 	}
-	if b.Header.ChainID != p.network {
-		return nil, fmt.Errorf("wrong chain")
+	if err := p.CheckBlockEncoding(b.Header, b.Transactions); err != nil {
+		return nil, err
 	}
 	return wrapTrustedBlock(b)
 }
-func (p *protocol) DecodeTransaction(data []byte) (core.Transaction, error) {
-	var t Transaction
-	if e := jsoncodec.Strict(data, &t); e != nil {
-		return nil, e
-	}
-	if e := t.Verify(p.network); e != nil {
-		return nil, e
+func (p *Rules) DecodeTransaction(data []byte) (core.Transaction, error) {
+	t, err := p.decodeTransaction(data)
+	if err != nil {
+		return nil, err
 	}
 	return WrapTransaction(t)
-}
-func (p *protocol) ValidateTransaction(ctx context.Context, t core.Transaction) error {
-	if e := ctx.Err(); e != nil {
-		return e
-	}
-	v, e := UnwrapTransaction(t)
-	if e != nil {
-		return e
-	}
-	return v.Verify(p.network)
 }
 func (p *protocol) EncodeBlock(b core.Block) ([]byte, error) {
 	v, e := UnwrapBlock(b)
@@ -192,15 +178,15 @@ func (p *protocol) EncodeBlock(b core.Block) ([]byte, error) {
 	if v.Header.ChainID != p.network {
 		return nil, fmt.Errorf("wrong chain")
 	}
-	return json.Marshal(v)
+	return wirecodec.Marshal(v)
 }
 func (p *protocol) DecodeBlock(data []byte) (core.Block, error) {
 	var b Block
-	if e := jsoncodec.Strict(data, &b); e != nil {
+	if e := wirecodec.Unmarshal(data, &b); e != nil {
 		return nil, e
 	}
-	if b.Header.ChainID != p.network {
-		return nil, fmt.Errorf("wrong chain")
+	if err := p.CheckBlockEncoding(b.Header, b.Transactions); err != nil {
+		return nil, err
 	}
 	return WrapBlock(b)
 }
@@ -221,74 +207,27 @@ func (p *protocol) Transactions(b core.Block) ([]core.Transaction, error) {
 	return out, nil
 }
 
-// CommitState follows the configured scheme: flat/v1 rehashes the full state
-// (O(state)); state-tree/v1 extends the parent tree (O(changes × depth)).
-func (p *protocol) CommitState(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (core.Commitment, error) {
-	h, e := p.stateRoot(ctx, base, writes, deletes)
-	if e != nil {
-		return "", e
-	}
-	return core.Commitment(string(h[:])), nil
-}
-func (p *protocol) stateRoot(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (Hash, error) {
-	if p.scheme == scheme.Tree {
-		return scheme.TreeRoot(ctx, base, writes, deletes)
-	}
-	s, e := core.MaterializeState(ctx, base, writes, deletes)
-	if e != nil {
-		return Hash{}, e
-	}
-	return StateRoot(s), nil
-}
 func (p *protocol) Genesis(ctx context.Context) (core.Block, map[string][]byte, error) {
-	if e := ctx.Err(); e != nil {
-		return nil, nil, e
+	h, err := p.GenesisHeader(ctx)
+	if err != nil {
+		return nil, nil, err
 	}
-	s := map[string][]byte{}
-	r, _ := TransactionRoot(nil)
-	root, e := p.stateRoot(ctx, nil, s, nil)
-	if e != nil {
-		return nil, nil, e
-	}
-	b, e := WrapBlock(Block{Header: BlockHeader{Version: uint32(p.scheme), ChainID: p.network, TransactionRoot: r, StateRoot: root, ReceiptRoot: ReceiptRoot(nil)}})
-	return b, s, e
+	b, err := WrapBlock(Block{Header: h})
+	return b, map[string][]byte{}, err
 }
 func (p *protocol) Draft(ctx context.Context, parent core.Block, txs []core.Transaction) (core.Block, error) {
-	if e := ctx.Err(); e != nil {
-		return nil, e
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	v, e := UnwrapBlock(parent)
-	if e != nil {
-		return nil, e
+	v, err := UnwrapBlock(parent)
+	if err != nil {
+		return nil, err
 	}
-	if v.Header.ChainID != p.network || v.Header.Height == math.MaxUint64 {
-		return nil, fmt.Errorf("invalid parent")
+	body, err := p.DraftBody(ctx, v.Header, parent.ID(), txs)
+	if err != nil {
+		return nil, err
 	}
-	id, _ := v.ID()
-	b := Block{Header: BlockHeader{Version: uint32(p.scheme), ChainID: p.network, Height: v.Header.Height + 1, Parent: id}}
-	for _, t := range txs {
-		if e = p.ValidateTransaction(ctx, t); e != nil {
-			return nil, e
-		}
-		x, _ := UnwrapTransaction(t)
-		b.Transactions = append(b.Transactions, x)
-	}
-	b.Header.TransactionRoot, e = TransactionRoot(b.Transactions)
-	if e != nil {
-		return nil, e
-	}
-	return WrapBlock(b)
-}
-func receiptRoot(rs []core.Receipt) (Hash, error) {
-	out := make([]Receipt, len(rs))
-	for i, r := range rs {
-		if len(r.TransactionID) != 32 || !bytes.Equal(r.Data, []byte{1}) {
-			return Hash{}, fmt.Errorf("invalid kv receipt")
-		}
-		copy(out[i].TransactionID[:], []byte(r.TransactionID))
-		out[i].Success = true
-	}
-	return ReceiptRoot(out), nil
+	return WrapBlock(Block{Header: body.Header, Transactions: body.Transactions})
 }
 func (p *protocol) Finalize(ctx context.Context, d core.Block, r core.ExecutionResult) (core.Block, error) {
 	if e := ctx.Err(); e != nil {
@@ -298,22 +237,8 @@ func (p *protocol) Finalize(ctx context.Context, d core.Block, r core.ExecutionR
 	if e != nil {
 		return nil, e
 	}
-	if v.Header.ChainID != p.network || r.Parent != core.ID(string(v.Header.Parent[:])) || r.BlockID != d.ID() || len(r.StateRoot) != 32 {
-		return nil, fmt.Errorf("execution binding mismatch")
-	}
-	if len(r.Receipts) != len(v.Transactions) {
-		return nil, fmt.Errorf("receipt count")
-	}
-	for i, t := range v.Transactions {
-		id, _ := t.ID()
-		if r.Receipts[i].TransactionID != core.ID(string(id[:])) {
-			return nil, fmt.Errorf("receipt transaction mismatch")
-		}
-	}
-	copy(v.Header.StateRoot[:], []byte(r.StateRoot))
-	v.Header.ReceiptRoot, e = receiptRoot(r.Receipts)
-	if e != nil {
-		return nil, e
+	if err := p.BindResult(&v.Header, v.Transactions, d.ID(), r); err != nil {
+		return nil, err
 	}
 	return WrapBlock(v)
 }
@@ -326,8 +251,8 @@ func (p *protocol) ValidateBlock(ctx context.Context, _ core.ChainStore, parent,
 	if e != nil {
 		return e
 	}
-	if pv.Header.Height == math.MaxUint64 || bv.Header.Height != pv.Header.Height+1 || bv.Header.Version != uint32(p.scheme) || bv.Header.ChainID != p.network || pv.Header.ChainID != p.network || core.ID(string(bv.Header.Parent[:])) != parent.ID() {
-		return fmt.Errorf("invalid ancestry")
+	if err := p.CheckAncestry(parent.ID(), pv.Header, bv.Header); err != nil {
+		return err
 	}
 	transactions, e := p.Transactions(b)
 	if e != nil {
@@ -364,16 +289,7 @@ func (p *protocol) ValidateCandidate(ctx context.Context, _ core.ChainStore, par
 	if err != nil {
 		return err
 	}
-	if pv.Header.Version != uint32(p.scheme) || bv.Header.Version != uint32(p.scheme) || pv.Header.ChainID != p.network || bv.Header.ChainID != p.network {
-		return fmt.Errorf("invalid candidate protocol")
-	}
-	if core.ID(string(bv.Header.Parent[:])) != parent.ID() {
-		return core.ErrConflict
-	}
-	if pv.Header.Height == math.MaxUint64 || bv.Header.Height != pv.Header.Height+1 {
-		return fmt.Errorf("invalid candidate height")
-	}
-	return nil
+	return p.CheckCandidate(parent.ID(), pv.Header, bv.Header)
 }
 
 // BlockHeight reports the header height (genesis is 0) for monitoring and

@@ -12,13 +12,14 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"math"
 	"math/bits"
 	"os"
 	"sync"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
@@ -47,7 +48,7 @@ type Config struct {
 	// timestamp is ahead of the local clock. It is not part of the rule identity.
 	// Zero selects max(15, 2*SlotSeconds); valid values are 1..86400.
 	FutureDrift int64 `json:"futureDrift,omitempty"`
-	// EvidenceFile, if set, receives one JSON BlockEvidence per line.
+	// EvidenceFile, if set, receives a CBOR sequence of BlockEvidence records.
 	EvidenceFile string           `json:"evidenceFile,omitempty"`
 	Clock        func() time.Time `json:"-"`
 	// EmptyBlocks accepts deterministic empty blocks (composed.IsEmpty) in
@@ -125,7 +126,7 @@ func New(c Config, d Deps) (*Rules, error) {
 		c.Clock = time.Now
 	}
 	r := &Rules{cfg: c, deps: d, tcs: map[uint64]TimeoutCertificate{}, sealed: map[position]SignedHeader{}}
-	data, _ := json.Marshal(struct {
+	data, _ := wirecodec.Marshal(struct {
 		Config  identityConfig
 		Members []byte
 	}{identityConfig{c.GenesisTime, c.SlotSeconds, c.EmptyBlocks}, []byte(d.Members.Identity())})
@@ -423,7 +424,7 @@ func Signing(h composed.Header) (signcap.Domain, []byte, error) {
 	if len(h.Binding) != 32 {
 		return signcap.Domain{}, nil, fmt.Errorf("invalid chain binding")
 	}
-	b, e := json.Marshal(h)
+	b, e := wirecodec.Marshal(h)
 	return signcap.Domain{Chain: core.ID(string(h.Binding)), Purpose: "composed/authority-block", Version: "1"}, b, e
 }
 func (r *Rules) Validate(ctx context.Context, h core.ChainStore, parent, b composed.Envelope, sealed bool) error {
@@ -506,12 +507,12 @@ func (r *Rules) observe(m valcap.Member, b composed.Envelope) {
 	if r.cfg.EvidenceFile == "" {
 		return
 	}
-	line, _ := json.Marshal(ev)
+	line, _ := wirecodec.Marshal(ev)
 	f, e := os.OpenFile(r.cfg.EvidenceFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if e != nil {
 		return
 	}
-	_, _ = f.Write(append(line, '\n'))
+	_, _ = f.Write(line)
 	_ = f.Sync()
 	_ = f.Close()
 }

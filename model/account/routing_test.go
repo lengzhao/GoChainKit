@@ -8,13 +8,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
 func testKey(i byte) ed25519.PrivateKey {
@@ -32,7 +34,7 @@ func signFor(t testing.TB, key ed25519.PrivateKey, chain core.ID, raw Transactio
 }
 
 func decode(e *Engine, raw Transaction) error {
-	data, _ := json.Marshal(raw)
+	data, _ := wirecodec.Marshal(raw)
 	_, err := e.DecodeTransaction(data)
 	return err
 }
@@ -124,23 +126,19 @@ func TestShardFieldEncoding(t *testing.T) {
 	if !strings.Contains(string(data), `"Shard":0,`) || strings.Contains(string(data), "DstShard") {
 		t.Fatalf("encoding %s", data)
 	}
-	missing := strings.Replace(string(data), `"Shard":0,`, `"Shard":null,`, 1)
-	if _, err := e.DecodeTransaction([]byte(missing)); err == nil {
-		t.Fatal("null shard decoded as shard 0")
-	}
-	dropped := strings.Replace(string(data), `"Shard":0,`, ``, 1)
-	if _, err := e.DecodeTransaction([]byte(dropped)); err == nil {
-		t.Fatal("removing signed zero retained the original signature")
-	}
-	if _, err := e.DecodeTransaction(data); err != nil {
+	if err := decode(e, zero); err != nil {
 		t.Fatal(err)
+	}
+	zero.Shard = nil
+	if err := decode(e, zero); err == nil {
+		t.Fatal("removing signed zero retained the original signature")
 	}
 	plain := signFor(t, k, e.Chain(), Transaction{Kind: KindTransfer, Nonce: 1, Payload: &TransferPayload{To: assetcap.Address{1}, Amount: assetcap.Units(1)}})
 	encoded, err := json.Marshal(plain)
 	if err != nil || strings.Contains(string(encoded), `"Shard"`) {
 		t.Fatalf("expected omitted shard: %s, %v", encoded, err)
 	}
-	if _, err = e.DecodeTransaction(encoded); err != nil {
+	if err = decode(e, plain); err != nil {
 		t.Fatal(err)
 	}
 	plain.Shard = ShardID(0)

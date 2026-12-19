@@ -45,6 +45,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}"
 DIR=${DEMO_DIR:-$ROOT/data/wallet-demo}
 if [ "${QUICK:-0}" = 1 ] && [ -z "${DEMO_DIR:-}" ]; then
 	DIR="$(mktemp -d)/demo"
@@ -143,11 +144,21 @@ post_raw() {
 forge() { python3 - "$@" <<'EOF2'
 import base64, json, sys
 s = json.load(open(sys.argv[1]))
-tx = json.loads(base64.b64decode(s["data"]))
+import shard_wire
+tx = shard_wire.loads(base64.b64decode(s["data"]))
 v = json.loads(sys.argv[4])
-if v is None: tx.pop(sys.argv[3], None)
-else: tx[sys.argv[3]] = v
-s["data"] = base64.b64encode(json.dumps(tx, separators=(",", ":")).encode()).decode()
+target = tx
+parents = []
+if sys.argv[3] == "DstShard":
+    for key in ("Payload", "Input", "Args"):
+        parents.append((target, key))
+        target = shard_wire.loads(target[key])
+if v is None: del target[sys.argv[3]]
+else: target[sys.argv[3]] = v
+for parent, key in reversed(parents):
+    parent[key] = shard_wire.dumps(target)
+    target = parent
+s["data"] = base64.b64encode(shard_wire.dumps(tx)).decode()
 if sys.argv[3] == "Shard" and v is not None: s["shard"] = v
 json.dump(s, open(sys.argv[2], "w"))
 EOF2

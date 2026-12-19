@@ -101,7 +101,7 @@ core/      模块接口
 node/                编排和生命周期
 plugins/             各模块最小实现和注册
 presets/             单节点配置
-internal/            内部工具
+common/              跨模块共享工具
 tests/integration/   端到端及恢复验证
 docs/                架构与使用说明
 ```

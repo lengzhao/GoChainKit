@@ -112,7 +112,7 @@ func TestFullDraftRejectsStaleEmptyReference(t *testing.T) {
 	h := Header{Height: 42, ID: "empty", Empty: true}
 	check := func(delay uint64, ready bool) {
 		t.Helper()
-		err := l.checkDraft(context.Background(), h, delay)
+		err := l.CheckDraft(context.Background(), h, delay)
 		if (err == nil) != ready || err != nil && !errors.Is(err, ErrUnavailable) {
 			t.Fatalf("ledger=%+v header=%+v K=%d: %v", ledger, h, delay, err)
 		}
@@ -140,7 +140,7 @@ func TestFullDraftWaitsForArchiveAfterSameHeightSwitch(t *testing.T) {
 	old := f.a.canon[42]
 	replacement := f.a.add(f.a.canon[41], msgs(42), blockOpt{view: 1, salt: "replacement", canonical: true})
 	ledger := &draftLedger{top: 42, target: replacement}
-	svc := Service{cfg: Config{Delay: 2}, sync: archive, hub: &Hub{shards: map[uint64]*Local{nbr: {chain: ledger}}}}
+	svc := Service{cfg: Config{Delay: 2}, sync: archive, hub: &Hub{shards: map[uint64]shardcap.LocalChain{nbr: &Local{chain: ledger}}}}
 	if id, err := svc.Reference(ctx, nbr, 42); id != "" || !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("signed stale reference %x: %v", id, err)
 	}
@@ -164,12 +164,37 @@ func TestDirectHubOutput(t *testing.T) {
 	// No block reader or paged provider. A hit must only read ledger metadata.
 	l := &Local{chain: &draftLedger{top: 42}, codec: cachedCodec{}}
 	h := shardcap.NeighborHeader{ID: "block", Height: 42, Shard: 1}
-	items, hit, err := l.executedOutput(context.Background(), h, 2)
+	items, hit, err := l.ExecutedOutput(context.Background(), h, 2)
 	if err != nil || !hit || string(items[0]) != "executed" {
 		t.Fatal(hit, err)
 	}
 	h.Height++
-	if _, _, err = l.executedOutput(context.Background(), h, 2); err == nil {
+	if _, _, err = l.ExecutedOutput(context.Background(), h, 2); err == nil {
 		t.Fatal("mismatched ledger accepted")
+	}
+}
+
+func TestHubRegistrationLifetime(t *testing.T) {
+	var hub shardcap.NeighborHub = new(Hub)
+	release, err := hub.Register(7, new(Local))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := hub.Register(7, new(Local)); err == nil {
+		t.Fatal("duplicate accepted")
+	}
+	release()
+	if _, err := hub.Lookup(7); !errors.Is(err, ErrUnavailable) {
+		t.Fatal(err)
+	}
+	next := new(Local)
+	done, err := hub.Register(7, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer done()
+	release()
+	if got, err := hub.Lookup(7); err != nil || got != next {
+		t.Fatal("stale release removed new registration", err)
 	}
 }

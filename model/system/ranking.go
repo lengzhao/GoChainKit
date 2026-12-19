@@ -3,9 +3,10 @@ package system
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
@@ -27,7 +28,7 @@ func readRanking(ctx context.Context, st getter) ([]Ranked, error) {
 	}
 	rows := []Ranked{}
 	if ok {
-		if err := json.Unmarshal(data, &rows); err != nil {
+		if err := wirecodec.Unmarshal(data, &rows); err != nil {
 			return nil, fmt.Errorf("corrupt election ranking: %w", err)
 		}
 	}
@@ -114,7 +115,7 @@ func (e *Engine) updateRanking(ctx context.Context, st store, c asset.Address) e
 			rows = rows[:limit]
 		}
 	}
-	data, err := json.Marshal(rows)
+	data, err := wirecodec.Marshal(rows)
 	if err != nil {
 		return err
 	}

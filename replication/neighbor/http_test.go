@@ -31,6 +31,24 @@ func openBolt(t *testing.T) storagecap.Database {
 	return db
 }
 
+func TestHTTPRepresentation(t *testing.T) {
+	f := newFixture(1)
+	handler := Handler(Static(map[uint64]Serving{nbr: f.a}), 2)
+	for _, accept := range []string{"", "application/json", "application/cbor"} {
+		req := httptest.NewRequest(http.MethodGet, "/v1/shards/1/heights/1", nil)
+		req.Header.Set("Accept", accept)
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		want := "application/json"
+		if accept == "application/cbor" {
+			want = accept
+		}
+		if w.Code != http.StatusOK || w.Header().Get("Content-Type") != want || w.Header().Get("Vary") != "Accept" || json.Valid(w.Body.Bytes()) != (want == "application/json") {
+			t.Fatalf("Accept %q: status %d headers %v", accept, w.Code, w.Header())
+		}
+	}
+}
+
 func TestHTTPRoundTrip(t *testing.T) {
 	f := newFixture(4)
 	srv := httptest.NewServer(Handler(Static(map[uint64]Serving{nbr: f.a}), 2))

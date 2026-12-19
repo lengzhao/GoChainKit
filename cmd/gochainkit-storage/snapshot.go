@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/node/assembly"
-	"github.com/lengzhao/pluginkit/build"
 )
 
 // backup never opens the live Bolt database; the owning node supplies a view.
@@ -97,15 +96,7 @@ type restorer interface {
 }
 
 func restore(ctx context.Context, config, ledgerID, input, dest string, out io.Writer) error {
-	cfgFile, err := os.Open(config)
-	if err != nil {
-		return err
-	}
-	cfg, err := assembly.Decode(cfgFile)
-	if err := errors.Join(err, cfgFile.Close()); err != nil {
-		return err
-	}
-	ledger, _, err := build.Build[restorer](ctx, cfg.Plugins, ledgerID)
+	ledger, _, err := assembly.LoadFile[restorer](ctx, config, ledgerID)
 	if err != nil {
 		return fmt.Errorf("building ledger: %w", err)
 	}

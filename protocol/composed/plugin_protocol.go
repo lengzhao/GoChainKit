@@ -43,16 +43,9 @@ func composedConfig(c ComposedConfig) (Config, error) {
 	return Config{Network: c.Network, ReferenceBody: c.ReferenceBody, GenesisTime: c.GenesisTime, Producer: producer, StateCommitment: c.StateCommitment, Shard: c.Shard}, nil
 }
 func NewComposed(c ComposedConfig, d ComposedDeps) (core.Protocol, error) {
-	cfg, e := composedConfig(c)
-	if e != nil {
-		return nil, e
-	}
-	if d.Model == nil {
-		return nil, fmt.Errorf("model factory required")
-	}
-	engine, err := d.Model(cfg.Network)
+	cfg, engine, err := prepareModel(c, d.Model)
 	if err != nil {
-		return nil, fmt.Errorf("model: %w", err)
+		return nil, err
 	}
 	if d.References != nil && cfg.Shard == nil {
 		return nil, fmt.Errorf("neighbor references need a shard layout")
@@ -64,16 +57,24 @@ func NewComposed(c ComposedConfig, d ComposedDeps) (core.Protocol, error) {
 	return New(cfg, engine, d.Rule, d.Choice)
 }
 func NewComposedPoW(c ComposedConfig, d ComposedPoWDeps) (consensuscap.WorkProtocol, error) {
-	cfg, e := composedConfig(c)
-	if e != nil {
-		return nil, e
-	}
-	if d.Model == nil {
-		return nil, fmt.Errorf("model factory required")
-	}
-	engine, err := d.Model(cfg.Network)
+	cfg, engine, err := prepareModel(c, d.Model)
 	if err != nil {
-		return nil, fmt.Errorf("model: %w", err)
+		return nil, err
 	}
 	return NewPoW(cfg, engine, d.Rule, d.Choice)
+}
+
+func prepareModel(c ComposedConfig, factory model.Factory) (Config, model.Engine, error) {
+	cfg, e := composedConfig(c)
+	if e != nil {
+		return Config{}, nil, e
+	}
+	if factory == nil {
+		return Config{}, nil, fmt.Errorf("model factory required")
+	}
+	engine, err := factory(cfg.Network)
+	if err != nil {
+		return Config{}, nil, fmt.Errorf("model: %w", err)
+	}
+	return cfg, engine, nil
 }

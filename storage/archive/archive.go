@@ -5,13 +5,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
-	"sync"
 )
 
 type Config struct {
@@ -143,7 +144,7 @@ func (a *Archive) Start(ctx context.Context) (out error) {
 	if e != nil {
 		return e
 	}
-	binding, e := json.Marshal(struct {
+	binding, e := wirecodec.Marshal(struct {
 		Version                       int
 		Protocol                      core.ProtocolDescriptor
 		GenesisID, Genesis, StateRoot []byte

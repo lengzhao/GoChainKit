@@ -17,12 +17,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	utxoapi "github.com/lengzhao/GoChainKit/cap/query/utxo"
+	"github.com/lengzhao/GoChainKit/common/asset"
+	"github.com/lengzhao/GoChainKit/common/jsoncodec"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/utxo"
 )
 
@@ -52,7 +54,7 @@ func SignEncoded(key ed25519.PrivateKey, data []byte) (Signed, error) {
 	if err != nil {
 		return Signed{}, err
 	}
-	encoded, err := json.Marshal(raw)
+	encoded, err := wirecodec.Marshal(raw)
 	return Signed{ID: hex.EncodeToString([]byte(tx.ID())), Data: encoded}, err
 }
 
@@ -243,7 +245,7 @@ func (c *Client) Send(ctx context.Context, key ed25519.PrivateKey, to assetcap.A
 	if err != nil {
 		return Admission{}, err
 	}
-	data, err := json.Marshal(raw)
+	data, err := wirecodec.Marshal(raw)
 	if err != nil {
 		return Admission{}, err
 	}

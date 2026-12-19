@@ -45,7 +45,7 @@ func TestBenchKeysMemoryOnlyAndBoundCache(t *testing.T) {
 	}
 
 	// Explicit cache: written 0600 and reused for the same network.
-	cache := filepath.Join(t.TempDir(), "keys.json")
+	cache := filepath.Join(t.TempDir(), "keys.cbor")
 	if _, e = benchKeys(ctx, "p1", 0, f, cache, 2); e != nil {
 		t.Fatal(e)
 	}

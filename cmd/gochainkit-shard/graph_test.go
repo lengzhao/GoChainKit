@@ -41,6 +41,9 @@ func TestGraphVerificationModes(t *testing.T) {
 	// A root-only platform verifies fully too: it follows the adopted
 	// topology and starts the children the root registers (no group yet).
 	got := uses(g)
+	if got["shard-registry"] != "model/account/shard-registry" || g["expander"].(map[string]any)["deps"].(map[string]string)["registry"] != "shard-registry" {
+		t.Fatal("expander missing registry plugin")
+	}
 	for k, want := range map[string]string{"topology": "shard/topology", "expander": "shard/expander", "s1-neighbors": "replication/neighbor", "s1-neighbor-verifier": "protocol/composed/poa/neighbor-verifier"} {
 		if got[k] != want {
 			t.Fatalf("single-shard graph: %s is %q, want %q", k, got[k], want)

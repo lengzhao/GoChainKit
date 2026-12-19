@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -77,7 +79,7 @@ func Handler(sources Sources, pageItems int) http.Handler {
 				return
 			}
 			c, e := src.Height(ctx, h)
-			reply(w, c, e)
+			reply(w, r, c, e)
 		case len(parts) == 5 && parts[3] == "blocks":
 			id, e := parseID(parts[4])
 			if e != nil {
@@ -85,7 +87,7 @@ func Handler(sources Sources, pageItems int) http.Handler {
 				return
 			}
 			raw, e := src.Block(ctx, id)
-			reply(w, blockBody{Shard: shard, Hash: parts[4], Raw: raw}, e)
+			reply(w, r, blockBody{Shard: shard, Hash: parts[4], Raw: raw}, e)
 		case len(parts) == 7 && parts[3] == "blocks" && parts[5] == "outbox":
 			id, e := parseID(parts[4])
 			hop, e2 := strconv.ParseUint(parts[6], 10, 64)
@@ -96,7 +98,7 @@ func Handler(sources Sources, pageItems int) http.Handler {
 			}
 			items, e := src.Outbox(ctx, id, hop)
 			if e != nil {
-				reply(w, nil, e)
+				reply(w, r, nil, e)
 				return
 			}
 			pages := max(1, (len(items)+pageItems-1)/pageItems)
@@ -105,7 +107,7 @@ func Handler(sources Sources, pageItems int) http.Handler {
 				return
 			}
 			lo := int(page) * pageItems
-			reply(w, Page{Block: id, NextHop: hop, Index: uint32(page), Pages: uint32(pages), Count: uint32(len(items)), Items: items[lo:min(lo+pageItems, len(items))]}, nil)
+			reply(w, r, Page{Block: id, NextHop: hop, Index: uint32(page), Pages: uint32(pages), Count: uint32(len(items)), Items: items[lo:min(lo+pageItems, len(items))]}, nil)
 		default:
 			http.NotFound(w, r)
 		}
@@ -133,12 +135,21 @@ func parseID(s string) (core.ID, error) {
 	return core.ID(b), nil
 }
 
-func reply(w http.ResponseWriter, v any, e error) {
+func reply(w http.ResponseWriter, r *http.Request, v any, e error) {
+	w.Header().Add("Vary", "Accept")
 	switch {
 	case errors.Is(e, storagecap.ErrNotFound) || errors.Is(e, ErrUnavailable):
 		http.Error(w, e.Error(), http.StatusNotFound)
 	case e != nil:
 		http.Error(w, e.Error(), http.StatusInternalServerError)
+	case r.Header.Get("Accept") == "application/cbor":
+		data, err := wirecodec.Marshal(v)
+		if err != nil {
+			http.Error(w, err.Error(), 500)
+			return
+		}
+		w.Header().Set("Content-Type", "application/cbor")
+		_, _ = w.Write(data)
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(v)
@@ -171,6 +182,7 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	if e != nil {
 		return e
 	}
+	req.Header.Set("Accept", "application/cbor")
 	resp, e := c.http.Do(req)
 	if e != nil {
 		return fmt.Errorf("%w: %v", ErrUnavailable, e)
@@ -186,7 +198,7 @@ func (c *Client) get(ctx context.Context, path string, out any) error {
 	if len(body) > MaxResponseBytes {
 		return fmt.Errorf("%w: %s response exceeds %d bytes", ErrProvider, path, MaxResponseBytes)
 	}
-	if e := json.Unmarshal(body, out); e != nil {
+	if e := wirecodec.Unmarshal(body, out); e != nil {
 		return fmt.Errorf("%w: %s: %v", ErrProvider, path, e)
 	}
 	return nil

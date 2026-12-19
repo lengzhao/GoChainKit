@@ -113,7 +113,9 @@ func (t Transaction) Sender() Address { return sha256.Sum256(t.PublicKey) }
 func (t Transaction) Clone() Transaction {
 	t.PublicKey = bytes.Clone(t.PublicKey)
 	t.Key = bytes.Clone(t.Key)
-	t.Value = bytes.Clone(t.Value)
+	// The signed payload represents both nil and empty as length zero.
+	// Owned transactions always use the CBOR empty byte string.
+	t.Value = append([]byte{}, t.Value...)
 	t.Signature = bytes.Clone(t.Signature)
 	return t
 }

@@ -6,15 +6,15 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 )
 
 type Getter interface {
@@ -160,7 +160,7 @@ type Receipt struct {
 
 func DecodeReceipt(data []byte) (Receipt, error) {
 	var r Receipt
-	if err := jsoncodec.Strict(data, &r); err != nil {
+	if err := wirecodec.Unmarshal(data, &r); err != nil {
 		return r, fmt.Errorf("invalid receipt: %w", err)
 	}
 	switch r.Status {

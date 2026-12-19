@@ -33,6 +33,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}"
 DIR=${DEMO_DIR:-$(mktemp -d)/create-demo}
 BIN="$DIR/bin"
 NETDIR="$DIR/net"
@@ -74,7 +75,7 @@ shard_api() { python3 -c 'import json,sys; s=[x for x in json.load(open(sys.argv
 members_of() { python3 -c 'import json,sys; s=[x for x in json.load(open(sys.argv[1]))["shards"] if x["id"]==int(sys.argv[2])][0]; print(len(s["nodes"]))' "$NETDIR/network.json" "$1"; }
 row_of() { python3 -c 'import json,sys; print([r for r in json.load(sys.stdin) if r["shard"]==int(sys.argv[1])][0][sys.argv[2]])' "$1" "$2"; }
 account_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["shards"][0]["faucet"]["accounts"][int(sys.argv[2])][sys.argv[3]])' "$NETDIR/network.json" "$1" "$2"; }
-height() { json_of "$1/v1/chain/head" | python3 -c 'import json,sys,base64; print(json.loads(base64.b64decode(json.load(sys.stdin)["data"]))["Header"]["Height"])'; }
+height() { json_of "$1/v1/chain/head" | python3 -c 'import json,sys,base64,shard_wire; print(shard_wire.view(base64.b64decode(json.load(sys.stdin)["data"]))["Header"]["Height"])'; }
 chain_of() { json_of "$1/v1/node" | python3 -c 'import json,sys; print(json.load(sys.stdin)["protocol"]["version"])'; }
 registry() { json_of "$1/v1/shards/registry" | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["shards"], sort_keys=True))'; }
 wait_height() { # api height timeout-seconds

@@ -9,10 +9,10 @@ import (
 
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
+	"github.com/lengzhao/GoChainKit/common/statetree"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/statetree"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 // corruptNode flips one byte of some node reachable from block id's state tree,
