@@ -13,8 +13,6 @@ import (
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/pluginkit"
@@ -45,7 +43,7 @@ type Topology struct {
 	publicity uint64
 	mu        sync.RWMutex
 	plan      *PlatformPlan
-	regs      []system.Registration // registration order: (Slot, ID)
+	regs      []shardcap.Registration // registration order: (Slot, ID)
 	snapshot  *shardcap.TopologySnapshot
 	specs     map[uint64]shardcap.Spec
 	horizon   uint64
@@ -54,9 +52,9 @@ type Topology struct {
 
 // topologyFile is the persisted adoption state.
 type topologyFile struct {
-	Platform      string                `json:"platform"`
-	Horizon       uint64                `json:"horizon"`
-	Registrations []system.Registration `json:"registrations"`
+	Platform      string                  `json:"platform"`
+	Horizon       uint64                  `json:"horizon"`
+	Registrations []shardcap.Registration `json:"registrations"`
 }
 
 // NewTopology loads the manifest and any persisted adoption.
@@ -177,7 +175,7 @@ func (t *Topology) platformPlan() *PlatformPlan {
 }
 
 // Registrations returns the adopted registrations in registration order.
-func (t *Topology) Registrations() []system.Registration {
+func (t *Topology) Registrations() []shardcap.Registration {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	return slices.Clone(t.regs)
@@ -188,7 +186,7 @@ func (t *Topology) Registrations() []system.Registration {
 func (t *Topology) Ordinal(id uint64) (int, bool) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	i := slices.IndexFunc(t.regs, func(r system.Registration) bool { return r.ID == id })
+	i := slices.IndexFunc(t.regs, func(r shardcap.Registration) bool { return r.ID == id })
 	return i, i >= 0
 }
 
@@ -199,7 +197,7 @@ func (t *Topology) Ordinal(id uint64) (int, bool) {
 // reaches its activation, is an error and leaves
 // the topology (and so every shard's progress past the horizon) unchanged.
 // It returns the shards it added. Repeating a notification is a no-op.
-func (t *Topology) Advance(ctx context.Context, regs []system.Registration, final uint64) ([]uint64, error) {
+func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, final uint64) ([]uint64, error) {
 	t.mu.RLock()
 	plan, old, oldHorizon, specs := t.plan, t.regs, t.horizon, t.specs
 	mf := plan.mf
@@ -210,7 +208,7 @@ func (t *Topology) Advance(ctx context.Context, regs []system.Registration, fina
 		return nil, e
 	}
 	ordered := slices.Clone(regs)
-	slices.SortFunc(ordered, func(a, b system.Registration) int {
+	slices.SortFunc(ordered, func(a, b shardcap.Registration) int {
 		return cmp.Or(cmp.Compare(a.Slot, b.Slot), cmp.Compare(a.ID, b.ID))
 	})
 	// A finalized registry never loses or reorders entries.

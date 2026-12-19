@@ -51,7 +51,7 @@ func TestIncrementalConfirmation(t *testing.T) {
 			t.Fatalf("slot %d progress %d want %d reads %d: %v", i, cp.Height, want, reads-before, err)
 		}
 		choice.confirmations.observe(tip)
-		h, id, ok := choice.CachedConfirmation(tip.ID())
+		h, id, ok := choice.cachedConfirmation(tip.ID())
 		if !ok || h != want || id != core.ID(cp.ID) {
 			t.Fatalf("import progress at %d: %d %v", i, h, ok)
 		}
@@ -73,5 +73,47 @@ func TestIncrementalConfirmation(t *testing.T) {
 	}
 	if cp, err := inc.Update(ctx, child(fork, 1, false), load); err != nil || cp.Height != 4 {
 		t.Fatal(cp, err)
+	}
+}
+
+type confirmationStore struct {
+	core.ChainStore
+	blocks map[core.ID]composed.Envelope
+	reads  int
+}
+
+func (s *confirmationStore) Block(_ context.Context, id core.ID) (core.Block, error) {
+	s.reads++
+	env, ok := s.blocks[id]
+	if !ok {
+		return nil, core.ErrNotFound
+	}
+	return composed.Wrap(env)
+}
+
+func TestChoiceConfirmationReader(t *testing.T) {
+	ctx := context.Background()
+	gen := composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Binding: make([]byte, 32)}}
+	plain := gen
+	plain.Header.Version = 1
+	store := &confirmationStore{blocks: map[core.ID]composed.Envelope{gen.ID(): gen, plain.ID(): plain}}
+	var c Choice
+	read, err := c.NewConfirmationReader(store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h, id, err := read(ctx, gen.ID()); err != nil || h != 0 || id != gen.ID() {
+		t.Fatal(h, id, err)
+	}
+	c.confirmations.observe(gen)
+	before := store.reads
+	if _, id, err := read(ctx, gen.ID()); err != nil || id != gen.ID() || before != store.reads {
+		t.Fatal("cache miss", id, err)
+	}
+	if _, _, err := read(ctx, plain.ID()); err == nil {
+		t.Fatal("accepted ordinary header")
+	}
+	if _, _, err := read(ctx, "missing"); err != core.ErrNotFound {
+		t.Fatal(err)
 	}
 }

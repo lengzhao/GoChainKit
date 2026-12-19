@@ -194,3 +194,17 @@ func TestDecodeMaintenanceGraphWithoutMain(t *testing.T) {
 		t.Fatalf("maintenance graph: %v", err)
 	}
 }
+
+func TestLoadFileSelectsOnlyNamedPlugin(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "offline.yaml")
+	if err := os.WriteFile(path, []byte("ledger: {use: test/assembly-entry}\nunrelated: {use: test/not-registered}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	entry, result, err := LoadFile[*configEntry](context.Background(), path, "ledger")
+	if err != nil || entry == nil || result == nil {
+		t.Fatal(entry, result, err)
+	}
+	if _, _, err := LoadFile[*configEntry](context.Background(), path, "missing"); err == nil {
+		t.Fatal("missing plugin accepted")
+	}
+}

@@ -234,7 +234,7 @@ func (t *Confirmations) Update(ctx context.Context, head composed.Envelope, load
 func Confirmed(ctx context.Context, head composed.Envelope, load func(core.ID) (composed.Envelope, error)) (Checkpoint, error) {
 	return new(Confirmations).Update(ctx, head, load)
 }
-func (c *Choice) CachedConfirmation(id core.ID) (uint64, core.ID, bool) {
+func (c *Choice) cachedConfirmation(id core.ID) (uint64, core.ID, bool) {
 	t := &c.confirmations
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -242,4 +242,33 @@ func (c *Choice) CachedConfirmation(id core.ID) (uint64, core.ID, bool) {
 		return 0, "", false
 	}
 	return t.w.cp.Height, core.ID(t.w.cp.ID), true
+}
+
+// NewConfirmationReader keeps replay separate from the importer's branch cache.
+func (c *Choice) NewConfirmationReader(chain core.ChainStore) (shardcap.ConfirmationReader, error) {
+	if chain == nil {
+		return nil, fmt.Errorf("poa: confirmation chain required")
+	}
+	var replay Confirmations
+	return func(ctx context.Context, head core.ID) (uint64, core.ID, error) {
+		if h, id, hit := c.cachedConfirmation(head); hit {
+			return h, id, nil
+		}
+		load := func(id core.ID) (composed.Envelope, error) {
+			b, err := chain.Block(ctx, id)
+			if err != nil {
+				return composed.Envelope{}, err
+			}
+			return composed.Unwrap(b)
+		}
+		env, err := load(head)
+		if err != nil {
+			return 0, "", err
+		}
+		if env.Header.Version != composed.ShardHeaderVersion {
+			return 0, "", fmt.Errorf("expected shard header")
+		}
+		cp, err := replay.Update(ctx, env, load)
+		return cp.Height, core.ID(cp.ID), err
+	}, nil
 }

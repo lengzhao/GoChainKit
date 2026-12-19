@@ -63,7 +63,7 @@ func newTopology(t *testing.T, mf *shard.Manifest, file string) *shard.Topology 
 	return topo
 }
 
-func registrations(t *testing.T, state map[string][]byte) []system.Registration {
+func registrations(t *testing.T, state map[string][]byte) []shardcap.Registration {
 	t.Helper()
 	regs, e := system.ReadRegistrations(context.Background(), modeltest.Reader(state))
 	if e != nil {
@@ -199,7 +199,7 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 	h := topo.Horizon()
 	bad := slices.Clone(regs)
 	bad[0].Activation++
-	for name, r := range map[string][]system.Registration{"changed activation": bad, "shrunk": regs[:1]} {
+	for name, r := range map[string][]shardcap.Registration{"changed activation": bad, "shrunk": regs[:1]} {
 		if _, e := topo.Advance(ctx, r, 500); e == nil {
 			t.Fatalf("%s accepted", name)
 		}

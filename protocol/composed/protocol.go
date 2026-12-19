@@ -550,15 +550,6 @@ func receiptRoot(rs []core.Receipt) []byte {
 	return DoubleHash(data)
 }
 
-// CachedConfirmation exposes advisory progress for the exact requested head.
-func (p *Protocol) CachedConfirmation(id core.ID) (uint64, core.ID, bool) {
-	if c, ok := p.choice.(interface {
-		CachedConfirmation(core.ID) (uint64, core.ID, bool)
-	}); ok {
-		return c.CachedConfirmation(id)
-	}
-	return 0, "", false
-}
 func (p *Protocol) Score(ctx context.Context, h core.ChainStore, b core.Block, parent []byte) ([]byte, error) {
 	e, err := Unwrap(b)
 	if err != nil {
@@ -693,4 +684,13 @@ func (p *Protocol) AllowsSideBranchPruning() bool {
 func allowsPruning(v any) bool {
 	safe, ok := v.(interface{ AllowsSideBranchPruning() bool })
 	return ok && safe.AllowsSideBranchPruning()
+}
+
+// NewConfirmationReader delegates branch confirmation to the selected choice.
+func (p *Protocol) NewConfirmationReader(chain core.ChainStore) (shardcap.ConfirmationReader, error) {
+	provider, ok := p.choice.(shardcap.ConfirmationProvider)
+	if !ok {
+		return nil, fmt.Errorf("composed: choice does not support shard confirmations")
+	}
+	return provider.NewConfirmationReader(chain)
 }

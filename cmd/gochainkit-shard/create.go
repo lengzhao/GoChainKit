@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"io"
 	"net/http"
 	"os"
@@ -192,7 +193,7 @@ func runCreate(ctx context.Context, args []string) error {
 		if e != nil {
 			return fmt.Errorf("%s: %w", member, e)
 		}
-		req.Members = append(req.Members, system.ShardMember{ID: member, Key: key.Bytes})
+		req.Members = append(req.Members, shardcap.ShardMember{ID: member, Key: key.Bytes})
 	}
 	req.Activation = *activation
 	if req.Activation == 0 {
@@ -311,7 +312,7 @@ func runExpand(ctx context.Context, args []string) error {
 		return e
 	}
 	order := adoptedOrder(view)
-	var adopted []system.Registration
+	var adopted []shardcap.Registration
 	for _, r := range regs {
 		if slices.Contains(order, r.ID) {
 			adopted = append(adopted, r)
@@ -439,7 +440,7 @@ func FetchTopology(ctx context.Context, c *http.Client, api string) (shard.Topol
 }
 
 // waitAdopted waits until the node at api adopted every registration.
-func waitAdopted(ctx context.Context, c *http.Client, api string, regs []system.Registration, wait time.Duration) (shard.TopologyView, error) {
+func waitAdopted(ctx context.Context, c *http.Client, api string, regs []shardcap.Registration, wait time.Duration) (shard.TopologyView, error) {
 	deadline := time.Now().Add(wait)
 	for {
 		v, e := FetchTopology(ctx, c, api)

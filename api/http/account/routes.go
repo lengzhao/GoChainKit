@@ -14,6 +14,7 @@ import (
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -102,7 +103,7 @@ func (r *Routes) message(w http.ResponseWriter, req *http.Request) {
 // registryReader is implemented by account engines hosting the root shard
 // management contract (model/account management.go).
 type registryReader interface {
-	ShardRegistry(context.Context, core.StateReader) (any, error)
+	ShardRegistry(context.Context, core.StateReader) ([]shardcap.Registration, error)
 }
 
 // registry returns the shards the root management contract registered at
@@ -124,8 +125,8 @@ func (r *Routes) registry(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	wire.WriteJSON(w, 200, struct {
-		At     string `json:"at"`
-		Shards any    `json:"shards"`
+		At     string                  `json:"at"`
+		Shards []shardcap.Registration `json:"shards"`
 	}{wire.Hex(anchor), value})
 }
 func (r *Routes) read(w http.ResponseWriter, req *http.Request) {

@@ -4,11 +4,14 @@ package assembly
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"os"
+
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit/app/configio"
 	"github.com/lengzhao/pluginkit/build"
-	"io"
 )
 
 const MaxConfigBytes = 1 << 20
@@ -50,4 +53,19 @@ func Decode(reader io.Reader) (Config, error) {
 		}
 	}
 	return Config{Root: "main", Plugins: graph}, nil
+}
+
+// LoadFile builds only the named plugin and its dependencies. Maintenance
+// graphs need no main entry. The caller owns the returned lifecycle.
+func LoadFile[T any](ctx context.Context, path, id string) (T, *build.Result, error) {
+	var zero T
+	f, err := os.Open(path)
+	if err != nil {
+		return zero, nil, err
+	}
+	cfg, err := Decode(f)
+	if err := errors.Join(err, f.Close()); err != nil {
+		return zero, nil, err
+	}
+	return build.Build[T](ctx, cfg.Plugins, id)
 }

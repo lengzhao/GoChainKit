@@ -48,3 +48,23 @@ injected policy. It does not construct protocol/work. powkv advertises that
 capability itself and delegates to the same cumulative-work/v1 implementation,
 preserving the policy identity and big-endian cumulative score. Composed
 protocols already advertise their own policy.
+
+## Shard expansion
+
+The expander asks the root protocol for a `cap/shard.ConfirmationReader`.
+Composed protocols delegate to their choice plugin. Each PoA reader reuses
+the exact-head cache and keeps its own replay state for cache misses. A
+custom root protocol must implement `cap/shard.ConfirmationProvider` to
+support expansion. Ordinary nodes do not need this capability.
+
+The expander's `registry` dependency reads a finalized snapshot. Generated
+graphs select `model/account/shard-registry`. The registry dependency is required. A replacement reader
+must return the complete registry and leave snapshot ownership to the caller.
+Topology adoption consumes the records defined in `cap/shard`.
+
+## Offline assembly
+
+`node/assembly.LoadFile[T]` decodes the same bounded graph as node startup
+and builds the named plugin with its dependencies. Verify, prune and restore
+request only the ledger capabilities each operation uses. The caller manages
+the resulting lifecycle, including whether to start the ledger.

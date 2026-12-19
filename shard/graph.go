@@ -203,8 +203,9 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 		prefixes = append(prefixes, pre)
 	}
 	root := ShardPrefix(1)
+	p["shard-registry"] = plugin("model/account/shard-registry", nil, nil)
 	p["expander"] = plugin("shard/expander", map[string]any{"directory": n.Directory, "endpoints": endpoints, "expand": n.Expand},
-		m("topology", "topology", "root", root+"ledger", "protocol", root+"protocol", "hub", "neighbor-hub"))
+		m("registry", "shard-registry", "topology", "topology", "root", root+"ledger", "protocol", root+"protocol", "hub", "neighbor-hub"))
 	rootAPI := p[root+"api"].(map[string]any)["deps"].(map[string]any)
 	rootAPI["modules"] = append(rootAPI["modules"].([]string), "expander")
 	rootNode := p[root+"node"].(map[string]any)["deps"].(map[string]any)

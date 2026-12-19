@@ -105,7 +105,7 @@ func (f *growFixture) create(slot, parent uint64, right bool, activation uint64)
 	if e != nil {
 		return 0, e
 	}
-	req.Members = []system.ShardMember{{ID: fmt.Sprint("n", id), Key: bytes.Repeat([]byte{byte(id) + 100}, 32)}}
+	req.Members = []shardcap.ShardMember{{ID: fmt.Sprint("n", id), Key: bytes.Repeat([]byte{byte(id) + 100}, 32)}}
 	raw := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(1), Nonce: f.nonce + 1, Payload: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: id, Activation: activation, Members: req.Members, Burn: f.mf.Management.CreateFee})}
 	if e = raw.Sign(context.Background(), gcked.Key(f.key), f.root.Chain()); e != nil {
 		return 0, e

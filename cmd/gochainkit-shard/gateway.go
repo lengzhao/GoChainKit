@@ -132,7 +132,7 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 	if e != nil {
 		return nil, e
 	}
-	var keep []system.Registration
+	var keep []shardcap.Registration
 	for _, r := range regs {
 		if cur.mf.Has(r.ID) || (adopted[r.ID] && len(serving[r.ID]) > 0) {
 			keep = append(keep, r)

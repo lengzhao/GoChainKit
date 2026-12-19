@@ -5,19 +5,18 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"io"
 	"net/http"
 	"os"
 	"strings"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	"github.com/lengzhao/GoChainKit/shard"
 )
 
 // FetchRegistry reads the registrations from a root member's API.
-func FetchRegistry(ctx context.Context, c *http.Client, root string) ([]system.Registration, error) {
+func FetchRegistry(ctx context.Context, c *http.Client, root string) ([]shardcap.Registration, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(root, "/")+"/v1/shards/registry", nil)
 	if e != nil {
 		return nil, e
@@ -35,7 +34,7 @@ func FetchRegistry(ctx context.Context, c *http.Client, root string) ([]system.R
 		return nil, fmt.Errorf("%s: registry %d: %s", root, rep.StatusCode, body)
 	}
 	var out struct {
-		Shards []system.Registration `json:"shards"`
+		Shards []shardcap.Registration `json:"shards"`
 	}
 	if e = json.Unmarshal(body, &out); e != nil {
 		return nil, e

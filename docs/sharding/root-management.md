@@ -72,7 +72,7 @@ call, err := system.ShardManager.Call("CreateShard", system.CreatePayload{
 
 ### 3.2 自动采纳
 
-`shard/expander` 挂在根片节点上，每 500ms 读取本地根片头块并沿父链推导确认高度 f，并从**确认块**的状态读取登记表（`system.ReadRegistrations`），然后调用 `Topology.Advance`：
+`shard/expander` 挂在根片节点上，每 500ms 通过根片协议提供的 `ConfirmationReader` 获取本地头块对应的确认高度 f，再通过必填的 `registry` 插件（默认组装 `model/account/shard-registry`）从**确认块**的状态读取登记表，然后调用 `Topology.Advance`：
 
 - 只采纳确认状态中的登记。登记表只增不减，已采纳项不得改变。重复或更旧的通知不产生任何变化。
 - 新登记先推导新片创世和邻片身份，写入 `<节点目录>/topology.json`（临时文件 + fsync + rename），再通知邻片校验器和邻片同步追加新邻片，最后推进 horizon。重启时先加载此文件，所以根片自身的链头校验不依赖重新读取根片确认。

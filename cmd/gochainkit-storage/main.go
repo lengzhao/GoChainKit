@@ -203,15 +203,7 @@ type heightReader interface {
 // verify builds only the ledger subgraph (protocol, backend, optional policy)
 // so no network, keys or API are touched.
 func verify(ctx context.Context, path, ledgerID string, out io.Writer) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	cfg, err := assembly.Decode(file)
-	if err := errors.Join(err, file.Close()); err != nil {
-		return err
-	}
-	ledger, result, err := build.Build[auditable](ctx, cfg.Plugins, ledgerID)
+	ledger, result, err := assembly.LoadFile[auditable](ctx, path, ledgerID)
 	if err != nil {
 		return fmt.Errorf("building ledger %q: %w", ledgerID, err)
 	}
@@ -244,19 +236,11 @@ func verify(ctx context.Context, path, ledgerID string, out io.Writer) error {
 
 // prune assembles only the offline ledger and its dependencies.
 func prune(ctx context.Context, path, ledgerID string, retain uint64, out io.Writer) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	cfg, err := assembly.Decode(file)
-	if err = errors.Join(err, file.Close()); err != nil {
-		return err
-	}
-	ledger, result, err := build.Build[interface {
+	ledger, result, err := assembly.LoadFile[interface {
 		Start(context.Context) error
 		Stop(context.Context) error
 		Prune(context.Context, uint64) error
-	}](ctx, cfg.Plugins, ledgerID)
+	}](ctx, path, ledgerID)
 	if err != nil {
 		return fmt.Errorf("building ledger %q: %w", ledgerID, err)
 	}

@@ -36,7 +36,7 @@ func IsSystemAddress(a assetcap.Address) bool {
 
 type CreatePayload struct {
 	ID, Activation uint64
-	Members        []ShardMember
+	Members        []shardcap.ShardMember
 	Burn           assetcap.Amount
 }
 type CandidatePayload struct {
