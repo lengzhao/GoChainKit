@@ -254,7 +254,7 @@ func runBench(ctx context.Context, args []string) error {
 	w := newFinWatch(c, nodes)
 	// Pay the source chain's minimum transfer fee (S4 fee table; the
 	// manifest entry is in force from height 0).
-	fee := sh.FeeTable().At(0).Transfer
+	fee := sh.Fees.Transfer
 	rep.TransferFee = fee
 	var txMu sync.Mutex
 	sent := map[string]*benchTx{}

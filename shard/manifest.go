@@ -168,30 +168,6 @@ type Fees struct {
 	GasPrice      assetcap.Amount `yaml:"gasPrice,omitempty" json:"gasPrice"`
 }
 
-// FeeRule is one fee table version, effective from local height From.
-type FeeRule struct {
-	From uint64
-	Fees Fees
-}
-
-// FeeTable is a chain's fee schedule ordered by From, starting at 0.
-type FeeTable []FeeRule
-
-// At returns the fees in force at height; replay uses the original height.
-func (t FeeTable) At(height uint64) Fees {
-	var f Fees
-	for _, r := range t {
-		if r.From > height {
-			break
-		}
-		f = r.Fees
-	}
-	return f
-}
-
-// FeeTable is the chain's schedule as defined by the manifest.
-func (s *Shard) FeeTable() FeeTable { return FeeTable{{From: 0, Fees: s.Fees}} }
-
 type Member struct {
 	ID  string `yaml:"id" json:"id"`
 	Key Key    `yaml:"key" json:"key"`

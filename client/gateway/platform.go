@@ -39,25 +39,7 @@ func (p *Platform) Quote(shard uint64, t account.Transaction) (assetcap.Amount, 
 	if !ok {
 		return assetcap.Amount{}, fmt.Errorf("shard %d not in platform (shards %v)", shard, p.IDs())
 	}
-	f := ps.Fees
-	if call, ok := t.Native(); ok {
-		return call.MinimumFee(f), nil
-	}
-	switch t.Kind {
-	case account.KindTransfer:
-		return f.Transfer, nil
-	case account.KindDeploy, account.KindCall:
-		price := f.GasPrice
-		if price.IsZero() {
-			price = account.DefaultGasSchedule.GasPrice
-		}
-		q, err := price.MulUint64(t.Gas())
-		if err != nil {
-			return assetcap.Amount{}, errors.New("gas × gas price overflows")
-		}
-		return q, nil
-	}
-	return assetcap.Amount{}, fmt.Errorf("no quote for kind %d", t.Kind)
+	return account.MinimumFee(t, ps.Fees, account.DefaultGasSchedule.GasPrice)
 }
 
 func (p *Platform) Validate() error {

@@ -26,11 +26,7 @@ func ModelFees(s *Shard) account.FeeTable {
 	if s.Fees == (Fees{}) {
 		return nil
 	}
-	var out account.FeeTable
-	for _, r := range s.FeeTable() {
-		out = append(out, account.FeeRule{From: r.From, Transfer: r.Fees.Transfer, CrossTransfer: r.Fees.CrossTransfer, GasPrice: r.Fees.GasPrice})
-	}
-	return out
+	return account.FeeTable{{Transfer: s.Fees.Transfer, CrossTransfer: s.Fees.CrossTransfer, GasPrice: s.Fees.GasPrice}}
 }
 
 // ChainConfig is the model/account shard setting, including root-only
