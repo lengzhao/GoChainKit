@@ -17,8 +17,8 @@ import (
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
 var testGovernance = system.GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 5, ActivationDelay: 6}

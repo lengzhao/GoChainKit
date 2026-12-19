@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/internal/transferapi"
+	"github.com/lengzhao/GoChainKit/cap/query/transferapi"
 )
 
 const (

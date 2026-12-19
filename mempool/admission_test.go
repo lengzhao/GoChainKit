@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
 // verdict is the scripted admission of one transaction label.

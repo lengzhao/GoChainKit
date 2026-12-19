@@ -21,9 +21,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec/wiretest"
+	"github.com/lengzhao/GoChainKit/tests/wiretest"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	capartifact "github.com/lengzhao/vm/cap/artifact"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"

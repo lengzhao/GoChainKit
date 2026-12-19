@@ -11,8 +11,8 @@ import (
 
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 )
 
 type Config struct {

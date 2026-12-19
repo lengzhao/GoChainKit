@@ -5,7 +5,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/internal/trusted"

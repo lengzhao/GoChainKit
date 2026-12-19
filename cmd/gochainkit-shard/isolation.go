@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"

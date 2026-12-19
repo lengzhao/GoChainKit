@@ -10,8 +10,8 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 )
 
 // Execute runs model semantics independently of consensus proof production.
@@ -70,7 +70,7 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 		if e != nil {
 			return core.ExecutionResult{}, e
 		}
-		amount, e := asset.Add(reward, fees)
+		amount, e := reward.Add(fees)
 		if e != nil {
 			return core.ExecutionResult{}, e
 		}

@@ -8,10 +8,10 @@ import (
 	"testing"
 
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
+	"github.com/lengzhao/GoChainKit/common/statetree"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/statetree"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	protocol "github.com/lengzhao/GoChainKit/protocol/kv"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 // Under state-tree/v1 the protocol commitment of every block is exactly the

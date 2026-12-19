@@ -6,8 +6,8 @@ import (
 	"crypto/ed25519"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	"github.com/lengzhao/GoChainKit/protocol/powkv"
 	"github.com/lengzhao/GoChainKit/storage/backend"

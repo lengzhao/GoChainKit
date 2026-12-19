@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
+	"github.com/lengzhao/GoChainKit/common/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
 )

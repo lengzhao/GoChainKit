@@ -11,14 +11,14 @@ import (
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/utxo"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 func TestPoWAccountUTXOReorgRecovery(t *testing.T) {

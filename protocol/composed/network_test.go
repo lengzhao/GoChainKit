@@ -15,12 +15,9 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	consensus "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
-	"github.com/lengzhao/GoChainKit/internal/routertest"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	"github.com/lengzhao/GoChainKit/keystore"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -35,6 +32,9 @@ import (
 	materializer "github.com/lengzhao/GoChainKit/replication/materializer"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	transactions "github.com/lengzhao/GoChainKit/storage/archive"
+	"github.com/lengzhao/GoChainKit/tests/routertest"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
 type composedNode struct {

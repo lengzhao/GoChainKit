@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	messagecap "github.com/lengzhao/GoChainKit/cap/message"

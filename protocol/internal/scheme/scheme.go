@@ -7,8 +7,8 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/lengzhao/GoChainKit/common/statetree"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/statetree"
 )
 
 type Scheme uint8

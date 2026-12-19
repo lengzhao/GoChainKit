@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
 func TestReadAccountSnapshot(t *testing.T) {

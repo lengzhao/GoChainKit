@@ -4,7 +4,7 @@ import (
 	"context"
 	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"testing"
 )
 

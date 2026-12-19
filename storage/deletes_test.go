@@ -5,8 +5,8 @@ import (
 	"errors"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"path/filepath"
 	"testing"
 )

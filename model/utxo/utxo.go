@@ -11,13 +11,13 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/utxo"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
@@ -161,7 +161,7 @@ func New(c Config) (*Engine, error) {
 	}
 	var supply uint64
 	for _, a := range c.Allocations {
-		v, err := asset.Uint64(a.Amount)
+		v, err := nativeAmount(a.Amount)
 		if err != nil {
 			return nil, err
 		}
@@ -407,7 +407,7 @@ func (e *Engine) CreditAtHeight(ctx context.Context, parent core.StateReader, mi
 	if err := ctx.Err(); err != nil {
 		return model.Transition{}, err
 	}
-	amount, err := asset.Uint64(mint.Amount)
+	amount, err := nativeAmount(mint.Amount)
 	if err != nil {
 		return model.Transition{}, err
 	}
@@ -472,4 +472,13 @@ var _ model.Admitter = (*Engine)(nil)
 
 func (e *Engine) Lookup(ctx context.Context, s core.StateReader, p Outpoint) (Output, error) {
 	return Lookup(ctx, s, p)
+}
+
+// nativeAmount narrows an amount for a 64-bit model, refusing larger values.
+func nativeAmount(a assetcap.Amount) (uint64, error) {
+	v, ok := a.Uint64()
+	if !ok {
+		return 0, fmt.Errorf("%w: %s exceeds this model's 64-bit values", assetcap.ErrAmountOverflow, a)
+	}
+	return v, nil
 }

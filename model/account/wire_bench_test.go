@@ -4,7 +4,7 @@ import (
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 )
 
 // Measure decoding and preparation without the verified cache or signature check.

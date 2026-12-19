@@ -16,11 +16,11 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/shard"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
 // shardEnv is the execution context of one block of a sharded chain.

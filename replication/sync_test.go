@@ -12,8 +12,8 @@ import (
 	messagecap "github.com/lengzhao/GoChainKit/cap/message"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
 )
 

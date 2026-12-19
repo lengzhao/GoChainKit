@@ -73,7 +73,8 @@ Go 没有内置的 `uint128`。建议由统一资产类型封装高低两个 `ui
 | 编码 | 同上 | `Bytes`、`Append`、`AmountFromBytes` 固定 16 字节大端。`MarshalText`、`ParseAmount` 使用规范十进制，JSON 只接受字符串。`ParseCoins` 和 `Coins` 用于整币文本，最多 18 位小数 |
 | `asset.Shares` | 同上 | 份额独立成类型，位宽和运算规则与金额相同，不能与 `Amount` 隐式混用。`Issue(deposit, balance, total)` 空池按 1:10,000 发行，否则计算 `floor(deposit×total/balance)`。发行后总份额溢出、新增份额为 0、池中有余额但无份额时都会报错。`Redeem(shares, balance, total)` 向下取整，余量留在池内 |
 | `asset.Ratio{Num, Den}` | 同上 | `Apply(a)` 计算 `floor(a×Num/Den)`，用于罚没和费率。`Exceeds(part, whole)` 精确判断 `part/whole > Num/Den`，例如三分之二票数门槛 |
-| `internal/asset` | `internal/asset/asset.go` | `Fee` 和 `Fees` 生成并读取 16 字节费用效果。`ParseQuantity`、`Flag` 和 `Display` 处理命令行金额。`AddUint64` 和 `Uint64` 只给仍使用 64 位原生金额的 UTXO 模型 |
+| `common/asset` | `common/asset/asset.go` | `Fee` 和 `Fees` 生成并读取 16 字节费用效果。`AddUint64` 提供溢出检查，UTXO 模型在 `model/utxo` 内自行转换金额 |
+| `cmd/amountcli` | `cmd/amountcli/quantity.go` | `ParseQuantity`、`Flag` 和 `Display` 处理命令行金额 |
 
 ### 6.2 协议差异（旧 → 新）
 
@@ -119,7 +120,7 @@ Go 没有内置的 `uint128`。建议由统一资产类型封装高低两个 `ui
 ### 6.5 回归
 
 ```sh
-go test ./cap/asset ./internal/asset            # 边界向量，2 万组 math/big 对照，份额容量，CLI 单位
+go test ./cap/asset ./common/asset ./cmd/amountcli ./model/utxo  # 边界向量，2 万组 math/big 对照，份额容量，CLI 单位
 go test ./model/account -run 'TestLargeBalances|TestAmountCanonicalSigning|TestLegacyRecordsRejected|TestCrossShardLargeAmountConserves'
 go test ./cap/shard -run TestEnvelopeEncodingVector  # 80 字节载荷向量，拒绝 72 字节旧载荷
 make ci                                         # fmt、build、vet、race 全量和规则检查

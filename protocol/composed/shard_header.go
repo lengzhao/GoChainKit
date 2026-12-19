@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	shard "github.com/lengzhao/GoChainKit/cap/shard"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
+	"github.com/lengzhao/GoChainKit/common/jsoncodec"
 )
 
 const ShardHeaderVersion = shard.HeaderVersion

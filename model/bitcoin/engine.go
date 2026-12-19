@@ -13,7 +13,7 @@ import (
 	"time"
 
 	query "github.com/lengzhao/GoChainKit/cap/query/bitcoin"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	stateview "github.com/lengzhao/GoChainKit/model/internal/view"
 
 	"github.com/btcsuite/btcd/blockchain"

@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"reflect"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	binary "github.com/lengzhao/binary"
 	capprotocol "github.com/lengzhao/vm/cap/protocol"

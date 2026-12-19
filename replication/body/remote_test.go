@@ -7,10 +7,10 @@ import (
 	"time"
 
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/routertest"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/tests/routertest"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
 type net struct {

@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/core"
 	storage "github.com/lengzhao/GoChainKit/storage"

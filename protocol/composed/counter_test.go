@@ -8,16 +8,16 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
 type counterModel struct{ *testprotocol.Format }

@@ -9,8 +9,8 @@ import (
 
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 // verifyGate stands for a protocol whose signature verification can be made

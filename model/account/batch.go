@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
@@ -13,8 +13,8 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
@@ -154,7 +154,7 @@ func (batch *blockBatch) call(ctx context.Context, tx *transaction) (execution.R
 }
 
 func (batch *blockBatch) record(id core.ID, result execution.Result) error {
-	fees, err := asset.Add(batch.fees, result.Fee)
+	fees, err := batch.fees.Add(result.Fee)
 	if err != nil {
 		return &core.TransactionError{TransactionID: id, Disposition: core.TransactionRejected, Cause: fmt.Errorf("fee total overflow")}
 	}

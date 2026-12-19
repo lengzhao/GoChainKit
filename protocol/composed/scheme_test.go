@@ -7,12 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/common/statetree"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/statetree"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
 // state-tree/v1 is bound into the genesis (descriptor and genesis ID change)

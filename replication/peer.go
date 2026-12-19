@@ -5,8 +5,8 @@ import (
 	"fmt"
 
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 )
 
 func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([]byte, error) {

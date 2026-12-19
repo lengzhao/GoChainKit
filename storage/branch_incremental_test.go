@@ -3,14 +3,14 @@ package storage
 import (
 	"context"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 	"path/filepath"
 	"testing"
 
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
 // An import must not enumerate unrelated side branches or recreate canonical

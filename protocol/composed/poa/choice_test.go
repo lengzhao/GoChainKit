@@ -10,8 +10,8 @@ import (
 
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 	"github.com/lengzhao/GoChainKit/keystore"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	custody "github.com/lengzhao/GoChainKit/keystore/signer"

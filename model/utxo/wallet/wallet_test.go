@@ -7,7 +7,7 @@ import (
 	"encoding/json"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	utxoapi "github.com/lengzhao/GoChainKit/cap/query/utxo"
-	"github.com/lengzhao/GoChainKit/internal/asset"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/keystore"
 	"github.com/lengzhao/GoChainKit/model/utxo"
 	"net/http"

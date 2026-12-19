@@ -10,7 +10,7 @@ import (
 	"sort"
 	"sync"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/libp2p/go-libp2p/core/control"
 	net "github.com/libp2p/go-libp2p/core/network"

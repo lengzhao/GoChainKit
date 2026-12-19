@@ -18,16 +18,18 @@ Rules apply to resolved module import paths:
 - Implementation test files may compose domains. Production packages below
   cmd and tests are composition and integration entry points.
 
-The following exact pure utility packages are available across domains:
-`internal/asset` (asset identifiers and balances), `internal/jsoncodec` (strict
-JSON decoding), `internal/resource` (OS resource limit inspection), and
-`internal/statetree` (deterministic state tree). These utilities may import only
-standard library packages, core/cap and these exact pure utilities. They cannot
-import third-party packages or implementation domains. Moving an implementation
-under internal does not make it exempt.
+Only four shared helpers are available across implementation domains:
+`common/asset`, `common/jsoncodec`, `common/statetree` and `common/wirecodec`.
+They may import the standard library, core/cap and these helpers. Only
+wirecodec and its test fixture may import fxamacker/cbor directly.
 
-The exact test fixture packages `internal/modeltest`, `internal/routertest`,
-`internal/testbackend`, and `internal/testprotocol` are test fixtures.
+The ops adapter owns `api/http/ops/resource`. Command-line tools share
+`cmd/amountcli`. The UTXO model handles narrowing to its native amount,
+and the shard manifest owns address placement. Gateway response types live
+in `cap/query/transferapi` so client and server share the HTTP contract.
+
+The fixtures are `tests/modeltest`, `tests/routertest`, `tests/wiretest`,
+`tests/testbackend` and `tests/testprotocol`.
 Their only implementation imports are the exact edges routertest →
 network/router and testbackend → storage/backend. New implementation edges are
 rejected. Only actual test files and tests/* packages may import fixtures;
@@ -37,7 +39,7 @@ Two exact configuration-generation entry points have explicit composition
 imports: node/devnet may import keystore, model/utxo/wallet, network/identity and protocol/composed/pow;
 node/devnet/authority may import keystore, keystore/ed25519 and keystore/secret.
 These exceptions do not cover descendants, other node packages, or newly added
-implementation dependencies. Their pure asset helpers use internal/asset.
+implementation dependencies. Their pure asset helpers use common/asset.
 node/assembly and node/startup require no exception: their node dependencies
 remain in the same domain.
 

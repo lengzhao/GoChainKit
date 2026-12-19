@@ -8,11 +8,11 @@ import (
 	"github.com/lengzhao/GoChainKit/api"
 	"github.com/lengzhao/GoChainKit/cap/query"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"path/filepath"
 	"testing"
 )

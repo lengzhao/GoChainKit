@@ -6,7 +6,7 @@ import (
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
 type scanGuard struct {

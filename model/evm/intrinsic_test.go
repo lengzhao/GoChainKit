@@ -8,7 +8,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	geth "github.com/ethereum/go-ethereum/core"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/modeltest"
+	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
 // TestAdmissionRejectsBelowIntrinsicGas checks that admission applies the same

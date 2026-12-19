@@ -11,7 +11,7 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
@@ -21,8 +21,8 @@ import (
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
@@ -219,7 +219,7 @@ func New(c Config) (*Engine, error) {
 		}
 		seen[a.Address] = true
 		var err error
-		supply, err = asset.Add(supply, a.Amount)
+		supply, err = supply.Add(a.Amount)
 		if err != nil {
 			return nil, err
 		}
@@ -484,7 +484,7 @@ func (e *Engine) Credit(ctx context.Context, parent core.StateReader, mint asset
 	if err != nil {
 		return model.Transition{}, err
 	}
-	balance, err = asset.Add(balance, mint.Amount)
+	balance, err = balance.Add(mint.Amount)
 	if err != nil {
 		return model.Transition{}, err
 	}

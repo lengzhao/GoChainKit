@@ -34,9 +34,9 @@ import (
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/client/gateway"
+	"github.com/lengzhao/GoChainKit/cmd/amountcli"
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/keystore"
 	secret "github.com/lengzhao/GoChainKit/keystore/secret"
 	signer "github.com/lengzhao/GoChainKit/keystore/signer"
@@ -164,7 +164,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	until := f.String("until", "arrived", "track --wait / cross-shard --wait: stop at included, arrived or final")
 	address := f.String("address", "", "account to query (balance)")
 	to := f.String("to", "", "recipient address (transfer)")
-	var amount, fee asset.Flag
+	var amount, fee amountcli.Flag
 	f.Var(&amount, "amount", "amount (transfer): smallest units (10^18 per coin), or coins with the \"coin\" suffix, e.g. 1.25coin")
 	f.Var(&fee, "fee", "fee in smallest units or with the \"coin\" suffix; for contracts the fee cap (default when omitted: the executing chain's quote; an explicit value below it is refused)")
 	gas := f.Uint64("gas", 0, "gas limit (deploy, call)")

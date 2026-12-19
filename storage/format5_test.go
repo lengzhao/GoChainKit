@@ -9,7 +9,7 @@ import (
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 // sideLedger builds a branch ledger with a main chain of 4 and a side branch

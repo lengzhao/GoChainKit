@@ -16,11 +16,11 @@ import (
 	"strings"
 	"time"
 
+	resource "github.com/lengzhao/GoChainKit/api/http/ops/resource"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
-	resource "github.com/lengzhao/GoChainKit/internal/resource"
 )
 
 // HeadReader is the cheap committed-head probe. It must not take a state snapshot.

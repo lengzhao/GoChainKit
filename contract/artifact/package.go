@@ -8,8 +8,8 @@ import (
 	"time"
 
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 	capartifact "github.com/lengzhao/vm/cap/artifact"
 	capdeployment "github.com/lengzhao/vm/cap/deployment"
 	caphost "github.com/lengzhao/vm/cap/host"

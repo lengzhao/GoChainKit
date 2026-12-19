@@ -5,7 +5,7 @@ import (
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
 func gapped(sender string, gap uint64) verdict {

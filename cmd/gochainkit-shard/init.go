@@ -19,7 +19,8 @@ import (
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
-	"github.com/lengzhao/GoChainKit/internal/asset"
+	"github.com/lengzhao/GoChainKit/cmd/amountcli"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/keystore"
 	secret "github.com/lengzhao/GoChainKit/keystore/secret"
 	identity "github.com/lengzhao/GoChainKit/network/identity"
@@ -191,7 +192,7 @@ func runInit(ctx context.Context, args []string) error {
 	p2pBase := f.Int("p2p-port", 19600, "first P2P port; shard s member i uses base+100*(s-1)+i")
 	apiBase := f.Int("api-port", 18600, "first API port; shard s member i uses base+100*(s-1)+i")
 	accounts := f.Int("accounts", 32, "funded test accounts per shard (0: none)")
-	balance := asset.Flag{Amount: assetcap.Units(1_000_000_000_000)}
+	balance := amountcli.Flag{Amount: assetcap.Units(1_000_000_000_000)}
 	f.Var(&balance, "balance", "genesis balance of each test account: smallest units (10^18 per coin) or coins with the \"coin\" suffix")
 	contracts := f.Bool("contracts", false, "enable Go contract transactions (contract/vm) on every shard")
 	locals := f.Int("local", 0, "members per shard (the last ones) running local verification against the full members; the rest verify every shard")
@@ -201,7 +202,7 @@ func runInit(ctx context.Context, args []string) error {
 	gov := f.String("governance", "", "enable stake governance as minStake:rootMinStake:faultSlots:activationDelay (stakes in smallest units or with the \"coin\" suffix; slots; activationDelay > K)")
 	elect := f.String("election", "", "enable candidate vaults and term elections as termSlots:seats:minSelfStake:rootMinSelfStake[:reward] (stakes and reward in smallest units or with the \"coin\" suffix; termSlots/2 > K)")
 	penalty := f.Uint64("absence-ppm", 100, "parts per million of the entire elected vault deducted per missed slot")
-	createFee := asset.Flag{Amount: assetcap.Units(shard.DefaultCreateFee)}
+	createFee := amountcli.Flag{Amount: assetcap.Units(shard.DefaultCreateFee)}
 	f.Var(&createFee, "create-fee", "amount a root shard-creation request burns: smallest units or coins with the \"coin\" suffix")
 	publicity := f.Uint64("publicity-slots", 0, "minimum notice in slots between registering a shard and its activation (default 24 h)")
 	var fees feeFlags
@@ -508,7 +509,7 @@ func (f *feeFlags) Set(v string) error {
 	}
 	var fee shard.Fees
 	for i, dst := range []*assetcap.Amount{&fee.Transfer, &fee.CrossTransfer, &fee.GasPrice} {
-		if *dst, e = asset.ParseQuantity(parts[i+1]); e != nil {
+		if *dst, e = amountcli.ParseQuantity(parts[i+1]); e != nil {
 			return fmt.Errorf("%w: %v", bad, e)
 		}
 	}
@@ -699,10 +700,10 @@ func parseGovernance(v string) (shard.Governance, error) {
 		return g, bad
 	}
 	var e error
-	if g.MinStake, e = asset.ParseQuantity(parts[0]); e != nil {
+	if g.MinStake, e = amountcli.ParseQuantity(parts[0]); e != nil {
 		return g, fmt.Errorf("%w: %v", bad, e)
 	}
-	if g.RootMinStake, e = asset.ParseQuantity(parts[1]); e != nil {
+	if g.RootMinStake, e = amountcli.ParseQuantity(parts[1]); e != nil {
 		return g, fmt.Errorf("%w: %v", bad, e)
 	}
 	if g.FaultSlots, e = strconv.ParseUint(parts[2], 10, 64); e != nil {
@@ -730,14 +731,14 @@ func parseElection(v string) (shard.Election, error) {
 	if el.Seats, e = strconv.ParseUint(parts[1], 10, 64); e != nil {
 		return el, bad
 	}
-	if el.MinSelfStake, e = asset.ParseQuantity(parts[2]); e != nil {
+	if el.MinSelfStake, e = amountcli.ParseQuantity(parts[2]); e != nil {
 		return el, fmt.Errorf("%w: %v", bad, e)
 	}
-	if el.RootMinSelfStake, e = asset.ParseQuantity(parts[3]); e != nil {
+	if el.RootMinSelfStake, e = amountcli.ParseQuantity(parts[3]); e != nil {
 		return el, fmt.Errorf("%w: %v", bad, e)
 	}
 	if len(parts) == 5 {
-		if el.Reward, e = asset.ParseQuantity(parts[4]); e != nil {
+		if el.Reward, e = amountcli.ParseQuantity(parts[4]); e != nil {
 			return el, fmt.Errorf("%w: %v", bad, e)
 		}
 	}

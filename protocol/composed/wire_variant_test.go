@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec/wiretest"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+	"github.com/lengzhao/GoChainKit/tests/wiretest"
 )
 
 func TestWireVariants(t *testing.T) {

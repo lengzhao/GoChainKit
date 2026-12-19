@@ -14,7 +14,7 @@ import (
 	"time"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
-	"github.com/lengzhao/GoChainKit/internal/asset"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/keystore"
 	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
 	identity "github.com/lengzhao/GoChainKit/network/identity"

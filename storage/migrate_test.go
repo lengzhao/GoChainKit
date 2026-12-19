@@ -8,7 +8,7 @@ import (
 
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testbackend"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 // Field names match the format-2 records; gob encodes by field name.

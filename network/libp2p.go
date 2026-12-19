@@ -13,7 +13,7 @@ import (
 	"time"
 
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"

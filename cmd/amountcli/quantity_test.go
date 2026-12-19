@@ -1,10 +1,9 @@
-package asset
+package amountcli
 
 import (
 	"testing"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
-	"github.com/lengzhao/GoChainKit/cap/model"
 )
 
 // Command-line amounts name their unit: digits are smallest units (as
@@ -31,20 +30,5 @@ func TestParseQuantity(t *testing.T) {
 	}
 	if got := Display(assetcap.Units(1_250_000_000_000_000_000)); got != "1250000000000000000 (1.25 coin)" {
 		t.Fatal(got)
-	}
-}
-
-// The fee effect is one 16-byte amount; the 8-byte form is refused.
-func TestFeeEffect(t *testing.T) {
-	big := assetcap.AmountFromParts(3, 4)
-	got, err := Fees(model.Transition{Effects: []model.Effect{Fee(big)}})
-	if err != nil || got != big {
-		t.Fatal(got, err)
-	}
-	if _, err := Fees(model.Transition{Effects: []model.Effect{{Kind: assetcap.FeeEffect, Data: make([]byte, 8)}}}); err == nil {
-		t.Fatal("8-byte fee effect accepted")
-	}
-	if _, err := Uint64(assetcap.AmountFromParts(1, 0)); err == nil {
-		t.Fatal("2^64 narrowed")
 	}
 }

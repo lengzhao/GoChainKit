@@ -3,7 +3,7 @@ package composed
 import (
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 )
 
 func benchmarkWireDecode[T any](b *testing.B, value T) {

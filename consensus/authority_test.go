@@ -10,7 +10,6 @@ import (
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/routertest"
 	"github.com/lengzhao/GoChainKit/keystore"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	custody "github.com/lengzhao/GoChainKit/keystore/signer"
@@ -23,6 +22,7 @@ import (
 	static "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	replication "github.com/lengzhao/GoChainKit/replication"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/routertest"
 	"testing"
 	"time"
 )

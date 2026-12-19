@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"

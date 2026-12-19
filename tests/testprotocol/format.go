@@ -10,8 +10,8 @@ import (
 	"fmt"
 	"sort"
 
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 )
 
 type Tx struct {

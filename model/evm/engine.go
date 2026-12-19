@@ -11,7 +11,7 @@ import (
 	"strings"
 
 	query "github.com/lengzhao/GoChainKit/cap/query/evm"
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"

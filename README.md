@@ -8,7 +8,7 @@
 
 ## 数据格式与升级
 
-节点间通信、区块、交易、回执和内部持久化记录使用二进制。原有专用二进制格式继续使用，原先用 JSON 编码的内部结构统一使用[确定性 CBOR](internal/wirecodec/codec.go)。HTTP 和 CLI 保留 JSON，配置文件仍用 JSON 或 YAML。对外的 `data`、`raw` 等字节字段仍是 Base64，解码后按对应的二进制格式读取。邻片 HTTP 同步显式请求 `application/cbor`，默认响应仍为 JSON。
+节点间通信、区块、交易、回执和内部持久化记录使用二进制。原有专用二进制格式继续使用，原先用 JSON 编码的内部结构统一使用[确定性 CBOR](common/wirecodec/codec.go)。HTTP 和 CLI 保留 JSON，配置文件仍用 JSON 或 YAML。对外的 `data`、`raw` 等字节字段仍是 Base64，解码后按对应的二进制格式读取。邻片 HTTP 同步显式请求 `application/cbor`，默认响应仍为 JSON。
 
 本次变更影响创世绑定、签名和 ID。请同步更新节点、钱包及演练工具，重新生成创世和节点配置，使用独立的新数据目录。没有旧格式回退或自动迁移，请保留旧目录及密钥备份。
 

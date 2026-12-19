@@ -18,12 +18,12 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 
 	"github.com/lengzhao/GoChainKit/model/system"
 
-	"github.com/lengzhao/GoChainKit/internal/asset"
+	"github.com/lengzhao/GoChainKit/cmd/amountcli"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
@@ -143,7 +143,7 @@ func runCreate(ctx context.Context, args []string) error {
 	right := f.Bool("right", false, "create the right child 2·parent+1 (default left 2·parent)")
 	extra := f.Uint64("extra-slots", 0, "activation slots beyond the minimum notice")
 	activation := f.Uint64("activation", 0, "explicit activation slot (default: root head + 1 + publicity + extra)")
-	var amount, fee asset.Flag
+	var amount, fee amountcli.Flag
 	f.Var(&amount, "amount", "amount to burn in smallest units or with the \"coin\" suffix (default: the platform create fee)")
 	f.Var(&fee, "fee", "transaction fee in smallest units or with the \"coin\" suffix")
 	faucetIndex := f.Int("account", -1, "root faucet account index (default: the last one)")

@@ -10,9 +10,9 @@ import (
 	"net/http"
 	"strings"
 
+	api "github.com/lengzhao/GoChainKit/cap/query/transferapi"
 	sc "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	api "github.com/lengzhao/GoChainKit/internal/transferapi"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 )

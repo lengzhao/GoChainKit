@@ -6,11 +6,11 @@ import (
 	_ "github.com/lengzhao/GoChainKit/builder"
 	_ "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/testprotocol"
 	_ "github.com/lengzhao/GoChainKit/mempool"
 	_ "github.com/lengzhao/GoChainKit/node"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 
 	_ "github.com/lengzhao/GoChainKit/protocol/powkv"
 	_ "github.com/lengzhao/GoChainKit/storage"

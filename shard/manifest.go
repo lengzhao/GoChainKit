@@ -8,6 +8,7 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"math/bits"
@@ -15,14 +16,13 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/asset"
 	"gopkg.in/yaml.v3"
 )
 
@@ -429,7 +429,11 @@ func (m *Manifest) Network(shard uint64) string {
 // 1..N platform. Accounts are per chain now; only test tooling (probe,
 // isolation) calls it, never consensus or validation.
 func (m *Manifest) Home(a assetcap.Address) uint64 {
-	return asset.Home(a, uint64(len(m.Shards)))
+	count := uint64(len(m.Shards))
+	if count == 0 {
+		return 0
+	}
+	return 1 + binary.BigEndian.Uint64(a[:8])%count
 }
 
 // Shard returns shard id, or an error when it is not registered.
