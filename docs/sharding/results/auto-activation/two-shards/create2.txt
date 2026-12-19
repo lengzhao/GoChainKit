@@ -1,0 +1,2 @@
+shard 11: requested child of 5, activation slot 92, tx 2891398c5a812f15cd6ef0aac1a5c3502d0e6992c4c230ec023eac3fc2561a2c
+shard 11 registered on the root; running full nodes adopt it once the root block is final and start it at slot 92; run `gochainkit-shard expand` to configure its members

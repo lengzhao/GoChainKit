@@ -99,7 +99,7 @@ func canonical(ctx context.Context, c *neighbor.Client, h *api.TransferHop, heig
 func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 	s.Hops = []api.TransferHop{{Shard: s.Origin, Error: "source unavailable"}}
 	src := &s.Hops[0]
-	r, e := g.do(ctx, g.by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
+	r, e := g.do(ctx, g.view().by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
 	if e != nil {
 		return
 	}
@@ -124,7 +124,7 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 		s.Hops = nil
 		return
 	}
-	if m.Platform != g.mf.PlatformID() || m.Origin != s.Origin || hex.EncodeToString(m.OriginTx[:]) != s.Tx {
+	if m.Platform != g.view().mf.PlatformID() || m.Origin != s.Origin || hex.EncodeToString(m.OriginTx[:]) != s.Tx {
 		return
 	}
 	t, e := sc.DecodeTransfer(m.Payload)
@@ -132,7 +132,7 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 		return
 	}
 	s.Amount, s.Dst = t.Amount, m.Dst
-	if m.NextHop != m.Dst || !slices.Contains(g.mf.Neighbors(s.Origin), m.Dst) {
+	if m.NextHop != m.Dst || !slices.Contains(g.view().mf.Neighbors(s.Origin), m.Dst) {
 		src.Error = "only adjacent transfers are supported"
 		return
 	}
@@ -168,20 +168,20 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 	src.Block = rec.BlockID
 	// Local height h of a shard is global slot Activation+h; shards
 	// created by the root activate after slot zero.
-	srcShard, e1 := g.mf.Shard(s.Origin)
-	dstShard, e2 := g.mf.Shard(m.Dst)
+	srcShard, e1 := g.view().mf.Shard(s.Origin)
+	dstShard, e2 := g.view().mf.Shard(m.Dst)
 	if e1 != nil || e2 != nil {
 		return
 	}
 	slot := height + srcShard.Activation
 	src.Slot, src.ActualSlot, src.Height = slot, slot, height
-	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: slot + g.mf.Delay(), Error: "destination unavailable"})
+	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: slot + g.view().mf.Delay(), Error: "destination unavailable"})
 	dst := &s.Hops[1]
 	if dst.Slot < slot || dst.Slot < dstShard.Activation {
 		return
 	}
 	dstHeight := dst.Slot - dstShard.Activation
-	u := g.by[m.Dst]
+	u := g.view().by[m.Dst]
 	// A lagging replica cannot rule out execution on a caught-up peer.
 	var pendingAt string
 	var reachedHeight bool
@@ -223,7 +223,7 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 		// Execution evidence: the referenced source header commits the
 		// complete list it sends to the destination. The destination's own
 		// archive (the list it consumed) is asked first, then the source.
-		switch e := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, slot, m, g.mf.EdgeLimit(s.Origin, m.Dst)); {
+		switch e := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, slot, m, g.view().mf.EdgeLimit(s.Origin, m.Dst)); {
 		case errors.Is(e, errNotCarried):
 			dst.Final = false
 			dst.Conflict = e.Error()

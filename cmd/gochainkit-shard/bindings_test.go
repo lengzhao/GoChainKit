@@ -32,11 +32,11 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 		if e := mf.Validate(); e != nil {
 			t.Fatal(e)
 		}
-		layouts, e := Layouts(mf)
+		layouts, e := shard.Layouts(mf)
 		if e != nil {
 			t.Fatal(e)
 		}
-		plain, e := Bindings(mf)
+		plain, e := shard.Bindings(mf)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -46,7 +46,7 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 			if e = l.Validate(); e != nil || l.Delay != 30 || len(l.Chains) != int(n) {
 				t.Fatalf("N=%d shard %d layout %+v: %v", n, id, l, e)
 			}
-			own, e := genesis(mf, &mf.Shards[i], l, nil)
+			own, e := shard.GenesisEnvelope(mf, &mf.Shards[i], l, nil)
 			if e != nil {
 				t.Fatal(e)
 			}
@@ -70,8 +70,8 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 		}
 	}
 	// A second derivation (another node) yields identical layouts.
-	a, _ := Layouts(layoutManifest(7))
-	b, _ := Layouts(layoutManifest(7))
+	a, _ := shard.Layouts(layoutManifest(7))
+	b, _ := shard.Layouts(layoutManifest(7))
 	for i := range a {
 		if fmt.Sprint(*a[i]) != fmt.Sprint(*b[i]) {
 			t.Fatal("layout derivation not deterministic")
@@ -84,19 +84,19 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 // agrees with what a node assembles from the generated graph.
 func TestFeesEnterBindings(t *testing.T) {
 	mf := layoutManifest(2)
-	before, e := Bindings(mf)
+	before, e := shard.Bindings(mf)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if feeTable(&mf.Shards[0]) != nil {
+	if shard.ModelFees(&mf.Shards[0]) != nil {
 		t.Fatal("a manifest without fees yields a fee table")
 	}
 	mf.Shards[1].Fees = shard.Fees{Transfer: assetcap.Units(5), CrossTransfer: assetcap.Units(7), GasPrice: assetcap.Units(2)}
-	got := feeTable(&mf.Shards[1])
+	got := shard.ModelFees(&mf.Shards[1])
 	if len(got) != 1 || got[0].From != 0 || got[0].Transfer != assetcap.Units(5) || got[0].CrossTransfer != assetcap.Units(7) || got[0].GasPrice != assetcap.Units(2) {
 		t.Fatalf("fee table %+v", got)
 	}
-	after, e := Bindings(mf)
+	after, e := shard.Bindings(mf)
 	if e != nil {
 		t.Fatal(e)
 	}

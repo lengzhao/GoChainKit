@@ -40,6 +40,9 @@ type Config struct {
 	// References resolves neighbor references above height K (S3); without
 	// it such blocks can be neither drafted nor validated.
 	References shardcap.ReferenceSource
+	// Topology, when set, replaces Shard's activation table per slot with
+	// the node's adopted one and holds back slots beyond its horizon.
+	Topology shardcap.Topology
 }
 type Protocol struct {
 	cfg        Config

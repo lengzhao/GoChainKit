@@ -1,0 +1,2 @@
+shard 5: requested child of 2, activation slot 41, tx f84f2df4ec0d580ba6708c86e2e24412e064e4c8f8348f0fe433d30f4b1de19a
+shard 5 registered on the root; running full nodes adopt it once the root block is final and start it at slot 41; run `gochainkit-shard expand` to configure its members

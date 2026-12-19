@@ -34,12 +34,20 @@ func TestGraphVerificationModes(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	g, e := Graph(mf1, 1, "s1-v00", Node{Directory: t.TempDir()})
+	g, e := shard.Graph(mf1, 1, "s1-v00", shard.Node{Directory: t.TempDir()})
 	if e != nil {
 		t.Fatal(e)
 	}
-	for k, use := range uses(g) {
-		if strings.Contains(use, "neighbor") || use == "node/group" || strings.HasPrefix(k, "s1-") {
+	// A root-only platform verifies fully too: it follows the adopted
+	// topology and starts the children the root registers (no group yet).
+	got := uses(g)
+	for k, want := range map[string]string{"topology": "shard/topology", "expander": "shard/expander", "s1-neighbors": "replication/neighbor", "s1-neighbor-verifier": "protocol/composed/poa/neighbor-verifier"} {
+		if got[k] != want {
+			t.Fatalf("single-shard graph: %s is %q, want %q", k, got[k], want)
+		}
+	}
+	for k, use := range got {
+		if use == "node/group" {
 			t.Fatalf("single-shard graph assembles %s (%s)", k, use)
 		}
 	}
@@ -58,14 +66,14 @@ func TestGraphVerificationModes(t *testing.T) {
 		t.Fatal(e)
 	}
 	n := layout.Shards[0].Nodes[0]
-	if n.Verify != VerifyFull || len(n.Follow) != 2 || layout.Shards[0].Nodes[2].Verify != VerifyLocal {
+	if n.Verify != shard.VerifyFull || len(n.Follow) != 2 || layout.Shards[0].Nodes[2].Verify != shard.VerifyLocal {
 		t.Fatalf("layout modes %+v", layout.Shards[0].Nodes)
 	}
-	follow := map[uint64]Endpoint{}
+	follow := map[uint64]shard.Endpoint{}
 	for _, f := range n.Follow {
-		follow[f.Shard] = Endpoint{P2P: f.P2P, API: strings.TrimPrefix(f.API, "http://")}
+		follow[f.Shard] = shard.Endpoint{P2P: f.P2P, API: strings.TrimPrefix(f.API, "http://")}
 	}
-	full, e := Graph(mf, 1, n.Member, Node{Directory: t.TempDir(), Follow: follow})
+	full, e := shard.Graph(mf, 1, n.Member, shard.Node{Directory: t.TempDir(), Follow: follow})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -80,7 +88,7 @@ func TestGraphVerificationModes(t *testing.T) {
 		t.Fatalf("signing plugins %v", signing)
 	}
 	for j := 1; j <= 3; j++ {
-		pre := shardPrefix(uint64(j))
+		pre := shard.ShardPrefix(uint64(j))
 		for _, k := range []string{"ledger", "executor", "importer", "replication", "network", "api", "neighbors", "node"} {
 			if _, ok := u[pre+k]; !ok {
 				t.Fatalf("full graph lacks %s%s", pre, k)
@@ -98,7 +106,7 @@ func TestGraphVerificationModes(t *testing.T) {
 	if u["node"] != "node/group" {
 		t.Fatal("full graph does not run the shards side by side")
 	}
-	if _, e := Graph(mf, 1, n.Member, Node{Directory: t.TempDir()}); e == nil {
+	if _, e := shard.Graph(mf, 1, n.Member, shard.Node{Directory: t.TempDir()}); e == nil {
 		t.Fatal("full graph without follow endpoints")
 	}
 
@@ -155,7 +163,7 @@ func TestConfigCandidateOutsideManifest(t *testing.T) {
 	if e := config(out, "newcomer", fresh, cfg, follow...); e != nil {
 		t.Fatal(e)
 	}
-	g, e := Graph(mf, 1, "newcomer", Node{Directory: fresh, Follow: map[uint64]Endpoint{2: {P2P: "/ip4/127.0.0.1/tcp/39390", API: "127.0.0.1:38390"}}})
+	g, e := shard.Graph(mf, 1, "newcomer", shard.Node{Directory: fresh, Follow: map[uint64]shard.Endpoint{2: {P2P: "/ip4/127.0.0.1/tcp/39390", API: "127.0.0.1:38390"}}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -179,14 +187,14 @@ func TestConfigCandidateOutsideManifest(t *testing.T) {
 	if e := config(out, "newcomer", fresh, filepath.Join(t.TempDir(), "y.yaml"), follow...); e == nil {
 		t.Fatal("static sharded platform accepted an unlisted member")
 	}
-	if _, e := Graph(mf, 1, "newcomer", Node{Directory: fresh}); e == nil {
+	if _, e := shard.Graph(mf, 1, "newcomer", shard.Node{Directory: fresh}); e == nil {
 		t.Fatal("static graph for an unlisted member")
 	}
 	out, mf = initNet("--shards", "1")
 	if e := config(out, "newcomer", fresh, filepath.Join(t.TempDir(), "z.yaml")); e == nil {
 		t.Fatal("static single chain accepted an unlisted member")
 	}
-	if g, e := Graph(mf, 1, "s1-v01", Node{Directory: t.TempDir()}); e != nil || uses(g)["producer"] != "protocol/composed/poa/sealer" {
+	if g, e := shard.Graph(mf, 1, "s1-v01", shard.Node{Directory: t.TempDir()}); e != nil || uses(g)["s1-producer"] != "protocol/composed/poa/sealer" {
 		t.Fatalf("single chain member graph: %v", e)
 	}
 }

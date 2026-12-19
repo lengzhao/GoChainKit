@@ -11,7 +11,8 @@
 #      request signed for and submitted to a non-root shard;
 #   3. the root management contract registers CHILD (left child of PARENT);
 #      a second request for CHILD is rejected as a duplicate;
-#   4. `gochainkit-shard expand` adopts the registry: platform ID unchanged,
+#   4. `gochainkit-shard expand --rewrite` adopts the registry: platform ID
+#      unchanged,
 #      new members added to network.json, every graph rewritten;
 #   5. every member restarts (root restart recovery): all root members serve
 #      the same registry and the same chain binding; the transfer signed in
@@ -157,7 +158,10 @@ create_fails "422" --parent "$PARENT" --account 1 --extra-slots "$EXTRA"
 pass "shard $CHILD registered on the root (activation slot $ACT, 1000 burned); duplicate rejected"
 
 echo; echo "== 4. expand: adopt the registry"
-"$SHARD" expand --network "$NETDIR/network.json" | tee "$R/expand.txt"
+# --rewrite: local-verification members do not follow the topology at run
+# time (full nodes do, see shard-auto-activate-demo.sh); this drill restarts
+# everyone with rewritten configs.
+"$SHARD" expand --network "$NETDIR/network.json" --rewrite | tee "$R/expand.txt"
 [ "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["platformId"])' "$NETDIR/network.json")" = "$PLATFORM" ] || die "platform ID changed"
 python3 - "$NETDIR/network.json" "$CHILD" "$LOCALS" >"$R/modes.txt" <<'PY' || die "verification modes after expand"
 import json, sys

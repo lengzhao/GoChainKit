@@ -70,7 +70,7 @@ func (f *growFixture) engine(mf *shard.Manifest, id uint64) *account.Engine {
 	if e != nil {
 		f.t.Fatal(e)
 	}
-	en, e := account.New(account.Config{Network: mf.Network(id), Allocations: s.AssetAllocations(), Signatures: gcked.Verifier{}, Shard: shardConfig(mf, id), Fees: feeTable(s)})
+	en, e := account.New(account.Config{Network: mf.Network(id), Allocations: s.AssetAllocations(), Signatures: gcked.Verifier{}, Shard: shard.ChainConfig(mf, id), Fees: shard.ModelFees(s)})
 	if e != nil {
 		f.t.Fatal(e)
 	}
@@ -82,7 +82,7 @@ func (f *growFixture) engine(mf *shard.Manifest, id uint64) *account.Engine {
 
 func binding(t *testing.T, mf *shard.Manifest, id uint64) core.ID {
 	t.Helper()
-	b, e := Bindings(mf)
+	b, e := shard.Bindings(mf)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -112,7 +112,7 @@ func (f *growFixture) create(slot, parent uint64, right bool, activation uint64)
 	if e != nil {
 		return 0, e
 	}
-	layouts, e := Layouts(f.mf)
+	layouts, e := shard.Layouts(f.mf)
 	if e != nil {
 		f.t.Fatal(e)
 	}
@@ -132,7 +132,7 @@ func (f *growFixture) adopt() *shard.Manifest {
 	if e != nil {
 		f.t.Fatal(e)
 	}
-	grown, e := Adopt(f.mf, regs)
+	grown, e := shard.Adopt(f.mf, regs)
 	if e != nil {
 		f.t.Fatal(e)
 	}
@@ -152,16 +152,16 @@ func TestRootCreatesShardWithoutChangingIdentities(t *testing.T) {
 
 func checkGrowth(t *testing.T, governed bool) {
 	f := newGrowFixture(t, governed)
-	rootCfg := shardConfig(f.mf, 1)
+	rootCfg := shard.ChainConfig(f.mf, 1)
 	if rootCfg.Management == nil || (rootCfg.Governance != nil) != governed {
 		t.Fatal("root lost management or governance configuration")
 	}
 	ctx := context.Background()
-	before, e := Bindings(f.mf)
+	before, e := shard.Bindings(f.mf)
 	if e != nil {
 		t.Fatal(e)
 	}
-	beforeLayouts, _ := Layouts(f.mf)
+	beforeLayouts, _ := shard.Layouts(f.mf)
 	// A transfer signed on shard 2 before the topology grows.
 	shard2 := f.engine(f.mf, 2)
 	old := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(2), Nonce: 1, To: assetcap.Address{9}, Amount: assetcap.Units(1)}
@@ -188,11 +188,11 @@ func checkGrowth(t *testing.T, governed bool) {
 	if grown.PlatformID() != f.mf.PlatformID() {
 		t.Fatal("growth changed the platform ID")
 	}
-	after, e := Bindings(grown)
+	after, e := shard.Bindings(grown)
 	if e != nil {
 		t.Fatal(e)
 	}
-	afterLayouts, _ := Layouts(grown)
+	afterLayouts, _ := shard.Layouts(grown)
 	for i, b := range before {
 		if after[i].Shard != b.Shard || !bytes.Equal(after[i].Binding, b.Binding) || grown.Network(b.Shard) != f.mf.Network(b.Shard) ||
 			!bytes.Equal(afterLayouts[b.Shard].Binding(), beforeLayouts[b.Shard].Binding()) || afterLayouts[b.Shard].Genesis(b.Shard) != beforeLayouts[b.Shard].Genesis(b.Shard) {
@@ -238,42 +238,42 @@ func checkGrowth(t *testing.T, governed bool) {
 	// verification (the default) executing every shard, the new ones
 	// included, each under its own prefix.
 	for _, id := range []uint64{3, 6, 13} {
-		nb, follow := map[uint64][]string{}, map[uint64]Endpoint{}
+		nb, follow := map[uint64][]string{}, map[uint64]shard.Endpoint{}
 		for _, n := range grown.Neighbors(id) {
 			nb[n] = []string{fmt.Sprintf("http://127.0.0.1:%d", 9000+n)}
 		}
 		for _, j := range grown.IDs() {
 			if j != id {
-				follow[j] = Endpoint{P2P: fmt.Sprintf("/ip4/127.0.0.1/tcp/%d", 7000+j), API: fmt.Sprintf("127.0.0.1:%d", 8000+j)}
+				follow[j] = shard.Endpoint{P2P: fmt.Sprintf("/ip4/127.0.0.1/tcp/%d", 7000+j), API: fmt.Sprintf("127.0.0.1:%d", 8000+j)}
 			}
 		}
 		s := mustShard(t, grown, id)
-		g, e := GraphYAML(grown, id, s.Members[0].ID, Node{Directory: t.TempDir(), P2P: "/ip4/127.0.0.1/tcp/1", API: "127.0.0.1:2", Verify: VerifyLocal, Neighbors: nb, Trusted: nb})
+		g, e := shard.GraphYAML(grown, id, s.Members[0].ID, shard.Node{Directory: t.TempDir(), P2P: "/ip4/127.0.0.1/tcp/1", API: "127.0.0.1:2", Verify: shard.VerifyLocal, Neighbors: nb, Trusted: nb})
 		if e != nil {
 			t.Fatalf("local graph %d: %v", id, e)
 		}
 		if id == 3 && !strings.Contains(string(g), "127.0.0.1:9006") {
 			t.Fatal("parent graph lacks the new neighbor")
 		}
-		if _, e = GraphYAML(grown, id, s.Members[0].ID, Node{Directory: t.TempDir(), P2P: "/ip4/127.0.0.1/tcp/1", API: "127.0.0.1:2", Neighbors: nb}); e == nil {
+		if _, e = shard.GraphYAML(grown, id, s.Members[0].ID, shard.Node{Directory: t.TempDir(), P2P: "/ip4/127.0.0.1/tcp/1", API: "127.0.0.1:2", Neighbors: nb}); e == nil {
 			t.Fatalf("full graph %d without follow endpoints", id)
 		}
-		g, e = GraphYAML(grown, id, s.Members[0].ID, Node{Directory: t.TempDir(), P2P: "/ip4/127.0.0.1/tcp/1", API: "127.0.0.1:2", Follow: follow})
+		g, e = shard.GraphYAML(grown, id, s.Members[0].ID, shard.Node{Directory: t.TempDir(), P2P: "/ip4/127.0.0.1/tcp/1", API: "127.0.0.1:2", Follow: follow})
 		if e != nil {
 			t.Fatalf("full graph %d: %v", id, e)
 		}
 		for _, j := range grown.IDs() {
-			if !strings.Contains(string(g), shardPrefix(j)+"protocol:") {
+			if !strings.Contains(string(g), shard.ShardPrefix(j)+"protocol:") {
 				t.Fatalf("full graph %d does not execute shard %d", id, j)
 			}
 		}
 	}
 	// The new chain's genesis is the one its neighbors expect.
-	cfg, _, e := identities(grown)
+	cfg, _, e := shard.Identities(grown)
 	if e != nil {
 		t.Fatal(e)
 	}
-	g6, e := genesis(grown, mustShard(t, grown, 6), cfg[6], nil)
+	g6, e := shard.GenesisEnvelope(grown, mustShard(t, grown, 6), cfg[6], nil)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -293,25 +293,25 @@ func TestAdoptRules(t *testing.T) {
 		t.Fatal(e)
 	}
 	regs, _ := account.ReadRegistrations(context.Background(), modeltest.Reader(f.state))
-	grown, e := Adopt(f.mf, regs)
+	grown, e := shard.Adopt(f.mf, regs)
 	if e != nil {
 		t.Fatal(e)
 	}
-	again, e := Adopt(grown, regs)
+	again, e := shard.Adopt(grown, regs)
 	if e != nil || !slices.Equal(again.IDs(), grown.IDs()) {
 		t.Fatal("adoption not idempotent", e)
 	}
 	conflict := slices.Clone(regs)
 	conflict[0].Activation++
-	if _, e = Adopt(grown, conflict); e == nil {
+	if _, e = shard.Adopt(grown, conflict); e == nil {
 		t.Fatal("conflicting registration adopted")
 	}
-	if _, e = Adopt(grown, nil); e == nil || !strings.Contains(e.Error(), "not registered") {
+	if _, e = shard.Adopt(grown, nil); e == nil || !strings.Contains(e.Error(), "not registered") {
 		t.Fatal("manifest shard unknown to the root accepted", e)
 	}
 	bad := slices.Clone(regs)
 	bad[0].ID, bad[0].Activation = 8, 300 // parent 4 does not exist
-	if _, e = Adopt(f.mf, bad); e == nil {
+	if _, e = shard.Adopt(f.mf, bad); e == nil {
 		t.Fatal("orphan registration adopted")
 	}
 	// Created shards start empty with the management fees.

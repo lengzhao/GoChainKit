@@ -69,7 +69,7 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 	if e = json.Unmarshal(raw, &layout); e != nil {
 		t.Fatal(e)
 	}
-	if layout.PlatformID != hexID(mf) || len(layout.Shards) != 2 || mf.Quorum != 3 {
+	if layout.PlatformID != shard.PlatformHex(mf) || len(layout.Shards) != 2 || mf.Quorum != 3 {
 		t.Fatalf("layout %+v", layout)
 	}
 	peers := map[string]bool{}
@@ -91,9 +91,10 @@ func TestInitGeneratesAssemblableNetwork(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			// Seeds: the other members, one reverse dial to a follower, plus every
-			// member of the other shard it follows as a full node.
-			if c := strings.Count(string(cfg), "/p2p/"); c != 3+1+4 || n.Verify != VerifyFull || len(n.Follow) != 1 {
+			// Seeds: the other members, one reverse dial to a follower, every
+			// member of the other shard it follows as a full node, and the
+			// other 7 full nodes' expansion bases.
+			if c := strings.Count(string(cfg), "/p2p/"); c != 3+1+4+7 || n.Verify != shard.VerifyFull || len(n.Follow) != 1 || n.Expand == nil {
 				t.Fatalf("%s has %d seeds", n.Member, c)
 			}
 			other := layout.Shards[2-sl.ID].Nodes[i]
@@ -174,12 +175,12 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint64) {
 	if _, e := build.RequireByID[*composed.Protocol](result, "protocol", "protocol"); e != nil {
 		shards = map[uint64]string{}
 		for _, j := range mf.IDs() {
-			shards[j] = shardPrefix(j) + "protocol"
+			shards[j] = shard.ShardPrefix(j) + "protocol"
 		}
 	}
 	// The binding derived offline (claim verifiers, wallets) is the one the
 	// assembled node signs under, and the model runs in shard mode.
-	bindings, e := Bindings(mf)
+	bindings, e := shard.Bindings(mf)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -222,11 +223,11 @@ func TestInitWithContracts(t *testing.T) {
 	}
 	plain := *mf
 	plain.Contracts = shard.Contracts{}
-	with, e := Bindings(mf)
+	with, e := shard.Bindings(mf)
 	if e != nil {
 		t.Fatal(e)
 	}
-	without, e := Bindings(&plain)
+	without, e := shard.Bindings(&plain)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -283,11 +284,11 @@ func TestInitFees(t *testing.T) {
 	plain := *mf
 	plain.Shards = append([]shard.Shard(nil), mf.Shards...)
 	plain.Shards[1].Fees = shard.Fees{}
-	with, e := Bindings(mf)
+	with, e := shard.Bindings(mf)
 	if e != nil {
 		t.Fatal(e)
 	}
-	without, e := Bindings(&plain)
+	without, e := shard.Bindings(&plain)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -344,10 +345,10 @@ func TestInitGovernance(t *testing.T) {
 	if g := mf.Governance; g == nil || *g != (shard.Governance{MinStake: assetcap.Units(100), RootMinStake: assetcap.Units(1000), FaultSlots: 30, ActivationDelay: 10}) {
 		t.Fatalf("governance %+v", mf.Governance)
 	}
-	if c := shardConfig(mf, 1).Governance; c.MinStake != assetcap.Units(1000) {
+	if c := shard.ChainConfig(mf, 1).Governance; c.MinStake != assetcap.Units(1000) {
 		t.Fatalf("root threshold %+v", c)
 	}
-	if c := shardConfig(mf, 3).Governance; c.MinStake != assetcap.Units(100) || c.ActivationDelay != 10 {
+	if c := shard.ChainConfig(mf, 3).Governance; c.MinStake != assetcap.Units(100) || c.ActivationDelay != 10 {
 		t.Fatalf("shard 3 governance %+v", c)
 	}
 	// Full verification binds every shard's members under its prefix; the

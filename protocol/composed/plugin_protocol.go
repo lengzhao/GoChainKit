@@ -25,6 +25,9 @@ type ComposedDeps struct {
 	Choice Choice        `json:"choice"`
 	// References resolves neighbor references above K (replication/neighbor).
 	References shardcap.ReferenceSource `json:"references,omitempty"`
+	// Topology supplies the activation table at each slot when shards are
+	// registered at run time (root-management.md §3).
+	Topology shardcap.Topology `json:"topology,omitempty"`
 }
 type ComposedPoWDeps struct {
 	Model  model.Factory `json:"model"`
@@ -54,7 +57,10 @@ func NewComposed(c ComposedConfig, d ComposedDeps) (core.Protocol, error) {
 	if d.References != nil && cfg.Shard == nil {
 		return nil, fmt.Errorf("neighbor references need a shard layout")
 	}
-	cfg.References = d.References
+	if d.Topology != nil && cfg.Shard == nil {
+		return nil, fmt.Errorf("a dynamic topology needs a shard layout")
+	}
+	cfg.References, cfg.Topology = d.References, d.Topology
 	return New(cfg, engine, d.Rule, d.Choice)
 }
 func NewComposedPoW(c ComposedConfig, d ComposedPoWDeps) (consensuscap.WorkProtocol, error) {

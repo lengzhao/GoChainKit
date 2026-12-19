@@ -254,7 +254,7 @@ func runProbe(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	if hexID(mf) != layout.PlatformID {
+	if shard.PlatformHex(mf) != layout.PlatformID {
 		return fmt.Errorf("network.json does not match %s", layout.Manifest)
 	}
 	sh, e := mf.Shard(*id)

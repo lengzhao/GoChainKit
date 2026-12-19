@@ -68,11 +68,10 @@ func (p *Protocol) Outbox(b core.Block, receipts []core.Receipt) ([]shardcap.Mes
 // Outputs returns the complete per-direction lists block height emits given
 // its receipts. Models without shardcap.Outbound emit nothing.
 func (p *Protocol) Outputs(height uint64, receipts []core.Receipt) ([shardcap.Directions][]shardcap.Envelope, error) {
-	l := p.cfg.Shard
-	if l == nil {
+	if p.cfg.Shard == nil {
 		return [shardcap.Directions][]shardcap.Envelope{}, fmt.Errorf("protocol has no shard layout")
 	}
-	slot, e := l.Slot(height)
+	l, slot, e := p.layoutAt(height)
 	if e != nil {
 		return [shardcap.Directions][]shardcap.Envelope{}, e
 	}
@@ -88,7 +87,9 @@ func (p *Protocol) Outputs(height uint64, receipts []core.Receipt) ([shardcap.Di
 	return l.Outputs(slot, msgs)
 }
 
-// Layout returns a copy of the shard layout, nil without one.
+// Layout returns a copy of the shard layout, nil without one. Under a
+// dynamic topology its activation table is the configured one; layoutAt has
+// the adopted table of a slot.
 func (p *Protocol) Layout() *shardcap.Layout {
 	if p.cfg.Shard == nil {
 		return nil
@@ -96,14 +97,29 @@ func (p *Protocol) Layout() *shardcap.Layout {
 	return p.cfg.Shard.Clone()
 }
 
+// layoutAt returns the layout at the global slot of local height, with the
+// node's adopted activation table under a dynamic topology. Beyond the
+// adopted horizon it fails with shardcap.ErrUnavailable: the block must wait
+// rather than be built or judged on a topology that may miss a shard.
+//
+// The genesis (height 0) is fixed by the configured layout, which lists the
+// shard itself and every neighbor active at its activation slot.
+func (p *Protocol) layoutAt(height uint64) (*shardcap.Layout, uint64, error) {
+	slot, e := p.cfg.Shard.Slot(height)
+	if e != nil || height == 0 {
+		return p.cfg.Shard, slot, e
+	}
+	l, e := shardcap.At(p.cfg.Shard, p.cfg.Topology, slot)
+	return l, slot, e
+}
+
 // draftLinks builds the links of the block at height on parent (nil for
 // genesis): Ref resolved per direction, Out left for finalizeLinks.
 func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64) ([]*Link, error) {
-	l := p.cfg.Shard
-	if l == nil {
+	if p.cfg.Shard == nil {
 		return nil, nil
 	}
-	slot, e := l.Slot(height)
+	l, slot, e := p.layoutAt(height)
 	if e != nil {
 		return nil, e
 	}
@@ -146,11 +162,10 @@ func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64
 // block sends here, validated by Layout.Inbound. Nil without a layout.
 // Errors wrapping shardcap.ErrUnavailable are retryable.
 func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, error) {
-	l := p.cfg.Shard
-	if l == nil {
+	if p.cfg.Shard == nil {
 		return nil, nil
 	}
-	slot, e := l.Slot(h.Height)
+	l, slot, e := p.layoutAt(h.Height)
 	if e != nil {
 		return nil, e
 	}
@@ -221,8 +236,7 @@ func (p *Protocol) NextReady(ctx context.Context, parent core.Block) error {
 
 // finalizeLinks sets the out root of every live direction of h.
 func (p *Protocol) finalizeLinks(h *Header, receipts []core.Receipt) error {
-	l := p.cfg.Shard
-	if l == nil {
+	if p.cfg.Shard == nil {
 		return nil
 	}
 	if len(h.Links) != shardcap.Directions {
@@ -232,7 +246,10 @@ func (p *Protocol) finalizeLinks(h *Header, receipts []core.Receipt) error {
 	if e != nil {
 		return e
 	}
-	slot, _ := l.Slot(h.Height)
+	l, slot, e := p.layoutAt(h.Height)
+	if e != nil {
+		return e
+	}
 	for d, link := range h.Links {
 		if link == nil {
 			if len(outs[d]) != 0 {
@@ -252,8 +269,7 @@ func (p *Protocol) finalizeLinks(h *Header, receipts []core.Receipt) error {
 // parent's reference. Out roots are checked against execution in validate.
 // Errors wrapping shardcap.ErrUnavailable are retryable.
 func (p *Protocol) validateLinks(ctx context.Context, history core.ChainStore, parent, h Header) error {
-	l := p.cfg.Shard
-	if l == nil {
+	if p.cfg.Shard == nil {
 		if h.Links != nil {
 			return fmt.Errorf("unexpected neighbor links")
 		}
@@ -262,7 +278,7 @@ func (p *Protocol) validateLinks(ctx context.Context, history core.ChainStore, p
 	if len(h.Links) != shardcap.Directions {
 		return fmt.Errorf("shard header needs %d links, got %d", shardcap.Directions, len(h.Links))
 	}
-	slot, e := l.Slot(h.Height)
+	l, slot, e := p.layoutAt(h.Height)
 	if e != nil {
 		return e
 	}

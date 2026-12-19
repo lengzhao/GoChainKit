@@ -1,4 +1,4 @@
-package main
+package shard
 
 import (
 	"bytes"
@@ -14,15 +14,14 @@ import (
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
-	"github.com/lengzhao/GoChainKit/shard"
 	"github.com/lengzhao/GoChainKit/storage/journal"
 )
 
-// feeTable is shard s's model fee table: the manifest entry from height 0,
+// ModelFees is shard s's model fee table: the manifest entry from height 0,
 // none when the manifest sets no fees. Fees are consensus rules and enter
 // the genesis binding.
-func feeTable(s *shard.Shard) account.FeeTable {
-	if s.Fees == (shard.Fees{}) {
+func ModelFees(s *Shard) account.FeeTable {
+	if s.Fees == (Fees{}) {
 		return nil
 	}
 	var out account.FeeTable
@@ -32,16 +31,16 @@ func feeTable(s *shard.Shard) account.FeeTable {
 	return out
 }
 
-// shardConfig is the model/account shard setting, including root-only
+// ChainConfig is the model/account shard setting, including root-only
 // networks. The root also hosts the management contract, configured from the
 // platform constants and the initial (slot 0) shards only, so registering a
 // shard never changes the root's own genesis.
-func shardConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
+func ChainConfig(mf *Manifest, id uint64) *account.ShardConfig {
 	pid := mf.PlatformID()
 	c := &account.ShardConfig{Platform: pid[:], ID: id}
 	if id == account.RootShard {
 		mg := &account.Management{CreateFee: mf.Management.CreateFee, PublicitySlots: mf.Management.PublicitySlots, Members: len(mf.Shards[0].Members),
-			PairMessages: uint64(mf.Limits.PairMessages), MaxInbound: uint64(mf.Limits.MaxInboundMessages), MaxShards: shard.MaxShards, Initial: map[uint64]uint64{}}
+			PairMessages: uint64(mf.Limits.PairMessages), MaxInbound: uint64(mf.Limits.MaxInboundMessages), MaxShards: MaxShards, Initial: map[uint64]uint64{}}
 		for _, s := range mf.Shards {
 			if !s.Initial() {
 				continue
@@ -70,22 +69,22 @@ func shardConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
 	return c
 }
 
-// governed reports whether shard member sets follow chain state: parent
+// Governed reports whether shard member sets follow chain state: parent
 // recovery votes or term elections.
-func governed(mf *shard.Manifest) bool { return mf.Governance != nil || mf.Election != nil }
+func Governed(mf *Manifest) bool { return mf.Governance != nil || mf.Election != nil }
 
 // membersPlugin is the PoA membership a shard node assembles: governed by
 // chain state under manifest governance, else the static genesis set.
-func membersPlugin(mf *shard.Manifest, s *shard.Shard) map[string]any {
-	if governed(mf) {
+func membersPlugin(mf *Manifest, s *Shard) map[string]any {
+	if Governed(mf) {
 		return plugin("protocol/composed/poa/governed-members", map[string]any{"members": s.Validators()}, nil)
 	}
 	return plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil)
 }
 
 // membersProvider builds the provider membersPlugin configures.
-func membersProvider(mf *shard.Manifest, s *shard.Shard) (valcap.Provider, error) {
-	if governed(mf) {
+func membersProvider(mf *Manifest, s *Shard) (valcap.Provider, error) {
+	if Governed(mf) {
 		return poa.NewGoverned(poa.GovernedConfig{Members: s.Validators()})
 	}
 	return poa.NewMembers(poa.MembersConfig{Members: s.Validators()})
@@ -95,8 +94,8 @@ func membersProvider(mf *shard.Manifest, s *shard.Shard) (valcap.Provider, error
 // manifest by composing the same model, rule and choice a node assembles, in
 // manifest order. Claim verifiers need all of them; nodes cannot learn them
 // from peers of other shards without trusting those peers.
-func Bindings(mf *shard.Manifest) ([]poa.SourceShard, error) {
-	_, envs, e := identities(mf)
+func Bindings(mf *Manifest) ([]poa.SourceShard, error) {
+	_, envs, e := Identities(mf)
 	if e != nil {
 		return nil, e
 	}
@@ -113,13 +112,13 @@ func Bindings(mf *shard.Manifest) ([]poa.SourceShard, error) {
 // platform, a root-only one included, binds its layout. Genesis IDs never
 // depend on the other shards' table entries, so one pass with placeholders
 // suffices.
-func Layouts(mf *shard.Manifest) (map[uint64]*shardcap.Layout, error) {
-	l, _, e := identities(mf)
+func Layouts(mf *Manifest) (map[uint64]*shardcap.Layout, error) {
+	l, _, e := Identities(mf)
 	return l, e
 }
 
-// identities returns every shard's layout and genesis envelope.
-func identities(mf *shard.Manifest) (map[uint64]*shardcap.Layout, map[uint64]composed.Envelope, error) {
+// Identities returns every shard's layout and genesis envelope.
+func Identities(mf *Manifest) (map[uint64]*shardcap.Layout, map[uint64]composed.Envelope, error) {
 	contracts, done, e := contractConfig(mf)
 	if e != nil {
 		return nil, nil, e
@@ -138,7 +137,7 @@ func identities(mf *shard.Manifest) (map[uint64]*shardcap.Layout, map[uint64]com
 			c.Genesis = core.ID(make([]byte, shardcap.HashSize))
 			l.Chains[k] = c
 		}
-		g, e := genesis(mf, &mf.Shards[i], l, contracts)
+		g, e := GenesisEnvelope(mf, &mf.Shards[i], l, contracts)
 		if e != nil {
 			return nil, nil, e
 		}
@@ -162,8 +161,8 @@ func identities(mf *shard.Manifest) (map[uint64]*shardcap.Layout, map[uint64]com
 // identity and gas schedule, so genesis IDs derived offline must include it
 // (graph defaults for contract/vm and storage/journal; the cache is unused).
 // It returns nil when contracts are off; done releases the runtime.
-func contractConfig(mf *shard.Manifest) (*account.ContractConfig, func(), error) {
-	if mf.Contracts.Runtime != shard.ContractRuntime {
+func contractConfig(mf *Manifest) (*account.ContractConfig, func(), error) {
+	if mf.Contracts.Runtime != ContractRuntime {
 		return nil, func() {}, nil
 	}
 	cache, e := os.MkdirTemp("", "gck-bindings-")
@@ -184,10 +183,10 @@ func contractConfig(mf *shard.Manifest) (*account.ContractConfig, func(), error)
 	return &account.ContractConfig{Runtime: rt, Journals: journals}, done, nil
 }
 
-// genesis composes shard s as a node does and returns its genesis envelope.
-func genesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout, contracts *account.ContractConfig) (composed.Envelope, error) {
+// GenesisEnvelope composes shard s as a node does and returns its genesis envelope.
+func GenesisEnvelope(mf *Manifest, s *Shard, layout *shardcap.Layout, contracts *account.ContractConfig) (composed.Envelope, error) {
 	verifier := &gcked.Verifier{}
-	c := account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Signatures: verifier, Shard: shardConfig(mf, s.ID), Contracts: contracts, Fees: feeTable(s)}
+	c := account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Signatures: verifier, Shard: ChainConfig(mf, s.ID), Contracts: contracts, Fees: ModelFees(s)}
 	engine, e := account.New(c)
 	if e != nil {
 		return composed.Envelope{}, e

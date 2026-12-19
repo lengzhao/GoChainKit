@@ -1,0 +1,742 @@
+{"t": 1797614840.9530602, "api": "http://127.0.0.1:28900", "registry": [], "rootFinal": 1, "horizon": 16, "adopted": {}}
+{"t": 1797614841.046564, "api": "http://127.0.0.1:28901", "registry": [], "rootFinal": 1, "horizon": 16, "adopted": {}}
+{"t": 1797614841.156096, "api": "http://127.0.0.1:28902", "registry": [], "rootFinal": 1, "horizon": 16, "adopted": {}}
+{"t": 1797614841.2587981, "api": "http://127.0.0.1:28903", "registry": [], "rootFinal": 1, "horizon": 16, "adopted": {}}
+{"t": 1797614841.880266, "api": "http://127.0.0.1:28900", "registry": [], "rootFinal": 2, "horizon": 17, "adopted": {}}
+{"t": 1797614841.9844868, "api": "http://127.0.0.1:28901", "registry": [], "rootFinal": 2, "horizon": 17, "adopted": {}}
+{"t": 1797614842.0905752, "api": "http://127.0.0.1:28902", "registry": [], "rootFinal": 2, "horizon": 17, "adopted": {}}
+{"t": 1797614842.186242, "api": "http://127.0.0.1:28903", "registry": [], "rootFinal": 2, "horizon": 17, "adopted": {}}
+{"t": 1797614842.802978, "api": "http://127.0.0.1:28900", "registry": [], "rootFinal": 2, "horizon": 17, "adopted": {}}
+{"t": 1797614842.890452, "api": "http://127.0.0.1:28901", "registry": [], "rootFinal": 2, "horizon": 17, "adopted": {}}
+{"t": 1797614842.965019, "api": "http://127.0.0.1:28902", "registry": [], "rootFinal": 2, "horizon": 17, "adopted": {}}
+{"t": 1797614843.042998, "api": "http://127.0.0.1:28903", "registry": [], "rootFinal": 2, "horizon": 17, "adopted": {}}
+{"t": 1797614843.643203, "api": "http://127.0.0.1:28900", "registry": [], "rootFinal": 3, "horizon": 18, "adopted": {}}
+{"t": 1797614843.747651, "api": "http://127.0.0.1:28901", "registry": [], "rootFinal": 3, "horizon": 18, "adopted": {}}
+{"t": 1797614843.849992, "api": "http://127.0.0.1:28902", "registry": [], "rootFinal": 3, "horizon": 18, "adopted": {}}
+{"t": 1797614843.9586802, "api": "http://127.0.0.1:28903", "registry": [], "rootFinal": 3, "horizon": 18, "adopted": {}}
+{"t": 1797614844.609859, "api": "http://127.0.0.1:28900", "registry": [], "rootFinal": 3, "horizon": 18, "adopted": {}}
+{"t": 1797614844.701607, "api": "http://127.0.0.1:28901", "registry": [], "rootFinal": 3, "horizon": 18, "adopted": {}}
+{"t": 1797614844.777038, "api": "http://127.0.0.1:28902", "registry": [], "rootFinal": 3, "horizon": 18, "adopted": {}}
+{"t": 1797614844.859756, "api": "http://127.0.0.1:28903", "registry": [], "rootFinal": 3, "horizon": 18, "adopted": {}}
+{"t": 1797614845.511774, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 3, "horizon": 18, "adopted": {}}
+{"t": 1797614845.599054, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 4, "horizon": 19, "adopted": {}}
+{"t": 1797614845.688878, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 4, "horizon": 19, "adopted": {}}
+{"t": 1797614845.777608, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 4, "horizon": 19, "adopted": {}}
+{"t": 1797614846.458574, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 4, "horizon": 19, "adopted": {}}
+{"t": 1797614846.571719, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 4, "horizon": 19, "adopted": {}}
+{"t": 1797614846.669514, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 4, "horizon": 19, "adopted": {}}
+{"t": 1797614846.768661, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 4, "horizon": 19, "adopted": {}}
+{"t": 1797614847.421889, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 4, "horizon": 19, "adopted": {}}
+{"t": 1797614847.510891, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 4, "horizon": 19, "adopted": {}}
+{"t": 1797614847.6108449, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 5, "horizon": 20, "adopted": {}}
+{"t": 1797614847.7127712, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 5, "horizon": 20, "adopted": {}}
+{"t": 1797614848.377085, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 5, "horizon": 20, "adopted": {}}
+{"t": 1797614848.487794, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 5, "horizon": 20, "adopted": {}}
+{"t": 1797614848.585398, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 5, "horizon": 20, "adopted": {}}
+{"t": 1797614848.655649, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 5, "horizon": 20, "adopted": {}}
+{"t": 1797614849.2915149, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 5, "horizon": 20, "adopted": {}}
+{"t": 1797614849.376446, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 5, "horizon": 20, "adopted": {}}
+{"t": 1797614849.454209, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 5, "horizon": 20, "adopted": {}}
+{"t": 1797614849.6047192, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 6, "horizon": 21, "adopted": {"3": 6}}
+{"t": 1797614850.2309172, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 6, "horizon": 21, "adopted": {"3": 6}}
+{"t": 1797614850.333811, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 6, "horizon": 21, "adopted": {"3": 6}}
+{"t": 1797614850.401303, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 6, "horizon": 21, "adopted": {"3": 6}}
+{"t": 1797614850.468158, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 6, "horizon": 21, "adopted": {"3": 6}}
+{"t": 1797614851.1576052, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 6, "horizon": 21, "adopted": {"3": 6}}
+{"t": 1797614851.240586, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 6, "horizon": 21, "adopted": {"3": 6}}
+{"t": 1797614851.330841, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 6, "horizon": 21, "adopted": {"3": 6}}
+{"t": 1797614851.4474502, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 6, "horizon": 21, "adopted": {"3": 6}}
+{"t": 1797614852.061098, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 7, "horizon": 22, "adopted": {"3": 6}}
+{"t": 1797614852.166906, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 7, "horizon": 22, "adopted": {"3": 6}}
+{"t": 1797614852.2740722, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 7, "horizon": 22, "adopted": {"3": 6}}
+{"t": 1797614852.98871, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 7, "horizon": 22, "adopted": {"3": 6}}
+{"t": 1797614853.1094131, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 7, "horizon": 22, "adopted": {"3": 6}}
+{"t": 1797614853.184316, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 7, "horizon": 22, "adopted": {"3": 6}}
+{"t": 1797614853.951162, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 8, "horizon": 23, "adopted": {"3": 6}}
+{"t": 1797614854.0533261, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 8, "horizon": 23, "adopted": {"3": 6}}
+{"t": 1797614854.188952, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 8, "horizon": 23, "adopted": {"3": 6}}
+{"t": 1797614854.880803, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 8, "horizon": 23, "adopted": {"3": 6}}
+{"t": 1797614854.958229, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 8, "horizon": 23, "adopted": {"3": 6}}
+{"t": 1797614855.036648, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 8, "horizon": 23, "adopted": {"3": 6}}
+{"t": 1797614855.8100228, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614855.944433, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614856.047113, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614856.879136, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614857.208988, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614857.362795, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614858.03481, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614858.120832, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614858.222751, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614858.9990778, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614859.079072, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614859.1566799, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614859.903523, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614860.003284, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614860.107776, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614860.8269389, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614860.909667, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614860.997816, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614861.776511, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614861.8752892, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614861.9758022, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614862.7333918, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614862.809974, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614862.900104, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 9, "horizon": 24, "adopted": {"3": 6}}
+{"t": 1797614863.648055, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614863.7455628, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614863.851968, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614864.576353, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614864.673159, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614864.77574, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614865.529006, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614865.6299992, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614865.725774, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614866.497351, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614866.5923, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614866.683927, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614867.424031, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614867.520777, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614867.624363, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614868.414753, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614868.507751, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614868.593832, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614869.382442, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614869.466968, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614869.556621, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614870.332505, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614870.433271, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614870.532057, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614871.238716, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614871.338169, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614871.4153311, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 13, "horizon": 28, "adopted": {"3": 6}}
+{"t": 1797614872.1742, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614872.27779, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614872.3616772, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614873.1256142, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614873.222552, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614873.319896, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614874.083595, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614874.175852, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614874.256657, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614874.9835079, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614875.076809, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614875.169363, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614875.9698932, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614876.06058, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614876.162892, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614876.8965418, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614876.9882119, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614877.0803041, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614877.7772548, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614877.8713741, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614877.973384, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614878.740751, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614878.83697, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614878.920224, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 17, "horizon": 32, "adopted": {"3": 6}}
+{"t": 1797614879.676249, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614879.773248, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614879.873116, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614880.6339571, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614880.7203012, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614880.8076859, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614881.5878642, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614881.693301, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614881.805526, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614882.60319, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614882.7013938, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614882.78965, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614883.504862, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614883.58306, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614883.664968, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614884.362229, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614884.4367611, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614884.517349, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614885.230197, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614885.3122811, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614885.40996, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614886.129716, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614886.209805, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614886.289597, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614887.003478, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614887.095907, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614887.187215, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 21, "horizon": 36, "adopted": {"3": 6}}
+{"t": 1797614887.9411871, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614888.026172, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614888.10605, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614888.819469, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614888.8916302, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614888.968143, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614889.7000651, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614889.777556, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614889.855458, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614890.5779111, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614890.656759, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614890.737765, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614891.4784179, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614891.5862348, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614891.684191, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614892.41755, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614892.543301, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614892.6292439, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614893.377528, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614893.475845, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614893.576451, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614894.296402, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614894.378141, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614894.453013, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614895.212638, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614895.3258529, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614895.41052, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 25, "horizon": 40, "adopted": {"3": 6}}
+{"t": 1797614896.1815522, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614896.281976, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614896.382272, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614897.137671, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614897.2355468, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614897.335962, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614898.074561, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614898.163305, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614898.250085, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614899.058788, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614899.149916, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614899.250431, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614900.0859609, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614900.174159, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614900.2516491, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614900.979962, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614901.066475, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614901.145067, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614901.8624609, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614901.940973, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614902.0208662, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614902.783124, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614902.884126, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614902.973969, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614903.698688, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614903.7866602, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614903.867934, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614904.6077461, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614904.707707, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614904.812226, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614905.5908391, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614905.693482, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614905.80127, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614906.5809238, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614906.6786501, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614906.769498, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614907.4802299, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614907.564268, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614907.658418, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614908.433555, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614908.524406, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614908.6102169, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614909.4081101, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614909.489876, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614909.581111, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614910.346688, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614910.450006, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614910.5537112, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614911.3123672, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614911.4122372, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614911.509807, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 33, "horizon": 48, "adopted": {"3": 6}}
+{"t": 1797614912.278968, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614912.378766, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614912.4777238, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614913.229357, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614913.31179, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614913.389903, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614914.093589, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614914.18612, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614914.288779, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614915.05716, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614915.1375759, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614915.225226, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614915.945032, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614916.033412, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614916.12689, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614916.9065979, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614917.007991, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614917.1421828, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614917.909031, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614917.9946399, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614918.0739331, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614918.810635, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614918.90204, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614918.980556, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 37, "horizon": 52, "adopted": {"3": 6}}
+{"t": 1797614919.7558248, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614919.835863, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614919.9154391, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614920.622883, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614920.6949801, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614920.7780259, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614921.500117, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614921.5907269, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614921.6751318, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614922.429034, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614922.533026, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614922.6373289, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614923.3879292, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614923.4894779, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614923.5718882, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614924.331311, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614924.420128, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614924.511816, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614925.257956, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614925.407976, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614925.487902, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614926.199231, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614926.287811, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614926.379041, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614927.1638489, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614927.307174, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614927.435501, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 41, "horizon": 56, "adopted": {"3": 6}}
+{"t": 1797614928.1830232, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614928.2724, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614928.381223, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614929.135438, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614929.2200809, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614929.304964, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614930.075438, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614930.175324, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614930.270664, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614931.060139, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614931.1677241, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614931.254306, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614931.9878552, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614932.092065, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614932.1718469, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614932.909606, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614932.995908, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614933.078241, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614933.77199, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614933.8744, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614933.9761631, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614934.7418282, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614934.8369448, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614934.9218931, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 45, "horizon": 60, "adopted": {"3": 6}}
+{"t": 1797614935.6689181, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614935.767793, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614935.8704782, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614936.642377, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614936.742211, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614936.8321888, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614937.557618, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614937.640969, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614937.720856, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614938.4463658, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614938.527068, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614938.6083279, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614939.33287, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614939.441472, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614939.525471, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614940.224679, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614940.321249, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614940.405971, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614940.485178, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 7, "horizon": 22, "adopted": {"3": 6}}
+{"t": 1797614941.165331, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614941.268428, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614941.454987, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614941.530924, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 29, "horizon": 44, "adopted": {"3": 6}}
+{"t": 1797614942.2040918, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614942.310068, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614942.421408, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614942.509399, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614943.0949278, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614943.189466, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614943.324116, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 49, "horizon": 64, "adopted": {"3": 6}}
+{"t": 1797614943.489795, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 53, "horizon": 68, "adopted": {"3": 6}}
+{"t": 1797614944.095308, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 53, "horizon": 68, "adopted": {"3": 6}}
+{"t": 1797614944.213033, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 53, "horizon": 68, "adopted": {"3": 6}}
+{"t": 1797614944.297958, "api": "http://127.0.0.1:28902", "registry": [3], "rootFinal": 53, "horizon": 68, "adopted": {"3": 6}}
+{"t": 1797614944.374968, "api": "http://127.0.0.1:28903", "registry": [3], "rootFinal": 53, "horizon": 68, "adopted": {"3": 6}}
+{"t": 1797614945.026658, "api": "http://127.0.0.1:28900", "registry": [3], "rootFinal": 53, "horizon": 68, "adopted": {"3": 6}}
+{"t": 1797614945.106015, "api": "http://127.0.0.1:28901", "registry": [3], "rootFinal": 53, "horizon": 68, "adopted": {"3": 6}}
+{"t": 1797614945.2214432, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 53, "horizon": 68, "adopted": {"3": 6}}
+{"t": 1797614945.314637, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 53, "horizon": 68, "adopted": {"3": 6}}
+{"t": 1797614945.963339, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 54, "horizon": 69, "adopted": {"3": 6}}
+{"t": 1797614946.045248, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 54, "horizon": 69, "adopted": {"3": 6}}
+{"t": 1797614946.118518, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 54, "horizon": 69, "adopted": {"3": 6}}
+{"t": 1797614946.196079, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 54, "horizon": 69, "adopted": {"3": 6}}
+{"t": 1797614946.831491, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 54, "horizon": 69, "adopted": {"3": 6}}
+{"t": 1797614946.910387, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 54, "horizon": 69, "adopted": {"3": 6}}
+{"t": 1797614946.989653, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 54, "horizon": 69, "adopted": {"3": 6}}
+{"t": 1797614947.081732, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 54, "horizon": 69, "adopted": {"3": 6}}
+{"t": 1797614947.7198741, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 55, "horizon": 70, "adopted": {"3": 6}}
+{"t": 1797614947.8142269, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 55, "horizon": 70, "adopted": {"3": 6}}
+{"t": 1797614947.8923168, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 55, "horizon": 70, "adopted": {"3": 6}}
+{"t": 1797614947.969239, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 55, "horizon": 70, "adopted": {"3": 6}}
+{"t": 1797614948.627871, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 55, "horizon": 70, "adopted": {"3": 6}}
+{"t": 1797614948.710367, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 55, "horizon": 70, "adopted": {"3": 6}}
+{"t": 1797614948.7882218, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 55, "horizon": 70, "adopted": {"3": 6}}
+{"t": 1797614948.8671381, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 55, "horizon": 70, "adopted": {"3": 6}}
+{"t": 1797614949.4818182, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 55, "horizon": 70, "adopted": {"3": 6}}
+{"t": 1797614949.611871, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 55, "horizon": 70, "adopted": {"3": 6}}
+{"t": 1797614949.715868, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 56, "horizon": 71, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614949.82608, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 56, "horizon": 71, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614950.4724429, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 56, "horizon": 71, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614950.557104, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 56, "horizon": 71, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614950.6413581, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 56, "horizon": 71, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614950.7256992, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 56, "horizon": 71, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614951.353935, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 56, "horizon": 71, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614951.470714, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 56, "horizon": 71, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614951.564644, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 56, "horizon": 71, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614951.6480289, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 57, "horizon": 72, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614952.2781088, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 57, "horizon": 72, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614952.4839091, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 57, "horizon": 72, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614952.7428238, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 57, "horizon": 72, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614952.85776, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 57, "horizon": 72, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614953.532274, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 57, "horizon": 72, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614953.654664, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 57, "horizon": 72, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614953.809629, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 57, "horizon": 72, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614953.9419909, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 58, "horizon": 73, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614954.6124759, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 58, "horizon": 73, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614954.749811, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 58, "horizon": 73, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614954.8812292, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 58, "horizon": 73, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614955.02354, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 58, "horizon": 73, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614955.800422, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 59, "horizon": 74, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614955.995877, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 58, "horizon": 73, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614956.189904, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 58, "horizon": 73, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614956.368374, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 58, "horizon": 73, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614957.034764, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 59, "horizon": 74, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614957.13242, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 59, "horizon": 74, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614957.217731, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 59, "horizon": 74, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614957.366504, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 58, "horizon": 73, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614957.994123, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 60, "horizon": 75, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614958.0726001, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 60, "horizon": 75, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614958.156429, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 60, "horizon": 75, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614958.2377641, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 60, "horizon": 75, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614958.826483, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 60, "horizon": 75, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614958.910947, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 60, "horizon": 75, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614958.995635, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 60, "horizon": 75, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614959.093392, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 60, "horizon": 75, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614959.7209659, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 61, "horizon": 76, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614959.830525, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 61, "horizon": 76, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614959.915232, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 61, "horizon": 76, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614960.000842, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 61, "horizon": 76, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614960.6286259, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 61, "horizon": 76, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614960.7158139, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 61, "horizon": 76, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614960.8034198, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 61, "horizon": 76, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614960.905355, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 61, "horizon": 76, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614961.5264168, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 61, "horizon": 76, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614961.606368, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 62, "horizon": 77, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614961.690699, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 62, "horizon": 77, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614961.788805, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 62, "horizon": 77, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614962.411725, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 62, "horizon": 77, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614962.496949, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 62, "horizon": 77, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614962.582433, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 62, "horizon": 77, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614962.666718, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 62, "horizon": 77, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614963.314854, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 62, "horizon": 77, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614963.418868, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 62, "horizon": 77, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614963.5004768, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 62, "horizon": 77, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614963.5987358, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 63, "horizon": 78, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614964.252387, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 63, "horizon": 78, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614964.346705, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 63, "horizon": 78, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614964.431015, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 63, "horizon": 78, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614964.524668, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 63, "horizon": 78, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614965.2106721, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 63, "horizon": 78, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614965.3356092, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 63, "horizon": 78, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614965.4922209, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 63, "horizon": 78, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614965.5913558, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 64, "horizon": 79, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614966.23366, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 64, "horizon": 79, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614966.3328278, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 64, "horizon": 79, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614966.426492, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 64, "horizon": 79, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614966.525206, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 64, "horizon": 79, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614967.1492522, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 64, "horizon": 79, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614967.2590358, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 64, "horizon": 79, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614967.45838, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 64, "horizon": 79, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614967.541621, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 65, "horizon": 80, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614968.166893, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 65, "horizon": 80, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614968.269669, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 65, "horizon": 80, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614968.372334, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 65, "horizon": 80, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614968.4733949, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 65, "horizon": 80, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614969.1085708, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 65, "horizon": 80, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614969.233598, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 65, "horizon": 80, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614969.36143, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 65, "horizon": 80, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614969.505943, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 66, "horizon": 81, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614970.135836, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 66, "horizon": 81, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614970.2371159, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 66, "horizon": 81, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614970.348424, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 66, "horizon": 81, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614970.451721, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 66, "horizon": 81, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614971.0701592, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 66, "horizon": 81, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614971.182621, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 66, "horizon": 81, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614971.3503091, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 66, "horizon": 81, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614971.482796, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 67, "horizon": 82, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614972.137623, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 67, "horizon": 82, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614972.2387881, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 67, "horizon": 82, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614972.338133, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 67, "horizon": 82, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614972.439455, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 67, "horizon": 82, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614973.065415, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 67, "horizon": 82, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614973.159845, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 67, "horizon": 82, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614973.376638, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 67, "horizon": 82, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614973.5139651, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 68, "horizon": 83, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614974.120264, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 68, "horizon": 83, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614974.212401, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 68, "horizon": 83, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614974.312392, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 68, "horizon": 83, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614974.408897, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 68, "horizon": 83, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614975.036727, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 68, "horizon": 83, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614975.1771362, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 68, "horizon": 83, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614975.350785, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 68, "horizon": 83, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614975.4815848, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 68, "horizon": 83, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614976.115919, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 69, "horizon": 84, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614976.222831, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 69, "horizon": 84, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614976.3283288, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 69, "horizon": 84, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614976.423286, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 69, "horizon": 84, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614977.072932, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 69, "horizon": 84, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614977.175849, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 69, "horizon": 84, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614977.3639538, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 69, "horizon": 84, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614977.481791, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 70, "horizon": 85, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614978.121145, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 70, "horizon": 85, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614978.213472, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 70, "horizon": 85, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614978.307654, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 70, "horizon": 85, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614978.397851, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 70, "horizon": 85, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614979.0148668, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 70, "horizon": 85, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614979.102319, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 70, "horizon": 85, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614979.2684338, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 70, "horizon": 85, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614979.4630568, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 71, "horizon": 86, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614980.101836, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 71, "horizon": 86, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614980.213289, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 71, "horizon": 86, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614980.306734, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 71, "horizon": 86, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614980.4053729, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 71, "horizon": 86, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614981.013111, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 71, "horizon": 86, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614981.1045399, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 71, "horizon": 86, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614981.247535, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 71, "horizon": 86, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614981.503506, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 72, "horizon": 87, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614982.132833, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 72, "horizon": 87, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614982.230866, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 72, "horizon": 87, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614982.316442, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 72, "horizon": 87, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614982.3984041, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 72, "horizon": 87, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614983.031757, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 72, "horizon": 87, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614983.129177, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 72, "horizon": 87, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614983.290507, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 72, "horizon": 87, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614983.466439, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 73, "horizon": 88, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614984.0985081, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 73, "horizon": 88, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614984.182048, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 73, "horizon": 88, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614984.273243, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 73, "horizon": 88, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614984.355466, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 73, "horizon": 88, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614984.958254, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 73, "horizon": 88, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614985.046688, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 73, "horizon": 88, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614985.170827, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 73, "horizon": 88, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614985.3540459, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 73, "horizon": 88, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614986.035104, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 74, "horizon": 89, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614986.121552, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 74, "horizon": 89, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614986.208113, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 74, "horizon": 89, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614986.315598, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 74, "horizon": 89, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614986.9288042, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 74, "horizon": 89, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614987.0278022, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 74, "horizon": 89, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614987.124244, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 74, "horizon": 89, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614987.272656, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 74, "horizon": 89, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614987.9131541, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 75, "horizon": 90, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614988.009094, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 75, "horizon": 90, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614988.103812, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 75, "horizon": 90, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614988.205927, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 75, "horizon": 90, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614988.841851, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 75, "horizon": 90, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614988.939274, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 75, "horizon": 90, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614989.038002, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 75, "horizon": 90, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614989.137992, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 75, "horizon": 90, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614989.783626, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 76, "horizon": 91, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614989.889482, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 76, "horizon": 91, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614989.972586, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 76, "horizon": 91, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614990.071734, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 76, "horizon": 91, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614990.6937249, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 76, "horizon": 91, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614990.784066, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 76, "horizon": 91, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614990.8694122, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 76, "horizon": 91, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614990.961922, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 76, "horizon": 91, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614991.563348, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 76, "horizon": 91, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614991.652299, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 77, "horizon": 92, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614991.744281, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 77, "horizon": 92, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614991.843429, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 77, "horizon": 92, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614992.452138, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 77, "horizon": 92, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614992.546153, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 77, "horizon": 92, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614992.623708, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 77, "horizon": 92, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614992.711482, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 77, "horizon": 92, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614993.382815, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 77, "horizon": 92, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614993.4869518, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 77, "horizon": 92, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614993.598944, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 78, "horizon": 93, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614993.685753, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 78, "horizon": 93, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614994.345975, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 78, "horizon": 93, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614994.439979, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 78, "horizon": 93, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614994.5369248, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 78, "horizon": 93, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614994.6396139, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 78, "horizon": 93, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614995.293675, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 78, "horizon": 93, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614995.43749, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 78, "horizon": 93, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614995.530896, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 78, "horizon": 93, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614995.634135, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 79, "horizon": 94, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614996.248085, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 79, "horizon": 94, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614996.338275, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 79, "horizon": 94, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614996.430201, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 79, "horizon": 94, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614996.520701, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 79, "horizon": 94, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614997.146102, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 79, "horizon": 94, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614997.270638, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 79, "horizon": 94, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614997.497665, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 79, "horizon": 94, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614997.6039958, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 80, "horizon": 95, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614998.2266638, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 80, "horizon": 95, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614998.325762, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 80, "horizon": 95, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614998.4240682, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 80, "horizon": 95, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614998.546724, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 80, "horizon": 95, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614999.1734731, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 80, "horizon": 95, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614999.311431, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 80, "horizon": 95, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614999.4829462, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 80, "horizon": 95, "adopted": {"3": 6, "7": 56}}
+{"t": 1797614999.606111, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 81, "horizon": 96, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615000.2497432, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 81, "horizon": 96, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615000.352231, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 81, "horizon": 96, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615000.45044, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 81, "horizon": 96, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615000.553223, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 81, "horizon": 96, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615001.1986299, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 81, "horizon": 96, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615001.34532, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 81, "horizon": 96, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615001.4739258, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 81, "horizon": 96, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615001.584666, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 82, "horizon": 97, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615002.2121449, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 82, "horizon": 97, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615002.298358, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 82, "horizon": 97, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615002.39251, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 82, "horizon": 97, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615002.489804, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 82, "horizon": 97, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615003.131534, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 82, "horizon": 97, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615003.248058, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 82, "horizon": 97, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615003.413752, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 82, "horizon": 97, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615003.510339, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 83, "horizon": 98, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615004.153688, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 83, "horizon": 98, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615004.234637, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 83, "horizon": 98, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615004.321353, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 83, "horizon": 98, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615004.405581, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 83, "horizon": 98, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615005.04658, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 83, "horizon": 98, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615005.1465302, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 83, "horizon": 98, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615005.276621, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 83, "horizon": 98, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615005.430897, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 84, "horizon": 99, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615006.1379461, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 84, "horizon": 99, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615006.227363, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 84, "horizon": 99, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615006.34008, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 84, "horizon": 99, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615006.438271, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 84, "horizon": 99, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615007.081645, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 84, "horizon": 99, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615007.199328, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 84, "horizon": 99, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615007.359027, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 84, "horizon": 99, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615007.482112, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 85, "horizon": 100, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615008.099065, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 85, "horizon": 100, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615008.187595, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 85, "horizon": 100, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615008.279535, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 85, "horizon": 100, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615008.377559, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 85, "horizon": 100, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615009.03908, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 85, "horizon": 100, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615009.119806, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 85, "horizon": 100, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615009.280142, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 85, "horizon": 100, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615009.435503, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 86, "horizon": 101, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615010.0736158, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 86, "horizon": 101, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615010.1444962, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 86, "horizon": 101, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615010.223945, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 86, "horizon": 101, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615010.31133, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 86, "horizon": 101, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615010.9285178, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 86, "horizon": 101, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615011.0307431, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 86, "horizon": 101, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615011.132467, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 86, "horizon": 101, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615011.242157, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 86, "horizon": 101, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615011.890961, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 87, "horizon": 102, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615011.989459, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 87, "horizon": 102, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615012.0854368, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 87, "horizon": 102, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615012.191608, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 87, "horizon": 102, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615012.8341608, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 87, "horizon": 102, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615012.933355, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 87, "horizon": 102, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615013.035865, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 87, "horizon": 102, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615013.140974, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 87, "horizon": 102, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615013.7609558, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 88, "horizon": 103, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615013.8564448, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 88, "horizon": 103, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615013.936264, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 88, "horizon": 103, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615014.014925, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 88, "horizon": 103, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615014.6481411, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 88, "horizon": 103, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615014.747519, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 88, "horizon": 103, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615014.851949, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 88, "horizon": 103, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615014.949777, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 88, "horizon": 103, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615015.5591931, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 88, "horizon": 103, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615015.646261, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 89, "horizon": 104, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615015.752081, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 89, "horizon": 104, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615015.852831, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 89, "horizon": 104, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615016.484143, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 89, "horizon": 104, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615016.578939, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 89, "horizon": 104, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615016.6851609, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 89, "horizon": 104, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615016.7806349, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 89, "horizon": 104, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615017.48635, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 89, "horizon": 104, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615017.6034071, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 90, "horizon": 105, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615017.698118, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 90, "horizon": 105, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615017.783555, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 90, "horizon": 105, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615018.4289122, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 90, "horizon": 105, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615018.537136, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 90, "horizon": 105, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615018.6385128, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 90, "horizon": 105, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615018.737795, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 90, "horizon": 105, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615019.478091, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 90, "horizon": 105, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615019.62434, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 91, "horizon": 106, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615019.7134368, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 91, "horizon": 106, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615019.824054, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 91, "horizon": 106, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615020.469595, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 91, "horizon": 106, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615020.580559, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 91, "horizon": 106, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615020.6826088, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 91, "horizon": 106, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615020.782603, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 91, "horizon": 106, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615021.577833, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 91, "horizon": 106, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615021.686917, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 92, "horizon": 107, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615021.788946, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 92, "horizon": 107, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615021.8870678, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 92, "horizon": 107, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615022.519256, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 92, "horizon": 107, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615022.61984, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 92, "horizon": 107, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615022.717891, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 92, "horizon": 107, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615022.8284988, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 92, "horizon": 107, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615023.678528, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 93, "horizon": 108, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615023.768988, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 93, "horizon": 108, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615023.865126, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 93, "horizon": 108, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615023.9709399, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 93, "horizon": 108, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615024.5993128, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 93, "horizon": 108, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615024.704212, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 93, "horizon": 108, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615024.804058, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 93, "horizon": 108, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615024.904314, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 93, "horizon": 108, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615025.6613498, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 94, "horizon": 109, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615025.74914, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 94, "horizon": 109, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615025.8526132, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 94, "horizon": 109, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615025.9423091, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 94, "horizon": 109, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615026.56608, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 94, "horizon": 109, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615026.656163, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 94, "horizon": 109, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615026.7545102, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 94, "horizon": 109, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615026.8539991, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 94, "horizon": 109, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615027.559916, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 94, "horizon": 109, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615027.651606, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 95, "horizon": 110, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615027.74431, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 95, "horizon": 110, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615027.843147, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 95, "horizon": 110, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615028.4718878, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 95, "horizon": 110, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615028.567359, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 95, "horizon": 110, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615028.6718562, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 95, "horizon": 110, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615028.8288178, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 95, "horizon": 110, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615029.58127, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 95, "horizon": 110, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615029.706016, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 96, "horizon": 111, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615029.788372, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 96, "horizon": 111, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615029.8623302, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 96, "horizon": 111, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615030.5080462, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 96, "horizon": 111, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615030.6084428, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 96, "horizon": 111, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615030.707474, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 96, "horizon": 111, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615030.80878, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 96, "horizon": 111, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615031.598183, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 97, "horizon": 112, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615031.6755881, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 97, "horizon": 112, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615031.760054, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 97, "horizon": 112, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615031.844182, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 97, "horizon": 112, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615032.4509828, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 97, "horizon": 112, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615032.545608, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 97, "horizon": 112, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615032.635205, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 97, "horizon": 112, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615032.720103, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 97, "horizon": 112, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615033.54528, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 97, "horizon": 112, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615033.703586, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 98, "horizon": 113, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615033.8475652, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 98, "horizon": 113, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615033.9347992, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 98, "horizon": 113, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615034.571362, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 98, "horizon": 113, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615034.674027, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 98, "horizon": 113, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615034.778111, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 98, "horizon": 113, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615034.881838, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 98, "horizon": 113, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615035.5473459, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 98, "horizon": 113, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615035.6442292, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 99, "horizon": 114, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615035.731755, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 99, "horizon": 114, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615035.832045, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 99, "horizon": 114, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615036.474559, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 99, "horizon": 114, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615036.576894, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 99, "horizon": 114, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615036.675796, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 99, "horizon": 114, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615036.777283, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 99, "horizon": 114, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615037.672239, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 100, "horizon": 115, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615037.755486, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 100, "horizon": 115, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615037.854474, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 100, "horizon": 115, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615037.950119, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 100, "horizon": 115, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615038.6520078, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 100, "horizon": 115, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615038.7468648, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 100, "horizon": 115, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615038.848453, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 100, "horizon": 115, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615038.950381, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 100, "horizon": 115, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615039.6341052, "api": "http://127.0.0.1:28900", "registry": [3, 7], "rootFinal": 101, "horizon": 116, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615039.7350998, "api": "http://127.0.0.1:28901", "registry": [3, 7], "rootFinal": 101, "horizon": 116, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615039.835435, "api": "http://127.0.0.1:28902", "registry": [3, 7], "rootFinal": 101, "horizon": 116, "adopted": {"3": 6, "7": 56}}
+{"t": 1797615039.941296, "api": "http://127.0.0.1:28903", "registry": [3, 7], "rootFinal": 101, "horizon": 116, "adopted": {"3": 6, "7": 56}}
