@@ -320,3 +320,59 @@ func TestTrackConflictingCreditDoesNotReachFinal(t *testing.T) {
 		t.Fatalf("conflicting credit: %s %v", out, err)
 	}
 }
+
+// TestTrackRejectsInconsistentAdjacentCredit: a credited view must show the
+// source hop sent and the target hop credited at a strictly later slot
+// (K > 0), and only known statuses count. None of these views may reach
+// arrived or final, or keep a final flag; the untouched view reaches both.
+func TestTrackRejectsInconsistentAdjacentCredit(t *testing.T) {
+	base := func() gateway.TransferStatus {
+		return adjacent(gateway.TransferCredited, true, 2, [2]string{"A", "B"}, [2]string{}, [2]string{})
+	}
+	variants := map[string]func(until string) gateway.TransferStatus{
+		"target slot equals source": func(string) gateway.TransferStatus { v := base(); v.Hops[1].Slot = 3; return v },
+		"target slot before source": func(string) gateway.TransferStatus { v := base(); v.Hops[1].Slot = 2; return v },
+		"target role sent":          func(string) gateway.TransferStatus { v := base(); v.Hops[1].Role = "sent"; return v },
+		"status is the waited stage": func(until string) gateway.TransferStatus {
+			v := base()
+			v.Status, v.Final, v.Hops = until, false, nil
+			return v
+		},
+	}
+	dir, _ := keystoreWith(t, "alice")
+	f := newFixture(t, 2)
+	track := func(v gateway.TransferStatus, until string) (gateway.Tracking, string, error) {
+		stub := &gatewayStub{f: f, transfers: []gateway.TransferStatus{v}}
+		out, err := runWith(t, stub, dir, "alice", "track", "--origin", "1", "--id", v.Tx, "--wait", "--until", until, "--observe-timeout", "100ms")
+		var tr gateway.Tracking
+		if err == nil {
+			err = json.Unmarshal([]byte(out), &tr)
+		}
+		return tr, out, err
+	}
+	for name, mutate := range variants {
+		for _, until := range []string{"arrived", "final"} {
+			tr, out, err := track(mutate(until), until)
+			if err != nil || tr.Reached || tr.Stage != gateway.TransferIncomplete || tr.Status.Status != gateway.TransferIncomplete || tr.Status.Final {
+				t.Fatalf("%s --until %s: %s %v", name, until, out, err)
+			}
+			for i, h := range tr.Status.Hops {
+				if i > 0 && (h.Verified || h.Final) {
+					t.Fatalf("%s --until %s kept the target hop: %s", name, until, out)
+				}
+			}
+		}
+	}
+	for _, until := range []string{"arrived", "final"} {
+		tr, out, err := track(base(), until)
+		if err != nil || !tr.Reached || tr.Stage != "final" || !tr.Status.Final {
+			t.Fatalf("consistent credit --until %s: %s %v", until, out, err)
+		}
+	}
+	// A credit with only the source hop never had a target to verify.
+	v := base()
+	v.Hops = v.Hops[:1]
+	if s := v.Stage(); s != gateway.TransferIncomplete {
+		t.Fatalf("one-hop credit: %s", s)
+	}
+}

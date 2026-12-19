@@ -47,8 +47,8 @@ func (s TransferStatus) Stage() string {
 		if len(s.Hops) < 2 || s.Hops[0].Shard != s.Origin || s.Hops[len(s.Hops)-1].Shard != s.Dst {
 			return TransferIncomplete
 		}
-		for _, h := range s.Hops {
-			if !h.Verified || !h.Found || h.Block == "" || h.Error != "" || h.Conflict != "" || (s.Final && !h.Final) {
+		for i, h := range s.Hops {
+			if s.badHop(i) || (s.Final && !h.Final) {
 				return TransferIncomplete
 			}
 		}
@@ -57,12 +57,43 @@ func (s TransferStatus) Stage() string {
 		}
 		return "arrived"
 	case TransferInFlight:
-		if len(s.Hops) > 0 && s.Hops[0].Verified {
+		if len(s.Hops) > 0 && s.Hops[0].Shard == s.Origin && !s.badHop(0) {
 			return "included"
 		}
 		return TransferInFlight
+	case TransferUnknown, TransferIncomplete:
+		return s.Status
 	}
-	return s.Status
+	// Never pass an unrecognised status through: "arrived" or "final" from
+	// the gateway is not evidence.
+	return TransferIncomplete
+}
+
+// badHop reports hop i of a credit as unproven or contradictory. Besides the
+// shard's own record (found in a block, no read error, no conflict) the
+// route must be consistent (2026-12-16 architecture, K > 0): the first hop
+// sent the message, the last one credited it, any hop between forwarded it,
+// and every hop was processed strictly after the previous one.
+func (s TransferStatus) badHop(i int) bool {
+	h := s.Hops[i]
+	if !h.Verified || !h.Found || h.Block == "" || h.Error != "" || h.Conflict != "" {
+		return true
+	}
+	role := "forwarded"
+	switch i {
+	case 0:
+		role = "sent"
+	case len(s.Hops) - 1:
+		role = TransferCredited
+	}
+	if h.Role != role {
+		return true
+	}
+	if i == 0 {
+		return false
+	}
+	p := s.Hops[i-1]
+	return h.Slot <= p.Slot || (h.ActualSlot != 0 && p.ActualSlot != 0 && h.ActualSlot <= p.ActualSlot)
 }
 
 // stageRank orders stages for --until.
@@ -100,12 +131,13 @@ func (g *Gateway) Transfer(ctx context.Context, origin uint64, tx string) (Trans
 	if out.Origin != origin || !strings.EqualFold(out.Tx, tx) {
 		return TransferStatus{}, fmt.Errorf("gateway answered transfer %d/%s for %d/%s", out.Origin, out.Tx, origin, tx)
 	}
-	if out.Status == TransferCredited && out.Stage() == TransferIncomplete {
+	if out.Stage() == TransferIncomplete && out.Status != TransferIncomplete {
+		// A rejected credit or an unrecognised status: report it as
+		// incomplete and withdraw what its contradictory hops claimed.
 		out.Status, out.Final = TransferIncomplete, false
 		for i := range out.Hops {
-			h := &out.Hops[i]
-			if h.Error != "" || h.Conflict != "" || !h.Found || h.Block == "" {
-				h.Verified, h.Final = false, false
+			if out.badHop(i) {
+				out.Hops[i].Verified, out.Hops[i].Final = false, false
 			}
 		}
 	}
