@@ -134,3 +134,45 @@ func TestSelfTransferAndInvalidStateTransitions(t *testing.T) {
 		t.Fatal("overflow accepted")
 	}
 }
+
+func TestBatchReceiptOrderAndFailureIsolation(t *testing.T) {
+	ctx := t.Context()
+	key := ed25519.NewKeyFromSeed(make([]byte, 32))
+	sender := asset.AddressOf(key.Public().(ed25519.PublicKey))
+	e := testEngine(t, "batch", assetcap.Allocation{Address: sender, Amount: assetcap.Units(100)})
+	state, err := e.Genesis(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transfer := func(n uint64) core.Transaction {
+		return signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: n, Fee: assetcap.Units(n), Payload: &TransferPayload{To: assetcap.Address{1}, Amount: assetcap.Units(10)}})
+	}
+	first, second, missing := transfer(1), transfer(2), transfer(3)
+	for _, tc := range []struct {
+		tx          core.Transaction
+		disposition core.TransactionDisposition
+	}{{first, core.TransactionRejected}, {missing, core.TransactionDeferred}} {
+		out, err := e.Execute(ctx, modeltest.Reader(state), []core.Transaction{first, tc.tx})
+		var failure *core.TransactionError
+		if !errors.As(err, &failure) || failure.TransactionID != tc.tx.ID() || failure.Disposition != tc.disposition {
+			t.Fatalf("wrong transaction error: %v", err)
+		}
+		if len(out.Receipts)+len(out.Writes)+len(out.Deletes)+len(out.Effects) != 0 {
+			t.Fatal("partial transition returned")
+		}
+	}
+	txs := []core.Transaction{first, second}
+	out, err := e.Execute(ctx, modeltest.Reader(state), txs)
+	if err != nil || len(out.Receipts) != len(txs) {
+		t.Fatalf("receipts: %v, %v", out.Receipts, err)
+	}
+	for i, r := range out.Receipts {
+		receipt, err := DecodeReceipt(r.Data)
+		if err != nil || r.TransactionID != txs[i].ID() || receipt.Status != StatusSuccess || receipt.Fee != assetcap.Units(uint64(i+1)) {
+			t.Fatalf("receipt %d: %+v %v", i, r, err)
+		}
+	}
+	if fees, err := asset.Fees(out); err != nil || fees != assetcap.Units(3) {
+		t.Fatalf("fees %v: %v", fees, err)
+	}
+}
