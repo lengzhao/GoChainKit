@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	sc "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	api "github.com/lengzhao/GoChainKit/internal/transferapi"
@@ -127,11 +128,24 @@ func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 	if m.Platform != g.view().mf.PlatformID() || m.Origin != s.Origin || hex.EncodeToString(m.OriginTx[:]) != s.Tx {
 		return
 	}
-	t, e := sc.DecodeTransfer(m.Payload)
-	if e != nil {
-		return
+	// A cross-shard registration moves its bond like a transfer; the
+	// destination's outcome (registered or credited back) is its election
+	// message result.
+	var amount assetcap.Amount
+	if m.Kind == sc.KindCandidate {
+		reg, e := sc.DecodeRegistration(m.Payload)
+		if e != nil {
+			return
+		}
+		amount = reg.Amount
+	} else {
+		t, e := sc.DecodeTransfer(m.Payload)
+		if e != nil {
+			return
+		}
+		amount = t.Amount
 	}
-	s.Amount, s.Dst = t.Amount, m.Dst
+	s.Amount, s.Dst = amount, m.Dst
 	if m.NextHop != m.Dst || !slices.Contains(g.view().mf.Neighbors(s.Origin), m.Dst) {
 		src.Error = "only adjacent transfers are supported"
 		return

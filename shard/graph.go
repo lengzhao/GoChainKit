@@ -376,6 +376,14 @@ func shardGraph(mf *Manifest, id uint64, member string, dir string, ep Endpoint)
 		p["consensus"].(map[string]any)["deps"].(map[string]string)["producer"] = "producer"
 		node := p["node"].(map[string]any)["deps"].(map[string]any)
 		node["workers"] = append(node["workers"].([]string), "voter")
+	} else if Governed(mf) {
+		// An elected set may consist of keys that only know the full nodes
+		// they synced from. Votes travel between voters, so every full node
+		// of a governed shard relays and aggregates them without signing;
+		// otherwise newly elected members never see each other's votes.
+		p["voter"] = plugin("protocol/composed/poa/voter", nil, m("choice", "choice", "ledger", "ledger", "router", "router", "rules", "rule", "inputs", "protocol"))
+		node := p["node"].(map[string]any)["deps"].(map[string]any)
+		node["workers"] = append(node["workers"].([]string), "voter")
 	}
 	// Shard mode (protocol.md D4–D8, cross-shard.md D9–D11): the model
 	// rejects misdirected transactions, sends cross-shard transfers to its

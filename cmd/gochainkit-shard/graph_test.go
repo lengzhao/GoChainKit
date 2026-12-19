@@ -174,6 +174,14 @@ func TestConfigCandidateOutsideManifest(t *testing.T) {
 	if _, ok := u["s2-producer"]; ok {
 		t.Fatal("candidate signs a shard it did not register on")
 	}
+	// It relays and aggregates shard 2's votes without signing them, so an
+	// elected set that knows only full nodes still forms certificates.
+	if u["s2-voter"] != "protocol/composed/poa/voter" {
+		t.Fatalf("no relay voter on the governed follower shard: %v", u)
+	}
+	if _, ok := g["s2-voter"].(map[string]any)["deps"].(map[string]string)["signer"]; ok {
+		t.Fatal("relay voter signs")
+	}
 	if p := g["s1-protocol"].(map[string]any)["config"].(map[string]any)["producer"]; p != hex.EncodeToString([]byte("newcomer")) {
 		t.Fatalf("producer header %v", p)
 	}
