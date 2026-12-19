@@ -87,7 +87,7 @@ func NewLibp2p(cfg Config, d Deps) (*Transport, error) {
 		return nil, err
 	}
 	if cfg.MaxMessageBytes == 0 {
-		// 8 MiB carries a lone 4 MiB block in a sync page (base64 in JSON).
+		// 8 MiB carries a lone 4 MiB block in a CBOR sync page with metadata.
 		cfg.MaxMessageBytes = 8 << 20
 	}
 	if cfg.MaxMessageBytes < 128 || cfg.MaxMessageBytes > 32<<20 {

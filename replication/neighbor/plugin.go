@@ -531,7 +531,7 @@ type Head struct {
 	Finalized uint64 `json:"finalized"`
 }
 
-func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	out := Status{Shard: s.cfg.Shard, Mode: "full", Heads: []Head{}}
 	if s.d.Neighbors != nil {
 		if len(s.d.Neighbors.cfg.Trust.Nodes) > 0 {
@@ -547,7 +547,7 @@ func (s *Server) status(w http.ResponseWriter, _ *http.Request) {
 			}
 		}
 	}
-	reply(w, out, nil)
+	reply(w, r, out, nil)
 }
 
 var _ httpcap.RouteProvider = (*Server)(nil)
