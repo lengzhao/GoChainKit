@@ -647,19 +647,24 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 	if a.Nonce == ^uint64(0) || t.Nonce <= a.Nonce {
 		return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("nonce already consumed")}
 	}
-	if err := e.admitRules(prepared, execution); err != nil {
+	rule, err := e.feesAt(execution)
+	if err == nil {
+		err = e.checkFee(t, call, rule)
+	}
+	var b *shardcap.Block
+	if err == nil {
+		b, err = e.block(execution)
+	}
+	if err != nil {
 		return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 	}
-	if call != nil {
-		if b, err := e.block(execution); err == nil && b != nil {
-			rule, _ := e.feesAt(execution)
-			if err = e.native.Preflight(ctx, s, tx, *call, rule, b, t.Nonce == a.Nonce+1); err != nil {
-				return core.Admission{}, err
-			}
+	if call != nil && b != nil {
+		if err = e.native.Preflight(ctx, s, tx, *call, rule, b, t.Nonce == a.Nonce+1); err != nil {
+			return core.Admission{}, err
 		}
 	}
 	out := core.Admission{Sender: string(sender[:]), Gap: t.Nonce - a.Nonce - 1}
-	cost := tx.(*transaction).cost
+	cost := prepared.cost
 	out.Deferred = out.Gap != 0 || a.Balance.Less(cost)
 	return out, nil
 }

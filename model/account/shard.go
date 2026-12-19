@@ -138,21 +138,6 @@ func (e *Engine) block(env model.ExecutionContext) (*shardcap.Block, error) {
 
 func addAmount(a, b assetcap.Amount) (assetcap.Amount, error) { return a.Add(b) }
 
-// admitRules applies the height- and layout-dependent rules a pool can check
-// against the next block: the fee in force and, for a cross-shard transfer,
-// its route.
-func (e *Engine) admitRules(t *transaction, next model.ExecutionContext) error {
-	rule, err := e.feesAt(next)
-	if err != nil {
-		return err
-	}
-	if err := e.checkFee(t.value, t.native, rule); err != nil {
-		return err
-	}
-	_, err = e.block(next)
-	return err
-}
-
 // OutboundEnvelopes implements cap/shard.Outbound: the envelopes one block's
 // receipts send, in execution order.
 func (e *Engine) OutboundEnvelopes(receipts []core.Receipt) ([]shardcap.Envelope, error) {

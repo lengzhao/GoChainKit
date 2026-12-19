@@ -67,7 +67,16 @@ type NativeInput struct {
 	Args   json.RawMessage
 }
 
+type feePolicy uint8
+
+const (
+	localFee feePolicy = iota
+	routedFee
+	noMinimum
+)
+
 type method struct {
+	fee      feePolicy
 	contract SystemContract
 
 	args func() any
@@ -76,17 +85,17 @@ type method struct {
 func argument[T any]() any { return new(T) }
 
 var methods = map[string]method{
-	"Transfer":          {CrossShard, argument[TransferArgs]},
-	"CreateShard":       {ShardManager, argument[CreatePayload]},
-	"SetCreateFee":      {Governance, argument[SetCreateFeeArgs]},
-	"Stake":             {Election, argument[StakeArgs]},
-	"Unstake":           {Election, argument[StakeArgs]},
-	"Vote":              {Election, argument[VoteArgs]},
-	"RegisterCandidate": {Election, argument[CandidatePayload]},
-	"Delegate":          {Election, argument[DelegatePayload]},
-	"Unbond":            {Election, argument[UnbondPayload]},
-	"Redeem":            {Election, argument[RedeemPayload]},
-	"Resign":            {Election, argument[struct{}]},
+	"Transfer":          {routedFee, CrossShard, argument[TransferArgs]},
+	"CreateShard":       {localFee, ShardManager, argument[CreatePayload]},
+	"SetCreateFee":      {localFee, Governance, argument[SetCreateFeeArgs]},
+	"Stake":             {noMinimum, Election, argument[StakeArgs]},
+	"Unstake":           {noMinimum, Election, argument[StakeArgs]},
+	"Vote":              {noMinimum, Election, argument[VoteArgs]},
+	"RegisterCandidate": {localFee, Election, argument[CandidatePayload]},
+	"Delegate":          {routedFee, Election, argument[DelegatePayload]},
+	"Unbond":            {localFee, Election, argument[UnbondPayload]},
+	"Redeem":            {localFee, Election, argument[RedeemPayload]},
+	"Resign":            {localFee, Election, argument[struct{}]},
 }
 
 type Invocation struct {
@@ -180,14 +189,23 @@ func (t Invocation) Cost() (assetcap.Amount, error) {
 	}
 	return t.Amount().Add(t.Fee)
 }
+func (t Invocation) routed() bool {
+	return t.spec.fee == routedFee && t.Destination() != nil
+}
+
+// MinimumFee is shared by wallet quotes and on-chain validation.
+func (t Invocation) MinimumFee(rule FeeRule) assetcap.Amount {
+	if t.spec.fee == noMinimum {
+		return assetcap.Amount{}
+	}
+	if t.routed() {
+		return rule.CrossTransfer
+	}
+	return rule.Transfer
+}
+
 func (t Invocation) CheckFee(rule FeeRule) error {
-	if t.isGovernance() {
-		return nil
-	}
-	min := rule.Transfer
-	if (t.Method == "Delegate" || t.Method == "Transfer") && t.Destination() != nil {
-		min = rule.CrossTransfer
-	}
+	min := t.MinimumFee(rule)
 	if t.Fee.Less(min) {
 		return fmt.Errorf("fee %s below this chain's minimum %s", t.Fee, min)
 	}
@@ -272,7 +290,7 @@ func (e *Engine) Preflight(ctx context.Context, s core.StateReader, tx core.Tran
 			return &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 		}
 	}
-	if (t.Method == "Delegate" || t.Method == "Transfer") && t.Destination() != nil {
+	if t.routed() {
 		dst := *t.Destination()
 		m, err := b.Layout.Route(b.Slot, [shardcap.HashSize]byte{}, dst, shardcap.Call{From: t.spec.contract.Address(), Contract: t.spec.contract.Address(), Input: []byte{1}}.Encode())
 		if err == nil && m.NextHop != dst {

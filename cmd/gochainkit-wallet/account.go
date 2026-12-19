@@ -112,21 +112,7 @@ type PlatformShard struct {
 // ChainFees is one chain's fee table entry (protocol.md 各链独立定价): the
 // minimum Fee of a local and a cross-shard transfer and the contract gas
 // price, in force from local height From. Only the executing chain charges.
-type ChainFees struct {
-	From          uint64          `json:"from"`
-	Transfer      assetcap.Amount `json:"transfer"`
-	CrossTransfer assetcap.Amount `json:"crossTransfer"`
-	GasPrice      assetcap.Amount `json:"gasPrice"`
-}
-
-// gasPrice is the chain's contract gas price; zero keeps the default
-// schedule's price.
-func (f ChainFees) gasPrice() assetcap.Amount {
-	if f.GasPrice.IsZero() {
-		return account.DefaultGasSchedule.GasPrice
-	}
-	return f.GasPrice
-}
+type ChainFees = account.FeeRule
 
 // Quote is the minimum Fee of t on chain shard: the chain's transfer or
 // cross-shard minimum, or GasLimit × gas price for contracts.
@@ -136,20 +122,18 @@ func (p *Platform) Quote(shard uint64, t account.Transaction) (assetcap.Amount, 
 		return assetcap.Amount{}, fmt.Errorf("shard %d not in platform (shards %v)", shard, p.ids())
 	}
 	f := ps.Fees
-	if t.CrossTransfer() {
-		return f.CrossTransfer, nil
-	}
 	if call, ok := t.Native(); ok {
-		if call.Method == "Delegate" && call.Destination() != nil {
-			return f.CrossTransfer, nil
-		}
-		return f.Transfer, nil
+		return call.MinimumFee(f), nil
 	}
 	switch t.Kind {
 	case account.KindTransfer:
 		return f.Transfer, nil
 	case account.KindDeploy, account.KindCall:
-		q, err := f.gasPrice().MulUint64(t.Gas())
+		price := f.GasPrice
+		if price.IsZero() {
+			price = account.DefaultGasSchedule.GasPrice
+		}
+		q, err := price.MulUint64(t.Gas())
 		if err != nil {
 			return assetcap.Amount{}, errors.New("gas × gas price overflows")
 		}
