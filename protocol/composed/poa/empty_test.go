@@ -4,12 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"net/http/httptest"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/system"
 
@@ -110,7 +111,7 @@ func TestEmptyBlockRules(t *testing.T) {
 	certified := cloneEnv(e)
 	f, _ := HeaderFinality(certified)
 	f.Certificate = &Certificate{Vote: Vote{Source: f.Justified, Target: checkpointOf(pe)}}
-	certified.Header.Finality, _ = json.Marshal(f)
+	certified.Header.Finality, _ = wirecodec.Marshal(f)
 	if err := n.choice.ValidateFinality(c.ctx, pe, certified); err == nil {
 		t.Fatal("empty block with a certificate accepted")
 	}

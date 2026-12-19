@@ -18,6 +18,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+
 	"github.com/lengzhao/GoChainKit/model/system"
 
 	"github.com/lengzhao/GoChainKit/internal/asset"
@@ -80,8 +83,8 @@ func rootHead(ctx context.Context, c client, api string) (uint64, error) {
 	if e != nil {
 		return 0, e
 	}
-	var b struct{ Header struct{ Height uint64 } }
-	if e = json.Unmarshal(raw, &b); e != nil {
+	var b composed.Envelope
+	if e = wirecodec.Unmarshal(raw, &b); e != nil {
 		return 0, e
 	}
 	return b.Header.Height, nil

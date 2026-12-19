@@ -3,13 +3,13 @@ package poa
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
 
@@ -165,7 +165,7 @@ func (v *Voter) pace(ctx context.Context, head core.ID) error {
 
 func (v *Voter) serveTimeout(ctx context.Context, _ string, raw []byte) ([]byte, error) {
 	var st SignedTimeout
-	if e := jsoncodec.Strict(raw, &st); e != nil {
+	if e := wirecodec.Unmarshal(raw, &st); e != nil {
 		return nil, fmt.Errorf("timeout: %w", e)
 	}
 	fresh, e := v.ReceiveTimeout(ctx, st)
@@ -279,7 +279,7 @@ func (v *Voter) sendTimeouts(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case st := <-v.toutbox:
-			raw, e := json.Marshal(st)
+			raw, e := wirecodec.Marshal(st)
 			if e != nil {
 				continue
 			}

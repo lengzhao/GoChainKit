@@ -159,7 +159,7 @@ func Graph(mf *Manifest, id uint64, member string, n Node) (map[string]any, erro
 	}
 	// Registrations of finalized root blocks grow the topology of every
 	// shard; the expander assembles the shards they create (§3).
-	p["topology"] = plugin("shard/topology", map[string]any{"manifest": string(manifest), "file": filepath.Join(n.Directory, "topology.json")}, nil)
+	p["topology"] = plugin("shard/topology", map[string]any{"manifest": string(manifest), "file": filepath.Join(n.Directory, "topology.cbor")}, nil)
 	var prefixes []string
 	endpoints := map[string]string{}
 	for _, j := range mf.IDs() {
@@ -315,7 +315,7 @@ func (g graphScope) shardGraph(mf *Manifest, id uint64, member string, dir strin
 	network := mf.Network(id)
 	p := map[string]any{
 		"members":     membersPlugin(mf, s),
-		"rule":        g.plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": gt, "slotSeconds": mf.SlotSeconds, "emptyBlocks": true, "evidenceFile": filepath.Join(dir, "block-evidence.jsonl")}, m("members", "members", "verifier", "verifier")),
+		"rule":        g.plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": gt, "slotSeconds": mf.SlotSeconds, "emptyBlocks": true, "evidenceFile": filepath.Join(dir, "block-evidence.cborseq")}, m("members", "members", "verifier", "verifier")),
 		"choice":      g.plugin("protocol/composed/poa/choice", nil, m("members", "members", "verifier", "verifier")),
 		"protocol":    g.plugin("protocol/composed", map[string]any{"network": network, "genesisTime": gt, "producer": hex.EncodeToString([]byte(member)), "stateCommitment": mf.StateCommitment}, m("model", "model", "rule", "rule", "choice", "choice")),
 		"backend":     g.plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(dir, "chain.db")}, nil),
@@ -346,7 +346,7 @@ func (g graphScope) shardGraph(mf *Manifest, id uint64, member string, dir strin
 		if e := Signs(mf, s, member); e != nil {
 			return nil, e
 		}
-		p["producer"] = g.plugin("protocol/composed/poa/sealer", map[string]any{"slotFile": filepath.Join(dir, "sealer-slot.json")}, m("rule", "rule", "signer", "signer", "observer", "metrics"))
+		p["producer"] = g.plugin("protocol/composed/poa/sealer", map[string]any{"slotFile": filepath.Join(dir, "sealer-slot.cbor")}, m("rule", "rule", "signer", "signer", "observer", "metrics"))
 		p["consensus"].(map[string]any)["deps"].(map[string]string)["producer"] = g.name("producer")
 	}
 	// Shard mode (protocol.md D4–D8, cross-shard.md D9–D11): the model

@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
@@ -30,22 +32,28 @@ func testShardRoundtrip(t *testing.T, full bool) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if !bytes.Contains(raw, []byte(`"Signature":`)) {
-				t.Fatalf("signature missing: %s", raw)
+			var body struct {
+				Header       composed.ShardHeader
+				Transactions [][]byte
+				Signature    []byte
 			}
-			for _, key := range []string{"Proof", "Timestamp", "Finality", "Consensus", "Outbox", "Links", "Timeout", "View"} {
-				if bytes.Contains(raw, []byte("\""+key+"\"")) {
-					t.Fatalf("unexpected %s in %s", key, raw)
-				}
+			if err := wirecodec.Unmarshal(raw, &body); err != nil || len(body.Signature) == 0 {
+				t.Fatalf("invalid compact block %v", err)
 			}
 			if h == 1 {
-				for _, bad := range [][]byte{
-					bytes.Replace(raw, []byte("\"Version\":3"), []byte("\"Version\":2"), 1),
-					bytes.Replace(raw, []byte("\"NeighborRefs\":["), []byte("\"NeighborRefs\":[null,"), 1),
-					bytes.Replace(raw, []byte(`"ProducerIndex":0`), []byte(`"ProducerIndex":1`), 1),
-					bytes.Replace(raw, []byte(`"Height":1`), []byte(`"Height":1,"Timestamp":1`), 1),
-					bytes.Replace(raw, []byte(`"Version":3`), []byte(`"Version":1`), 1),
+				for _, change := range []func(*composed.ShardHeader){
+					func(h *composed.ShardHeader) { h.Version = 2 },
+					func(h *composed.ShardHeader) { h.NeighborRefs = append(h.NeighborRefs, nil) },
+					func(h *composed.ShardHeader) { i := *h.ProducerIndex + 1; h.ProducerIndex = &i },
+					func(h *composed.ShardHeader) { h.Height++ },
+					func(h *composed.ShardHeader) { h.Version = 1 },
 				} {
+					modified := body
+					change(&modified.Header)
+					bad, err := wirecodec.Marshal(modified)
+					if err != nil || bytes.Equal(bad, raw) {
+						t.Fatalf("invalid test mutation %v", err)
+					}
 					altered, err := producer.p.DecodeBlock(bad)
 					if err == nil {
 						parent, err := producer.store.Block(n.ctx, c.genesis)

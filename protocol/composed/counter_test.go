@@ -3,11 +3,12 @@ package composed_test
 import (
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
@@ -172,7 +173,7 @@ func (m identityCounter) ExecuteInContext(ctx context.Context, s core.StateReade
 	if e != nil {
 		return model.Transition{}, e
 	}
-	data, e := json.Marshal(header.Header)
+	data, e := wirecodec.Marshal(header.Header)
 	if e != nil {
 		return model.Transition{}, e
 	}

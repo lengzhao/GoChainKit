@@ -6,15 +6,15 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/protocol/internal/scheme"
 
 	"math"
@@ -71,7 +71,7 @@ func DoubleHash(data []byte) []byte {
 	return bytes.Clone(b[:])
 }
 func (e Envelope) ID() core.ID {
-	data, err := json.Marshal(e.Header)
+	data, err := wirecodec.Marshal(e.Header)
 	if err != nil {
 		return ""
 	}
@@ -181,7 +181,7 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	} else {
 		root = stateHash(state)
 	}
-	bindingData, e := json.Marshal(struct {
+	bindingData, e := wirecodec.Marshal(struct {
 		Network      string
 		GenesisTime  int64
 		Model        core.ProtocolDescriptor
@@ -249,14 +249,14 @@ func (p *Protocol) EncodeBlock(b core.Block) ([]byte, error) {
 	if p.cfg.ReferenceBody {
 		e.Transactions = nil
 	}
-	return json.Marshal(e)
+	return wirecodec.Marshal(e)
 }
 func (p *Protocol) DecodeBlock(raw []byte) (core.Block, error) {
 	if len(raw) > 4<<20 {
 		return nil, core.ErrFull
 	}
 	var e Envelope
-	if err := jsoncodec.Canonical(raw, &e); err != nil {
+	if err := wirecodec.Unmarshal(raw, &e); err != nil {
 		return nil, err
 	}
 	if err := p.restoreShard(&e.Header); err != nil {

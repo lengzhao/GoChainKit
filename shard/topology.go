@@ -3,7 +3,6 @@ package shard
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -11,6 +10,8 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/system"
 
@@ -77,7 +78,7 @@ func NewTopology(c TopologyConfig, _ struct{}) (*Topology, error) {
 		return nil, fmt.Errorf("topology: %w", e)
 	default:
 		var f topologyFile
-		if e := json.Unmarshal(data, &f); e != nil {
+		if e := wirecodec.Unmarshal(data, &f); e != nil {
 			return nil, fmt.Errorf("topology %s: %w", c.File, e)
 		}
 		if f.Platform != t.platform {
@@ -276,7 +277,7 @@ func (t *Topology) Advance(ctx context.Context, regs []system.Registration, fina
 }
 
 func (t *Topology) save(f topologyFile) error {
-	data, e := json.MarshalIndent(f, "", "  ")
+	data, e := wirecodec.Marshal(f)
 	if e != nil {
 		return e
 	}
@@ -288,7 +289,7 @@ func (t *Topology) save(f topologyFile) error {
 	if e != nil {
 		return e
 	}
-	_, e = fd.Write(append(data, '\n'))
+	_, e = fd.Write(data)
 	if e == nil {
 		e = fd.Sync()
 	}

@@ -35,6 +35,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -81,7 +83,7 @@ func openAuditDB(path, member string) (*auditDB, error) {
 				return fmt.Errorf("block %x: %w", v[:4], e)
 			}
 			var env composed.Envelope
-			if e := json.Unmarshal(raw, &env); e != nil {
+			if e := wirecodec.Unmarshal(raw, &env); e != nil {
 				return fmt.Errorf("block %x: %w", v[:4], e)
 			}
 			if env.ID() != core.ID(v) {

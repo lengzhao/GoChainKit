@@ -21,6 +21,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	"github.com/lengzhao/GoChainKit/core"
@@ -369,7 +371,7 @@ func runBench(ctx context.Context, args []string) error {
 	var headers []composed.Envelope
 	for cur := head; ; {
 		var env composed.Envelope
-		if e = json.Unmarshal(cur.Data, &env); e != nil {
+		if e = wirecodec.Unmarshal(cur.Data, &env); e != nil {
 			return e
 		}
 		if env.Header.Version != composed.ShardHeaderVersion {
@@ -636,7 +638,7 @@ func (w *finWatch) run(ctx context.Context) {
 
 func (w *finWatch) observe(r headReply, now time.Time) {
 	var env composed.Envelope
-	if json.Unmarshal(r.Data, &env) != nil {
+	if wirecodec.Unmarshal(r.Data, &env) != nil {
 		return
 	}
 	if _, ok := w.seen[r.ID]; !ok {

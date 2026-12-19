@@ -3,18 +3,18 @@ package poa
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"sync"
+	"time"
+
 	messagecap "github.com/lengzhao/GoChainKit/cap/message"
 	"github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"os"
-	"sync"
-	"time"
 )
 
 // VoteRoute carries one SignedVote per request; receivers verify, count and
@@ -321,7 +321,7 @@ func (v *Voter) memberSet(ctx context.Context, anchor core.ID) ([]valcap.Member,
 // serve verifies one inbound vote and relays it when it was new.
 func (v *Voter) serve(ctx context.Context, _ string, raw []byte) ([]byte, error) {
 	var sv SignedVote
-	if e := jsoncodec.Strict(raw, &sv); e != nil {
+	if e := wirecodec.Unmarshal(raw, &sv); e != nil {
 		return nil, fmt.Errorf("vote: %w", e)
 	}
 	fresh, e := v.Receive(ctx, sv)
@@ -430,7 +430,7 @@ func (v *Voter) acceptLocked(sv SignedVote, idx int, ms []valcap.Member) bool {
 	if !counted {
 		return true
 	}
-	key, _ := json.Marshal(sv.Vote)
+	key, _ := wirecodec.Marshal(sv.Vote)
 	g := v.groups[string(key)]
 	if g == nil {
 		g = map[int][]byte{}
@@ -449,7 +449,7 @@ func (v *Voter) acceptLocked(sv SignedVote, idx int, ms []valcap.Member) bool {
 	}
 	for k := range v.groups {
 		var vote Vote
-		if json.Unmarshal([]byte(k), &vote) == nil && vote.Target.Height <= v.finalized {
+		if wirecodec.Unmarshal([]byte(k), &vote) == nil && vote.Target.Height <= v.finalized {
 			delete(v.groups, k)
 		}
 	}
@@ -457,7 +457,7 @@ func (v *Voter) acceptLocked(sv SignedVote, idx int, ms []valcap.Member) bool {
 }
 
 func (v *Voter) reportLocked(ev Evidence) {
-	key, _ := json.Marshal([]any{ev.Kind, ev.Member, ev.A.Vote, ev.B.Vote})
+	key, _ := wirecodec.Marshal([]any{ev.Kind, ev.Member, ev.A.Vote, ev.B.Vote})
 	if v.reported[string(key)] {
 		return
 	}
@@ -466,12 +466,12 @@ func (v *Voter) reportLocked(ev Evidence) {
 	if v.evidenceFile == "" {
 		return
 	}
-	line, _ := json.Marshal(ev)
+	line, _ := wirecodec.Marshal(ev)
 	f, e := os.OpenFile(v.evidenceFile, os.O_WRONLY|os.O_CREATE|os.O_APPEND, 0o600)
 	if e != nil {
 		return
 	}
-	_, _ = f.Write(append(line, '\n'))
+	_, _ = f.Write(line)
 	_ = f.Sync()
 	_ = f.Close()
 }
@@ -489,7 +489,7 @@ func (v *Voter) send(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case sv := <-v.outbox:
-			raw, e := json.Marshal(sv)
+			raw, e := wirecodec.Marshal(sv)
 			if e != nil {
 				continue
 			}
