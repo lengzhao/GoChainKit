@@ -176,19 +176,19 @@ done
 pass sync "started at shard-1 height ≥3, reached the members' head on shard 1 and shard 2 with identical blocks"
 
 echo "== 3. registration with the fixed bond"
-bad=$(wallet candidate --shard 1 --key account-007 --member-id bogus --signer-key "$(hexkey "$R/impostor-key.json")" --amount 9coin --wait --timeout 20s 2>&1 || true)
+bad=$(wallet candidate --shard 1 --key account-007 --member-id bogus --member-keystore "$IMP/keys" --signer-key "$(hexkey "$R/impostor-key.json")" --amount 9coin --wait --timeout 20s 2>&1 || true)
 grep -q '"blockId"' <<<"$bad" && die "9 coin registration accepted: $bad"
 votes=(30 20 15)
 pids=()
 for i in 0 1 2; do
-	wallet candidate --shard 1 --key "account-00$i" --member-id "s1-v0$i" --signer-key "$(signer "s1-v0$i")" --amount 10coin --wait >"$R/candidate-$i.json" &
+	wallet candidate --shard 1 --key "account-00$i" --member-id "s1-v0$i" --member-keystore "$NETDIR/nodes/s1-v0$i/keys" --signer-key "$(signer "s1-v0$i")" --amount 10coin --wait >"$R/candidate-$i.json" &
 	pids+=($!)
 done
-wallet candidate --shard 1 --key account-003 --member-id newcomer --signer-key "$NEW_KEY" --amount 10coin --wait >"$R/candidate-newcomer.json" &
+wallet candidate --shard 1 --key account-003 --member-id newcomer --member-keystore "$NEW/keys" --signer-key "$NEW_KEY" --amount 10coin --wait >"$R/candidate-newcomer.json" &
 pids+=($!)
 for p in "${pids[@]}"; do wait "$p" || die "candidate registration failed"; done
 for f in "$R"/candidate-*.json; do grep -q '"blockId"' "$f" || die "$f: $(cat "$f")"; done
-dup=$(wallet candidate --shard 1 --key account-006 --member-id newcomer --signer-key "$(hexkey "$R/impostor-key.json")" --amount 10coin --wait --timeout 20s 2>&1 || true)
+dup=$(wallet candidate --shard 1 --key account-006 --member-id newcomer --member-keystore "$IMP/keys" --signer-key "$(hexkey "$R/impostor-key.json")" --amount 10coin --wait --timeout 20s 2>&1 || true)
 grep -q '"blockId"' <<<"$dup" && die "second registration of member ID newcomer accepted: $dup"
 for i in 0 1 2; do
 	wallet delegate --shard 1 --key "account-00$i" --candidate "$(addr "$i")" --amount "${votes[$i]}coin" --wait >"$R/vote-$i.json"
@@ -240,7 +240,7 @@ n2=$(producers $((rh + 1)) $((rh + 12)) | awk '$2=="newcomer"' | wc -l | tr -d '
 pass restart-in-term "restarted at height $rh, produced $n2 blocks in the next 12"
 
 echo "== 6. term 2 drops the newcomer"
-wallet candidate --shard 1 --key account-004 --member-id s1-v03 --signer-key "$(signer s1-v03)" --amount 10coin --wait >"$R/candidate-v03.json"
+wallet candidate --shard 1 --key account-004 --member-id s1-v03 --member-keystore "$NETDIR/nodes/s1-v03/keys" --signer-key "$(signer s1-v03)" --amount 10coin --wait >"$R/candidate-v03.json"
 wallet delegate --shard 1 --key account-004 --candidate "$(addr 4)" --amount 25coin --wait >"$R/vote-v03.json"
 [ "$(height 1)" -lt $((TERM_SLOTS + mid)) ] || die "v03 vote after the term-2 lock; raise TERM_SLOTS"
 wait_height 1 $((TERM_SLOTS + mid + 1))

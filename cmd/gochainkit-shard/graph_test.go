@@ -194,7 +194,7 @@ func TestConfigCandidateOutsideManifest(t *testing.T) {
 	if e := config(out, "newcomer", fresh, filepath.Join(t.TempDir(), "z.yaml")); e == nil {
 		t.Fatal("static single chain accepted an unlisted member")
 	}
-	if g, e := shard.Graph(mf, 1, "s1-v01", shard.Node{Directory: t.TempDir()}); e != nil || uses(g)["s1-producer"] != "protocol/composed/poa/sealer" { // root-only platforms assemble full mode (P0-3)
-		t.Fatalf("root-only member graph: %v", e)
+	if g, e := shard.Graph(mf, 1, "s1-v01", shard.Node{Directory: t.TempDir()}); e != nil || uses(g)["s1-producer"] != "protocol/composed/poa/sealer" {
+		t.Fatalf("single chain member graph: %v", e)
 	}
 }
