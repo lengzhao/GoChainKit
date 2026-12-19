@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"errors"
 	"fmt"
 
 	"github.com/lengzhao/GoChainKit/internal/wirecodec"
@@ -308,19 +307,11 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
-	old, e := Unwrap(parent)
+	old, b, e := p.nextBlock(parent)
 	if e != nil {
 		return nil, e
 	}
-	if old.Header.Height == math.MaxUint64 || !bytes.Equal(old.Header.Binding, p.binding) {
-		return nil, fmt.Errorf("invalid parent")
-	}
-	// Auxiliary parent certificates may vary without changing parent identity.
-	old.Proof = nil
-	b := Envelope{Header: Header{Version: p.genesis.Header.Version, Binding: bytes.Clone(p.binding), Parent: []byte(parent.ID()), Height: old.Header.Height + 1, Timestamp: p.cfg.Clock().Unix(), Producer: bytes.Clone(p.cfg.Producer)}}
-	if b.Header.Timestamp <= old.Header.Timestamp {
-		b.Header.Timestamp = old.Header.Timestamp + 1
-	}
+	p.localPosition(old.Header, &b.Header)
 	if v, ok := p.rule.(ViewRule); ok {
 		if e = v.Position(ctx, old, &b.Header); e != nil {
 			return nil, e
@@ -342,13 +333,7 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 			b.References = append(b.References, []byte(t.ID()))
 		}
 	}
-	b.Header.TransactionsRoot = p.bodyRoot(b)
-	if b.Header.NeighborRefs, e = p.draftLinks(ctx, &old.Header, b.Header.Height); e != nil {
-		if errors.Is(e, shardcap.ErrUnavailable) {
-			// Waiting for neighbor data is not a fault (consensus.md
-			// WaitDeps): no proposal now, the producer retries next tick.
-			return nil, fmt.Errorf("%w: %v", core.ErrNoProposal, e)
-		}
+	if e = p.draftBody(ctx, &old.Header, &b); e != nil {
 		return nil, e
 	}
 	if f, ok := p.choice.(FinalityChoice); ok && p.genesis.Header.Version != ShardHeaderVersion {

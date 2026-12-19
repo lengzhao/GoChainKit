@@ -142,11 +142,10 @@ func (p *Protocol) executionContextFor(ctx context.Context, history core.ChainSt
 	if err != nil {
 		return executionContext{}, err
 	}
-	parentEnvelope, err := Unwrap(parent)
+	parentEnvelope, err := p.childParent(parent)
 	if err != nil {
 		return executionContext{}, err
 	}
-	parentEnvelope.Proof = nil
 	stableParent, err := Wrap(parentEnvelope)
 	if err != nil {
 		return executionContext{}, err

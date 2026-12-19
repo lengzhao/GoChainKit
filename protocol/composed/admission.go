@@ -1,11 +1,9 @@
 package composed
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -66,25 +64,16 @@ func dispositionAdmission(t core.Transaction, err error) (core.Admission, error)
 }
 
 func (p *Protocol) admissionContext(head core.Block, history core.ChainStore) (executionContext, error) {
-	parent, err := Unwrap(head)
+	parent, next, err := p.nextBlock(head)
 	if err != nil {
-		return executionContext{}, err
+		return executionContext{}, fmt.Errorf("invalid admission head: %w", err)
 	}
-	if parent.Header.Height == math.MaxUint64 || !bytes.Equal(parent.Header.Binding, p.binding) {
-		return executionContext{}, fmt.Errorf("invalid admission head")
-	}
-	parent.Proof = nil
 	stableParent, err := Wrap(parent)
 	if err != nil {
 		return executionContext{}, err
 	}
-	next := Envelope{Header: Header{Version: 1, Binding: bytes.Clone(p.binding), Parent: []byte(head.ID()), Height: parent.Header.Height + 1, Timestamp: p.cfg.Clock().Unix(), Producer: bytes.Clone(p.cfg.Producer)}}
-	if next.Header.Timestamp <= parent.Header.Timestamp {
-		next.Header.Timestamp = parent.Header.Timestamp + 1
-	}
-	if p.genesis.Header.Version == ShardHeaderVersion {
-		next.Header.Version = ShardHeaderVersion
-
+	p.localPosition(parent.Header, &next.Header)
+	if next.Header.Version == ShardHeaderVersion {
 		next.Header.Producer = nil
 		if err := p.restoreShard(&next.Header); err != nil {
 			return executionContext{}, err
