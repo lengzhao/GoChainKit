@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -60,7 +62,7 @@ func TestLargeBalances(t *testing.T) {
 	if a, _ := ReadAccount(ctx, modeltest.Reader(state), rich); a.Balance != nearMax {
 		t.Fatalf("genesis %+v", a)
 	}
-	tx := signed(t, e, priv, Transaction{Nonce: 1, To: rich, Amount: two64, Fee: assetcap.Units(1)})
+	tx := signed(t, e, priv, Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(1), Payload: &TransferPayload{To: rich, Amount: two64}})
 	out, err := e.Execute(ctx, modeltest.Reader(state), []core.Transaction{tx})
 	if err != nil {
 		t.Fatal(err)
@@ -96,7 +98,7 @@ func TestLargeBalances(t *testing.T) {
 	// A transfer into a full balance is rejected, not wrapped.
 	state[key(rich)] = encodeAccount(assetcap.MaxAmount, 0)
 	state[key(sender)] = encodeAccount(assetcap.Units(5), 0)
-	tx = signed(t, e, priv, Transaction{Nonce: 1, To: rich, Amount: assetcap.Units(1), Fee: assetcap.Units(1)})
+	tx = signed(t, e, priv, Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(1), Payload: &TransferPayload{To: rich, Amount: assetcap.Units(1)}})
 	if _, err := e.Execute(ctx, modeltest.Reader(state), []core.Transaction{tx}); !is(err, core.TransactionRejected) {
 		t.Fatal("recipient overflow", err)
 	}
@@ -105,7 +107,7 @@ func TestLargeBalances(t *testing.T) {
 		t.Fatal("genesis supply above 2^128-1 accepted")
 	}
 	// Amount + Fee above 2^128-1 is malformed.
-	if _, err := sign(e, priv, Transaction{Nonce: 1, To: rich, Amount: assetcap.MaxAmount, Fee: assetcap.Units(1)}); err == nil {
+	if _, err := sign(e, priv, Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(1), Payload: &TransferPayload{To: rich, Amount: assetcap.MaxAmount}}); err == nil {
 		t.Fatal("cost overflow accepted")
 	}
 }
@@ -116,10 +118,10 @@ func TestLargeBalances(t *testing.T) {
 func TestAmountCanonicalSigning(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	e := testEngine(t, "sig")
-	tx := signed(t, e, key, Transaction{Nonce: 1, To: assetcap.Address{3}, Amount: two64, Fee: assetcap.Units(1)})
+	tx := signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(1), Payload: &TransferPayload{To: assetcap.Address{3}, Amount: two64}})
 	raw, _ := Unwrap(tx)
 	payload, err := raw.SigningPayload()
-	if err != nil || !bytes.Contains(payload, []byte(`"Amount":"18446744073709551616","Fee":"1"`)) {
+	if err != nil || !bytes.Contains(payload, []byte(`"Amount":"18446744073709551616"`)) || !bytes.Contains(payload, []byte(`"Fee":"1"`)) {
 		t.Fatalf("payload %s %v", payload, err)
 	}
 	data, err := e.EncodeTransaction(tx)
@@ -147,7 +149,7 @@ func TestAmountCanonicalSigning(t *testing.T) {
 	}
 	// A signature does not carry over to a transaction with another amount.
 	other := raw
-	other.Amount = add(t, two64, assetcap.Units(1))
+	other.Payload.(*TransferPayload).Amount = add(t, two64, assetcap.Units(1))
 	w, err := Wrap(other, e.Chain())
 	if err != nil {
 		t.Fatal(err)
@@ -170,7 +172,7 @@ func TestLegacyRecordsRejected(t *testing.T) {
 	if _, err := ReadSupply(ctx, modeltest.Reader{supplyKey: make([]byte, 24)}); err == nil {
 		t.Fatal("legacy supply read")
 	}
-	if _, _, err := ReadStake(ctx, modeltest.Reader{stakeKey(a): make([]byte, 8)}, a); err == nil {
+	if _, _, err := system.ReadStake(ctx, modeltest.Reader{"shard/gov/stake/" + string(a[:]): make([]byte, 8)}, a); err == nil {
 		t.Fatal("legacy stake read")
 	}
 	e := testEngine(t, "escrow")
@@ -194,7 +196,7 @@ func TestCrossShardLargeAmountConserves(t *testing.T) {
 	funds := add(t, big, big)
 	src, env := neighborEngine(t, 2, 10, FeeTable{{CrossTransfer: assetcap.Units(3)}}, assetcap.Allocation{Address: addr, Amount: funds})
 	dst, denv := neighborEngine(t, 1, 13, nil)
-	x := signed(t, src, key, Transaction{Kind: KindXTransfer, DstShard: ShardID(1), Nonce: 1, To: addr, Amount: big, Fee: assetcap.Units(3)})
+	x := signed(t, src, key, Transaction{Kind: KindCall, Nonce: 1, Fee: assetcap.Units(3), Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: 1, To: addr, Amount: big})})
 	out, err := src.ExecuteInContext(ctx, genesisOf(t, src), []core.Transaction{x}, env)
 	if err != nil {
 		t.Fatal(err)
@@ -203,7 +205,8 @@ func TestCrossShardLargeAmountConserves(t *testing.T) {
 	if err != nil || len(envs) != 1 {
 		t.Fatal(envs, err)
 	}
-	if p, _ := shardcap.DecodeTransfer(envs[0].Payload); p.Amount != big {
+	_, input, _ := system.Receiver(envs[0])
+	if p, _ := shardcap.DecodeTransfer(input); p.Amount != big {
 		t.Fatalf("payload amount %s", p.Amount)
 	}
 	sstate := modeltest.Reader(out.Writes)

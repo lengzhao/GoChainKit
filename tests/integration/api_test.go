@@ -305,7 +305,7 @@ func TestAPIModelTransfersAndSnapshots(t *testing.T) {
 				if initial["balance"] != "18014398509481984" || initial["nonce"] != "0" {
 					t.Fatal("precision lost", initial)
 				}
-				tx = accountTx(t, p.(modelcap.Provider).ExecutionModel().(*account.Engine), key, account.Transaction{Nonce: 1, To: recipient, Amount: assetcap.Units(25)})
+				tx = accountTx(t, p.(modelcap.Provider).ExecutionModel().(*account.Engine), key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{To: recipient, Amount: assetcap.Units(25)}})
 			} else {
 				engine := p.(modelcap.Provider).ExecutionModel().(*utxo.Engine)
 				oldPoint = engine.GenesisOutpoints()[0]

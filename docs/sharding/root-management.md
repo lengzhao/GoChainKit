@@ -1,16 +1,18 @@
 # 根片管理合约与动态扩片
 
+> 2026-12-19 更新　正常流程的新方案见[多分片正常路径设计](2026-12-19-normal-path.md)和[流程图](flows.md)。已调整的字段见[数据结构](data-structures.md)，下文保留原版本说明。
+
 2026-12-16 · 分片 12/16 · 依据 [架构设计](2026-12-16-architecture.md) §1、§4
 
-根片（1 号片）的管理合约受理创建请求，把新分片登记在根片状态里。全验证节点在登记所在的根片块终局后自动采纳新拓扑，在约定激活槽启动新片。运行中的节点无需重启，也无需人工采纳清单。已有分片的创世、签名域和交易 ID 都不变。
+根片（1 号片）的管理合约受理创建请求，把新分片登记在根片状态里。全验证节点在登记所在的根片块达到确认门槛后自动采纳新拓扑，在约定激活槽启动新片。运行中的节点无需重启，也无需人工采纳清单。已有分片的创世、签名域和交易 ID 都不变。
 
-**兼容范围**　签名域稳定性适用于同一个 v4 网络内的扩片。v3 与 v4 的平台标识算法不同，已有 v3 网络无法通过直接替换清单保留原签名域。本次未提供 v3 数据迁移。
+**格式范围**　同一网络内扩片保持已有分片签名域稳定。账户交易 v8 需重新初始化，不迁移旧格式。当前确认规则见[正常路径设计](2026-12-19-normal-path.md)。
 
 ## 1. 稳定签名域与动态拓扑
 
 | 内容 | 归属 | 加片后是否变化 |
 |---|---|---|
-| 名称、创世时间、槽长、引用延迟、拓扑规则、容量限制、合约运行时、管理规则 | `PlatformID`（清单 v4，`gochainkit/shard/platform/v4`） | 不变 |
+| 名称、创世时间、槽长、引用延迟、拓扑规则、容量限制、合约运行时、管理规则 | `PlatformID`（清单 v5，`gochainkit/shard/platform/v5`） | 不变 |
 | 各片成员、初始分配、费率、激活槽 | 该片自己的创世（成员集 ID、状态根、模型版本、`Layout.Binding`） | 只影响新片 |
 | 哪些分片存在、何时激活、各片创世 ID | 动态拓扑：清单 `shards` 列表、`Layout.Chains` | 变化，但不进入任何签名域 |
 
@@ -22,11 +24,12 @@
 
 ## 2. 管理合约
 
-交易类型 `KindCreateShard = 6`，只由根片执行：
+根片的 [Go 原生 ShardManager](system-contracts.md) 通过普通 Call 接收请求。线上只传 ID，Parent 和 Right 从编号推导。Fee 是交易费，Burn 是建片销毁额。最低金额从当前根片状态读取。
 
 ```go
-Transaction{Kind: 6, Shard: 1, Nonce, Amount /* 销毁额 ≥ createFee */, Fee,
-    Create: &CreateShard{Parent, Right, Activation, Members: []ShardMember{{ID, Key}}}}
+call, err := system.ShardManager.Call("CreateShard", system.CreatePayload{
+    ID: 5, Activation: 100, Members: members, Burn: createFee,
+})
 ```
 
 | 校验 | 失败处理 |
@@ -37,7 +40,7 @@ Transaction{Kind: 6, Shard: 1, Nonce, Amount /* 销毁额 ≥ createFee */, Fee,
 | 父片在当前槽已激活（初始片，或激活槽已到的登记片） | 执行时拒绝 |
 | 目标编号空闲，包括已登记但尚未激活的编号 | `ErrShardExists` |
 | `Activation ≥ 当前槽 + publicitySlots`，等于边界时接受，加法溢出时拒绝 | 执行时拒绝 |
-| `Amount ≥ createFee`，费用和销毁额都计入 `Supply.Burned` | 执行时拒绝 |
+| `Burn ≥ 当前 createFee`，费用和销毁额都计入 `Supply.Burned` | 执行时拒绝 |
 | 成员数等于平台成员数；ID 和密钥在请求内唯一；密钥未被初始片或已登记片使用 | 执行时拒绝 |
 | 加入新片后每片的最坏入站量不超过 `maxInboundMessages`，总片数不超过 `MaxShards` | 执行时拒绝 |
 
@@ -47,11 +50,12 @@ Transaction{Kind: 6, Shard: 1, Nonce, Amount /* 销毁额 ≥ createFee */, Fee,
 
 - `shard/registry/<be64 id>`：`Registration{ID, Parent, Activation, Members, Requester, Burned, Slot, Tx}`
 - `shard/topology`：已登记分片的 `(id, activation)` 有序表，执行时据此做容量检查
+- `shard/governance/create-fee` 保存治理合约设置的最低建片费。未设置时沿用创世配置。
 - `shard/member-key/<key>`：已占用的成员密钥
 
-收据为 `0x07 ‖ be64(id)`，由 `account.CreatedShard` 解码。管理规则（费用、公示期、成员数、容量、初始片和初始成员密钥）进入根片模型版本，即根片创世。登记片不在其中，所以登记后根片重启得到同一个创世。
+收据为 `0x07 ‖ be64(id)`，由 `system.CreatedShard` 解码。管理规则（费用、公示期、成员数、容量、初始片和初始成员密钥）进入根片模型版本，即根片创世。登记片不在其中，所以登记后根片重启得到同一个创世。
 
-清单新增 `management`：`createFee`（默认 1,000,000）、`publicitySlots`（默认 24 小时，2 秒槽为 43,200）、`fees`（新片初始费率）。登记片必须没有初始分配，费率等于 `management.fees`。
+清单的 `management` 包含可选治理地址 `governor`、`createFee`（默认 1,000,000）、`publicitySlots`（默认 24 小时，2 秒槽为 43,200）、`fees`（新片初始费率）。登记片必须没有初始分配，费率等于 `management.fees`。
 
 ## 3. 采纳与上线
 
@@ -59,20 +63,20 @@ Transaction{Kind: 6, Shard: 1, Nonce, Amount /* 销毁额 ≥ createFee */, Fee,
 
 ### 3.1 确定窗口
 
-根片在槽 r 的块登记的分片，激活槽不早于 r + publicitySlots（P）。所以根片在本节点终局到槽 f 时，激活槽不超过 f + P 的分片都已登记在 f 及以前的终局块里。**确定窗口** horizon = f + P：窗口内的激活表是完整的，窗口外可能还有本节点没见到的分片。
+根片在槽 r 的块登记的分片，激活槽不早于 r + publicitySlots（P）。所以根片在本节点确认到槽 f 时，激活槽不超过 f + P 的分片都已登记在 f 及以前的确认块里。**确定窗口** horizon = f + P：窗口内的激活表是完整的，窗口外可能还有本节点没见到的分片。
 
 - 每个节点进程有一个共享的 `shard/topology`。它由配置清单和已采纳的登记组成，按槽提供激活表。槽位超出 horizon 时返回 `ErrUnavailable`。
 - 各片 protocol（出块、导入、校验、邻片列表、交易池预检）、PoA 邻片校验器和邻片同步都按槽读取它，窗口外一律等待，不会按缺片的拓扑出块或判块。创世（本地高度 0）由清单固定，不受窗口限制。
-- 新节点或从创世同步的节点，horizon 从 P 开始（根片创世即终局）。根片同步到哪里，窗口就跟到哪里。
-- 代价：根片终局停滞超过 P 槽时，所有分片停在窗口边缘等待。默认 P 为 24 小时。
+- 新节点或从创世同步的节点，horizon 从 P 开始（根片创世即确认）。根片同步到哪里，窗口就跟到哪里。
+- 代价：根片确认停滞超过 P 槽时，所有分片停在窗口边缘等待。默认 P 为 24 小时。
 
 ### 3.2 自动采纳
 
-`shard/expander` 挂在根片节点上，每 500ms 读取本地根片头块的终局检查点 f，并从**终局块**的状态读取登记表（`account.ReadRegistrations`），然后调用 `Topology.Advance`：
+`shard/expander` 挂在根片节点上，每 500ms 读取本地根片头块并沿父链推导确认高度 f，并从**确认块**的状态读取登记表（`system.ReadRegistrations`），然后调用 `Topology.Advance`：
 
-- 只采纳终局状态中的登记。登记表只增不减，已采纳项不得改变。重复或更旧的通知不产生任何变化。
-- 新登记先推导新片创世和邻片身份，写入 `<节点目录>/topology.json`（临时文件 + fsync + rename），再通知邻片校验器和邻片同步追加新邻片，最后推进 horizon。重启时先加载此文件，所以根片自身的链头校验不依赖重新读取根片终局。
-- 配置清单里已有但终局登记尚未列出的分片（从扩展后清单启动的新成员）视为待确认。horizon 推进到它的激活槽仍未确认时报错。
+- 只采纳确认状态中的登记。登记表只增不减，已采纳项不得改变。重复或更旧的通知不产生任何变化。
+- 新登记先推导新片创世和邻片身份，写入 `<节点目录>/topology.json`（临时文件 + fsync + rename），再通知邻片校验器和邻片同步追加新邻片，最后推进 horizon。重启时先加载此文件，所以根片自身的链头校验不依赖重新读取根片确认。
+- 配置清单里已有但确认登记尚未列出的分片（从扩展后清单启动的新成员）视为待确认。horizon 推进到它的激活槽仍未确认时报错。
 - 采纳失败（登记冲突、创世推导失败、文件写入失败）时，horizon 不动，所有分片停在原窗口边缘，错误写入日志并持续重试。
 
 ### 3.3 运行新片
@@ -82,7 +86,7 @@ Transaction{Kind: 6, Shard: 1, Nonce, Amount /* 销毁额 ≥ createFee */, Fee,
 - 子图只跟随，不签名，账本在 `<节点目录>/shards/<id>`。子图使用节点自己的 keystore 和 p2p 身份，共享进程内的 topology 和邻片 hub。
 - 端口按登记顺序分配。第 k 个登记（按 (登记槽, ID) 排序，从 0 起）监听节点配置 `expand.p2p`/`expand.api` 基址 + k，种子为其他全验证节点的扩片基址 + k。`init --expand-port B`（默认 40000）为第 n 个全验证节点分配端口段 B + 200n 起的 200 个端口，前 100 个给 P2P，后 100 个给 API。
 - 子图启动失败时每 5 秒重试一次。在此期间，父片对新片的引用在激活槽 + K 之后一直返回 `ErrUnavailable`，父片等待，不会出错误块。
-- 节点在根片 API 上提供 `GET /v1/shards/topology`，内容为平台、根片终局、horizon，以及每片的激活槽、创世、登记槽、本节点服务地址和启动错误。网关每 2 秒（`--refresh`）读取各根片节点的这个接口。只有终局采纳且至少一个节点服务的新片才加入路由，已有路由不变。
+- 节点在根片 API 上提供 `GET /v1/shards/topology`，内容为平台、根片确认、horizon，以及每片的激活槽、创世、登记槽、本节点服务地址和启动错误。网关每 2 秒（`--refresh`）读取各根片节点的这个接口。只有确认采纳且至少一个节点服务的新片才加入路由，已有路由不变。
 
 ### 3.4 运维步骤
 
@@ -90,7 +94,7 @@ Transaction{Kind: 6, Shard: 1, Nonce, Amount /* 销毁额 ≥ createFee */, Fee,
 gochainkit-shard create --network net.json --parent P [--right] [--extra-slots N]
     # 生成新成员目录和密钥，用根片测试账户签名请求，提交后等待收据
 gochainkit-shard expand --network net.json
-    # 等待根片节点在终局后采纳登记（GET /v1/shards/topology），把新成员和
+    # 等待根片节点在确认后采纳登记（GET /v1/shards/topology），把新成员和
     # 各全验证节点的扩片端点写入 network.json，只为新成员生成配置
 shardnet.sh start <新成员...>          # 运行中的节点不重启
 gochainkit-shard registry --manifest m.yaml --root URL [--out]   # 只导出扩展后的清单
@@ -111,9 +115,9 @@ gochainkit-shard registry --manifest m.yaml --root URL [--out]   # 只导出扩�
 | 项 | 位置 |
 |---|---|
 | 越权、零号、溢出、重复（初始片、待激活、已激活）、公示边界、费用、成员、密钥复用、容量、片数上限、交易池预检 | `model/account/management_test.go` |
-| 清单 v4：稀疏 ID、父片约束、登记片形状、`PlatformID` 只随稳定参数变化 | `shard/manifest_test.go` |
+| 清单 v5：稀疏 ID、父片约束、登记片形状、`PlatformID` 只随稳定参数变化 | `shard/manifest_test.go` |
 | 根片登记 6 和 13 后，`PlatformID`、1–3 号片的网络名、创世绑定和 Layout 绑定都不变；加片前签名的交易在重建的 2 号片上验证通过且 ID 不变；新片创世时间、3↔6 边在激活槽和激活槽 + K 时的状态；新片节点配置可生成；`Adopt` 规则 | `cmd/gochainkit-shard/registry_test.go` |
-| 运行中采纳：未终局不采纳、horizon 门控、重复和过期通知无效果、稀疏 ID（6、13）的登记序号、重启后从 topology.json 恢复、登记冲突或收缩时 horizon 不动、配置中待确认分片在激活前等待而在激活时报错；邻片校验器和邻片同步在采纳时追加新邻片，3→6 边自激活槽出现，新片无数据时引用返回 `ErrUnavailable`；新片子图通过装配类型检查且不签名；网关只为已采纳且有服务的新片加路由 | `cmd/gochainkit-shard/activation_test.go` |
+| 运行中采纳：未确认不采纳、horizon 门控、重复和过期通知无效果、稀疏 ID（6、13）的登记序号、重启后从 topology.json 恢复、登记冲突或收缩时 horizon 不动、配置中待确认分片在激活前等待而在激活时报错；邻片校验器和邻片同步在采纳时追加新邻片，3→6 边自激活槽出现，新片无数据时引用返回 `ErrUnavailable`；新片子图通过装配类型检查且不签名；网关只为已采纳且有服务的新片加路由 | `cmd/gochainkit-shard/activation_test.go` |
 | 多进程演练（运行中自动激活）：见 §4.1 | `scripts/shard-auto-activate-demo.sh` |
 | 多进程演练：单根片 4 节点起步 → 链上拒绝（公示期、未激活父片、重复）→ 登记 2 号片 → expand → 全员重启（4 个根片节点的链绑定和登记一致）→ 加片前离线签名的交易重启后被接受 → 2 号片按时出块 → 1→2 转账 50 入账，网关按 `本地高度 = 槽 − 激活槽` 追踪 | `scripts/shard-create-demo.sh` |
 
@@ -127,13 +131,13 @@ gochainkit-shard registry --manifest m.yaml --root URL [--out]   # 只导出扩�
 
 运行 `bash scripts/shard-auto-activate-demo.sh`（默认单根片 4 节点、2 秒槽、K=2、公示 15 槽），或运行 `SHARDS=2 PARENT=2 bash scripts/shard-auto-activate-demo.sh`。全程不重启、不改写任何运行中节点的配置：
 
-1. 根片登记 2·PARENT+1 号片（右子片，ID 稀疏）。提前激活请求被拒（422）。脚本每 0.5 秒采样各根片节点的登记表（头块状态）和拓扑，断言：已登记但未终局的样本没有采纳，且 horizon 低于激活槽；采纳的样本根片终局不低于登记槽。
+1. 根片登记 2·PARENT+1 号片（右子片，ID 稀疏）。提前激活请求被拒（422）。脚本每 0.5 秒采样各根片节点的登记表（头块状态）和拓扑，断言：已登记但未确认的样本没有采纳，且 horizon 低于激活槽；采纳的样本根片确认不低于登记槽。
 2. 激活前停掉一个根片成员。
 3. `expand` 只为新成员生成配置，新成员启动。其余节点进程号不变，已在扩片端口上执行新片。
 4. 新片按时出块，所有运行中节点都在执行它。父片块头自激活槽起有到新片的链接，激活槽 + K 起引用新片区块。网关自动加路由。父→子转账到账，网关按 `本地高度 = 槽 − 激活槽` 追踪。
 5. 停掉的成员在激活槽之后重启，根片和新片都追上。
 6. `SECOND=1` 时，新片再登记自己的右子片。该子片的父片本身是运行中采纳的，运行中节点用第二个扩片端口自动起片。
-7. 原节点进程号不变，所有节点报告的拓扑一致，`shardnet-convergence.py` 确认每片所有副本在新的终局块上一致。
+7. 原节点进程号不变，所有节点报告的拓扑一致，`shardnet-convergence.py` 确认每片所有副本在新的确认块上一致。
 
 结果见 [results/auto-activation](results/auto-activation)。
 

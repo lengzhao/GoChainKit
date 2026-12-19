@@ -3,13 +3,13 @@ package shard
 import (
 	"fmt"
 
-	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 // Adopt adds the root management contract's registrations to mf (dynamic
 // topology, 2026-12-16-architecture.md §4). It is idempotent; existing shards
 // and their identities are unchanged.
-func Adopt(mf *Manifest, regs []account.Registration) (*Manifest, error) {
+func Adopt(mf *Manifest, regs []system.Registration) (*Manifest, error) {
 	return AdoptThrough(mf, regs, ^uint64(0))
 }
 
@@ -19,7 +19,7 @@ func Adopt(mf *Manifest, regs []account.Registration) (*Manifest, error) {
 // final on this node (a member configured from a grown manifest syncs the
 // root from genesis). It is an error only once the horizon reaches its
 // activation slot, because a registration activating there would be final.
-func AdoptThrough(mf *Manifest, regs []account.Registration, horizon uint64) (*Manifest, error) {
+func AdoptThrough(mf *Manifest, regs []system.Registration, horizon uint64) (*Manifest, error) {
 	out := mf
 	for _, r := range regs {
 		s := Shard{ID: r.ID, Activation: r.Activation}

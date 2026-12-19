@@ -14,7 +14,7 @@ COMPOSITION = {
     "node/devnet/authority": {"keystore", "keystore/ed25519", "keystore/secret"},
     # Sharded platform composition: node graphs and genesis identities from
     # the manifest, and the shards a running node adopts from the root.
-    "shard": {"contract", "keystore/ed25519", "model/account", "protocol/composed", "protocol/composed/poa",
+    "shard": {"contract", "keystore/ed25519", "model/account", "model/system", "protocol/composed", "protocol/composed/poa",
               "replication/neighbor", "storage/journal"},
 }
 # Test fixtures are explicitly named; no general internal/* escape hatch.
@@ -44,6 +44,10 @@ def violation(source, target, test=False):
         return not (test or domain == "tests")
     if test or domain in {"cmd", "tests"}:
         return False
+    if source == "model/system" and target == "model/account":
+        return True
+    if source == "model/execution" and target in {"model/account", "model/system"}:
+        return True
     if target in FIXTURE_IMPORTS.get(source, set()):
         return False
     if target_domain in {"core", "cap"} or target in PURE:

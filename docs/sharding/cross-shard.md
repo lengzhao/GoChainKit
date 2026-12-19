@@ -1,103 +1,61 @@
 # 跨分片转账 · 按邻片区块自动执行
 
-> 2026-12-16 编号变更见[架构设计](2026-12-16-architecture.md)。当前清单为 v3，拓扑为 `binary-tree/v2`，分片 ID 为 uint64，根片为 1，0 专用于单链。跨片信封及消息根使用 v2。下文旧编号和编码向量仅供历史对照。旧网络需另建清单及数据目录，不能原地重解释。
+## 当前实现
 
-> 2026-12-15 · [S5 直接邻片设计](s5-direct-neighbors.md)是新开发与验收依据。下文涉及递归证明、相互等待邻片终局、独立投票和 TC 补块的旧规则仅供历史版本或实验对照。新设计尚未切换至 main。
+账户交易 v8 将相邻分片之间的转账编码为 **Call → CrossShard.Transfer**。本片 Transfer 只含 To、Amount。源、目标分片都部署固定地址 05 的 Go 原生合约。完整字段见[数据结构](data-structures.md)，参与者和执行顺序见[流程图](flows.md)。
 
-目标规范，配合[分片协议](protocol.md) D9–D12 阅读。相邻两片的自动入账已在 S4 实现（见 [D11 实现](#d11-实现s4两片相邻自动入账)），多跳转发、到账查询和联动回滚仍待 S5/S6。[旧 Claim 流程](cross-shard-v1.md)只在配置了 Claim 验证器的旧部署中保留，由 S7 删除。
+1. 钱包用源片的链身份、账户 nonce 和费率构建 Call。Args 包含 DstShard、To、Amount，目标分片必须是活跃邻片。付款人来自验签公钥。
+2. 源片校验余额与可用配额，扣款并收手续费。CrossShard 使用[统一发送入口](../../model/execution/send.go)生成发往目标片 05 的 Receive 调用，付款人、收款人与金额由源合约写入。源片出账计入 Supply.Out。
+3. Send 按交易内发送顺序返回 MessageID。单笔转账的 Seq 为 0，钱包用平台 ID、源片、交易 ID 和 Seq 计算同一个 ID。只有源交易成功提交才产生可消费的消息。
+4. 邻片在槽 S + K 按源块哈希重建有序输入，先于本地交易执行。空交易列表仍需处理跨片输入。引擎按 MessageID 防重并分发，CrossShard.Receive 核对源合约身份，将全额记入收款人余额和 Supply.In。目标片不扣费，不改变收款人 nonce。
+5. 网关 `GET /v1/transfers/{origin}/{tx}` 返回到账进度和 messageID。目标片 `GET /v1/messages/{messageID}` 返回执行结果。到账与区块确认分别展示。
 
-## D9 源片记录与承诺
+Election 和 VM 的跨片消息共用路由、编号、排序及消费记录，具体方法由[目标合约](system-contracts.md#跨片转账与消息分发)解释。
 
-Alice 在 A 向相邻 B 的 Bob 转账 100。A100 校验签名、显式源片和目的片、余额和 nonce，扣除 100 和手续费，写入发往 B 的出站消息。K=30 时，B130 必须取得 A100 的完整出站数据，给 Bob 记入 100。B130 没有本地交易时也必须完成入账。没有第二笔用户交易、领取手续费、Relay 服务或 Claim 重试队列。
+### 按 MessageID 查询
 
-统一消息信封包含版本、类型、平台域、原始源片、原始交易 ID、最终目的片、下一跳和有长度上限的载荷。首版只启用 Transfer，载荷包含发送方、收款方和金额。未知类型拒绝，不静默跳过。扩展处理器须绑定共识版本。原始交易 ID 在该平台和源片内标识一次转账，逐跳转发不改变原始身份。区块内顺序由执行顺序决定。出站数据与回执、状态、索引在同一提交边界持久化，按 (所属片, 块哈希, 下一跳) 查询。使用高度作为查找入口，不能仅按高度缓存分叉数据。
+网关 `GET /v1/messages/{id}` 支持可选参数 `?shard=源片编号`。已知来源时可直接定位，省略时逐片查找。源节点通过本地回执索引返回位置，目标片只保存消费结果。网关重新计算 ID，核对源回执、源块、目标块的引用、完整消息列表和目标块状态。`GET /v1/messages/{origin}/{tx}/{seq}` 复用同一核验流程。`GET /v1/transfers/{origin}/{tx}` 将同一结果映射为金额与到账进度。
 
-**完整性约束**：每个有效方向独立承诺有序完整列表。源片写入 Header 的父、左子、右子三个方向分别计算：
+网关状态包括 unknown、pending、success、failed、incomplete。final 单独表示两端的确认情况。节点 `GET /v1/messages/{id}?at=块哈希` 只读指定分片快照，省略 at 时读当前头。pending 由网关推导，到账以目标片为准。详见[字段定义](data-structures.md#messageresult)。
 
-```text
-OutRoot = H(domain, platform, sourceShard, slot, nextHop, count, canonicalLengthPrefixedMessages)
+### 示例与核对
+
+从片 1 向邻片 2 的 recipient 发送 100 个最小单位，钱包负责挑选源片 nonce 和费用。以下构建代码沿用调用方提供的 signer、源片链 ID 和账户参数。
+
+```go
+payload, err := system.CrossShard.Call("Transfer", system.TransferArgs{
+    DstShard: 2, To: recipient, Amount: asset.Units(100),
+})
+if err != nil {
+    return err
+}
+tx, err := account.NewCall(account.ShardID(1), nonce, fee, payload)
+if err != nil {
+    return err
+}
+return tx.Sign(ctx, signer, sourceChainID)
 ```
 
-使用域分离、固定整数端序、明确长度和空列表测试向量。每个方向的邻块哈希指向过去，OutRoot 承诺本块输出，两者不得混用。接收方按自身在源片的方向直接重算并比较，不需要逐条或桶级 Merkle 路径。缺项、重复、换序、换方向和伪造空列表均应失败。列表中不含本块哈希，避免自引用。
+钱包 `account transfer --shard 1 --dst-shard 2 ... --wait` 输出中的 `submitted.kind` 为 call，`submitted.operation` 为 xtransfer。应核对 `submitted.messageID` 与 `transfer.status.messageID` 相同、`transfer.status.status` 为 credited。仅观察余额增量无法证明某一笔消息到账。
 
-**当前编码**（`cap/shard/outbound.go`；测试向量在 `outbound_test.go`，已用独立 Python 实现核对）：
+- [源片费率与目标片执行顺序](../../model/account/neighbor_test.go)
+- [接收方法授权与地址校验](../../model/system/registry_test.go)
+- [跨片投票](../../model/account/vault_test.go)与[成员变更](../../model/account/govcall_test.go)
+- [异步调用与不同地址的合约](../../model/account/crosschain_test.go)
 
-| 项 | 编码 |
-| --- | --- |
-| 消息信封 v3 | 大端：`u8 version=3 ‖ u16 kind ‖ platform[32] ‖ u64 origin ‖ originTx[32] ‖ u32 seq ‖ u64 dst ‖ u64 nextHop ‖ u32 len ‖ payload`，载荷 ≤ 1024 字节。kind=1 Transfer（seq 固定 0），kind=2 Call（[contracts.md](contracts.md)）；消息 ID = sha256(域 ‖ platform ‖ origin ‖ originTx ‖ seq)。未知版本或类型、尾随字节、origin = dst 均拒绝 |
-| Transfer 载荷 | `from[32] ‖ to[32] ‖ u128 amount`（16 字节大端，amount > 0，共 80 字节；[asset-amount.md](asset-amount.md)）。旧版 72 字节载荷按长度拒绝 |
-| OutRoot | `sha256("gochainkit/shard/out/v2\0" ‖ platform ‖ u64 source ‖ u64 globalSlot ‖ u64 nextHop ‖ u32 count ‖ (u32 len ‖ envelope)*)`，空列表同样有根 |
-| Header.Links | 固定 3 项，依次为父、左、右：`null` 表示该方向此槽没有邻片；`{"Out":…}` 表示边已存在但还没到引用期；`{"Ref":…,"Out":…}` 表示正在引用。分片模式下 `Header.Outbox` 为空 |
-| 每边上限 | 当槽活跃拓扑中经过该边的有序片对数 × `pairMessages`；超过上限则不能出块 |
+---
 
-## D10 邻片只读接口
+## 输入的来源和重放
 
-下列路径由本片节点对外提供。请求发给指定源片，路径中的 shard 是提供数据的片。网络访问与共识执行分开。
+源片执行时按交易顺序和 Seq 构造 BlockOutput。目标片读取前验证引用、源块头与边的激活状态。
 
-| 拟议 GET 路径 | 用途及必要响应 |
-| --- | --- |
-| `/v1/shards/{shard}/heights/{height}` | 发现规范块候选。返回块哈希、当前链头、终局检查点及可验证的选链依据。响应可能随重组变化 |
-| `/v1/shards/{shard}/blocks/{hash}` | 按哈希获取区块、Header、签章及验证所需材料。检查平台、分片、父链、槽位、哈希、授权与规范链归属 |
-| `/v1/shards/{shard}/blocks/{hash}/outbox/{nextHop}` | 返回完整有序列表、条数、方向及块哈希。空桶返回可验证的零条记录 |
-| `/v1/shards/{shard}/transfers/{originShard}/{txID}` | 查询本片所见的转入、转发或到账块、下一跳与确认状态。重组后仅把规范记录显示为有效 |
+- 全验证模式通过本机 Hub 定位源账本，检查源块已收录且高度匹配，按哈希和下一跳直读输出。各源片保有自己的输出缓存，Hub 和接收端不另存一份列表。未经账本收录的草稿不能凭缓存命中参与消费。
+- 缓存未命中时调用一次 ReceiptBlock，按哈希批量读取该分支的区块回执。核对父块与回执根后，一次重建三个方向。重建不按交易 ID 逐笔查询，也不依赖交易当前所在的分支。
+- 可信模式沿用分页读取和配置的一致性门槛。网关查询依赖所连接节点，单凭邻片哈希无法独立证明单条消息。
 
-节点内的 NeighborSync 在邻片出块后立即预取头、验证材料及发往本片的完整列表，按链 ID、块哈希和方向存入本地 NeighborStore。利用 K 槽缓冲并行预取，执行器只读本地快照。改选时失效的是规范映射，不能按高度复用旧分支内容。记录预取命中率和等待时间。同步模块不签名、不发交易、不决定入账。
+可信模式启用本地归档时，节点按来源分片、源块哈希、下一跳保存验证过的列表。离线重放在无提供者且无可信节点配置时读取本机归档，检查本地校验和与消息方向。归档依赖本地存储可信，校验和仅用于检测损坏。
 
-高度查询用于发现，后续读取固定同一哈希。区块按哈希存在仍可能是侧链，须由本地邻片验证器核对签章、连续区块头、选链和终局证据。证据不足时等待同步，单个 HTTP 响应不能裁决分叉。对已取得的来源数据设置大小、超时与并发上限。若使用分页，所有页必须绑定同一块和桶，完整重组并验证后方可执行。
-
-| 情况 | 节点行为 |
-| --- | --- |
-| 与方向根匹配的空桶 | 成功，消费零条 |
-| 超时、404、数据裁剪、缺页、源链尚未同步 | 暂缓验证，换节点或从归档补齐。不能据此永久拒绝块 |
-| 某节点返回与方向根不符的数据 | 丢弃响应并换源。区分提供者错误与块本身无效 |
-| 块承诺了错误高度、非法目的地或违反协议的消息 | 有充分证据后拒绝该候选块 |
-| 引用块被源片改选 | 按[联动回滚规则](protocol.md)重新选链与重放 |
-
-### D10 实现（S3）
-
-`replication/neighbor` 实现 NeighborSync / NeighborStore，编码无关；`protocol/composed/poa.NeighborVerifier` 和 `composed.(*Protocol).NeighborHeader/NeighborList` 提供 composed PoA 的具体编码（契约见 `cap/shard/neighbor.go`）。
-
-- **头**：`/blocks/{hash}` 返回 `{"shard","hash","raw"}`，`raw` 是 `composed.NeighborEnvelope{Header, Proof}` 的规范 JSON（不含区块体）。验证器按邻片清单身份检查 binding、父链与高度、出块人与签章、终局证书和 Links 结构（活跃边恰有条目、32 字节方向根、引用期前无引用、首个引用指向创世、此后必须有前驱）。邻片自身引用是否为其邻片的规范块由该片法定人数和终局证据负责，本片不递归验证。
-- **选链与终局**：每个邻片维护已验证头树，按 `(Justified, View, Height, ID 较小)` 选规范链，且不离开最高终局检查点。块 A 的终局证据为“已验证头链上存在 Y，`Y.Finalized` 覆盖 A”。两个互斥检查点触发 `ErrSafetyHalt`，依赖它的查询与 `Run` 停止。
-- **列表**：`/outbox/{nextHop}?page=N` 每页重复 `block/nextHop/pages/count`。取数端要求页号连续、全部页绑定同一块和方向、条数一致，然后按接收方方向重算 OutRoot。删改、重复、换序、混用分叉页、伪造空列表、换方向、伪造规范头、按错哈希返回块都记为提供者错误，降级该来源并换源；超时、404、缺页记为 `ErrUnavailable`，暂缓重试（`Wait` 指数退避），不当作空列表。
-- **缓存与归档**：按 (链, 块哈希, 方向) 缓存，归档写入 `cap/storage`（`neighbor/headers/v1`、`neighbor/lists/v1`），只写验证通过的数据。启动时重新验证归档头，读取缓存或归档列表前按头重算方向根，篡改的归档会被丢弃并重新取数。断网后已取齐的槽可直接重放；`Sync.Serving` 让归档节点作为其他节点的数据源。
-- **引用**：`Sync` 实现 `shardcap.ReferenceSource`：`Reference` 只读本地已验证视图，`VerifyReference` 检查高度、规范性（`ErrNotCanonical` 可随邻片改选撤销）与连续性（CV-18）。`Inputs(slot)` 按邻片 ID 升序给出引用块和完整列表，`Prefetch/Run` 利用 K 槽缓冲预取，并根据提供者链头发现较短的高视图重建分支。`Stats` 记录命中、未命中、提供者错误、不可用、重组和等待时间。
-- **网关**：`GET /v1/accounts/{addr}?shard=k` 与 `GET /v1/fees?shard=k` 必须显式指定片号，缺省不默认 0；不再按地址取模选片（见[路由](routing.md)）。
-
-**可复现示例**：`go test ./replication/neighbor -run ExampleHandler -v` 启动 D10 服务并打印按高度发现、按哈希取块、两页列表、创世空列表和链头以上高度的应答；`go test ./protocol/composed/poa -run TestNeighbor -v` 运行两组真实 PoA 分片（各 4 成员，K=3），双方经 HTTP 互取邻片数据出块与验证，并校验非空列表、终局证据、离线重放和伪造头拒绝。接口形态：
-
-```text
-GET /v1/shards/0/heights/1
-{"height":1,"ids":["<hex>"],"head":"<hex>","headHeight":1,"finalized":0}
-GET /v1/shards/0/blocks/<hex>
-{"shard":0,"hash":"<hex>","raw":"<base64 NeighborEnvelope>"}
-GET /v1/shards/0/blocks/<hex>/outbox/1?page=0
-{"block":"<hex>","nextHop":1,"index":0,"pages":2,"count":3,"items":["<base64 envelope>", ...]}
-```
-
-**节点装配**：多片清单生成的 `node.yaml` 启用邻片协议。`protocol` 绑定本片 Layout（进入创世绑定，`Bindings` 同步改为带 Layout 推导），`references` 指向 `replication/neighbor` 服务；该服务使用 `protocol/composed/poa/neighbor-verifier` 验证邻片头，归档写入成员目录下的 `neighbor.db`，作为节点资源和后台任务运行，首次查询时自动打开归档（账本恢复会在资源启动前验证链头）。`replication/neighbor/server` 作为 API 模块挂载上述三条只读路由，同时提供本链数据和本节点已验证的邻片归档。`init` 自动把邻片成员的 API 写入 `endpoints`；单独生成配置时用 `gochainkit-shard config --neighbor <片号>=http://host:port`（每个邻片至少一个），缺失则拒绝生成。构块时邻片数据未齐返回 `ErrNoProposal`，本槽不出块、稍后重试，节点不退出。
-
-真实进程验证（3 片 × 4 成员，`--delay-seconds 6`，K=3）：各片持续出块，片 1@52 的父向引用等于片 0@49 的规范块，片 1 节点能提供它归档的片 0 数据。停掉片 0 全部成员后，片 1、片 2 停在 70（片 0 最后高度 67 + K）且进程存活；片 0 重启后三片同步推进，邻片始终落后 K。网关按 `?shard=0/1/2` 查询同一地址得到三个独立账户，缺省片号返回 400，未知片号返回 404。
-
-S4 起账户模型为 xtransfer 产生出站信封，邻片在 h+K 自动入账（见 D11 实现）。旧的 Claim 流程在启用 Layout 后不再产生 Outbox 承诺，清理在 S7 完成。`/transfers/...` 查询属 S6。
-
-## D11 确定性执行与重放
-
-1. 构块者和验证者使用相同规则解析邻片引用。取数层先取得并验证所有依赖，生成按块哈希固定的只读输入。提交前重查依赖版本，发生改选则放弃过期结果。
-2. 按邻片 ID 升序、桶内原始顺序执行全部入站，之后按块内顺序执行本地交易。首版建议允许同块花费已入账余额。执行器不访问网络、墙钟或可变的远程链头。
-3. 最终目的片核对 DstShard 后向本地收款地址加款。中间片仅转发。按确定顺序形成系统回执、出站桶和状态根，构块、提案验证、导入、同步及离线重放必须得到相同结果。
-4. 一条边的源高度 h 只在接收高度 h+K 消费。连续父链、固定引用和完整桶确保同一规范历史不重复消费。按块原子提交，崩溃后从最后已提交父状态恢复。重组先撤旧状态再执行新分支，不在旧余额上追加。取消 Claim 专用 Inbox 游标；可保留按原始交易 ID 的可回滚查询索引。
-5. 源片回执、桶、依赖证据必须支持落后节点追块。剪枝前确认归档可恢复或存在带必要依赖的可信检查点。不能把 K 当作数据保留上限。
-
-### D11 实现（S4，两片相邻自动入账）
-
-- **共享输入**：`composed.(*Protocol).shardBlock` 只从候选块的 `Header.Links` 推导入站。对每个处于引用期、且不指向邻片创世的方向，它用 `ReferenceSource.List(邻片, Ref)` 取回该块发给本片、已按方向根校验的完整列表（`replication/neighbor.Sync.List`，先读缓存或归档，必要时再取数），然后交给 `Layout.Inbound` 校验路径、每对配额和块内去重。构块、提案校验、导入、同步和离线重放都经过 `Executor.Execute`，所以执行的入站完全相同。分片链总是带执行上下文，空块（包括补块）也会执行入站。邻片数据未到时 `draftLinks`/`NextReady` 返回 `ErrUnavailable`，即 `ErrNoProposal` 和不投超时票，导入时作为本地服务错误重试，绝不当作空列表。
-- **模型接口**：执行上下文实现 `cap/shard.BlockContext`，`ShardBlock()` 给出 Layout、全局槽和按邻片 ID 升序、桶内原顺序排列的 `Credits`。交易池的上下文只带下一块的 Layout 和槽，没有入站。
-- **账户模型**：配置了 `Shard` 而没有 Claim 验证器时，`model/account` 走邻片协议。入站在本块交易之前逐条入账：给收款地址加款，不改 nonce、不收费，计入 `Supply.In`，同块交易可以花费刚入账的余额。xtransfer 先按本链本高度的最低费检查，再用 `Layout.Route` 生成首跳信封；目的片必须是当前槽存活的直接邻片（多跳转发属 S6）。超出 `(源片, 目的片)` 每槽配额的交易延后到后续槽。之后扣款并递增源片 nonce，回执为标签 6 加信封编码，`OutboundEnvelopes` 从回执还原出站列表。KindClaim 在校验和执行阶段一律拒绝，不保留 Inbox 游标。
-- **费表**：`account.FeeTable` 按本链高度分版本（`From` 从 0 递增），每项包含 `Transfer`、`CrossTransfer` 最低费和合约 `GasPrice`（0 表示沿用 Gas 表价格）。执行取候选块高度对应的项，交易池按下一块高度检查，历史重放按原高度取值。费表进入引擎协议版本，因而进入创世绑定。只有执行交易的链收费，入站在途期间目的片调费不影响到账金额。分片节点图把清单 `fees` 作为高度 0 的费表项；清单未设费用的链没有费表，绑定保持不变。
-- **验证**：`go test ./protocol/composed/poa -run 'TestNeighborCreditAfterK|TestNeighborFeesByHeight' -v` 运行两组各 4 成员的真实 PoA 分片。K=30 时 A100 扣款 30 加手续费 2（A 余额 68、nonce 1），B129 未到账，没有交易的 B130 全额入账（B 余额 31、nonce 不变），B131 不重复。B110 发往 A 的转账在 A140 到账。B131 提交、余额不足的本地交易在 B145 与入站同块执行。每个槽都核对两片合计供应守恒。B 的一个成员在 127 崩溃、133 重启后经导入追平，各成员链头一致；两条链都用仅读归档的离线 Sync 从创世重放到 150，块 ID（含状态根）一致。费率测试中 B 在高度 20 把最低费从 5 调到 9：高度 10 付 5 的交易被接受，等待余额跨过调费的同费交易被丢弃，A18 发出的转账在 B21 全额到账，重放 B 的历史得到相同链头。单元测试见 `model/account/neighbor_test.go`。
-
-## D12 非邻片路由与容量
+## D12 非邻片路由与容量（规划）
 
 沿树的唯一路径逐跳转发，每次只向距离目的片更近的邻居发出。校验上一跳、下一跳、显式目的片和消息不变字段，拒绝回送和绕路。以 0 起始片号为例：
 

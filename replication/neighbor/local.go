@@ -18,7 +18,7 @@ func ConfigFor(l *shardcap.Layout) (Config, error) {
 	if e := l.Validate(); e != nil {
 		return Config{}, e
 	}
-	c := Config{Self: l.Shard, SelfActivation: l.Chains[l.Shard].Activation, Delay: l.Delay}
+	c := Config{Self: l.Shard, SelfActivation: l.Start(l.Shard), Delay: l.Delay}
 	for d := range shardcap.Directions {
 		if n, ok := shardcap.Neighbor(l.Shard, d); ok {
 			if a, ok := l.Activation(n); ok {
@@ -143,4 +143,32 @@ func (l *Local) checkDraft(ctx context.Context, h Header, delay uint64) error {
 		return fmt.Errorf("%w: waiting for successor of empty tip at height %d", ErrUnavailable, h.Height)
 	}
 	return nil
+}
+
+// executedOutput only serves a verified header present in the source ledger.
+// An execution cache can also contain uncommitted drafts.
+func (l *Local) executedOutput(ctx context.Context, h shardcap.NeighborHeader, hop uint64) ([][]byte, bool, error) {
+	if h.Height == 0 {
+		return nil, true, nil
+	}
+	if idx, ok := l.chain.(chaincap.AncestorIndex); ok {
+		height, err := idx.LedgerHeight(ctx, h.ID)
+		if err != nil && !errors.Is(err, chaincap.ErrNoHeightIndex) {
+			return nil, false, err
+		}
+		if err == nil {
+			if height != h.Height {
+				return nil, false, fmt.Errorf("ledger height mismatch")
+			}
+			if cache, ok := l.codec.(interface {
+				CachedOutput(core.ID, uint64) ([][]byte, bool)
+			}); ok {
+				if items, hit := cache.CachedOutput(h.ID, hop); hit {
+					return items, true, nil
+				}
+			}
+		}
+	}
+	items, err := l.Outbox(ctx, h.ID, hop)
+	return items, false, err
 }

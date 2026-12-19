@@ -50,9 +50,8 @@ type NeighborHeader struct {
 	// claims; zero height and empty ID when it claims none.
 	Finalized   uint64
 	FinalizedID core.ID
-	// Out maps each next hop this block commits a list to onto the list's
-	// out root. A next hop missing here has no list in this block.
-	Out map[uint64][]byte
+	// Live records neighbors active at this slot.
+	Live map[uint64]bool
 	// Refs maps each neighbor this block references onto the referenced
 	// block ID (protocol.md 双向校验 reads it back).
 	Refs map[uint64]core.ID
@@ -72,10 +71,7 @@ func (h NeighborHeader) Clone() NeighborHeader {
 	out := h
 	out.Raw = bytes.Clone(h.Raw)
 	out.Members = bytes.Clone(h.Members)
-	out.Out = make(map[uint64][]byte, len(h.Out))
-	for k, v := range h.Out {
-		out.Out[k] = bytes.Clone(v)
-	}
+	out.Live = maps.Clone(h.Live)
 	if h.Refs != nil {
 		out.Refs = make(map[uint64]core.ID, len(h.Refs))
 		for k, v := range h.Refs {
@@ -98,9 +94,7 @@ type NeighborVerifier interface {
 	// signature and schedule, view and timeout rules, finality certificate
 	// and link structure.
 	Verify(ctx context.Context, shard uint64, raw []byte, parent NeighborHeader) (NeighborHeader, error)
-	// OutRoot validates every encoded envelope of the list h sends to
-	// nextHop and returns the list's root.
-	OutRoot(h NeighborHeader, nextHop uint64, items [][]byte) ([]byte, error)
+	ValidateList(h NeighborHeader, nextHop uint64, items [][]byte) error
 }
 
 // NeighborCodec is implemented by protocols that serve their own blocks to
@@ -132,8 +126,8 @@ type chainJSON struct {
 // MarshalJSON encodes l with hex platform and genesis IDs.
 func (l Layout) MarshalJSON() ([]byte, error) {
 	w := layoutJSON{Platform: hex.EncodeToString(l.Platform[:]), Shard: l.Shard, Delay: l.Delay, PairMessages: l.PairMessages, Chains: []chainJSON{}}
-	for _, id := range slices.Sorted(maps.Keys(l.Chains)) {
-		c := l.Chains[id]
+	for _, id := range slices.Sorted(maps.Keys(l.table())) {
+		c := l.table()[id]
 		w.Chains = append(w.Chains, chainJSON{ID: id, Activation: c.Activation, Genesis: hex.EncodeToString([]byte(c.Genesis))})
 	}
 	return json.Marshal(w)

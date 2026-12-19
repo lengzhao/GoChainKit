@@ -14,7 +14,6 @@ import (
 	"time"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
-	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/internal/testbackend"
@@ -24,13 +23,6 @@ import (
 	"github.com/lengzhao/GoChainKit/shard"
 	store "github.com/lengzhao/GoChainKit/storage"
 )
-
-// noSources rejects every claim; this test sends none.
-type noSources struct{}
-
-func (noSources) VerifySource(context.Context, uint64, []byte) (shardcap.Source, error) {
-	return shardcap.Source{}, errors.New("no claims in this test")
-}
 
 // sameKey is funded on both chains: accounts are per chain (protocol.md D4).
 func sameKey() ed25519.PrivateKey {
@@ -69,7 +61,7 @@ func TestShardIsolationAndRouting(t *testing.T) {
 	}
 	engine := func(s uint64) *account.Engine {
 		pid := mf.PlatformID()
-		m, e := account.New(account.Config{Network: mf.Network(s + 1), Signatures: suite.Verifier{}, Shard: &account.ShardConfig{Platform: pid[:], ID: s + 1}, Verifier: noSources{}, Allocations: mf.Shards[s].AssetAllocations()})
+		m, e := account.New(account.Config{Network: mf.Network(s + 1), Signatures: suite.Verifier{}, Shard: &account.ShardConfig{Platform: pid[:], ID: s + 1}, Allocations: mf.Shards[s].AssetAllocations()})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -132,7 +124,7 @@ func TestShardIsolationAndRouting(t *testing.T) {
 	// holds an independent account on each chain.
 	api := func(s int) string { return nodes[s].api.Addresses()[0] }
 	signed := func(s uint64, nonce uint64) (account.Transaction, core.Transaction) {
-		raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s + 1), Nonce: nonce, To: isolationRecipient, Amount: assetcap.Units(5)}
+		raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s + 1), Nonce: nonce, Payload: &account.TransferPayload{To: isolationRecipient, Amount: assetcap.Units(5)}}
 		if e := raw.Sign(ctx, suite.Key(senders[s]), chain(int(s))); e != nil {
 			t.Fatal(e)
 		}

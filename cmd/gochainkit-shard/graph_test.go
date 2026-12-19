@@ -84,7 +84,7 @@ func TestGraphVerificationModes(t *testing.T) {
 			signing[k] = true
 		}
 	}
-	if len(signing) != 3 || !signing["s1-producer"] || !signing["s1-voter"] || !signing["signer"] {
+	if len(signing) != 2 || !signing["s1-producer"] || signing["s1-voter"] || !signing["signer"] {
 		t.Fatalf("signing plugins %v", signing)
 	}
 	for j := 1; j <= 3; j++ {
@@ -129,7 +129,7 @@ func TestGraphVerificationModes(t *testing.T) {
 
 // TestConfigCandidateOutsideManifest: on an election platform a fresh key
 // whose member ID no manifest lists gets a full-verification node that
-// assembles a signer, sealer and voter for its own shard only (they sign
+// assembles a signer and sealer for its own shard only (they sign
 // once the chain elects the key); a listed ID still needs its manifest key,
 // and static PoA (sharded or a plain chain) refuses unknown IDs.
 func TestConfigCandidateOutsideManifest(t *testing.T) {
@@ -168,7 +168,7 @@ func TestConfigCandidateOutsideManifest(t *testing.T) {
 		t.Fatal(e)
 	}
 	u := uses(g)
-	if u["s1-producer"] != "protocol/composed/poa/sealer" || u["s1-voter"] != "protocol/composed/poa/voter" || u["signer"] != "keystore/signer" || u["s1-members"] != "protocol/composed/poa/governed-members" {
+	if u["s1-producer"] != "protocol/composed/poa/sealer" || u["s1-voter"] != "" || u["signer"] != "keystore/signer" || u["s1-members"] != "protocol/composed/poa/governed-members" {
 		t.Fatalf("candidate graph signing plugins: %v", u)
 	}
 	if _, ok := u["s2-producer"]; ok {

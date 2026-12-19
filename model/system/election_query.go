@@ -1,4 +1,4 @@
-package account
+package system
 
 import (
 	"context"
@@ -23,6 +23,8 @@ type CandidateView struct {
 
 // ElectionView is a shard's election state at one block.
 type ElectionView struct {
+	Reserves   []Ranked          `json:"reserves"`
+	TopN       []Ranked          `json:"topN"`
 	Config     ElectionConfig    `json:"config"`
 	Governed   shardcap.Governed `json:"governed"`
 	Candidates []CandidateView   `json:"candidates"`
@@ -42,6 +44,12 @@ func (e *Engine) Election(ctx context.Context, s core.StateReader) (any, error) 
 	st := view.New(s)
 	out := ElectionView{Config: *e.election()}
 	var err error
+	rows, err := readRanking(ctx, st)
+	if err != nil {
+		return nil, err
+	}
+	n := min(len(rows), int(out.Config.Seats))
+	out.TopN, out.Reserves = rows[:n:n], rows[n:]
 	if out.Governed, err = shardcap.ReadGoverned(ctx, st.Get); err != nil {
 		return nil, err
 	}
@@ -95,9 +103,4 @@ func (e *Engine) ElectionTerm(ctx context.Context, s core.StateReader, n uint64)
 // ElectionHolding returns owner's position in candidate c's vault.
 func (e *Engine) ElectionHolding(ctx context.Context, s core.StateReader, c, owner assetcap.Address) (any, error) {
 	return ReadHolding(ctx, s, c, owner)
-}
-
-// ElectionMessage returns the outcome of an inbound vote.
-func (e *Engine) ElectionMessage(ctx context.Context, s core.StateReader, id [32]byte) (any, bool, error) {
-	return ReadStakeResult(ctx, s, id)
 }

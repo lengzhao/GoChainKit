@@ -6,6 +6,10 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"testing"
+	"time"
+
 	"github.com/lengzhao/GoChainKit/cap/message"
 	cmodel "github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -19,9 +23,6 @@ import (
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/storage"
-	"path/filepath"
-	"testing"
-	"time"
 )
 
 // The cluster is a deterministic, slot-stepped simulation of an n-member PoA
@@ -499,6 +500,9 @@ func (c *cluster) syncAll() {
 // vote lets every online node vote for its head and delivers all votes to
 // connected nodes (twice when duplicate delivery is on).
 func (c *cluster) vote() {
+	if c.layout != nil {
+		return
+	}
 	var out []struct {
 		from *clusterNode
 		sv   SignedVote
@@ -686,15 +690,26 @@ func (c *cluster) steps(k int) {
 // check enforces safety on every online node: finalized checkpoints never move
 // backwards or off their chain, and no two nodes ever finalize different
 // blocks at the same height.
+func (c *cluster) checkpoint(n *clusterNode) (Finality, error) {
+	head := c.head(n)
+	if c.layout == nil {
+		return HeaderFinality(head)
+	}
+	cp, err := Confirmed(c.ctx, head, func(id core.ID) (composed.Envelope, error) { return c.block(n, id), nil })
+	return Finality{Finalized: cp}, err
+}
 func (c *cluster) check() {
 	for _, n := range c.nodes {
 		if !n.online {
 			continue
 		}
-		f, e := HeaderFinality(c.head(n))
+		f, e := c.checkpoint(n)
 		if e != nil {
 			c.t.Fatal(e)
 		}
+		if c.layout != nil {
+			continue
+		} // Signed depth can change on a new branch.
 		if f.Finalized.Height < n.finalized.Height {
 			c.t.Fatalf("m%02d finality regressed %d→%d", n.index, n.finalized.Height, f.Finalized.Height)
 		}
@@ -728,7 +743,7 @@ func (c *cluster) progress() (minHead, maxHead, minFinal, maxFinal uint64) {
 			continue
 		}
 		h := c.head(n)
-		f, _ := HeaderFinality(h)
+		f, _ := c.checkpoint(n)
 		minHead, maxHead = min(minHead, h.Header.Height), max(maxHead, h.Header.Height)
 		minFinal, maxFinal = min(minFinal, f.Finalized.Height), max(maxFinal, f.Finalized.Height)
 	}

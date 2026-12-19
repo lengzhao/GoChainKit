@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -98,13 +100,13 @@ func binding(t *testing.T, mf *shard.Manifest, id uint64) core.ID {
 // create executes a creation request on the root at slot.
 func (f *growFixture) create(slot, parent uint64, right bool, activation uint64) (uint64, error) {
 	f.t.Helper()
-	req := account.CreateShard{Parent: parent, Right: right, Activation: activation}
+	req := system.CreateShard{Parent: parent, Right: right, Activation: activation}
 	id, e := req.Child()
 	if e != nil {
 		return 0, e
 	}
-	req.Members = []account.ShardMember{{ID: fmt.Sprint("n", id), Key: bytes.Repeat([]byte{byte(id) + 100}, 32)}}
-	raw := account.Transaction{Kind: account.KindCreateShard, Shard: account.ShardID(1), Nonce: f.nonce + 1, Amount: f.mf.Management.CreateFee, Create: &req}
+	req.Members = []system.ShardMember{{ID: fmt.Sprint("n", id), Key: bytes.Repeat([]byte{byte(id) + 100}, 32)}}
+	raw := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(1), Nonce: f.nonce + 1, Payload: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: id, Activation: activation, Members: req.Members, Burn: f.mf.Management.CreateFee})}
 	if e = raw.Sign(context.Background(), gcked.Key(f.key), f.root.Chain()); e != nil {
 		return 0, e
 	}
@@ -122,13 +124,13 @@ func (f *growFixture) create(slot, parent uint64, right bool, activation uint64)
 	}
 	maps.Copy(f.state, tr.Writes)
 	f.nonce++
-	got, _ := account.CreatedShard(tr.Receipts[0].Data)
+	got, _ := system.CreatedShard(tr.Receipts[0].Data)
 	return got, nil
 }
 
 func (f *growFixture) adopt() *shard.Manifest {
 	f.t.Helper()
-	regs, e := account.ReadRegistrations(context.Background(), modeltest.Reader(f.state))
+	regs, e := system.ReadRegistrations(context.Background(), modeltest.Reader(f.state))
 	if e != nil {
 		f.t.Fatal(e)
 	}
@@ -164,7 +166,7 @@ func checkGrowth(t *testing.T, governed bool) {
 	beforeLayouts, _ := shard.Layouts(f.mf)
 	// A transfer signed on shard 2 before the topology grows.
 	shard2 := f.engine(f.mf, 2)
-	old := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(2), Nonce: 1, To: assetcap.Address{9}, Amount: assetcap.Units(1)}
+	old := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(2), Nonce: 1, Payload: &account.TransferPayload{To: assetcap.Address{9}, Amount: assetcap.Units(1)}}
 	if e = old.Sign(ctx, gcked.Key(f.key), shard2.Chain()); e != nil {
 		t.Fatal(e)
 	}
@@ -292,7 +294,7 @@ func TestAdoptRules(t *testing.T) {
 	if _, e := f.create(100, 2, true, 300); e != nil {
 		t.Fatal(e)
 	}
-	regs, _ := account.ReadRegistrations(context.Background(), modeltest.Reader(f.state))
+	regs, _ := system.ReadRegistrations(context.Background(), modeltest.Reader(f.state))
 	grown, e := shard.Adopt(f.mf, regs)
 	if e != nil {
 		t.Fatal(e)

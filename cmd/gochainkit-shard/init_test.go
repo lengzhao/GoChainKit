@@ -178,7 +178,7 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint64) {
 			shards[j] = shard.ShardPrefix(j) + "protocol"
 		}
 	}
-	// The binding derived offline (claim verifiers, wallets) is the one the
+	// The binding derived offline (wallets) is the one the
 	// assembled node signs under, and the model runs in shard mode.
 	bindings, e := shard.Bindings(mf)
 	if e != nil {

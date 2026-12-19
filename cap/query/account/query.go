@@ -17,16 +17,27 @@ type AccountReader interface {
 	ReadAccount(context.Context, core.StateReader, assetcap.Address) (AccountState, error)
 }
 
-// CallResult is the minimal result a shard keeps for one consumed
+// MessageResult is the minimal result a shard keeps for one consumed
 // cross-chain contract call, stored under the message ID.
-type CallResult struct {
-	Status  string `json:"status"`  // success, failed or outOfGas
-	GasUsed uint64 `json:"gasUsed"` // of the call's own budget
-	Origin  uint64 `json:"origin"`  // source shard
-	Slot    uint64 `json:"slot"`    // global slot of the consuming block
+type MessageResult struct {
+	Status  string `json:"status"`
+	GasUsed uint64 `json:"gasUsed"`
+	Output  []byte `json:"output,omitempty"`
 }
 
-// CallReader reads consumed cross-chain calls by message ID.
-type CallReader interface {
-	ReadCallResult(context.Context, core.StateReader, [32]byte) (CallResult, bool, error)
+// MessageLocation is a local, rebuildable pointer into a source receipt.
+type MessageLocation struct {
+	Block  core.ID
+	Tx     core.ID
+	Index  uint64
+	Seq    uint32
+	Origin uint64
+}
+type MessageIndexer interface {
+	IndexMessages(core.ID, []core.Receipt) (map[[32]byte]MessageLocation, error)
+}
+
+// MessageReader reads consumed cross-chain calls by message ID.
+type MessageReader interface {
+	ReadMessageResult(context.Context, core.StateReader, [32]byte) (MessageResult, bool, error)
 }

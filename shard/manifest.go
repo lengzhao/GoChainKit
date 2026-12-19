@@ -51,7 +51,6 @@ const (
 	DefaultStateCommitment = "state-tree/v1"
 	DefaultMaxBlockTxs     = 4000
 	DefaultMaxBlockBytes   = 3 << 20
-	DefaultMaxClaimMsgs    = 256
 	// DefaultPublicitySeconds is the shard-creation notice period (24 h).
 	DefaultPublicitySeconds = 24 * 3600
 	// DefaultCreateFee is the amount, in smallest units, burned by a
@@ -89,6 +88,8 @@ type Manifest struct {
 // Management are the creation rules the root management contract enforces.
 // They are platform constants, part of PlatformID.
 type Management struct {
+	// Governor is opt-in. A zero address disables parameter writes.
+	Governor HexAddress `yaml:"governor,omitempty" json:"governor,omitzero"`
 	// CreateFee is the minimum amount a creation request burns.
 	CreateFee assetcap.Amount `yaml:"createFee,omitempty" json:"createFee"`
 	// PublicitySlots is the minimum notice between the root block that
@@ -127,7 +128,6 @@ type Election struct {
 type Limits struct {
 	MaxBlockTransactions int `yaml:"maxBlockTransactions" json:"maxBlockTransactions"`
 	MaxBlockBytes        int `yaml:"maxBlockBytes" json:"maxBlockBytes"`
-	MaxClaimMessages     int `yaml:"maxClaimMessages" json:"maxClaimMessages"`
 	// PairMessages is the per-slot transfer quota of each ordered
 	// (origin, final destination) shard pair; with static routing it fixes
 	// the worst-case bucket on every edge.
@@ -281,9 +281,7 @@ func (m *Manifest) Normalize() {
 	if m.Limits.MaxBlockBytes == 0 {
 		m.Limits.MaxBlockBytes = DefaultMaxBlockBytes
 	}
-	if m.Limits.MaxClaimMessages == 0 {
-		m.Limits.MaxClaimMessages = DefaultMaxClaimMsgs
-	}
+
 	if m.Limits.PairMessages == 0 {
 		m.Limits.PairMessages = DefaultPairMessages
 	}
@@ -330,7 +328,7 @@ func (m *Manifest) Validate() error {
 	if m.Topology != TopologyBinaryTree {
 		return fail("topology %q unsupported", m.Topology)
 	}
-	if m.Limits.MaxBlockTransactions <= 0 || m.Limits.MaxBlockBytes <= 0 || m.Limits.MaxClaimMessages <= 0 || m.Limits.PairMessages <= 0 || m.Limits.MaxInboundMessages <= 0 {
+	if m.Limits.MaxBlockTransactions <= 0 || m.Limits.MaxBlockBytes <= 0 || m.Limits.PairMessages <= 0 || m.Limits.MaxInboundMessages <= 0 {
 		return fail("limits must be positive")
 	}
 	if m.Management.CreateFee.IsZero() || m.Management.PublicitySlots == 0 {
@@ -351,8 +349,8 @@ func (m *Manifest) Validate() error {
 		return fail("contracts.runtime must be empty or %q", ContractRuntime)
 	}
 	n := len(m.Shards[0].Members)
-	if n == 0 {
-		return fail("shards need members")
+	if n == 0 || n > 1<<16 {
+		return fail("shards need 1..65536 members")
 	}
 	if m.Election != nil && m.Governance != nil {
 		return fail("election and legacy governance are mutually exclusive")

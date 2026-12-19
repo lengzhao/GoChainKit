@@ -1,4 +1,4 @@
-package account
+package system
 
 import (
 	"bytes"
@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/model/execution"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -24,17 +26,12 @@ import (
 // The tally is recomputed from the voters' current stake at every vote, so
 // stake withdrawn and staked again by another account never counts twice.
 // When the voters hold more than two thirds of the shard's total stake the
-// deciding vote emits one KindMembers envelope; the child switches at
+// deciding vote emits one ApplyMembers envelope; the child switches at
 // slot + ActivationDelay. The root shard has no parent, so its own members
 // are never governed; its MinStake is the root stake threshold.
 
 // Governance transaction kinds; receipts start with the kind, except the
 // deciding vote's, which carries its envelope (6 is the envelope tag).
-const (
-	KindStake   uint8 = 7
-	KindUnstake uint8 = 8
-	KindVote    uint8 = 9
-)
 
 // GovernanceConfig enables stake voting on a shard. It is a chain rule and
 // enters the protocol version.
@@ -52,20 +49,20 @@ type GovernanceConfig struct {
 	ActivationDelay uint64 `json:"activationDelay"`
 }
 
-func (g *GovernanceConfig) validate() error {
+func (g *GovernanceConfig) Validate() error {
 	if g.MinStake.IsZero() || g.FaultSlots == 0 || g.ActivationDelay == 0 {
 		return fmt.Errorf("governance needs positive minStake, faultSlots and activationDelay")
 	}
 	return nil
 }
 
-func (g *GovernanceConfig) binding() string {
+func (g *GovernanceConfig) Binding() string {
 	data, _ := json.Marshal(g)
 	h := sha256.Sum256(data)
 	return fmt.Sprintf("%x", h[:8])
 }
 
-// Vote is the KindVote payload: replace the members of child DstShard with
+// Vote is the "Vote" payload: replace the members of child DstShard with
 // Members as epoch Epoch (the child's last epoch + 1).
 type Vote struct {
 	Epoch   uint64
@@ -84,32 +81,29 @@ func (v *Vote) clone() *Vote {
 	return out
 }
 
-func (t Transaction) isGovernance() bool {
-	return t.Kind == KindStake || t.Kind == KindUnstake || t.Kind == KindVote
+func (t Invocation) isGovernance() bool {
+	return t.Method == "Stake" || t.Method == "Unstake" || t.Method == "Vote"
 }
 
 // checkGovernanceShape is the stateless layout of governance kinds.
-func (t Transaction) checkGovernanceShape() error {
-	if t.To != (assetcap.Address{}) || len(t.Code) != 0 || len(t.Input) != 0 || t.GasLimit != 0 {
-		return fmt.Errorf("invalid governance transaction")
-	}
-	switch t.Kind {
-	case KindStake, KindUnstake:
-		if t.Amount.IsZero() || t.Vote != nil || t.DstShard != nil {
+func (t Invocation) checkGovernanceShape() error {
+	switch t.Method {
+	case "Stake", "Unstake":
+		if t.Amount().IsZero() {
 			return fmt.Errorf("stake transactions move a positive amount only")
 		}
-	case KindVote:
-		if !t.Amount.IsZero() || t.Vote == nil || t.DstShard == nil || t.Vote.Epoch == 0 {
+	case "Vote":
+		if !t.Amount().IsZero() || t.Args.(*VoteArgs).Vote == nil || t.Destination() == nil || t.Args.(*VoteArgs).Vote.Epoch == 0 {
 			return fmt.Errorf("vote needs a child shard, epoch and members")
 		}
-		if e := shardcap.CheckMembers(t.Vote.Members); e != nil {
+		if e := shardcap.CheckMembers(t.Args.(*VoteArgs).Vote.Members); e != nil {
 			return e
 		}
-		if len(shardcap.MemberChange{Epoch: t.Vote.Epoch, Members: t.Vote.Members}.Encode()) > shardcap.MaxPayload {
+		if len(shardcap.MemberChange{Epoch: t.Args.(*VoteArgs).Vote.Epoch, Members: t.Args.(*VoteArgs).Vote.Members}.Encode()) > shardcap.MaxPayload {
 			return fmt.Errorf("vote member set exceeds the envelope payload")
 		}
 	}
-	_, err := t.cost()
+	_, err := t.Cost()
 	return err
 }
 
@@ -164,7 +158,7 @@ func proposalID(ms []valcap.Member) []byte {
 // govern executes one stake, unstake or vote transaction. Like a transfer it
 // consumes the next nonce and pays Fee; failures before the state changes
 // reject or defer the transaction.
-func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Transaction, rule FeeRule, b *shardcap.Block, quota *shardcap.Quota) ([]byte, assetcap.Amount, error) {
+func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Invocation, rule FeeRule, b *shardcap.Block, outbound *execution.Sender) ([]byte, assetcap.Amount, error) {
 	reject := func(d core.TransactionDisposition, f string, a ...any) ([]byte, assetcap.Amount, error) {
 		return nil, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
 	}
@@ -173,7 +167,7 @@ func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Tr
 		return reject(core.TransactionRejected, "governance is not enabled on this chain")
 	}
 	sender := asset.AddressOf(t.PublicKey)
-	balance, nonce, err := read(ctx, st, sender)
+	balance, nonce, err := execution.Read(ctx, st, sender)
 	if err != nil {
 		return nil, assetcap.Amount{}, err
 	}
@@ -183,10 +177,10 @@ func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Tr
 	if t.Nonce != nonce+1 {
 		return reject(core.TransactionDeferred, "nonce predecessor missing")
 	}
-	if err := e.checkFee(t, rule); err != nil {
+	if err := t.CheckFee(rule); err != nil {
 		return reject(core.TransactionRejected, "%v", err)
 	}
-	cost, _ := t.cost()
+	cost, _ := t.Cost()
 	if balance.Less(cost) {
 		return reject(core.TransactionDeferred, "insufficient balance")
 	}
@@ -199,43 +193,41 @@ func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Tr
 		return nil, assetcap.Amount{}, err
 	}
 	var receipt []byte
-	switch t.Kind {
-	case KindStake:
-		next, err := stake.Add(t.Amount)
+	switch t.Method {
+	case "Stake":
+		next, err := stake.Add(t.Amount())
 		if err != nil {
 			return reject(core.TransactionRejected, "stake overflow")
 		}
 		if next.Less(g.MinStake) {
 			return reject(core.TransactionRejected, "stake %s below the minimum %s", next, g.MinStake)
 		}
-		if total, err = total.Add(t.Amount); err != nil {
+		if total, err = total.Add(t.Amount()); err != nil {
 			return reject(core.TransactionRejected, "total stake overflow")
 		}
 		stake = next
-		receipt = []byte{KindStake}
-	case KindUnstake:
-		left, err := stake.Sub(t.Amount)
+	case "Unstake":
+		left, err := stake.Sub(t.Amount())
 		if err != nil {
-			return reject(core.TransactionRejected, "unstake %s above the stake %s", t.Amount, stake)
+			return reject(core.TransactionRejected, "unstake %s above the stake %s", t.Amount(), stake)
 		}
 		if !left.IsZero() && left.Less(g.MinStake) {
 			return reject(core.TransactionRejected, "remaining stake %s below the minimum %s", left, g.MinStake)
 		}
-		if total, err = total.Sub(t.Amount); err != nil {
+		if total, err = total.Sub(t.Amount()); err != nil {
 			return nil, assetcap.Amount{}, fmt.Errorf("corrupt total stake: %w", err)
 		}
-		if balance, err = balance.Add(t.Amount); err != nil {
+		if balance, err = balance.Add(t.Amount()); err != nil {
 			return reject(core.TransactionRejected, "balance overflow")
 		}
 		stake = left
-		receipt = []byte{KindUnstake}
-	case KindVote:
+	case "Vote":
 		if stake.Less(g.MinStake) {
 			return reject(core.TransactionRejected, "voting needs a stake of at least %s", g.MinStake)
 		}
 		var d core.TransactionDisposition
 		var cause error
-		if receipt, d, cause = e.vote(ctx, st, tx, t, sender, total, b, quota); cause != nil {
+		if receipt, d, cause = e.vote(ctx, st, tx, t, sender, total, b, outbound); cause != nil {
 			return reject(d, "%v", cause)
 		}
 	}
@@ -243,7 +235,7 @@ func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Tr
 	if err != nil {
 		return nil, assetcap.Amount{}, err
 	}
-	if err := st.Set(ctx, key(sender), encodeAccount(left, t.Nonce)); err != nil {
+	if err := st.Set(ctx, execution.Key(sender), execution.EncodeAccount(left, t.Nonce)); err != nil {
 		return nil, assetcap.Amount{}, err
 	}
 	if err := setAmount(ctx, st, stakeKey(sender), stake); err != nil {
@@ -256,10 +248,10 @@ func (e *Engine) govern(ctx context.Context, st store, tx core.Transaction, t Tr
 }
 
 // vote records one ballot and, when the proposal passes, returns the receipt
-// carrying the KindMembers envelope. Errors are the rejection cause.
-func (e *Engine) vote(ctx context.Context, st store, tx core.Transaction, t Transaction, sender assetcap.Address, total assetcap.Amount, b *shardcap.Block, quota *shardcap.Quota) ([]byte, core.TransactionDisposition, error) {
+// carrying the ApplyMembers envelope. Errors are the rejection cause.
+func (e *Engine) vote(ctx context.Context, st store, tx core.Transaction, t Invocation, sender assetcap.Address, total assetcap.Amount, b *shardcap.Block, outbound *execution.Sender) ([]byte, core.TransactionDisposition, error) {
 	g := e.governance()
-	child := *t.DstShard
+	child := *t.Destination()
 	if b == nil {
 		return nil, core.TransactionRejected, fmt.Errorf("votes execute in sharded blocks only")
 	}
@@ -274,16 +266,16 @@ func (e *Engine) vote(ctx context.Context, st store, tx core.Transaction, t Tran
 	if err != nil {
 		return nil, 0, err
 	}
-	if t.Vote.Epoch != issued+1 {
-		return nil, core.TransactionRejected, fmt.Errorf("vote for epoch %d, open epoch of shard %d is %d", t.Vote.Epoch, child, issued+1)
+	if t.Args.(*VoteArgs).Vote.Epoch != issued+1 {
+		return nil, core.TransactionRejected, fmt.Errorf("vote for epoch %d, open epoch of shard %d is %d", t.Args.(*VoteArgs).Vote.Epoch, child, issued+1)
 	}
-	if _, voted, err := st.Get(ctx, ballotKey(child, t.Vote.Epoch, sender)); err != nil {
+	if _, voted, err := st.Get(ctx, ballotKey(child, t.Args.(*VoteArgs).Vote.Epoch, sender)); err != nil {
 		return nil, 0, err
 	} else if voted {
-		return nil, core.TransactionRejected, fmt.Errorf("staker already voted for shard %d epoch %d", child, t.Vote.Epoch)
+		return nil, core.TransactionRejected, fmt.Errorf("staker already voted for shard %d epoch %d", child, t.Args.(*VoteArgs).Vote.Epoch)
 	}
-	proposal := proposalID(t.Vote.Members)
-	vk := votersKey(child, t.Vote.Epoch, proposal)
+	proposal := proposalID(t.Args.(*VoteArgs).Vote.Members)
+	vk := votersKey(child, t.Args.(*VoteArgs).Vote.Epoch, proposal)
 	voters, _, err := st.Get(ctx, vk)
 	if err != nil {
 		return nil, 0, err
@@ -301,28 +293,26 @@ func (e *Engine) vote(ctx context.Context, st store, tx core.Transaction, t Tran
 	}
 	var receipt []byte
 	if (assetcap.Ratio{Num: 2, Den: 3}).Exceeds(yes, total) {
-		var id [shardcap.HashSize]byte
-		copy(id[:], tx.ID())
+
 		activation := b.Slot + g.ActivationDelay
 		if activation <= b.Slot+b.Layout.Delay {
 			return nil, core.TransactionRejected, fmt.Errorf("activation delay %d must exceed the reference delay %d", g.ActivationDelay, b.Layout.Delay)
 		}
-		change := shardcap.MemberChange{Epoch: t.Vote.Epoch, Activation: activation, Members: t.Vote.Members}
-		m, err := b.Layout.Route(b.Slot, shardcap.KindMembers, id, child, change.Encode())
+		change := shardcap.MemberChange{Epoch: t.Args.(*VoteArgs).Vote.Epoch, Activation: activation, Members: t.Args.(*VoteArgs).Vote.Members}
+		m, err := Election.send(outbound, child, ApplyMembers, change.Encode())
+		if err == execution.ErrQuota {
+			return nil, core.TransactionDeferred, err
+		}
 		if err != nil {
 			return nil, core.TransactionRejected, err
 		}
-		if quota.Reserve(child) != nil {
-			return nil, core.TransactionDeferred, fmt.Errorf("pair quota of this slot used up")
-		}
-		if err := setU64(ctx, st, epochKey(child), t.Vote.Epoch); err != nil {
+
+		if err := setU64(ctx, st, epochKey(child), t.Args.(*VoteArgs).Vote.Epoch); err != nil {
 			return nil, 0, err
 		}
-		receipt = append([]byte{receiptEnvelope}, m.Encode()...)
-	} else {
-		receipt = []byte{KindVote}
+		receipt = m
 	}
-	if err := st.Set(ctx, ballotKey(child, t.Vote.Epoch, sender), proposal); err != nil {
+	if err := st.Set(ctx, ballotKey(child, t.Args.(*VoteArgs).Vote.Epoch, sender), proposal); err != nil {
 		return nil, 0, err
 	}
 	return receipt, 0, st.Set(ctx, vk, voters)
@@ -339,14 +329,14 @@ func (e *Engine) governance() *GovernanceConfig {
 // applyMembers executes a member change from the parent. It is forced input:
 // a change that does not continue the epoch sequence or activates too late
 // is ignored, never failing the block. Returns whether it was accepted.
-func (e *Engine) applyMembers(ctx context.Context, st store, b *shardcap.Block, m shardcap.Envelope) error {
+func (e *Engine) applyMembers(ctx context.Context, st store, b *shardcap.Block, m shardcap.Envelope, args []byte) error {
 	if e.election() != nil {
 		return fmt.Errorf("parent-directed member changes disabled under term elections")
 	}
 	if m.Origin != e.shard.ID>>1 || e.shard.ID == 1 {
 		return fmt.Errorf("member change from shard %d is not from the parent of shard %d", m.Origin, e.shard.ID)
 	}
-	c, err := shardcap.DecodeMemberChange(m.Payload)
+	c, err := shardcap.DecodeMemberChange(args)
 	if err != nil {
 		return err
 	}
@@ -396,4 +386,4 @@ func IssuedEpoch(ctx context.Context, s core.StateReader, child uint64) (uint64,
 
 // activation is the global slot at which the executing shard started: the
 // boundary between global slots and local heights of member changes.
-func activation(b *shardcap.Block) uint64 { return b.Layout.Chains[b.Layout.Shard].Activation }
+func activation(b *shardcap.Block) uint64 { return b.Layout.Start(b.Layout.Shard) }

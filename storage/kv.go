@@ -7,6 +7,9 @@ import (
 	"encoding/gob"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
+
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/observe"
@@ -14,8 +17,6 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/statetree"
 	"github.com/lengzhao/pluginkit"
-	"sync"
-	"sync/atomic"
 )
 
 var buckets = []string{"meta", "blocks", "stateRoots", "nodes", "transactions", "receipts", "roots", "results"}
@@ -551,4 +552,26 @@ func (s *KVStore) cacheNodes(nodes map[statetree.NodeID][]byte) {
 	for id, enc := range nodes {
 		s.nodes.add(id, enc)
 	}
+}
+
+// ReceiptBlock reads one immutable branch result by block ID. Transaction
+// lookups alone cannot reconstruct a fork, since they follow the current head.
+func (s *KVStore) ReceiptBlock(ctx context.Context, id core.ID) (core.ID, []core.Receipt, error) {
+	var r struct {
+		BlockID, Parent core.ID
+		Receipts        []core.Receipt
+	}
+	err := s.view(ctx, func(tx capstorage.Reader) error {
+		if id == s.genesis.ID {
+			return nil
+		}
+		if err := get(tx, "results", []byte(id), &r); err != nil {
+			return err
+		}
+		if r.BlockID != id || r.Parent == "" {
+			return fmt.Errorf("invalid result for block %x", id)
+		}
+		return nil
+	})
+	return r.Parent, r.Receipts, err
 }

@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"flag"
@@ -36,10 +37,8 @@ type header struct {
 	Timestamp int64
 	Producer  string
 	StateRoot string
-	View      uint64 // proposer rotation; blocks after a fill inherit it (S2)
-	Fill      bool   // carries a timeout certificate: proposed after a view change
-	Empty     bool   // deterministic empty block: no producer, no timeout certificate
-	Signed    bool   // carries a producer proof
+	Empty     bool
+	Signed    bool // carries a producer proof
 }
 
 func decodeHeader(id string, data []byte) (header, error) {
@@ -48,7 +47,10 @@ func decodeHeader(id string, data []byte) (header, error) {
 		return header{}, e
 	}
 	h := env.Header
-	return header{ID: id, Height: h.Height, Parent: hex.EncodeToString(h.Parent), Timestamp: h.Timestamp, Producer: string(h.Producer), StateRoot: hex.EncodeToString(h.StateRoot), View: h.View, Fill: len(h.Timeout) > 0, Empty: composed.IsEmpty(env), Signed: len(env.Proof) > 0}, nil
+	if h.Version != composed.ShardHeaderVersion {
+		return header{}, fmt.Errorf("expected shard header")
+	}
+	return header{ID: id, Height: h.Height, Parent: hex.EncodeToString(h.Parent), Timestamp: h.Timestamp, Producer: string(h.Producer), StateRoot: hex.EncodeToString(h.StateRoot), Empty: composed.IsEmpty(env), Signed: len(env.Proof) > 0}, nil
 }
 
 type client struct{ http *http.Client }
@@ -170,12 +172,10 @@ type Dist struct {
 	Max int64 `json:"max"`
 }
 type RotationStats struct {
-	Checked int `json:"checked"`
-	Wrong   int `json:"wrong"`
-	// ViewChanged counts fill blocks proposed after a timeout certificate.
-	ViewChanged int      `json:"viewChanged"`
-	Producers   int      `json:"distinctProducers"`
-	Silent      []string `json:"silentMembers"` // members whose slots all missed
+	Checked   int      `json:"checked"`
+	Wrong     int      `json:"wrong"`
+	Producers int      `json:"distinctProducers"`
+	Silent    []string `json:"silentMembers"` // members whose slots all missed
 }
 type Consistency struct {
 	CommonHeight   uint64 `json:"commonHeight"`
@@ -417,6 +417,10 @@ func (p *probe) chain(ctx context.Context, n *nodeState, from uint64) (map[uint6
 	if e != nil {
 		return nil, e
 	}
+	h.Timestamp, e = p.mf.SlotTime(p.sh.Activation + h.Height)
+	if e != nil {
+		return nil, e
+	}
 	out := map[uint64]header{h.Height: h}
 	for h.Height > from {
 		p.mu.Lock()
@@ -431,6 +435,10 @@ func (p *probe) chain(ctx context.Context, n *nodeState, from uint64) (map[uint6
 			p.mu.Unlock()
 		}
 		h = parent
+		h.Timestamp, e = p.mf.SlotTime(p.sh.Activation + h.Height)
+		if e != nil {
+			return nil, e
+		}
 		out[h.Height] = h
 	}
 	return out, nil
@@ -524,16 +532,18 @@ func (p *probe) analyse(ctx context.Context, rep *Report, end uint64, maxMiss fl
 		}
 		rep.Slots.MaxGapSlots = max(rep.Slots.MaxGapSlots, slot-prevSlot)
 		prevSlot, lastSlot = slot, slot
-		exp, ok, fill := rotation(p.sh.Members, b)
+		exp, ok := rotation(p.sh.Members, b)
 		assigned[exp] = true
 		rep.Rotation.Checked++
-		if fill {
-			rep.Rotation.ViewChanged++
+		if b.Empty {
+			rep.MissedDetails = append(rep.MissedDetails, MissedSlot{slot, exp})
+		} else if ok {
+			produced[exp] = true
 		}
 		if !ok {
 			rep.Rotation.Wrong++
 		}
-		produced[b.Producer] = true
+
 		rep.Drift.TimestampSkewMax = max(rep.Drift.TimestampSkewMax, b.Timestamp-start)
 		slotStart := time.Unix(start, 0)
 		p.mu.Lock()
@@ -547,7 +557,7 @@ func (p *probe) analyse(ctx context.Context, rep *Report, end uint64, maxMiss fl
 	}
 	rep.Slots.Range = [2]uint64{firstSlot, lastSlot}
 	rep.Slots.Total = int(lastSlot - firstSlot + 1)
-	rep.Slots.Produced = int(last - from)
+	rep.Slots.Produced = rep.Slots.Total - len(rep.MissedDetails)
 	rep.Slots.Missed = len(rep.MissedDetails)
 	rep.Slots.MissRate = float64(rep.Slots.Missed) / float64(rep.Slots.Total)
 	rep.Slots.MeanInterval = float64(ref[last].Timestamp-ref[from].Timestamp) / float64(last-from)
@@ -591,7 +601,7 @@ func summarize(r Report) {
 	fmt.Printf("shard %d, %d members, slot %ds, %s → %s\n", r.Shard, r.Members, r.SlotSeconds, r.Started.Format(time.TimeOnly), r.Ended.Format(time.TimeOnly))
 	fmt.Printf("heights %d..%d  slots %d..%d: produced %d, missed %d (%.2f%%), orphaned %d, max gap %d slots, mean interval %.3fs\n",
 		r.Heights[0], r.Heights[1], r.Slots.Range[0], r.Slots.Range[1], r.Slots.Produced, r.Slots.Missed, 100*r.Slots.MissRate, r.Slots.Orphaned, r.Slots.MaxGapSlots, r.Slots.MeanInterval)
-	fmt.Printf("rotation: %d checked, %d wrong, %d after a view change, %d distinct producers, silent %v\n", r.Rotation.Checked, r.Rotation.Wrong, r.Rotation.ViewChanged, r.Rotation.Producers, r.Rotation.Silent)
+	fmt.Printf("rotation: %d checked, %d wrong, %d distinct producers, silent %v\n", r.Rotation.Checked, r.Rotation.Wrong, r.Rotation.Producers, r.Rotation.Silent)
 	fmt.Printf("drift (ms after slot start): first seen p50 %d p95 %d max %d; all nodes p50 %d p95 %d max %d; timestamp skew ≤ %ds\n",
 		r.Drift.FirstSeenMs.P50, r.Drift.FirstSeenMs.P95, r.Drift.FirstSeenMs.Max, r.Drift.AllSeenMs.P50, r.Drift.AllSeenMs.P95, r.Drift.AllSeenMs.Max, r.Drift.TimestampSkewMax)
 	fmt.Printf("consistency: %d heights up to %d, %d forked; %d root samples, %d mismatches\n", r.Consistency.HeightsChecked, r.Consistency.CommonHeight, r.Consistency.ForkedHeights, r.Consistency.RootSamples, r.Consistency.RootMismatches)
@@ -710,7 +720,7 @@ func (p *probe) load(ctx context.Context, f Faucet, rate float64, st *TxStats) [
 				break
 			}
 		}
-		raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(p.sh.ID), Nonce: s.nonce + 1, To: to, Amount: assetcap.Units(1)}
+		raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(p.sh.ID), Nonce: s.nonce + 1, Payload: &account.TransferPayload{To: to, Amount: assetcap.Units(1)}}
 		if e = raw.Sign(ctx, gcked.Key(s.key), chain); e != nil {
 			note(e)
 			return ids
@@ -816,12 +826,8 @@ func (p *probe) included(ctx context.Context, ids []string) int {
 	}
 }
 
-// rotation returns the member scheduled for b, whether b's producer is that
-// member, and whether b is a fill block. The proposer rotates with the view
-// (poa.Proposer, S2); a view changes only through a timeout certificate in
-// the header, and later blocks keep that view, so only a block carrying the
-// certificate counts as a fill.
-func rotation(members []shard.Member, b header) (expected string, ok, fill bool) {
-	expected = members[poa.Proposer(b.Height, b.View, len(members))].ID
-	return expected, b.Producer == expected, b.Fill
+// Rotation follows the fixed slot schedule. Producer is a big-endian index.
+func rotation(members []shard.Member, b header) (string, bool) {
+	idx := poa.Proposer(b.Height, 0, len(members))
+	return members[idx].ID, (b.Empty && !b.Signed) || (!b.Empty && b.Signed && len(b.Producer) == 2 && int(binary.BigEndian.Uint16([]byte(b.Producer))) == idx)
 }

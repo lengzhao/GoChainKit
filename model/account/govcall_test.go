@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -27,7 +29,7 @@ import (
 // call and ignore a replayed change. Calls keep running before and after the
 // new members take over, and a second change must continue the epochs.
 func TestGovernanceWithContractMessages(t *testing.T) {
-	gov := &account.GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 4, ActivationDelay: 5}
+	gov := &system.GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 4, ActivationDelay: 5}
 	src, dst := newShardWith(t, 2, account.GasSchedule{}, gov), newShardWith(t, 4, account.GasSchedule{}, gov)
 	pkg := compile(t, pingSource)
 	address, err := contract.Address(pkg)
@@ -39,7 +41,7 @@ func TestGovernanceWithContractMessages(t *testing.T) {
 			t.Fatalf("shard %d deploy %+v", c.id, rs[0])
 		}
 	}
-	staked, err := src.try(nil, src.sign(account.Transaction{Kind: account.KindStake, Amount: assetcap.Units(500), Fee: assetcap.Units(1)}))
+	staked, err := src.try(nil, src.sign(account.Transaction{Kind: account.KindCall, Fee: assetcap.Units(1), Payload: system.Election.MustCall("Stake", system.StakeArgs{Amount: assetcap.Units(500)})}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -47,7 +49,7 @@ func TestGovernanceWithContractMessages(t *testing.T) {
 
 	set := memberSet("call-gov", 4)
 	vote := func(epoch uint64, ms []valcap.Member) core.Transaction {
-		return src.sign(account.Transaction{Kind: account.KindVote, DstShard: account.ShardID(4), Vote: &account.Vote{Epoch: epoch, Members: ms}, Fee: assetcap.Units(1)})
+		return src.sign(account.Transaction{Kind: account.KindCall, Fee: assetcap.Units(1), Payload: system.Election.MustCall("Vote", system.VoteArgs{Child: account.ShardID(4), Vote: &system.Vote{Epoch: epoch, Members: ms}})})
 	}
 	// A healthy child cannot be voted on; the call alone goes through.
 	if _, err := src.try(nil, vote(1, set)); err == nil {
@@ -65,7 +67,7 @@ func TestGovernanceWithContractMessages(t *testing.T) {
 	src.commit(out)
 	emit := src.slot
 	msgs := sent(t, src.engine, out)
-	if len(msgs) != 2 || msgs[0].Kind != shardcap.KindCall || msgs[1].Kind != shardcap.KindMembers {
+	if len(msgs) != 2 || !isVMAndMembers(msgs) {
 		t.Fatalf("parent sent %+v", msgs)
 	}
 	if msgs[0].ID() == msgs[1].ID() {
@@ -76,7 +78,8 @@ func TestGovernanceWithContractMessages(t *testing.T) {
 			t.Fatalf("message %+v: %v", m, m.Validate())
 		}
 	}
-	change, err := shardcap.DecodeMemberChange(msgs[1].Payload)
+	_, input, _ := system.Receiver(msgs[1])
+	change, err := shardcap.DecodeMemberChange(input)
 	if err != nil || change.Epoch != 1 || change.Activation != emit+gov.ActivationDelay {
 		t.Fatalf("change %+v %v", change, err)
 	}
@@ -105,12 +108,12 @@ func TestGovernanceWithContractMessages(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(again, got) {
 		t.Fatalf("replay diverged: %v", err)
 	}
-	// Second delivery: the call is refused, the change has no effect.
+	// Second delivery: both messages are refused before any write.
 	if _, err := dst.try(msgs[:1]); err == nil || !strings.Contains(err.Error(), "already consumed") {
 		t.Fatalf("second call delivery: %v", err)
 	}
 	dst.slot--
-	if out, err := dst.try(msgs[1:]); err != nil || len(out.Writes) != len(onlySupply(out.Writes)) {
+	if out, err := dst.try(msgs[1:]); err == nil || !strings.Contains(err.Error(), "already consumed") || len(out.Writes) != 0 {
 		t.Fatalf("replayed change wrote %v (%v)", out.Writes, err)
 	}
 	dst.slot--
@@ -141,22 +144,11 @@ func TestGovernanceWithContractMessages(t *testing.T) {
 
 func governed(t *testing.T, c *shardChain) shardcap.Governed {
 	t.Helper()
-	g, err := account.ReadGoverned(context.Background(), core.NewMapState(c.state, ""))
+	g, err := system.ReadGoverned(context.Background(), core.NewMapState(c.state, ""))
 	if err != nil {
 		t.Fatal(err)
 	}
 	return g
-}
-
-// onlySupply keeps the writes every shard block makes (the supply counters).
-func onlySupply(w map[string][]byte) map[string][]byte {
-	out := map[string][]byte{}
-	for k, v := range w {
-		if strings.Contains(k, "supply") {
-			out[k] = v
-		}
-	}
-	return out
 }
 
 func memberSet(tag string, n int) []valcap.Member {
@@ -170,6 +162,12 @@ func memberSet(tag string, n int) []valcap.Member {
 }
 
 func membersEnvelope(origin, dst uint64, tag byte, c shardcap.MemberChange) shardcap.Envelope {
-	return shardcap.Envelope{Version: shardcap.EnvelopeVersion, Kind: shardcap.KindMembers, Platform: xPlatform, Origin: origin, OriginTx: [32]byte{tag},
-		Dst: dst, NextHop: dst, Payload: c.Encode()}
+	return shardcap.Envelope{Version: shardcap.EnvelopeVersion, Platform: xPlatform, Origin: origin, OriginTx: [32]byte{tag},
+		Dst: dst, NextHop: dst, Payload: system.Election.Message(system.ApplyMembers, c.Encode()).Encode()}
+}
+
+func isVMAndMembers(ms []shardcap.Envelope) bool {
+	c, err := shardcap.DecodeCall(ms[0].Payload)
+	name, _, e := system.Receiver(ms[1])
+	return err == nil && c.Gas > 0 && e == nil && name == system.ApplyMembers
 }

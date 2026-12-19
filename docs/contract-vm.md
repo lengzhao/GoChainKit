@@ -95,15 +95,17 @@ api:       {config: {maxRequestBytes: 5242880}}
 
 ### 交易格式
 
-按分片协议 D4 使用 `Kind` 区分，在 `Transaction` 上增加可选字段 `Code`、`Input`、`GasLimit`。其他种类的编码、签名和交易 ID 不变（新字段 `omitempty`，显式写 0 值视为非规范编码并拒绝）：
+[账户交易 v8](sharding/data-structures.md) 的 Payload 由 Kind 唯一确定。
 
-| 种类 | `Kind` | 字段要求 |
+| 种类 | Kind | Payload |
 | --- | --- | --- |
-| 转账 / 跨片转账 | 0 / 2 | 与原来相同；不得带合约字段 |
-| 部署 | 3（`KindDeploy`） | `Code` = `CompressCode(产物包)`（DEFLATE，解压后 ≤ 32 MiB，压缩后 ≤ 2 MiB）；`To` 为零；`Amount` = 0 |
-| 调用 | 4（`KindCall`） | `To` = 合约 32 字节地址（vm 地址 `contract_<hex64>`，用 `ContractAddress` / `ContractID` 互转）；`Input` = `contract.EncodeCall(...)`，≤ 128 KiB；`Amount` = 0 |
+| 本片转账 | 0 | To、Amount |
+| 部署 | 1 | Code 为 DEFLATE 压缩的产物包，解压后 ≤ 32 MiB，压缩后 ≤ 2 MiB。GasLimit 限制部署用量 |
+| 调用 | 2 | Contract 为 32 字节地址，另带 Input 和 GasLimit。VM 调用的 Input 由 contract.EncodeCall 生成，≤ 128 KiB |
 
-合约交易都要求 `GasLimit > 0`、`GasLimit ≤ maxGas`，并且 `Fee ≥ GasLimit × gasPrice`。`Fee` 是这笔交易最多支付的费用（对应分片协议 D19 的“费用上限”）。合约交易编码上限 `MaxContractTransactionBytes` = 3 MiB（其他种类仍是 4 KiB，claim 1 MiB）。产物包 4.8 MB，压缩后约 1.33 MB，这就是分片协议待定 P2 的处理方式：部署交易直接携带压缩正文，不另开正文路由。
+[Go 原生系统合约](sharding/system-contracts.md)使用预留地址、Method 和 Args，GasLimit 为 0。下文的 Gas 规则仅用于 VM。
+
+VM 合约交易都要求 `GasLimit > 0`、`GasLimit ≤ maxGas`，并且 `Fee ≥ GasLimit × gasPrice`。`Fee` 是这笔交易最多支付的费用（对应分片协议 D19 的“费用上限”）。合约交易编码上限 `MaxContractTransactionBytes` = 3 MiB（建片和成员治理投票为 64 KiB，证明到账为 1 MiB，其他为 4 KiB）。产物包 4.8 MB，压缩后约 1.33 MB，这就是分片协议待定 P2 的处理方式：部署交易直接携带压缩正文，不另开正文路由。
 
 ### 执行与结算
 
@@ -167,7 +169,6 @@ api:       {config: {maxRequestBytes: 5242880}}
 
 ## 已知限制（交给后续任务）
 
-- 分片协议 D4 的签名域（`cap/signer`）和 `Shard` 字段尚未引入，交易仍按 `Network` 签名；合约字段沿用独立的 `Code`/`Input` 而不是单一 `Payload`。替换签名格式时一并调整。
 - Journal 的资源上限（条目数、字节数）仍以本地故障返回。`blockGas` 按默认 Journal 限额（64 MiB）设定，正常不会触达；调大 `blockGas` 时要同步调大 Journal 限额。
 - wazero 内存上限触发时 vm 报 PROCESS_FAILURE，目前按本地故障处理，偏保守；如果要改成确定性失败，需要 vm 区分这类错误码。
 - vm 的交易失败判定函数未导出，本包镜像了同一规则。vm 导出后应直接复用。

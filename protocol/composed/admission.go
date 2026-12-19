@@ -5,10 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
+
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"math"
 )
 
 // CheckAdmission classifies one transaction against head for pool admission.
@@ -80,6 +81,14 @@ func (p *Protocol) admissionContext(head core.Block, history core.ChainStore) (e
 	next := Envelope{Header: Header{Version: 1, Binding: bytes.Clone(p.binding), Parent: []byte(head.ID()), Height: parent.Header.Height + 1, Timestamp: p.cfg.Clock().Unix(), Producer: bytes.Clone(p.cfg.Producer)}}
 	if next.Header.Timestamp <= parent.Header.Timestamp {
 		next.Header.Timestamp = parent.Header.Timestamp + 1
+	}
+	if p.genesis.Header.Version == ShardHeaderVersion {
+		next.Header.Version = ShardHeaderVersion
+
+		next.Header.Producer = nil
+		if err := p.restoreShard(&next.Header); err != nil {
+			return executionContext{}, err
+		}
 	}
 	candidate, err := Wrap(next)
 	if err != nil {

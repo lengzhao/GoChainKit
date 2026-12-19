@@ -23,6 +23,7 @@ import (
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
+	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
@@ -33,7 +34,7 @@ import (
 // BenchReport is the throughput result of `bench`: only transfers it signed
 // itself and found in finalized canonical blocks count. A transfer that fails
 // execution invalidates its whole block (model/account), so every included
-// transfer succeeded. Empty blocks, claims and other transactions add nothing.
+// transfer succeeded. Empty blocks and other transactions add nothing.
 type BenchReport struct {
 	Platform    string          `json:"platformId"`
 	Shard       uint64          `json:"shard"`
@@ -306,7 +307,7 @@ func runBench(ctx context.Context, args []string) error {
 					// Accounts are per chain: any address is a valid recipient.
 					var to assetcap.Address
 					_, _ = rand.Read(to[:])
-					raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(sh.ID), Nonce: s.nonce + 1, To: to, Amount: assetcap.Units(1), Fee: fee}
+					raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(sh.ID), Nonce: s.nonce + 1, Fee: fee, Payload: &account.TransferPayload{To: to, Amount: assetcap.Units(1)}}
 					if e := raw.Sign(load, gcked.Key(s.key), chain); e != nil {
 						note(e)
 						return
@@ -365,9 +366,17 @@ func runBench(ctx context.Context, args []string) error {
 	winStart, winEnd := rep.Started.Add(*warmup), rep.Ended
 	rep.Window = [2]time.Time{winStart, winEnd}
 	var blocks []benchBlock
+	var headers []composed.Envelope
 	for cur := head; ; {
 		var env composed.Envelope
 		if e = json.Unmarshal(cur.Data, &env); e != nil {
+			return e
+		}
+		if env.Header.Version != composed.ShardHeaderVersion {
+			return fmt.Errorf("expected shard header")
+		}
+		env.Header.Timestamp, e = mf.SlotTime(sh.Activation + env.Header.Height)
+		if e != nil {
 			return e
 		}
 		at := slotStart(env.Header.Timestamp)
@@ -389,6 +398,8 @@ func runBench(ctx context.Context, args []string) error {
 			b.txs = append(b.txs, string(w.ID()))
 		}
 		blocks = append(blocks, b)
+		env.Transactions = nil
+		headers = append(headers, env)
 		var next headReply
 		if e = c.get(ctx, nodes[0].API+"/v1/blocks/"+hex.EncodeToString(env.Header.Parent), &next); e != nil {
 			return e
@@ -396,6 +407,34 @@ func runBench(ctx context.Context, args []string) error {
 		cur = next
 	}
 	slices.Reverse(blocks)
+	slices.Reverse(headers)
+	// Only credit a confirmation observed during the measurement window.
+	var confirmations poa.Confirmations
+	for i, env := range headers {
+
+		at, ok := w.seen[blocks[i].id]
+		if !ok {
+			continue
+		}
+		j := i
+		cp, err := confirmations.Update(ctx, env, func(id core.ID) (composed.Envelope, error) {
+			j--
+			if j < 0 {
+				return composed.Envelope{}, core.ErrNotFound
+			}
+			return headers[j], nil
+		})
+		if errors.Is(err, core.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		id := hex.EncodeToString(cp.ID)
+		if _, ok := w.finalized[id]; !ok {
+			w.finalized[id] = at
+		}
+	}
 	// Only blocks on the counted chain at or below a finalized checkpoint
 	// observed with this block ID are final; a checkpoint at the same height
 	// on another branch finalizes nothing here.
@@ -602,11 +641,5 @@ func (w *finWatch) observe(r headReply, now time.Time) {
 	}
 	if _, ok := w.seen[r.ID]; !ok {
 		w.seen[r.ID] = now
-	}
-	if fin, e := poa.HeaderFinality(env); e == nil && fin.Finalized.Height > 0 {
-		id := hex.EncodeToString(fin.Finalized.ID)
-		if _, ok := w.finalized[id]; !ok {
-			w.finalized[id] = now
-		}
 	}
 }

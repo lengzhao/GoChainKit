@@ -3,6 +3,11 @@ package account_test
 import (
 	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
 	accountapi "github.com/lengzhao/GoChainKit/api/http/account"
@@ -18,10 +23,6 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	storage "github.com/lengzhao/GoChainKit/storage"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"testing"
 )
 
 func setup(t *testing.T, name string) (modelcap.Provider, *api.Service) {
@@ -106,6 +107,9 @@ func TestModelRouteConstructionAndValidation(t *testing.T) {
 		{accountRoutes, "/v1/accounts/" + strings.Repeat("00", 32) + "?at=00&at=01", 400},
 		{accountRoutes, "/v1/messages/" + strings.Repeat("ab", 32), 200},
 		{accountRoutes, "/v1/messages/ab", 400},
+		{accountRoutes, "/v1/system/00/GetCreateFee", 400},
+		{accountRoutes, "/v1/system/" + strings.Repeat("00", 32) + "/GetShard?id=0", 400},
+		{accountRoutes, "/v1/system/" + strings.Repeat("00", 32) + "/ListShards", 404},
 		{utxoRoutes, "/v1/utxos/00/0", 400},
 		{utxoRoutes, "/v1/utxos/" + strings.Repeat("00", 32) + "/-1", 400},
 		{utxoRoutes, "/v1/utxos/" + strings.Repeat("00", 32) + "/4294967296", 400},

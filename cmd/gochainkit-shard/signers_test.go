@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -75,29 +76,31 @@ func TestAuditBlockLevels(t *testing.T) {
 // TestModesSignerCheckRejectsMissingProof is the review reproduction: a
 // normal header naming an authorized producer without a proof must fail.
 func TestModesSignerCheckRejectsMissingProof(t *testing.T) {
-	members := map[string]bool{"s1-v00": true}
-	h, e := decodeHeader("x", []byte(`{"Header":{"Height":1,"Producer":"czEtdjAw"}}`))
-	if e != nil {
-		t.Fatal(e)
+	idx := string([]byte{0, 0})
+	members := map[string]bool{idx: true}
+	makeHeader := func(producer, proof []byte) header {
+		env := composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Height: 1, Producer: producer}, Proof: proof}
+		raw, err := json.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h, err := decodeHeader("x", raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return h
 	}
-	if h.Producer != "s1-v00" || h.Signed || h.Empty || signerProblem(h, members) != "normal block without proof" {
-		t.Fatalf("missing proof passed: %+v %q", h, signerProblem(h, members))
+	if signerProblem(makeHeader([]byte(idx), nil), members) != "normal block without proof" {
+		t.Fatal("missing proof accepted")
 	}
-	h, _ = decodeHeader("x", []byte(`{"Header":{"Height":1,"Producer":"czEtdjAw"},"Proof":"AQ=="}`))
-	if signerProblem(h, members) != "" {
-		t.Fatal("listed producer with proof rejected")
+	if signerProblem(makeHeader([]byte(idx), []byte{1}), members) != "" {
+		t.Fatal("valid proof rejected")
 	}
-	h, _ = decodeHeader("x", []byte(`{"Header":{"Height":1,"Producer":"czItdjAw"},"Proof":"AQ=="}`))
-	if !strings.Contains(signerProblem(h, members), "not authorized") {
-		t.Fatal("foreign producer passed")
+	if !strings.Contains(signerProblem(makeHeader([]byte{0, 1}, []byte{1}), members), "not authorized") {
+		t.Fatal("foreign producer accepted")
 	}
-	h, _ = decodeHeader("x", []byte(`{"Header":{"Height":2},"Proof":"AQ=="}`))
-	if signerProblem(h, members) != "empty block carries a proof" {
-		t.Fatal("signed empty block passed")
-	}
-	h, _ = decodeHeader("x", []byte(`{"Header":{"Height":2}}`))
-	if signerProblem(h, members) != "" {
-		t.Fatal("unsigned empty block rejected")
+	if signerProblem(makeHeader(nil, []byte{1}), members) != "empty block carries a proof" || signerProblem(makeHeader(nil, nil), members) != "" {
+		t.Fatal("empty block signature")
 	}
 }
 

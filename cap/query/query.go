@@ -3,6 +3,7 @@ package query
 
 import (
 	"context"
+
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -11,6 +12,12 @@ import (
 type Submitter interface {
 	core.ProtocolBound
 	Submit(context.Context, core.Transaction) (Admission, error)
+}
+
+// BlockReceipts returns a block's parent and ordered receipts from one
+// immutable execution result, including on a noncanonical branch.
+type BlockReceipts interface {
+	ReceiptBlock(context.Context, core.ID) (core.ID, []core.Receipt, error)
 }
 
 // HeightIndex is optional for height-based chain families. Anchor fixes the

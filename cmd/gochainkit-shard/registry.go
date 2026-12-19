@@ -11,12 +11,13 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	"github.com/lengzhao/GoChainKit/shard"
 )
 
 // FetchRegistry reads the registrations from a root member's API.
-func FetchRegistry(ctx context.Context, c *http.Client, root string) ([]account.Registration, error) {
+func FetchRegistry(ctx context.Context, c *http.Client, root string) ([]system.Registration, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(root, "/")+"/v1/shards/registry", nil)
 	if e != nil {
 		return nil, e
@@ -34,7 +35,7 @@ func FetchRegistry(ctx context.Context, c *http.Client, root string) ([]account.
 		return nil, fmt.Errorf("%s: registry %d: %s", root, rep.StatusCode, body)
 	}
 	var out struct {
-		Shards []account.Registration `json:"shards"`
+		Shards []system.Registration `json:"shards"`
 	}
 	if e = json.Unmarshal(body, &out); e != nil {
 		return nil, e

@@ -97,6 +97,9 @@ func TestTrustedFinality(t *testing.T) {
 	for _, trusted := range []bool{false, true} {
 		f := newFixture(3)
 		f.a.add(f.a.canon[3], msgs(4), blockOpt{fin: f.a.canon[2], finHeight: 2, canonical: true})
+		if !trusted {
+			f.cfg.Trust.Nodes = []Provider{}
+		}
 		if trusted {
 			f.cfg.Trust = Trust{Nodes: []Provider{f.honest("full")}}
 		}

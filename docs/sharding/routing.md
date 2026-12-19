@@ -1,56 +1,23 @@
 # 多分片组网、状态隔离与交易路由（分片 08）
 
-> 下文的地址归属、账户 v2 与选片限制记录已有实现。[新协议 D4–D8](protocol.md) 允许同地址在各链独立持有账户，交易显式指定执行片，跨片另指定目的片，各链独立计费。
+> 当前账户交易使用 [v8 结构](data-structures.md)。下文的地址归属、账户 v2 与选片限制记录已有实现。[新协议 D4–D8](protocol.md) 允许同地址在各链独立持有账户，交易显式指定执行片，跨片另指定目的片，各链独立计费。
 
 > 本文记录已有实现和测试，未覆盖新协议的连续槽位和邻片依赖。目标行为见[分片协议](protocol.md)。
 
 日期：2026-12-14。基线：main `3a3aa99`（已含分片 02、03、09）。接口约定见 [分片协议](protocol-v1.md)（分片 01）的 D1–D8，单片组网见 [单分片网络](network.md)（分片 02）。本文交付：
 
-- 账户交易 v2 与错片判定（D4–D6）；
+- 账户交易与错片判定（第 1、2 节已按 v8 更新，其余实测记录保留历史环境）；
 - 多分片的数据、网络和身份隔离（D2、D3、D8）及其验证；
 - 无状态路由网关 `gochainkit-shard gateway` 和按片查询；
 - 多进程验收脚本与实测结果。
 
-## 1. 账户交易 v2
+## 1. 账户交易 v8
 
-`model/account.Transaction` 直接替换为 v2，不保留 v1：
+字段与验签规则见[数据结构](data-structures.md)。交易只有 Transfer、Deploy、Call 三种，本片转账用 Transfer，跨片转账调用 CrossShard.Transfer。
 
-```go
-type Transaction struct {
-    Kind                 uint8   // 0 transfer、2 xtransfer、5 claim（09）；合约种类由 06 增加
-    Shard                uint32  // 执行分片：签名交易为 home(sender)，claim 为目标片，非分片链为 0
-    Nonce                uint64
-    To                   [32]byte
-    Amount, Fee          asset.Amount // uint128 最小单位，JSON 为带引号十进制（asset-amount.md）
-    PublicKey, Signature []byte
-    Claim                *shard.Claim // 仅 claim；claim 不签名
-}
-```
+## 2. 错片判定
 
-- **签名**：`ed25519/gck-domain-v1`（`cap/signer`），签名域为 `Domain{Chain: ShardChainID, Purpose: "account/tx", Version: "2"}`，载荷为去掉 Signature 的规范 JSON。`account.Domain(chain)` 和 `Transaction.SigningPayload()` 供钱包使用；`Transaction.Sign(ctx, signer, chain)` 接受任意 `cap/signer.Signer`，`keystore/ed25519.Key` 是持有原始私钥的内存实现。
-- **交易 ID**：`sha256("gochainkit/account/tx/v2\0" ‖ ShardChainID ‖ 含签名的规范 JSON)`。`account.Wrap(t, chain)` 只做结构检查并计算 ID，验签由引擎在解码和校验时完成。
-- **链 ID 从哪里来**：ShardChainID 是 composed 协议的 genesis binding，而 binding 包含模型的创世状态，因此不能作为模型构造参数。`protocol/composed.New` 算出 binding 后，对实现了 `BindChain(core.ID) error` 的模型调用一次；`model/account.Engine` 只接受一次绑定，未绑定时拒绝所有交易。客户端从节点的 `GET /v1/node` 读取：`protocol.version` 为 `"1/<hex binding>"`，并核对 `protocol.network` 等于清单推导的 `gck-shard/<PlatformID>/<ShardID>`。
-- **装配**：`model/account` 新增必需依赖 `deps.signatures`（`keystore/ed25519/verifier`），用于交易验签；`deps.verifier` 仍是 09 的 claim 源证明校验（`protocol/composed/poa/source-verifier`），与 `config.shard{platform,id,count}` 一起开启分片模式。`gochainkit-shard init/config` 生成的节点图在分片数 ≥ 2 时自动启用分片模式：`source-verifier` 需要的各片 binding 和成员由 `Bindings(manifest)` 离线推导（用与节点相同的模型、规则和选链组件构造各片协议并读取创世 binding），测试核对它与节点实际装配出的 binding 一致。单片平台按普通链运行。
-
-## 2. 错片判定（D6）
-
-引擎对每笔交易按以下顺序检查，先判路由再验签，所以误投的交易报告它所属的分片，而不是签名错误：
-
-| 顺序 | 条件 | 结果 |
-| --- | --- | --- |
-| 1 | 结构不合法、未知 Kind、非分片链上的跨片种类或非零 Shard | 无效交易（422/400） |
-| 2 | 签名交易 `Shard != home(sender)`；claim `Shard != Dst` | 无效交易：任何分片都不会接受 |
-| 3 | 签名交易 `home(sender) != 本片`；claim `Dst != 本片` | `WrongShardError{Shard: 本片, Expected: 所属片}` → HTTP 421 |
-| 4 | transfer 的 `home(To) != 本片`；xtransfer 的 `home(To) == 本片` | 无效交易：跨片必须用 xtransfer，片内必须用 transfer |
-| 5 | 签名在本片 ShardChainID 下验证失败（claim 不签名，其源证明由 09 的准入和执行校验） | 无效交易 |
-
-`WrongShardError` 满足 `errors.Is(err, core.ErrInvalidTransaction)`，所以现有的拒绝路径全部生效，**三处都拒绝**：
-
-1. **交易池准入**：`DecodeTransaction` / `ValidateTransaction` 拒绝，HTTP 提交返回 `421 {"error":{"code":"wrong_shard","message":"Misdirected Request","expected":k}}`（错误体沿用节点 API 统一的 `error` 对象，`expected` 放在其中）。
-2. **构块**：`Execute` 对无效交易返回 `TransactionError{Rejected}`，`builder/basic` 把它丢弃后继续构块；`composed.Draft` 也会拒绝。
-3. **导入**：区块体里的每笔交易都经 `DecodeTransaction` 解码，含错片交易的区块在解码阶段即失败，不会执行或落盘。
-
-按片查询同样隔离：账户按链独立，`GET /v1/accounts/{addr}` 读取本链账户；网关要求显式 `?shard=`，不按地址推导片号（S3）。
+分片链要求显式签名的 Shard。节点先判断执行片，再按本片链 ID 验签。发错片返回 WrongShardError，HTTP 421。目的片在调用参数中指定，执行时根据当前拓扑判断是否可达。非分片链省略 Shard。
 
 ## 3. 隔离
 
@@ -98,7 +65,7 @@ scripts/shardnet.sh stop
 
 ## 6. 实测结果
 
-环境：一台 10 核 macOS 机器，2 片 × 21 成员共 42 个节点进程、网关和探针同机运行，同机还有其他任务；演练期间 load average 在 25–50 之间。全新网络（平台 `fa21cfb3…`，2026-12-14 12:18 创世），节点图启用分片模式（`shard` 配置 + `source-verifier`）。负载为每片 10 笔/s 转账（每片 10 个测试账户）。复现：`STEADY=3m OUTAGE=2m TX_RATE=10 scripts/shardnet-multi-verify.sh`，结果 `ALL PASS`。
+环境：一台 10 核 macOS 机器，2 片 × 21 成员共 42 个节点进程、网关和探针同机运行，同机还有其他任务；演练期间 load average 在 25–50 之间。全新网络（平台 `fa21cfb3…`，2026-12-14 12:18 创世），节点图启用分片模式（历史配置）。负载为每片 10 笔/s 转账（每片 10 个测试账户）。复现：`STEADY=3m OUTAGE=2m TX_RATE=10 scripts/shardnet-multi-verify.sh`，结果 `ALL PASS`。
 
 **稳态（两片并发 3 分钟）**
 
@@ -140,10 +107,10 @@ scripts/shardnet.sh stop
 | --- | --- |
 | T-ID-1 | `shard/manifest_test.go` `TestPlatformIdentity` |
 | T-ID-2、T-ID-3、T-WS-1（HTTP）、T-WS-4、单片停机 | `tests/integration/shard_isolation_test.go` `TestShardIsolationAndRouting`：进程内启动同一平台的两个分片 |
-| T-WS-1/2/3、错片 claim、未知 Kind、非分片链的 Shard 字段 | `model/account/routing_test.go` `TestWrongShardRejected` |
+| T-WS-1/2/3、未知 Kind、非分片链的 Shard 字段 | `model/account/routing_test.go` `TestWrongShardRejected` |
 | T-RP-1/2、篡改 Shard、重复绑定、未绑定 | `model/account/routing_test.go` `TestCrossChainReplayRejected` |
 | 节点图的分片模式、离线 binding 与装配结果一致 | `cmd/gochainkit-shard/init_test.go` |
-| 跨片 xtransfer/claim 在 v2 下的全流程 | 09 的 `protocol/composed/poa/xshard_test.go`（已迁移到 v2 签名） |
+| 邻片自动入账 | `protocol/composed/poa/credit_test.go` |
 | 网关路由、按片查询、故障切换、整片下线、421 重路由 | `cmd/gochainkit-shard/gateway_test.go` |
 
 ## 8. 后续调整

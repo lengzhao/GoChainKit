@@ -1,12 +1,9 @@
-package account
+package system
 
 import (
-	"bytes"
 	"context"
-
 	"encoding/json"
 	"fmt"
-	"slices"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -15,8 +12,8 @@ import (
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
-// On the local midpoint block the voting contract ranks the previous
-// state by active stake. Every block, including an empty one, executes
+// On the local midpoint block the voting contract copies the live
+// ranking from the parent state. Every block, including an empty one, executes
 // this step. The selected roster takes effect at the next term height.
 // Neither certificates nor the parent's votes can change that schedule.
 // Term snapshot outcomes.
@@ -45,7 +42,7 @@ type TermSnapshot struct {
 func termKey(n uint64) string { return seqKey("shard/elect/term/", n) }
 
 // candidateOf maps a member ID to its registered candidate.
-func candidateOf(ctx context.Context, st getter, id []byte) (assetcap.Address, bool, error) {
+func CandidateOf(ctx context.Context, st getter, id []byte) (assetcap.Address, bool, error) {
 	v, ok, err := st.Get(ctx, memberIDKey(core.ID(id)))
 	if err != nil || !ok {
 		return assetcap.Address{}, false, err
@@ -75,7 +72,7 @@ func (e *Engine) termStep(ctx context.Context, st store, b *shardcap.Block) erro
 		return nil
 	}
 	term := h / cfg.TermSlots
-	if h >= term*cfg.TermSlots+cfg.TermSlots/2 {
+	if h%cfg.TermSlots >= cfg.TermSlots/2 {
 		if _, done, err := st.Get(ctx, termKey(term+1)); err != nil {
 			return err
 		} else if !done {
@@ -94,7 +91,7 @@ func (e *Engine) lock(ctx context.Context, st store, n, h uint64) error {
 	if start/cfg.TermSlots != n {
 		return fmt.Errorf("term %d start overflows", n)
 	}
-	ranked, err := e.rank(ctx, st)
+	ranked, err := readRanking(ctx, st)
 	if err != nil {
 		return err
 	}
@@ -132,44 +129,6 @@ func (e *Engine) lock(ctx context.Context, st store, n, h uint64) error {
 	return st.Set(ctx, termKey(n), data)
 }
 
-// rank orders the eligible candidates by effective stake.
-func (e *Engine) rank(ctx context.Context, st store) ([]Ranked, error) {
-	cands, err := readCandidates(ctx, st)
-	if err != nil {
-		return nil, err
-	}
-	var out []Ranked
-	for _, c := range cands {
-		cs, _, err := readCandidate(ctx, st, c)
-		if err != nil {
-			return nil, err
-		}
-		if cs.Resigned != 0 {
-			continue
-		}
-		v, err := readVault(ctx, st, c)
-		if err != nil {
-			return nil, err
-		}
-		// Registration shares cannot leave a standing vault. A loss
-		// reduces its value directly, without a second ranking penalty.
-		stake, err := v.Effective()
-		if err != nil {
-			return nil, err
-		}
-		if !stake.IsZero() {
-			out = append(out, Ranked{Candidate: c, Member: cs.Member, Stake: stake})
-		}
-	}
-	slices.SortFunc(out, func(a, b Ranked) int {
-		if c := b.Stake.Cmp(a.Stake); c != 0 {
-			return c
-		}
-		return bytes.Compare(a.Candidate[:], b.Candidate[:])
-	})
-	return out, nil
-}
-
 // proposerIndex is the PoA schedule (protocol/composed/poa.Proposer).
 func proposerIndex(height, view uint64, n int) int {
 	return int(((height-1)%uint64(n) + view%uint64(n)) % uint64(n))
@@ -187,24 +146,24 @@ func (e *Engine) duty(ctx context.Context, st store, b *shardcap.Block, h uint64
 		return nil // genesis set: neither rewards nor duty before the first governed term
 	}
 	member := b.Producer
-	if b.Empty {
+	if b.Empty || b.Layout != nil {
 		member = []byte(ms[proposerIndex(h, b.View, len(ms))].ID)
 	}
 	if len(member) == 0 {
 		return nil // a draft without producer
 	}
-	c, ok, err := candidateOf(ctx, st, member)
+	c, ok, err := CandidateOf(ctx, st, member)
 	if err != nil || !ok {
 		return err // members that are not candidates have no vault
 	}
 	if b.Empty {
-		_, err = slashVault(ctx, st, c, assetcap.Ratio{Num: cfg.AbsencePPM, Den: 1_000_000})
+		_, err = e.SlashVault(ctx, st, c, assetcap.Ratio{Num: cfg.AbsencePPM, Den: 1_000_000})
 		return err
 	}
 	if cfg.Reward.IsZero() {
 		return nil
 	}
-	return rewardVault(ctx, st, c, cfg.Reward)
+	return e.RewardVault(ctx, st, c, cfg.Reward)
 }
 
 // ReadTerm returns the locked snapshot of term n.

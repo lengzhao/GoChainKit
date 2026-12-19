@@ -5,65 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
+	"sync"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
-
-// outboxRoot commits the cross-shard messages a model emitted through
-// receipts (protocol.md D9); models without an outbox commit nothing. Under a
-// shard layout Links carry per-direction roots instead and Outbox stays empty.
-func (p *Protocol) outboxRoot(receipts []core.Receipt) ([]byte, error) {
-	if p.cfg.Shard != nil {
-		return nil, nil
-	}
-	o, ok := p.engine.(shardcap.Outbox)
-	if !ok {
-		return nil, nil
-	}
-	msgs, e := o.OutboxMessages(receipts)
-	if e != nil {
-		return nil, fmt.Errorf("outbox: %w", e)
-	}
-	if len(msgs) == 0 {
-		return nil, nil
-	}
-	platform := o.PlatformID()
-	ids := make([][]byte, len(msgs))
-	for i, m := range msgs {
-		ids[i] = m.ID(platform)
-	}
-	return shardcap.MerkleRoot(ids), nil
-}
-
-// Outbox returns the messages and their IDs committed by block b given its
-// receipts, after checking them against Header.Outbox.
-func (p *Protocol) Outbox(b core.Block, receipts []core.Receipt) ([]shardcap.Message, [][]byte, error) {
-	v, e := Unwrap(b)
-	if e != nil {
-		return nil, nil, e
-	}
-	if p.cfg.Shard != nil {
-		return nil, nil, fmt.Errorf("shard layout commits buckets, not claim messages")
-	}
-	o, ok := p.engine.(shardcap.Outbox)
-	if !ok {
-		return nil, nil, fmt.Errorf("model has no cross-shard outbox")
-	}
-	msgs, e := o.OutboxMessages(receipts)
-	if e != nil {
-		return nil, nil, e
-	}
-	ids := make([][]byte, len(msgs))
-	for i, m := range msgs {
-		ids[i] = m.ID(o.PlatformID())
-	}
-	if root := shardcap.MerkleRoot(ids); string(root) != string(v.Header.Outbox) {
-		return nil, nil, fmt.Errorf("receipts do not match the block outbox")
-	}
-	return msgs, ids, nil
-}
 
 // Outputs returns the complete per-direction lists block height emits given
 // its receipts. Models without shardcap.Outbound emit nothing.
@@ -114,46 +63,66 @@ func (p *Protocol) layoutAt(height uint64) (*shardcap.Layout, uint64, error) {
 }
 
 // draftLinks builds the links of the block at height on parent (nil for
-// genesis): Ref resolved per direction, Out left for finalizeLinks.
-func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64) ([]*Link, error) {
+// genesis): fixed parent, left and right hashes.
+func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64) (NeighborRefs, error) {
 	if p.cfg.Shard == nil {
-		return nil, nil
+		return NeighborRefs{}, nil
 	}
 	l, slot, e := p.layoutAt(height)
 	if e != nil {
-		return nil, e
+		return NeighborRefs{}, e
 	}
-	links := make([]*Link, shardcap.Directions)
+	var links NeighborRefs
 	for d := range shardcap.Directions {
 		edge := l.Edge(slot, d)
 		if edge.State == shardcap.Absent {
 			continue
 		}
-		links[d] = &Link{}
+
 		if edge.State != shardcap.Referencing {
 			continue
 		}
 		if a, _ := l.Activation(edge.Neighbor); edge.Target == a {
-			links[d].Ref = []byte(l.Genesis(edge.Neighbor))
+			copy(links[d][:], l.Genesis(edge.Neighbor))
 			continue
 		}
 		if p.cfg.References == nil {
-			return nil, fmt.Errorf("shard %d@%d: %w: no reference source", edge.Neighbor, edge.Target, shardcap.ErrUnavailable)
+			return NeighborRefs{}, fmt.Errorf("shard %d@%d: %w: no reference source", edge.Neighbor, edge.Target, shardcap.ErrUnavailable)
 		}
 		id, e := p.cfg.References.Reference(ctx, edge.Neighbor, edge.Target)
 		if e != nil {
-			return nil, fmt.Errorf("shard %d@%d: %w", edge.Neighbor, edge.Target, e)
+			return NeighborRefs{}, fmt.Errorf("shard %d@%d: %w", edge.Neighbor, edge.Target, e)
 		}
 		if len(id) != shardcap.HashSize {
-			return nil, fmt.Errorf("shard %d@%d: invalid reference", edge.Neighbor, edge.Target)
+			return NeighborRefs{}, fmt.Errorf("shard %d@%d: invalid reference", edge.Neighbor, edge.Target)
 		}
-		// The list must be at hand too: execution consumes it.
-		if _, e := p.cfg.References.List(ctx, edge.Neighbor, id); e != nil {
-			return nil, fmt.Errorf("shard %d block %x list: %w", edge.Neighbor, id, e)
+		copy(links[d][:], id)
+	}
+	if height > 0 {
+		if _, err := p.shardBlock(ctx, Header{Height: height, NeighborRefs: links}); err != nil {
+			return NeighborRefs{}, err
 		}
-		links[d].Ref = []byte(id)
 	}
 	return links, nil
+}
+
+// Only the latest input is retained. A different parent, view or producer
+// may share the same input, never execution state or header fields.
+type inboundCache struct {
+	sync.Mutex
+	refs  NeighborRefs
+	block *shardcap.Block
+}
+
+func copyInput(b *shardcap.Block, l *shardcap.Layout, h Header) *shardcap.Block {
+	out := *b
+	out.Layout = l
+	out.Faults = maps.Clone(b.Faults)
+	out.Inputs = slices.Clone(b.Inputs)
+	out.Producer = bytes.Clone(h.Producer)
+	out.View = h.View
+	out.Empty = IsEmpty(Envelope{Header: h})
+	return &out
 }
 
 // shardBlock derives the neighbor input of the block with header h from its
@@ -169,16 +138,28 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 	if e != nil {
 		return nil, e
 	}
-	if len(h.Links) != shardcap.Directions {
-		return nil, fmt.Errorf("shard header needs %d links", shardcap.Directions)
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	refs := h.NeighborRefs
+	cache := &p.inputs
+	cache.Lock()
+	prev := cache.block
+	hit := prev != nil && prev.Slot == slot && refs == cache.refs &&
+		prev.Layout.Platform == l.Platform && prev.Layout.Shard == l.Shard &&
+		prev.Layout.Delay == l.Delay && prev.Layout.PairMessages == l.PairMessages && prev.Layout.SameTopology(l)
+	cache.Unlock()
+	if hit {
+		return copyInput(prev, l, h), nil
 	}
 	var lists [shardcap.Directions][]shardcap.Envelope
 	faults := map[uint64]uint64{}
-	for d, link := range h.Links {
+	for d, link := range h.NeighborRefs {
 		edge := l.Edge(slot, d)
 		// Genesis blocks send nothing; validateLinks checked the structure.
-		if edge.State != shardcap.Referencing || link == nil || edge.Target == l.Chains[edge.Neighbor].Activation {
-			if edge.State == shardcap.Referencing && link != nil {
+		if edge.State != shardcap.Referencing || edge.Target == l.Start(edge.Neighbor) {
+			if edge.State == shardcap.Referencing {
 				faults[edge.Neighbor] = 0
 			}
 			continue
@@ -186,24 +167,24 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 		if p.cfg.References == nil {
 			return nil, fmt.Errorf("shard %d@%d: %w: no reference source", edge.Neighbor, edge.Target, shardcap.ErrUnavailable)
 		}
-		ref := core.ID(string(link.Ref))
+		ref := core.ID(string(link[:]))
 		// The fault streak of the referenced block lets the model govern a
 		// child that stopped producing (2026-12-16-architecture.md §4).
 		if hs, ok := p.cfg.References.(shardcap.HeaderSource); ok {
 			nh, e := hs.Header(ctx, edge.Neighbor, ref)
 			if e != nil {
-				return nil, fmt.Errorf("shard %d block %x header: %w", edge.Neighbor, link.Ref, e)
+				return nil, fmt.Errorf("shard %d block %x header: %w", edge.Neighbor, link[:], e)
 			}
 			faults[edge.Neighbor] = nh.Faults
 		}
 		items, e := p.cfg.References.List(ctx, edge.Neighbor, ref)
 		if e != nil {
-			return nil, fmt.Errorf("shard %d block %x list: %w", edge.Neighbor, link.Ref, e)
+			return nil, fmt.Errorf("shard %d block %x list: %w", edge.Neighbor, link[:], e)
 		}
 		for _, raw := range items {
-			m, e := shardcap.DecodeEnvelope(raw)
+			m, e := shardcap.DecodeEnvelope(raw, l.Platform, edge.Neighbor)
 			if e != nil {
-				return nil, fmt.Errorf("shard %d block %x: %w", edge.Neighbor, link.Ref, e)
+				return nil, fmt.Errorf("shard %d block %x: %w", edge.Neighbor, link[:], e)
 			}
 			lists[d] = append(lists[d], m)
 		}
@@ -217,8 +198,15 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 	if len(in.Forwards) != 0 {
 		return nil, fmt.Errorf("slot %d: %d messages need forwarding, which this protocol version does not perform", slot, len(in.Forwards))
 	}
-	return &shardcap.Block{Layout: l, Slot: slot, Credits: in.Credits, Faults: faults,
-		Producer: bytes.Clone(h.Producer), View: h.View, Empty: IsEmpty(Envelope{Header: h})}, nil
+	inputs, err := shardcap.PrepareMessages(in.Credits)
+	b := &shardcap.Block{Layout: l.Clone(), Slot: slot, Inputs: inputs, Faults: faults}
+	if err != nil {
+		return nil, err
+	}
+	cache.Lock()
+	cache.refs, cache.block = refs, b
+	cache.Unlock()
+	return copyInput(b, l, h), nil
 }
 
 // NextReady reports whether the next block on parent has every neighbor
@@ -230,81 +218,57 @@ func (p *Protocol) NextReady(ctx context.Context, parent core.Block) error {
 	if e != nil {
 		return e
 	}
-	_, e = p.draftLinks(ctx, &old.Header, old.Header.Height+1)
+	if p.cfg.Shard == nil {
+		return nil
+	}
+	height := old.Header.Height + 1
+	_, e = p.draftLinks(ctx, &old.Header, height)
 	return e
 }
 
-// finalizeLinks sets the out root of every live direction of h.
+// Cache derived lists only after the block has its execution roots.
 func (p *Protocol) finalizeLinks(h *Header, receipts []core.Receipt) error {
 	if p.cfg.Shard == nil {
 		return nil
 	}
-	if len(h.Links) != shardcap.Directions {
-		return fmt.Errorf("shard header needs %d links", shardcap.Directions)
+	id := Envelope{Header: *h}.ID()
+	if p.outputs.has(id) {
+		return nil
 	}
-	outs, e := p.Outputs(h.Height, receipts)
-	if e != nil {
-		return e
+	outs, err := p.Outputs(h.Height, receipts)
+	if err != nil {
+		return err
 	}
-	l, slot, e := p.layoutAt(h.Height)
-	if e != nil {
-		return e
-	}
-	for d, link := range h.Links {
-		if link == nil {
-			if len(outs[d]) != 0 {
-				return fmt.Errorf("messages for absent direction %d", d)
-			}
-			continue
-		}
-		link.Out = shardcap.OutRoot(l.Platform, l.Shard, slot, l.Edge(slot, d).Neighbor, outs[d])
-	}
+	p.outputs.put(id, outs)
 	return nil
 }
 
-// validateLinks checks the link structure of h against the layout: one entry
-// per direction, present exactly on live edges, Ref empty before the
-// reference period and otherwise the neighbor genesis (first reference to a
-// shard's activation slot) or a ReferenceSource-verified block continuing the
-// parent's reference. Out roots are checked against execution in validate.
-// Errors wrapping shardcap.ErrUnavailable are retryable.
 func (p *Protocol) validateLinks(ctx context.Context, history core.ChainStore, parent, h Header) error {
 	if p.cfg.Shard == nil {
-		if h.Links != nil {
+		if h.NeighborRefs != (NeighborRefs{}) {
 			return fmt.Errorf("unexpected neighbor links")
 		}
 		return nil
 	}
-	if len(h.Links) != shardcap.Directions {
-		return fmt.Errorf("shard header needs %d links, got %d", shardcap.Directions, len(h.Links))
-	}
+
 	l, slot, e := p.layoutAt(h.Height)
 	if e != nil {
 		return e
 	}
 	var zero [shardcap.HashSize]byte
-	for d, link := range h.Links {
+	for d, link := range h.NeighborRefs {
 		edge := l.Edge(slot, d)
-		if edge.State == shardcap.Absent {
-			if link != nil {
-				return fmt.Errorf("link %d present without a neighbor", d)
+		if edge.State != shardcap.Referencing {
+			if link != zero {
+				return fmt.Errorf("unexpected reference %d", d)
 			}
 			continue
 		}
-		if link == nil || len(link.Out) != shardcap.HashSize {
-			return fmt.Errorf("link %d to shard %d missing", d, edge.Neighbor)
-		}
-		if edge.State == shardcap.Early {
-			if len(link.Ref) != 0 {
-				return fmt.Errorf("link %d references before the reference period", d)
-			}
-			continue
-		}
-		if len(link.Ref) != shardcap.HashSize || bytes.Equal(link.Ref, zero[:]) {
+		if link == zero {
 			return fmt.Errorf("link %d reference malformed", d)
 		}
-		if edge.Target == l.Chains[edge.Neighbor].Activation {
-			if string(link.Ref) != string(l.Genesis(edge.Neighbor)) {
+		if edge.Target == l.Start(edge.Neighbor) {
+			if string(link[:]) != string(l.Genesis(edge.Neighbor)) {
 				return fmt.Errorf("link %d must reference the genesis of shard %d", d, edge.Neighbor)
 			}
 			continue
@@ -312,8 +276,8 @@ func (p *Protocol) validateLinks(ctx context.Context, history core.ChainStore, p
 		// The first reference of an edge has no predecessor; every later one
 		// must continue the parent's reference on the same neighbor branch.
 		var prev core.ID
-		if len(parent.Links) == shardcap.Directions && parent.Links[d] != nil {
-			prev = core.ID(string(parent.Links[d].Ref))
+		if prior := parent.NeighborRefs[d]; prior != zero {
+			prev = core.ID(prior[:])
 		}
 		if (prev == "") != (edge.Target == edge.Start) {
 			return fmt.Errorf("link %d reference continuity broken", d)
@@ -321,7 +285,7 @@ func (p *Protocol) validateLinks(ctx context.Context, history core.ChainStore, p
 		if p.cfg.References == nil {
 			return fmt.Errorf("shard %d@%d: %w: no reference source", edge.Neighbor, edge.Target, shardcap.ErrUnavailable)
 		}
-		ref := core.ID(string(link.Ref))
+		ref := core.ID(string(link[:]))
 		if e := p.cfg.References.VerifyReference(ctx, edge.Neighbor, edge.Target, ref, prev); e != nil {
 			if errors.Is(e, shardcap.ErrUnavailable) {
 				return fmt.Errorf("shard %d@%d: %w", edge.Neighbor, edge.Target, e)
@@ -355,7 +319,7 @@ func (p *Protocol) validateBackReference(ctx context.Context, history core.Chain
 	}
 	// Target−K ≥ Start ≥ own activation, so the local height is defined and,
 	// as K ≥ 1, strictly below h.
-	want, e := ancestorAt(ctx, history, core.ID(string(h.Parent)), h.Height-1, edge.Target-l.Delay-l.Chains[l.Shard].Activation)
+	want, e := ancestorAt(ctx, history, core.ID(string(h.Parent)), h.Height-1, edge.Target-l.Delay-l.Start(l.Shard))
 	if e != nil {
 		return fmt.Errorf("link %d back reference: own ancestor: %w", d, e)
 	}

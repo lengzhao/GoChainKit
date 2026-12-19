@@ -1,7 +1,10 @@
 // Package transferapi defines the transfer tracking HTTP response.
 package transferapi
 
-import assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+import (
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	query "github.com/lengzhao/GoChainKit/cap/query/account"
+)
 
 // Gateway statuses of a tracked transfer.
 const (
@@ -33,13 +36,14 @@ type TransferHop struct {
 
 // TransferStatus is the gateway's view of one cross-shard transfer.
 type TransferStatus struct {
-	Origin uint64          `json:"origin"`
-	Tx     string          `json:"tx"`
-	Dst    uint64          `json:"dst"`
-	Amount assetcap.Amount `json:"amount"`
-	Status string          `json:"status"`
-	Final  bool            `json:"final"`
-	Hops   []TransferHop   `json:"hops"`
+	MessageID string          `json:"messageID,omitempty"`
+	Origin    uint64          `json:"origin"`
+	Tx        string          `json:"tx"`
+	Dst       uint64          `json:"dst"`
+	Amount    assetcap.Amount `json:"amount"`
+	Status    string          `json:"status"`
+	Final     bool            `json:"final"`
+	Hops      []TransferHop   `json:"hops"`
 }
 
 // Gateway statuses of a tracked cross-chain contract call. Execution and
@@ -57,20 +61,17 @@ const (
 // target's record at the consuming block (status success, failed or
 // outOfGas).
 type MessageStatus struct {
-	Origin   uint64        `json:"origin"`
-	Tx       string        `json:"tx"`
-	Seq      uint32        `json:"seq"`
-	ID       string        `json:"id,omitempty"`
-	Dst      uint64        `json:"dst,omitempty"`
-	Contract string        `json:"contract,omitempty"`
-	Status   string        `json:"status"`
-	Final    bool          `json:"final"`
-	Result   *CallResult   `json:"result,omitempty"`
-	Hops     []TransferHop `json:"hops"`
+	Origin   uint64         `json:"origin"`
+	Tx       string         `json:"tx"`
+	Seq      uint32         `json:"seq"`
+	ID       string         `json:"id,omitempty"`
+	Dst      uint64         `json:"dst,omitempty"`
+	Contract string         `json:"contract,omitempty"`
+	Status   string         `json:"status"`
+	Final    bool           `json:"final"`
+	Result   *MessageResult `json:"result,omitempty"`
+	Hops     []TransferHop  `json:"hops"`
 }
 
-// CallResult is a target shard's record of a consumed call.
-type CallResult struct {
-	Status  string `json:"status"`
-	GasUsed uint64 `json:"gasUsed"`
-}
+// MessageResult is a target shard's record of a consumed call.
+type MessageResult = query.MessageResult

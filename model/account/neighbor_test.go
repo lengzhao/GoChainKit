@@ -1,10 +1,15 @@
 package account
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"errors"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/model/execution"
+
+	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
@@ -28,7 +33,11 @@ func (e blockEnv) ShardBlock() *shardcap.Block { return e.block }
 func (e blockEnv) at(height uint64) blockEnv   { e.height = height; return e }
 func (e blockEnv) with(credits ...shardcap.Envelope) blockEnv {
 	b := *e.block
-	b.Credits = credits
+	var err error
+	b.Inputs, err = shardcap.PrepareMessages(credits)
+	if err != nil {
+		panic(err)
+	}
 	e.block = &b
 	return e
 }
@@ -59,8 +68,8 @@ func genesisOf(t *testing.T, e *Engine) modeltest.Reader {
 }
 
 func credit(origin, dst uint64, tag byte, to assetcap.Address, amount uint64) shardcap.Envelope {
-	return shardcap.Envelope{Version: shardcap.EnvelopeVersion, Kind: shardcap.KindTransfer, Platform: neighborPlatform, Origin: origin, OriginTx: [32]byte{tag},
-		Dst: dst, NextHop: dst, Payload: shardcap.Transfer{To: to, Amount: assetcap.Units(amount)}.Encode()}
+	return shardcap.Envelope{Version: shardcap.EnvelopeVersion, Platform: neighborPlatform, Origin: origin, OriginTx: [32]byte{tag},
+		Dst: dst, NextHop: dst, Payload: system.CrossShard.Message(system.Receive, shardcap.Transfer{To: to, Amount: assetcap.Units(amount)}.Encode()).Encode()}
 }
 
 // disposition is the disposition of a transaction error; ok is false for
@@ -85,7 +94,7 @@ func TestNeighborCreditsBeforeTransactions(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	addr := assetcap.Address(Transaction{}.withKey(key).Sender())
 	e, env := neighborEngine(t, 2, 10, nil, assetcap.Allocation{Address: addr, Amount: assetcap.Units(3)})
-	spend := signed(t, e, key, Transaction{Nonce: 1, To: assetcap.Address{9}, Amount: assetcap.Units(10), Fee: assetcap.Units(1)})
+	spend := signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(1), Payload: &TransferPayload{To: assetcap.Address{9}, Amount: assetcap.Units(10)}})
 	if _, err := e.ExecuteInContext(ctx, genesisOf(t, e), []core.Transaction{spend}, env); !is(err, core.TransactionDeferred) {
 		t.Fatalf("spend without credit: %v", err)
 	}
@@ -122,7 +131,7 @@ func TestNeighborOutbound(t *testing.T) {
 	addr := assetcap.Address(Transaction{}.withKey(key).Sender())
 	e, env := neighborEngine(t, 2, 10, FeeTable{{CrossTransfer: assetcap.Units(2)}}, assetcap.Allocation{Address: addr, Amount: assetcap.Units(100)})
 	x := func(nonce uint64, dst uint64, fee uint64) core.Transaction {
-		return signed(t, e, key, Transaction{Kind: KindXTransfer, DstShard: ShardID(dst), Nonce: nonce, To: addr, Amount: assetcap.Units(5), Fee: assetcap.Units(fee)})
+		return signed(t, e, key, Transaction{Kind: KindCall, Nonce: nonce, Fee: assetcap.Units(fee), Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: dst, To: addr, Amount: assetcap.Units(5)})})
 	}
 	tr, err := e.ExecuteInContext(ctx, genesisOf(t, e), []core.Transaction{x(1, 1, 2), x(2, 4, 2)}, env)
 	if err != nil {
@@ -132,7 +141,23 @@ func TestNeighborOutbound(t *testing.T) {
 	if err != nil || len(out) != 2 || out[0].Dst != 1 || out[1].Dst != 4 || string(out[0].OriginTx[:]) != string(x(1, 1, 2).ID()) {
 		t.Fatalf("envelopes %+v %v", out, err)
 	}
-	if p, _ := shardcap.DecodeTransfer(out[0].Payload); p.From != addr || p.To != addr || p.Amount != assetcap.Units(5) {
+	locs, err := e.IndexMessages("block", tr.Receipts)
+	if err != nil || len(locs) != 2 {
+		t.Fatal(locs, err)
+	}
+	for i, m := range out {
+		id := m.ID()
+		l := locs[id]
+		r := mustReceipt(t, tr.Receipts[i].Data)
+		if l.Block != "block" || l.Index != uint64(i) || l.Origin != 2 || l.Tx != tr.Receipts[i].TransactionID || l.Seq != 0 || len(r.Messages) != 1 || !bytes.Equal(r.Output, id[:]) {
+			t.Fatal(l, r)
+		}
+		if _, found, err := execution.ReadMessageResult(ctx, modeltest.Reader(tr.Writes), id); err != nil || found {
+			t.Fatal("source result", found, err)
+		}
+	}
+	_, input, _ := system.Receiver(out[0])
+	if p, _ := shardcap.DecodeTransfer(input); p.From != addr || p.To != addr || p.Amount != assetcap.Units(5) {
 		t.Fatalf("payload %+v", p)
 	}
 	if a, _ := ReadAccount(ctx, modeltest.Reader(tr.Writes), addr); a.Balance != assetcap.Units(86) || a.Nonce != 2 {
@@ -165,7 +190,7 @@ func TestFeeTableByHeight(t *testing.T) {
 	addr := assetcap.Address(Transaction{}.withKey(key).Sender())
 	fees := FeeTable{{Transfer: assetcap.Units(5)}, {From: 20, Transfer: assetcap.Units(9)}}
 	e, env := neighborEngine(t, 2, 0, fees, assetcap.Allocation{Address: addr, Amount: assetcap.Units(100)})
-	tx := signed(t, e, key, Transaction{Nonce: 1, To: assetcap.Address{9}, Amount: assetcap.Units(1), Fee: assetcap.Units(5)})
+	tx := signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(5), Payload: &TransferPayload{To: assetcap.Address{9}, Amount: assetcap.Units(1)}})
 	state := genesisOf(t, e)
 	for h, want := range map[uint64]error{19: nil, 20: core.ErrInvalidTransaction} {
 		_, admit := e.CheckAdmission(ctx, state, tx, env.at(h))
@@ -190,16 +215,3 @@ func TestFeeTableByHeight(t *testing.T) {
 }
 
 // The neighbor protocol has no claims: they are invalid on every path.
-func TestNeighborRejectsClaims(t *testing.T) {
-	e, env := neighborEngine(t, 2, 10, nil)
-	claim, err := ClaimTransaction(e.Chain(), shardcap.Claim{Proof: []byte{1}, Total: 1, Messages: []shardcap.ClaimedMessage{{Message: shardcap.Message{Src: 1, Dst: 2, Seq: 1, Amount: assetcap.Units(1), TxID: make([]byte, 32)}}}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := e.ValidateTransaction(context.Background(), claim); !errors.Is(err, core.ErrInvalidTransaction) {
-		t.Fatalf("claim validated: %v", err)
-	}
-	if _, err := e.ExecuteInContext(context.Background(), genesisOf(t, e), []core.Transaction{claim}, env); err == nil {
-		t.Fatal("claim executed")
-	}
-}

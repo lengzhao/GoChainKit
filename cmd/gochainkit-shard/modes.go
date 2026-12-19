@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -38,7 +39,6 @@ type ShardModes struct {
 	StateRoot string         `json:"stateRoot"`
 	Sources   []ModeSource   `json:"sources"`
 	Producers map[string]int `json:"producers"` // blocks 1..Height by producer
-	Fills     int            `json:"fills"`     // blocks carrying a timeout certificate
 	Empty     int            `json:"empty"`     // deterministic empty blocks (no producer, no signature)
 }
 
@@ -232,8 +232,8 @@ func (d *modes) compare(ctx context.Context, j uint64) {
 	// Signing: every block of shard j is sealed by a member of shard j; full
 	// nodes of other shards never sign it.
 	members := map[string]bool{}
-	for _, m := range d.mf.Shards[j-1].Members {
-		members[m.ID] = true
+	for i := range d.mf.Shards[j-1].Members {
+		members[string(binary.BigEndian.AppendUint16(nil, uint16(i)))] = true
 	}
 	api := ""
 	for _, s := range srcs {
@@ -248,9 +248,8 @@ func (d *modes) compare(ctx context.Context, j uint64) {
 	bad := 0
 	h, _, e := d.at(ctx, api, height)
 	for e == nil && h.Height > 0 {
-		sm.Producers[h.Producer]++
-		if h.Fill {
-			sm.Fills++
+		if members[h.Producer] {
+			sm.Producers[d.mf.Shards[j-1].Members[binary.BigEndian.Uint16([]byte(h.Producer))].ID]++
 		}
 		if h.Empty {
 			sm.Empty++

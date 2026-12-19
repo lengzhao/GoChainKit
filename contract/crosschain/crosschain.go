@@ -33,6 +33,12 @@ func IsCrossChain() bool {
 	return v
 }
 
+// SourceContract returns the authenticated sending contract for inbound calls.
+func SourceContract() string {
+	v, _ := contractapi.CallAs[string]("crosschain", "SourceContract")
+	return v
+}
+
 // SourceShard returns the shard that sent the current message, else 0.
 func SourceShard() uint64 {
 	v, _ := contractapi.CallAs[uint64]("crosschain", "SourceShard")
@@ -45,10 +51,8 @@ func MessageID() string {
 	return v
 }
 
-// Send calls function with args on this contract's address on neighbor
-// target, giving the call gas. The gas is charged to this call now. A failed
-// send fails the whole call, which then sends nothing.
-func Send(target uint64, gas uint64, function string, args ...any) error {
-	_, err := contractapi.Call("crosschain", "Send", append([]any{target, gas, function}, args...)...)
-	return err
+// Send queues a call and returns the hex MessageID. An empty contract
+// selects the sending contract on the destination shard.
+func Send(target uint64, contract string, gas uint64, function string, args ...any) (string, error) {
+	return contractapi.CallAs[string]("crosschain", "Send", append([]any{target, contract, gas, function}, args...)...)
 }

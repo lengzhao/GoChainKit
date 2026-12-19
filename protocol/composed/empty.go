@@ -60,20 +60,22 @@ func (p *Protocol) Empty(ctx context.Context, parent core.Block) (core.Block, er
 	if !ok {
 		return nil, fmt.Errorf("empty block: choice has no empty-block finality")
 	}
-	b := Envelope{Header: Header{Version: 1, Binding: bytes.Clone(p.binding), Parent: []byte(parent.ID()), Height: old.Header.Height + 1}}
+	b := Envelope{Header: Header{Version: p.genesis.Header.Version, Binding: bytes.Clone(p.binding), Parent: []byte(parent.ID()), Height: old.Header.Height + 1}}
 	if e = v.Position(ctx, old, &b.Header); e != nil {
 		return nil, e
 	}
 	b.Header.View, b.Header.Timeout = old.Header.View, nil // never a view change
 	b.Header.TransactionsRoot = p.bodyRoot(b)
-	if b.Header.Links, e = p.draftLinks(ctx, &old.Header, b.Header.Height); e != nil {
+	if b.Header.NeighborRefs, e = p.draftLinks(ctx, &old.Header, b.Header.Height); e != nil {
 		if errors.Is(e, shardcap.ErrUnavailable) {
 			return nil, fmt.Errorf("%w: %v", core.ErrNoProposal, e)
 		}
 		return nil, e
 	}
-	if b.Header.Finality, e = ec.EmptyFinality(ctx, old); e != nil {
-		return nil, e
+	if b.Header.Version != ShardHeaderVersion {
+		if b.Header.Finality, e = ec.EmptyFinality(ctx, old); e != nil {
+			return nil, e
+		}
 	}
 	if b.Header.Consensus, e = p.rule.Draft(ctx, old, b.Header); e != nil {
 		return nil, e

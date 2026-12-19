@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/contract"
@@ -38,8 +41,8 @@ func ModelFees(s *Shard) account.FeeTable {
 func ChainConfig(mf *Manifest, id uint64) *account.ShardConfig {
 	pid := mf.PlatformID()
 	c := &account.ShardConfig{Platform: pid[:], ID: id}
-	if id == account.RootShard {
-		mg := &account.Management{CreateFee: mf.Management.CreateFee, PublicitySlots: mf.Management.PublicitySlots, Members: len(mf.Shards[0].Members),
+	if id == system.RootShard {
+		mg := &system.Management{Governor: assetcap.Address(mf.Management.Governor), CreateFee: mf.Management.CreateFee, PublicitySlots: mf.Management.PublicitySlots, Members: len(mf.Shards[0].Members),
 			PairMessages: uint64(mf.Limits.PairMessages), MaxInbound: uint64(mf.Limits.MaxInboundMessages), MaxShards: MaxShards, Initial: map[uint64]uint64{}}
 		for _, s := range mf.Shards {
 			if !s.Initial() {
@@ -53,15 +56,15 @@ func ChainConfig(mf *Manifest, id uint64) *account.ShardConfig {
 		c.Management = mg
 	}
 	if g := mf.Governance; g != nil {
-		c.Governance = &account.GovernanceConfig{MinStake: g.MinStake, FaultSlots: g.FaultSlots, ActivationDelay: g.ActivationDelay}
+		c.Governance = &system.GovernanceConfig{MinStake: g.MinStake, FaultSlots: g.FaultSlots, ActivationDelay: g.ActivationDelay}
 		if id == 1 {
 			c.Governance.MinStake = g.RootMinStake
 		}
 	}
 	if el := mf.Election; el != nil {
-		c.Election = &account.ElectionConfig{TermSlots: el.TermSlots, Seats: el.Seats, MinSelfStake: el.MinSelfStake,
+		c.Election = &system.ElectionConfig{TermSlots: el.TermSlots, Seats: el.Seats, MinSelfStake: el.MinSelfStake,
 			Reward: el.Reward, AbsencePPM: el.AbsencePPM}
-		if id == account.RootShard {
+		if id == system.RootShard {
 			c.Election.MinSelfStake = el.RootMinSelfStake
 		}
 
@@ -92,17 +95,21 @@ func membersProvider(mf *Manifest, s *Shard) (valcap.Provider, error) {
 
 // Bindings derives every shard's genesis binding (ShardChainID) from the
 // manifest by composing the same model, rule and choice a node assembles, in
-// manifest order. Claim verifiers need all of them; nodes cannot learn them
-// from peers of other shards without trusting those peers.
-func Bindings(mf *Manifest) ([]poa.SourceShard, error) {
+// manifest order.
+type GenesisBinding struct {
+	Shard   uint64
+	Binding []byte
+}
+
+func Bindings(mf *Manifest) ([]GenesisBinding, error) {
 	_, envs, e := Identities(mf)
 	if e != nil {
 		return nil, e
 	}
-	out := make([]poa.SourceShard, len(mf.Shards))
+	out := make([]GenesisBinding, len(mf.Shards))
 	for i := range mf.Shards {
 		s := &mf.Shards[i]
-		out[i] = poa.SourceShard{Shard: s.ID, Binding: envs[s.ID].Header.Binding, Members: s.Validators()}
+		out[i] = GenesisBinding{Shard: s.ID, Binding: envs[s.ID].Header.Binding}
 	}
 	return out, nil
 }

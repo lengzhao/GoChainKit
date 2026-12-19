@@ -151,6 +151,7 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 			return nil, fmt.Errorf("neighbor service: no trusted full node for neighbor %d", id)
 		}
 	}
+	cfg.hub = d.Hub
 	s.cfg = cfg
 	if d.Topology != nil {
 		if d.Hub == nil {
@@ -163,7 +164,7 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 
 // adopt follows every newly adopted neighbor of Self through the hub. Before
 // Start it only extends the configuration; afterwards the running Sync.
-func (s *Service) adopt(_ map[uint64]shardcap.Chain, added []shardcap.Spec) {
+func (s *Service) adopt(_ *shardcap.TopologySnapshot, added []shardcap.Spec) {
 	self := s.cfg.Self
 	for _, sp := range added {
 		if sp.ID == self || (sp.ID != self>>1 && sp.ID>>1 != self) {

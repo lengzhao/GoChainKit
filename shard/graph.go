@@ -119,7 +119,7 @@ func m(kv ...string) map[string]string {
 // With several shards the default is full verification: every shard runs in
 // this process with its own ledger, pool, executor, sync and API, neighbors
 // are read from the local ledgers, and only the member's shard and shards
-// whose manifest lists member get a signer, producer and voter. On governed
+// whose manifest lists member get a signer and producer. On governed
 // shards member need not be in the manifest (Signs). Local verification runs the
 // member's shard against remote neighbor data and trusted full nodes.
 func Graph(mf *Manifest, id uint64, member string, n Node) (map[string]any, error) {
@@ -318,7 +318,7 @@ func application(p map[string]any, own string, prefixes []string) {
 }
 
 // shardGraph is one shard's chain: ledger, pool, execution, p2p sync and API.
-// member signs for the shard (sealer and voter); empty member follows it.
+// member signs for the shard (sealer); empty member follows it.
 func shardGraph(mf *Manifest, id uint64, member string, dir string, ep Endpoint) (map[string]any, error) {
 	s, e := mf.Shard(id)
 	if e != nil {
@@ -365,22 +365,18 @@ func shardGraph(mf *Manifest, id uint64, member string, dir string, ep Endpoint)
 		"node":  plugin("node/default", map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api", "empty"}}),
 	}
 	// Signing is separate from verification: only the shard's own members
-	// assemble its sealer and voter; everyone else validates and follows.
+	// assemble its sealer; everyone else validates and follows.
 	if member != "" {
 		if e := Signs(mf, s, member); e != nil {
 			return nil, e
 		}
 		p["signer"] = plugin("keystore/signer", map[string]any{"keyID": ConsensusKey, "unlocked": true}, m("store", "keys"))
 		p["producer"] = plugin("protocol/composed/poa/sealer", map[string]any{"slotFile": filepath.Join(dir, "sealer-slot.json")}, m("rule", "rule", "signer", "signer", "observer", "metrics"))
-		p["voter"] = plugin("protocol/composed/poa/voter", map[string]any{"lockFile": filepath.Join(dir, "vote-lock.json"), "evidenceFile": filepath.Join(dir, "evidence.jsonl")}, m("choice", "choice", "ledger", "ledger", "router", "router", "signer", "signer", "rules", "rule", "inputs", "protocol"))
 		p["consensus"].(map[string]any)["deps"].(map[string]string)["producer"] = "producer"
-		node := p["node"].(map[string]any)["deps"].(map[string]any)
-		node["workers"] = append(node["workers"].([]string), "voter")
 	}
 	// Shard mode (protocol.md D4–D8, cross-shard.md D9–D11): the model
 	// rejects misdirected transactions, sends cross-shard transfers to its
-	// neighbors and credits theirs from each block's neighbor input. There
-	// is no claim verifier: claims are invalid under the neighbor protocol.
+	// neighbors and credits theirs from each block's neighbor input.
 	cfg := ChainConfig(mf, id)
 	p["model"] = plugin("model/account", map[string]any{"allocations": s.AssetAllocations(), "fees": ModelFees(s), "shard": cfg}, m("signatures", "verifier"))
 	// governed members read the state after each block's parent from the

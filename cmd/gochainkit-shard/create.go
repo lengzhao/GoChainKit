@@ -18,8 +18,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	"github.com/lengzhao/GoChainKit/internal/asset"
 
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -143,7 +146,7 @@ func runCreate(ctx context.Context, args []string) error {
 	faucetIndex := f.Int("account", -1, "root faucet account index (default: the last one)")
 	provision := f.Bool("provision", true, "create missing member directories and keys (existing ones are reused)")
 	wait := f.Duration("wait", time.Minute, "wait for the root receipt (0: do not wait)")
-	via := f.Uint64("shard", account.RootShard, "chain the request is signed for and submitted to; only the root (1) accepts it (others: negative tests)")
+	via := f.Uint64("shard", system.RootShard, "chain the request is signed for and submitted to; only the root (1) accepts it (others: negative tests)")
 	if e := f.Parse(args); e != nil {
 		return e
 	}
@@ -154,12 +157,12 @@ func runCreate(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	req := account.CreateShard{Parent: *parent, Right: *right}
+	req := system.CreateShard{Parent: *parent, Right: *right}
 	id, e := req.Child()
 	if e != nil {
 		return e
 	}
-	root := layout.shard(account.RootShard)
+	root := layout.shard(system.RootShard)
 	if root == nil || len(root.Nodes) == 0 || len(root.Faucet.Accounts) == 0 {
 		return fmt.Errorf("network.json has no root shard with funded accounts")
 	}
@@ -186,7 +189,7 @@ func runCreate(ctx context.Context, args []string) error {
 		if e != nil {
 			return fmt.Errorf("%s: %w", member, e)
 		}
-		req.Members = append(req.Members, account.ShardMember{ID: member, Key: key.Bytes})
+		req.Members = append(req.Members, system.ShardMember{ID: member, Key: key.Bytes})
 	}
 	req.Activation = *activation
 	if req.Activation == 0 {
@@ -198,6 +201,18 @@ func runCreate(ctx context.Context, args []string) error {
 	}
 	if amount.IsZero() {
 		amount.Amount = mf.Management.CreateFee
+		if mf.Management.Governor != (shard.HexAddress{}) {
+			var current struct {
+				Result assetcap.Amount `json:"result"`
+			}
+			if e = c.get(ctx, fmt.Sprintf("%s/v1/system/%x/GetCreateFee", api, system.ShardManager.Address()), &current); e != nil {
+				return e
+			}
+			if current.Result.IsZero() || amount.Amount.Less(current.Result) {
+				return fmt.Errorf("current creation fee is %s, specify --amount explicitly", current.Result)
+			}
+			amount.Amount = current.Result
+		}
 	}
 	idx := *faucetIndex
 	if idx < 0 {
@@ -227,7 +242,14 @@ func runCreate(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	tx := account.Transaction{Kind: account.KindCreateShard, Shard: account.ShardID(*via), Nonce: acct.Nonce + 1, Amount: amount.Amount, Fee: fee.Amount, Create: &req}
+	call, e := system.ShardManager.Call("CreateShard", system.CreatePayload{ID: id, Activation: req.Activation, Members: req.Members, Burn: amount.Amount})
+	if e != nil {
+		return e
+	}
+	tx, e := account.NewCall(account.ShardID(*via), acct.Nonce+1, fee.Amount, call)
+	if e != nil {
+		return e
+	}
 	if e = tx.Sign(ctx, gcked.Key(key), chain); e != nil {
 		return e
 	}
@@ -243,7 +265,7 @@ func runCreate(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	got, ok := account.CreatedShard(rec)
+	got, ok := system.CreatedShard(rec)
 	if !ok || got != id {
 		return fmt.Errorf("root receipt %x does not register shard %d", rec, id)
 	}
@@ -268,7 +290,7 @@ func runExpand(ctx context.Context, args []string) error {
 		return e
 	}
 	if *rootAPI == "" {
-		r := layout.shard(account.RootShard)
+		r := layout.shard(system.RootShard)
 		if r == nil || len(r.Nodes) == 0 {
 			return fmt.Errorf("network.json has no root members")
 		}
@@ -286,7 +308,7 @@ func runExpand(ctx context.Context, args []string) error {
 		return e
 	}
 	order := adoptedOrder(view)
-	var adopted []account.Registration
+	var adopted []system.Registration
 	for _, r := range regs {
 		if slices.Contains(order, r.ID) {
 			adopted = append(adopted, r)
@@ -414,7 +436,7 @@ func FetchTopology(ctx context.Context, c *http.Client, api string) (shard.Topol
 }
 
 // waitAdopted waits until the node at api adopted every registration.
-func waitAdopted(ctx context.Context, c *http.Client, api string, regs []account.Registration, wait time.Duration) (shard.TopologyView, error) {
+func waitAdopted(ctx context.Context, c *http.Client, api string, regs []system.Registration, wait time.Duration) (shard.TopologyView, error) {
 	deadline := time.Now().Add(wait)
 	for {
 		v, e := FetchTopology(ctx, c, api)

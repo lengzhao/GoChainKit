@@ -84,12 +84,11 @@ Go 没有内置的 `uint128`。建议由统一资产类型封装高低两个 `ui
 | 分片 `shard/supply`（Out、In、Burned） | 3×8 字节，按 2⁶³ 供应上限不检查溢出 | 3×16 字节，累计值逐项检查溢出，溢出时该块执行失败 |
 | 托管记录 | owner[32] ‖ u64 | owner[32] ‖ u128（48 字节） |
 | 交易 JSON `Amount`、`Fee` | JSON 数字 | 带引号的十进制最小单位。数字、前导零、符号、小数和越界值都会被拒绝 |
-| 签名域、交易 ID、账户协议版本 | `account/tx` v3，`gochainkit/account/tx/v3`，`account` "2" | `account/tx` v4，`gochainkit/account/tx/v4`，`account` "3"。版本进入创世绑定 |
+| 引入 uint128 时的签名域、交易 ID、账户协议版本（当前版本见[数据结构](data-structures.md)） | `account/tx` v3，`gochainkit/account/tx/v3`，`account` "2" | `account/tx` v4，`gochainkit/account/tx/v4`，`account` "3"。版本进入创世绑定 |
 | 合约回执 `fee`、`refund` | JSON 数字 | 十进制字符串。`gasUsed` 仍为计数 |
 | 费表 `transfer`、`crossTransfer`、`gasPrice`，Gas 价格 | `uint64` | `Amount`。费用等于 Gas 数量乘单价，不再次缩放 |
 | 区块费用效果 `asset/fees/v1` | 8 字节 | `asset/fees/v2`，16 字节 |
 | 跨片 Transfer 载荷 | `from ‖ to ‖ u64`（72 字节） | `from ‖ to ‖ u128`（80 字节）。信封、OutRoot 和测试向量随之更新 |
-| 旧版 claim 消息 | 128 字节，`shard/msg/v1` | 136 字节，`shard/msg/v2` |
 | 平台清单 | 版本 4，`platform/v4`，金额为整数 | 版本 5，`platform/v5`。`amount`、`createFee`、`fees.*`、`minStake`、`rootMinStake` 均为带引号十进制，YAML 中按文本严格解析。平台总分配上限从 2⁶³ 改为 2¹²⁸−1，协议最大发行量待定 |
 | PoW `initialReward` | `uint64` | `Amount`（字符串），减半使用 128 位右移 |
 | HTTP | `balance` 已是字符串 | 余额、转账跟踪 `amount`、费表和 bench `transferFee` 均为十进制字符串 |

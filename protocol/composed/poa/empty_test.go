@@ -11,6 +11,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	cmodel "github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -257,7 +259,7 @@ type treeSpec struct {
 	ids        []uint64
 	k, balance uint64
 	observers  int
-	governance *account.GovernanceConfig
+	governance *system.GovernanceConfig
 	funded     []assetcap.Allocation
 }
 
@@ -352,6 +354,7 @@ func newTreeNetWith(t *testing.T, spec treeSpec) *treeNet {
 		if e != nil {
 			t.Fatal(e)
 		}
+		cfg.Trust.Nodes = []neighbor.Provider{client}
 		if n.syncs[id], e = neighbor.New(ctx, cfg, v, store, client); e != nil {
 			t.Fatal(e)
 		}
@@ -401,7 +404,7 @@ func (n *treeNet) send(src, dst, amount uint64) core.Transaction {
 	n.t.Helper()
 	n.nonces[src]++
 	c := n.shards[src]
-	raw := account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(src), DstShard: account.ShardID(dst), Nonce: n.nonces[src], To: n.user.addr, Amount: assetcap.Units(amount), Fee: assetcap.Units(1)}
+	raw := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(src), Nonce: n.nonces[src], Fee: assetcap.Units(1), Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: dst, To: n.user.addr, Amount: assetcap.Units(amount)})}
 	var node *clusterNode
 	for _, x := range c.nodes {
 		if x.online {
@@ -575,7 +578,7 @@ func TestEmptyBlockCreditsForcedInput(t *testing.T) {
 		head = next
 	}
 	bad := cloneEnv(forged)
-	bad.Header.Links[shardcap.Parent].Out = bytes.Repeat([]byte{1}, 32)
+	bad.Header.NeighborRefs[shardcap.Parent] = [32]byte{}
 	raw, _ := composed.EncodeNeighbor(bad)
 	if _, e := v.Verify(n.ctx, 2, raw, forgedParent); e == nil {
 		t.Fatal("empty neighbor header committing messages accepted")
@@ -633,6 +636,7 @@ func TestLateNormalBlockReplacesEmptyOnce(t *testing.T) {
 	for _, x := range c.nodes {
 		x.group = 0
 	}
+	c.syncAll() // Reconnect before the next slot can tie the two signed counts.
 	n.steps(4)
 	if len(c.heads()) != 1 {
 		t.Fatalf("heads diverge: %v", c.heads())
@@ -704,7 +708,7 @@ func fullOutage(t *testing.T, ids []uint64, down uint64, senders []uint64) {
 			signed++
 		}
 	}
-	f, _ := HeaderFinality(c.head(members[0]))
+	f, _ := c.checkpoint(members[0])
 	if signed < 8 || f.Finalized.Height <= now {
 		t.Fatalf("shard %d after recovery: %d signed blocks, finalized %d (outage ended at %d)", down, signed, f.Finalized.Height, now)
 	}

@@ -25,6 +25,7 @@ type Deps struct {
 type Routes struct {
 	query  *api.Service
 	engine query.AccountReader
+	index  messageIndex
 }
 
 func New(_ Config, d Deps) (*Routes, error) {
@@ -38,24 +39,29 @@ func New(_ Config, d Deps) (*Routes, error) {
 	if !ok || capability.IsNil(engine) {
 		return nil, fmt.Errorf("account API requires active account engine")
 	}
-	return &Routes{d.Query, engine}, nil
+	return &Routes{query: d.Query, engine: engine}, nil
 }
 func (r *Routes) Protocol() core.ProtocolDescriptor { return r.query.Protocol() }
 func (r *Routes) LedgerID() *core.LedgerIdentity    { return r.query.LedgerID() }
 func (r *Routes) Routes() []httpcap.Route {
 	routes := []httpcap.Route{{Pattern: "GET /v1/accounts/{address}", Handler: http.HandlerFunc(r.read)}}
-	if _, ok := r.engine.(query.CallReader); ok {
+	if _, ok := r.engine.(query.MessageIndexer); ok {
+		routes = append(routes, httpcap.Route{Pattern: "GET /v1/messages/{id}/source", Handler: http.HandlerFunc(r.source)})
+	}
+	if _, ok := r.engine.(query.MessageReader); ok {
 		routes = append(routes, httpcap.Route{Pattern: "GET /v1/messages/{id}", Handler: http.HandlerFunc(r.message)})
 	}
 	if el, ok := r.engine.(electionReader); ok && el.ElectionEnabled() {
 		routes = append(routes,
 			httpcap.Route{Pattern: "GET /v1/election", Handler: http.HandlerFunc(r.election)},
 			httpcap.Route{Pattern: "GET /v1/election/terms/{term}", Handler: http.HandlerFunc(r.term)},
-			httpcap.Route{Pattern: "GET /v1/election/vaults/{candidate}/holders/{owner}", Handler: http.HandlerFunc(r.holding)},
-			httpcap.Route{Pattern: "GET /v1/election/messages/{id}", Handler: http.HandlerFunc(r.vote)})
+			httpcap.Route{Pattern: "GET /v1/election/vaults/{candidate}/holders/{owner}", Handler: http.HandlerFunc(r.holding)})
 	}
 	if _, ok := r.engine.(registryReader); ok {
 		routes = append(routes, httpcap.Route{Pattern: "GET /v1/shards/registry", Handler: http.HandlerFunc(r.registry)})
+	}
+	if _, ok := r.engine.(systemReader); ok {
+		routes = append(routes, httpcap.Route{Pattern: "GET /v1/system/{contract}/{method}", Handler: http.HandlerFunc(r.system)})
 	}
 	return routes
 }
@@ -80,7 +86,7 @@ func (r *Routes) message(w http.ResponseWriter, req *http.Request) {
 	}
 	var key [32]byte
 	copy(key[:], []byte(id))
-	result, found, readErr := r.engine.(query.CallReader).ReadCallResult(req.Context(), s, key)
+	result, found, readErr := r.engine.(query.MessageReader).ReadMessageResult(req.Context(), s, key)
 	if err = errors.Join(readErr, s.Close()); err != nil {
 		wire.WriteError(w, err)
 		return
@@ -89,7 +95,7 @@ func (r *Routes) message(w http.ResponseWriter, req *http.Request) {
 		At    string `json:"at"`
 		ID    string `json:"id"`
 		Found bool   `json:"found"`
-		query.CallResult
+		query.MessageResult
 	}{wire.Hex(anchor), wire.Hex(id), found, result})
 }
 
@@ -162,7 +168,6 @@ type electionReader interface {
 	Election(context.Context, core.StateReader) (any, error)
 	ElectionTerm(context.Context, core.StateReader, uint64) (any, bool, error)
 	ElectionHolding(ctx context.Context, s core.StateReader, candidate, owner assetcap.Address) (any, error)
-	ElectionMessage(context.Context, core.StateReader, [32]byte) (any, bool, error)
 }
 
 // atState runs read on the requested state (default head) and writes
@@ -228,14 +233,50 @@ func (r *Routes) holding(w http.ResponseWriter, req *http.Request) {
 	})
 }
 
-func (r *Routes) vote(w http.ResponseWriter, req *http.Request) {
-	id, ok := pathAddress(req, "id")
-	if !ok {
+var _ httpcap.RouteProvider = (*Routes)(nil)
+
+// Native reads use the same snapshot and branch selector as account reads.
+type systemReader interface {
+	ReadSystem(context.Context, core.StateReader, assetcap.Address, string, uint64) (any, error)
+}
+
+func (r *Routes) system(w http.ResponseWriter, req *http.Request) {
+	raw, err := wire.ParseID(req.PathValue("contract"), 32)
+	if err != nil || len(raw) != 32 {
 		wire.WriteError(w, api.ErrInvalidInput)
 		return
 	}
-	el := r.engine.(electionReader)
-	r.atState(w, req, "result", func(s core.StateReader) (any, bool, error) { return el.ElectionMessage(req.Context(), s, id) })
+	var address assetcap.Address
+	copy(address[:], raw)
+	method := req.PathValue("method")
+	var id uint64
+	if method == "GetShard" {
+		id, err = strconv.ParseUint(req.URL.Query().Get("id"), 10, 64)
+		if err != nil || id == 0 {
+			wire.WriteError(w, api.ErrInvalidInput)
+			return
+		}
+	} else if req.URL.Query().Has("id") {
+		wire.WriteError(w, api.ErrInvalidInput)
+		return
+	}
+	at, err := wire.At(req, 4096)
+	if err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	if err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	v, readErr := r.engine.(systemReader).ReadSystem(req.Context(), s, address, method, id)
+	if err = errors.Join(readErr, s.Close()); err != nil {
+		wire.WriteError(w, err)
+		return
+	}
+	wire.WriteJSON(w, 200, struct {
+		At     string `json:"at"`
+		Result any    `json:"result"`
+	}{wire.Hex(anchor), v})
 }
-
-var _ httpcap.RouteProvider = (*Routes)(nil)

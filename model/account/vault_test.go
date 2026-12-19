@@ -8,8 +8,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
-	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
@@ -17,12 +19,12 @@ import (
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
-var testElection = ElectionConfig{TermSlots: 100, Seats: 2, MinSelfStake: assetcap.Units(1_000)}
+var testElection = system.ElectionConfig{TermSlots: 100, Seats: 2, MinSelfStake: assetcap.Units(1_000)}
 
 const fund = 1_000_000
 
 // electEngine is shard id with elections; names get fund each.
-func electEngine(t *testing.T, id uint64, cfg *ElectionConfig, names ...string) *govChain {
+func electEngine(t *testing.T, id uint64, cfg *system.ElectionConfig, names ...string) *govChain {
 	t.Helper()
 	c := &govChain{t: t, keys: map[string]ed25519.PrivateKey{}, nonce: map[string]uint64{}}
 	var alloc []assetcap.Allocation
@@ -65,30 +67,30 @@ func memberOf(name string) valcap.Member {
 	return valcap.Member{ID: core.ID("node-" + name), Key: signcap.PublicKey{Algorithm: KeyAlgorithm, Bytes: k[32:]}}
 }
 func registerTx(name string, amount uint64) Transaction {
-	return Transaction{Kind: KindCandidate, Amount: assetcap.Units(amount), Candidate: &Candidate{Member: memberOf(name)}}
+	return Transaction{Kind: KindCall, Payload: system.Election.MustCall("RegisterCandidate", system.CandidatePayload{Candidate: &system.Candidate{Member: memberOf(name)}, Stake: assetcap.Units(amount)})}
 }
 func delegateTx(to assetcap.Address, amount uint64) Transaction {
-	return Transaction{Kind: KindDelegate, To: to, Amount: assetcap.Units(amount)}
+	return Transaction{Kind: KindCall, Payload: system.Election.MustCall("Delegate", system.DelegatePayload{Candidate: to, Amount: assetcap.Units(amount)})}
 }
 func unbondTx(to assetcap.Address, shares assetcap.Amount) Transaction {
 	s := assetcap.SharesOf(shares)
-	return Transaction{Kind: KindUnbond, To: to, Shares: &s}
+	return Transaction{Kind: KindCall, Payload: system.Election.MustCall("Unbond", system.UnbondPayload{Candidate: to, Shares: &s})}
 }
 func redeemTx(to assetcap.Address, n uint64) Transaction {
-	return Transaction{Kind: KindRedeem, To: to, Ticket: n}
+	return Transaction{Kind: KindCall, Payload: system.Election.MustCall("Redeem", system.RedeemPayload{Candidate: to, TicketID: n})}
 }
 
-func (c *govChain) vault(name string) Vault {
+func (c *govChain) vault(name string) system.Vault {
 	c.t.Helper()
-	v, err := ReadVault(context.Background(), c.state, c.addr(name))
+	v, err := system.ReadVault(context.Background(), c.state, c.addr(name))
 	if err != nil {
 		c.t.Fatal(err)
 	}
 	return v
 }
-func (c *govChain) holding(cand, owner string) Holding {
+func (c *govChain) holding(cand, owner string) system.Holding {
 	c.t.Helper()
-	h, err := ReadHolding(context.Background(), c.state, c.addr(cand), c.addr(owner))
+	h, err := system.ReadHolding(context.Background(), c.state, c.addr(cand), c.addr(owner))
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -124,19 +126,19 @@ func (c *govChain) conserved() {
 	for n := range c.keys {
 		total, _ = total.Add(c.balance(n))
 	}
-	vaults, err := ReadVaultTotal(ctx, c.state)
+	vaults, err := system.ReadVaultTotal(ctx, c.state)
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	cands, _ := ReadCandidates(ctx, c.state)
+	cands, _ := system.ReadCandidates(ctx, c.state)
 	var sum assetcap.Amount
 	for _, a := range cands {
-		v, _ := ReadVault(ctx, c.state, a)
+		v, _ := system.ReadVault(ctx, c.state, a)
 		sum, _ = sum.Add(v.Balance)
 	}
 	eq(c.t, "Σ vault balances", sum, vaults)
 	s, _ := ReadSupply(ctx, c.state)
-	f, _ := ReadElectionFlow(ctx, c.state)
+	f, _ := system.ReadElectionFlow(ctx, c.state)
 	total, _ = assetcap.Sum(total, vaults, s.Burned, s.Out, f.Slashed)
 	total, _ = total.Sub(s.In)
 	total, _ = total.Sub(f.Rewarded)
@@ -149,7 +151,7 @@ func TestVaultLifecycle(t *testing.T) {
 	c := electEngine(t, 2, &testElection, "alice", "bob")
 	alice := c.addr("alice")
 	r := c.ok(c.tx("alice", registerTx("alice", 1_000)))
-	if r[0].Data[0] != KindCandidate {
+	if mustReceipt(t, r[0].Data).Status != StatusSuccess {
 		t.Fatalf("receipt %x", r[0].Data)
 	}
 	eq(t, "alice shares", c.holding("alice", "alice").Active, assetcap.SharesOf(u(10_000_000)))
@@ -161,7 +163,7 @@ func TestVaultLifecycle(t *testing.T) {
 
 	slot := c.env.block.Slot
 	r = c.ok(c.tx("bob", unbondTx(alice, u(2_000_000))))
-	if n := binary.BigEndian.Uint64(r[0].Data[1:]); n != 1 {
+	if n := binary.BigEndian.Uint64(mustReceipt(t, r[0].Data).Output); n != 1 {
 		t.Fatalf("ticket %d", n)
 	}
 	v = c.vault("alice")
@@ -179,7 +181,7 @@ func TestVaultLifecycle(t *testing.T) {
 	c.refused(c.tx("bob", redeemTx(alice, 1)), "unlocks at slot")
 	c.env.block.Slot = slot + testElection.TermSlots
 	r = c.ok(c.tx("bob", redeemTx(alice, 1)))
-	y, _ := assetcap.AmountFromBytes(r[0].Data[1:])
+	y, _ := assetcap.AmountFromBytes(mustReceipt(t, r[0].Data).Output)
 	eq(t, "redeemed", y, u(200))
 	eq(t, "bob balance", c.balance("bob"), u(fund-503+200))
 	c.refused(c.tx("bob", redeemTx(alice, 1)), "already redeemed")
@@ -190,7 +192,7 @@ func TestVaultLifecycle(t *testing.T) {
 	c.conserved()
 
 	// Resigned candidates take no new deposits; holders still leave.
-	c.ok(c.tx("alice", Transaction{Kind: KindResign}))
+	c.ok(c.tx("alice", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Resign", struct{}{})}))
 	c.refused(c.tx("bob", delegateTx(alice, 1)), "not a standing candidate")
 	c.ok(c.tx("bob", unbondTx(alice, u(3_000_000))))
 	c.env.block.Slot += testElection.TermSlots
@@ -201,7 +203,7 @@ func TestVaultLifecycle(t *testing.T) {
 // The worked example of validator-election.md §5: rewards and penalties
 // touch B only, so a pending withdrawal shares both.
 func TestVaultWorkedExample(t *testing.T) {
-	c := electEngine(t, 2, &ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(70_000)}, "cand", "user")
+	c := electEngine(t, 2, &system.ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(70_000)}, "cand", "user")
 	cand := c.addr("cand")
 	c.ok(c.tx("cand", registerTx("cand", 70_000)))
 	c.ok(c.tx("user", delegateTx(cand, 30_000)))
@@ -214,17 +216,18 @@ func TestVaultWorkedExample(t *testing.T) {
 		eq(t, step+" B", v.Balance, u(b))
 		e, _ := v.Effective()
 		eq(t, step+" V", e, u(vEff))
+		eq(t, step+" live stake", c.checkRanking()[0].Stake, u(vEff))
 	}
 	check("unbond", 100_000, 70_000)
 	st := viewStore{view.New(c.state)}
 	ctx := context.Background()
-	if err := rewardVault(ctx, st, cand, u(10_000)); err != nil {
+	if err := c.e.native.RewardVault(ctx, st, cand, u(10_000)); err != nil {
 		t.Fatal(err)
 	}
 	c.commit(st)
 	check("reward", 110_000, 77_000)
 	st = viewStore{view.New(c.state)}
-	cut, err := slashVault(ctx, st, cand, assetcap.Ratio{Num: 1, Den: 10})
+	cut, err := c.e.native.SlashVault(ctx, st, cand, assetcap.Ratio{Num: 1, Den: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +248,7 @@ func TestVaultWorkedExample(t *testing.T) {
 // Edge cases of §6: tiny deposits after a gain, a wiped-out vault, zero-value
 // redemptions and the last holder taking the remainder.
 func TestVaultBoundaries(t *testing.T) {
-	c := electEngine(t, 2, &ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(1)}, "cand", "user")
+	c := electEngine(t, 2, &system.ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(1)}, "cand", "user")
 	cand := c.addr("cand")
 	c.ok(c.tx("cand", registerTx("cand", 1)))
 	c.refused(c.tx("user", registerTx("cand", 1)), "member ID or key already registered")
@@ -254,7 +257,7 @@ func TestVaultBoundaries(t *testing.T) {
 
 	// 1 unit = 10,000 shares; a gain of 20,000 makes a share worth 2 units.
 	st := viewStore{view.New(c.state)}
-	if err := rewardVault(ctx, st, cand, u(20_000)); err != nil {
+	if err := c.e.native.RewardVault(ctx, st, cand, u(20_000)); err != nil {
 		t.Fatal(err)
 	}
 	c.commit(st)
@@ -265,7 +268,7 @@ func TestVaultBoundaries(t *testing.T) {
 	// A redemption worth zero keeps the ticket; shares are never burned for nothing.
 	c.ok(c.tx("user", unbondTx(cand, u(1))))
 	st = viewStore{view.New(c.state)}
-	if _, err := slashVault(ctx, st, cand, assetcap.Ratio{Num: 1, Den: 1}); err != nil {
+	if _, err := c.e.native.SlashVault(ctx, st, cand, assetcap.Ratio{Num: 1, Den: 1}); err != nil {
 		t.Fatal(err)
 	}
 	c.commit(st)
@@ -279,14 +282,14 @@ func TestVaultBoundaries(t *testing.T) {
 	c.conserved()
 
 	// Last-out takes the remainder: floor(T·B/T) = B.
-	d := electEngine(t, 2, &ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(7)}, "cand", "user")
+	d := electEngine(t, 2, &system.ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(7)}, "cand", "user")
 	cand = d.addr("cand")
 	d.ok(d.tx("cand", registerTx("cand", 7)))
 	d.ok(d.tx("user", delegateTx(cand, 3)))
 	st = viewStore{view.New(d.state)}
-	_ = rewardVault(ctx, st, cand, u(1))
+	_ = d.e.native.RewardVault(ctx, st, cand, u(1))
 	d.commit(st)
-	d.ok(d.tx("cand", Transaction{Kind: KindResign}))
+	d.ok(d.tx("cand", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Resign", struct{}{})}))
 	d.ok(d.tx("user", unbondTx(cand, u(30_000))), d.tx("cand", unbondTx(cand, u(70_000))))
 	d.env.block.Slot += 10
 	d.ok(d.tx("user", redeemTx(cand, 1)), d.tx("cand", redeemTx(cand, 1)))
@@ -305,11 +308,11 @@ func TestVaultOverflow(t *testing.T) {
 		t.Fatal("max deposit into an empty vault must overflow")
 	}
 	limit, _ := assetcap.MaxAmount.Div(u(assetcap.InitialShareRate))
-	v := Vault{}
-	if _, err := v.deposit(limit); err != nil {
+	v := system.Vault{}
+	if _, err := v.Deposit(limit); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := v.deposit(u(1)); err == nil {
+	if _, err := v.Deposit(u(1)); err == nil {
 		t.Fatal("total shares beyond 2^128−1 accepted")
 	}
 	if eff, err := v.Effective(); err != nil || eff.Cmp(limit) != 0 {
@@ -322,15 +325,15 @@ func TestVaultShape(t *testing.T) {
 	c := electEngine(t, 2, &testElection, "alice")
 	zero := assetcap.Shares{}
 	for name, raw := range map[string]Transaction{
-		"register to":      {Kind: KindCandidate, To: c.addr("alice"), Amount: u(100), Candidate: &Candidate{Member: memberOf("a")}},
-		"register no body": {Kind: KindCandidate, Amount: u(100)},
-		"delegate no to":   {Kind: KindDelegate, Amount: u(1)},
-		"unbond zero":      {Kind: KindUnbond, To: c.addr("alice"), Shares: &zero},
-		"unbond amount":    {Kind: KindUnbond, To: c.addr("alice"), Amount: u(1), Shares: &zero},
-		"redeem no ticket": {Kind: KindRedeem, To: c.addr("alice")},
-		"shares on xfer":   {Kind: KindTransfer, To: c.addr("alice"), Amount: u(1), Shares: &zero},
-		"resign amount":    {Kind: KindResign, Amount: u(1)},
-		"unbond cross":     {Kind: KindUnbond, To: c.addr("alice"), Shares: &zero, DstShard: ShardID(4)},
+		"register to":      {Kind: KindCall, Payload: system.Election.MustCall("RegisterCandidate", map[string]int{"To": 1})},
+		"register no body": {Kind: KindCall, Payload: system.Election.MustCall("RegisterCandidate", system.CandidatePayload{Stake: u(100)})},
+		"delegate no to":   {Kind: KindCall, Payload: system.Election.MustCall("Delegate", system.DelegatePayload{Amount: u(1)})},
+		"unbond zero":      {Kind: KindCall, Payload: system.Election.MustCall("Unbond", system.UnbondPayload{Candidate: c.addr("alice"), Shares: &zero})},
+		"unbond amount":    {Kind: KindCall, Payload: system.Election.MustCall("Unbond", map[string]int{"Amount": 1})},
+		"redeem no ticket": {Kind: KindCall, Payload: system.Election.MustCall("Redeem", system.RedeemPayload{Candidate: c.addr("alice")})},
+		"shares on xfer":   {Kind: KindTransfer, Payload: system.Election.MustCall("Unbond", map[string]int{"Shares": 1})},
+		"resign amount":    {Kind: KindCall, Payload: system.Election.MustCall("Resign", map[string]int{"Amount": 1})},
+		"unbond cross":     {Kind: KindCall, Payload: system.Election.MustCall("Unbond", map[string]int{"DstShard": 1})},
 	} {
 		raw.Nonce = 1
 		if _, err := sign(c.e, c.keys["alice"], raw); err == nil {
@@ -354,10 +357,10 @@ func TestCrossShardVote(t *testing.T) {
 	dst.ok(dst.tx("cand", registerTx("cand", 1_000)))
 
 	raw := delegateTx(cand, 600)
-	raw.DstShard = ShardID(2)
+	editArgs(&raw, func(p *system.DelegatePayload) { p.ToShard = ShardID(2) })
 	r := src.ok(src.tx("voter", raw))
 	ms, err := src.e.OutboundEnvelopes(r)
-	if err != nil || len(ms) != 1 || ms[0].Kind != shardcap.KindStake || ms[0].Dst != 2 {
+	if err != nil || len(ms) != 1 || !isReceiver(ms[0], system.ReceiveStake) || ms[0].Dst != 2 {
 		t.Fatalf("envelopes %+v %v", ms, err)
 	}
 	eq(t, "voter on source", src.balance("voter"), u(fund-601))
@@ -366,7 +369,7 @@ func TestCrossShardVote(t *testing.T) {
 
 	// A second vote for a candidate that does not exist.
 	raw = delegateTx(assetcap.Address{9}, 50)
-	raw.DstShard = ShardID(2)
+	editArgs(&raw, func(p *system.DelegatePayload) { p.ToShard = ShardID(2) })
 	r = src.ok(src.tx("voter", raw))
 	bad, _ := src.e.OutboundEnvelopes(r)
 
@@ -374,23 +377,24 @@ func TestCrossShardVote(t *testing.T) {
 	dst.env = dst.env.with(ms[0], bad[0])
 	dst.ok()
 	voter := src.addr("voter")
-	h, err := ReadHolding(ctx, dst.state, cand, voter)
+	h, err := system.ReadHolding(ctx, dst.state, cand, voter)
 	if err != nil {
 		t.Fatal(err)
 	}
+	eq(t, "inbound live stake", dst.checkRanking()[0].Stake, u(1600))
 	eq(t, "voter shares", h.Active, assetcap.SharesOf(u(6_000_000)))
-	res, ok, err := ReadStakeResult(ctx, dst.state, ms[0].ID())
-	if err != nil || !ok || res.Status != StakeMinted {
+	res, ok, err := system.ReadStakeResult(ctx, dst.state, ms[0].ID())
+	if err != nil || !ok || res.Status != system.StakeMinted {
 		t.Fatalf("result %+v %v %v", res, ok, err)
 	}
-	res, ok, _ = ReadStakeResult(ctx, dst.state, bad[0].ID())
-	if !ok || res.Status != StakeCredited || res.Reason == "" {
+	res, ok, _ = system.ReadStakeResult(ctx, dst.state, bad[0].ID())
+	if !ok || res.Status != system.StakeCredited || res.Reason == "" {
 		t.Fatalf("failed vote result %+v", res)
 	}
 	eq(t, "voter balance on target", dst.balanceOf(voter), u(50))
 	s, _ = ReadSupply(ctx, dst.state)
 	eq(t, "target in", s.In, u(650))
-	vt, _ := ReadVaultTotal(ctx, dst.state)
+	vt, _ := system.ReadVaultTotal(ctx, dst.state)
 	eq(t, "vault total", vt, u(1_600))
 
 	// Replaying a consumed message invalidates the block.
@@ -403,7 +407,7 @@ func TestCrossShardVote(t *testing.T) {
 	var total assetcap.Amount
 	for _, c := range []*govChain{src, dst} {
 		s, _ := ReadSupply(ctx, c.state)
-		vt, _ := ReadVaultTotal(ctx, c.state)
+		vt, _ := system.ReadVaultTotal(ctx, c.state)
 		total, _ = assetcap.Sum(total, vt, s.Burned, s.Out)
 		total, _ = total.Sub(s.In)
 	}
@@ -415,7 +419,7 @@ func TestCrossShardVote(t *testing.T) {
 func TestCrossShardVoteNeighborsOnly(t *testing.T) {
 	src := electEngine(t, 4, nil, "voter")
 	raw := delegateTx(assetcap.Address{1}, 5)
-	raw.DstShard = ShardID(3)
+	editArgs(&raw, func(p *system.DelegatePayload) { p.ToShard = ShardID(3) })
 	src.refused(src.tx("voter", raw), "not a neighbor")
 }
 

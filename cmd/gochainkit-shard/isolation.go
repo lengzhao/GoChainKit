@@ -285,7 +285,7 @@ func (d *isolation) funded(ctx context.Context, s uint64, api string) (*funded, 
 }
 
 func (d *isolation) transfer(ctx context.Context, s uint64, f *funded, to assetcap.Address) (account.Transaction, []byte, error) {
-	raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s), Nonce: f.nonce + 1, To: to, Amount: assetcap.Units(1)}
+	raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s), Nonce: f.nonce + 1, Payload: &account.TransferPayload{To: to, Amount: assetcap.Units(1)}}
 	if e := raw.Sign(ctx, gcked.Key(f.key), f.chain); e != nil {
 		return raw, nil, e
 	}

@@ -84,11 +84,11 @@ func (l *Layout) Hops(origin, dst uint64, slot uint64) ([]Hop, error) {
 
 // Route builds the first-hop envelope of a message Shard originates at
 // global slot toward the signed destination dst.
-func (l *Layout) Route(slot uint64, kind Kind, originTx [HashSize]byte, dst uint64, payload []byte) (Envelope, error) {
+func (l *Layout) Route(slot uint64, originTx [HashSize]byte, dst uint64, payload []byte) (Envelope, error) {
 	if dst == l.Shard {
 		return Envelope{}, fmt.Errorf("destination is the origin shard")
 	}
-	m := Envelope{Version: EnvelopeVersion, Kind: kind, Platform: l.Platform, Origin: l.Shard, OriginTx: originTx,
+	m := Envelope{Version: EnvelopeVersion, Platform: l.Platform, Origin: l.Shard, OriginTx: originTx,
 		Dst: dst, NextHop: NextHop(l.Shard, dst), Payload: payload}
 	if e := m.Validate(); e != nil {
 		return Envelope{}, e
@@ -96,14 +96,14 @@ func (l *Layout) Route(slot uint64, kind Kind, originTx [HashSize]byte, dst uint
 	if e := l.checkHop(m, l.Shard, m.NextHop, slot); e != nil {
 		return Envelope{}, e
 	}
-	if !l.live(slot, m.NextHop) {
+	if !l.LiveNeighbor(slot, m.NextHop) {
 		return Envelope{}, fmt.Errorf("next hop %d of shard %d is not live at slot %d", m.NextHop, l.Shard, slot)
 	}
 	return m, nil
 }
 
 // live reports whether shard n is a neighbor with an edge at slot.
-func (l *Layout) live(slot uint64, n uint64) bool {
+func (l *Layout) LiveNeighbor(slot uint64, n uint64) bool {
 	for d := range Directions {
 		if e := l.Edge(slot, d); e.State != Absent && e.Neighbor == n {
 			return true

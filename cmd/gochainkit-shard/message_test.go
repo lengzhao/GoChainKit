@@ -14,7 +14,6 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 )
 
@@ -45,7 +44,7 @@ func TestAdjacentMessageQuery(t *testing.T) {
 			var envs []sc.Envelope
 			var msgs [][]byte
 			for seq := range uint32(2) {
-				m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindCall, Origin: 1, NextHop: 2, Dst: 2, Seq: seq, Platform: mf.PlatformID(), Payload: sc.Call{Contract: [32]byte{5}, Gas: 9, Input: []byte("{}")}.Encode()}
+				m := sc.Envelope{Version: sc.EnvelopeVersion, Origin: 1, NextHop: 2, Dst: 2, Seq: seq, Platform: mf.PlatformID(), Payload: sc.Call{From: [32]byte{5}, Contract: [32]byte{5}, Gas: 9, Input: []byte("{}")}.Encode()}
 				for i := range m.OriginTx {
 					m.OriginTx[i] = 0xab
 				}
@@ -58,28 +57,31 @@ func TestAdjacentMessageQuery(t *testing.T) {
 			}
 			receipt, _ := json.Marshal(account.Receipt{Status: rs, Messages: msgs})
 			block := func(height uint64) composed.Envelope {
-				return composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Height: height, Links: make([]*composed.Link, sc.Directions)}}
+				return composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Binding: make([]byte, 32), Height: height, Producer: []byte{0, 0}, Parent: make([]byte, 32), Consensus: append([]byte{0, 1}, make([]byte, 32)...)}}
 			}
 			src := block(3)
-			src.Header.Links[sc.Left] = &composed.Link{Out: sc.OutRoot(mf.PlatformID(), 1, 3, 2, envs)}
+			src.Proof = []byte{1}
 			if tc.mode == "badRoot" {
-				src.Header.Links[sc.Left].Out[0] ^= 1
+				msgs[0] = []byte{1}
 			}
 			dst := block(3 + mf.Delay() - act)
-			dst.Header.Links[sc.Parent] = &composed.Link{Ref: []byte(src.ID())}
+			dst.Header.NeighborRefs[sc.Parent] = [32]byte([]byte(src.ID()))
+			dst.Proof = []byte{1}
 			if tc.mode == "fork" {
-				dst.Header.Links[sc.Parent].Ref[0] ^= 1
+				dst.Header.NeighborRefs[sc.Parent][0] ^= 1
 			}
-			want, _ := sc.DecodeEnvelope(msgs[0])
+			want, _ := sc.DecodeEnvelope(msgs[0], mf.PlatformID(), 1)
 			if tc.seq == "1" {
-				want, _ = sc.DecodeEnvelope(msgs[1])
+				want, _ = sc.DecodeEnvelope(msgs[1], mf.PlatformID(), 1)
 			}
 			wantID := want.ID()
 			node := func(id uint64, b composed.Envelope, behind bool) string {
 				head := block(b.Header.Height + 1)
 				head.Header.Parent = []byte(b.ID())
 				if tc.mode == "final" || id == 1 {
-					head.Header.Finality, _ = json.Marshal(poa.Finality{Finalized: poa.Checkpoint{Height: b.Header.Height, ID: []byte(b.ID())}})
+					head.Proof = []byte{1}
+				} else {
+					head.Header.Producer = nil
 				}
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					enc := json.NewEncoder(w)
@@ -119,7 +121,15 @@ func TestAdjacentMessageQuery(t *testing.T) {
 						if tc.mode == "badSlot" {
 							slot++
 						}
-						enc.Encode(map[string]any{"found": true, "status": status, "gasUsed": gas, "origin": origin, "slot": slot})
+						at := r.URL.Query().Get("at")
+						mid := hex.EncodeToString(wantID[:])
+						if origin != 1 {
+							mid = "wrong"
+						}
+						if slot != b.Header.Height+act {
+							at = "wrong"
+						}
+						enc.Encode(map[string]any{"id": mid, "at": at, "found": true, "status": status, "gasUsed": gas, "tx": tx, "dst": 2, "seq": want.Seq, "contract": string(account.ContractID([32]byte{5})), "origin": origin, "slot": slot})
 					case strings.Contains(r.URL.Path, "/heights/"):
 						v := neighbor.Candidate{Height: b.Header.Height, Head: head.ID(), HeadHeight: head.Header.Height, IDs: []core.ID{b.ID()}}
 						if id == 2 && (tc.mode == "pending" || behind) {

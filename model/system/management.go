@@ -1,4 +1,4 @@
-package account
+package system
 
 import (
 	"bytes"
@@ -13,6 +13,8 @@ import (
 	"math/bits"
 	"slices"
 
+	"github.com/lengzhao/GoChainKit/model/execution"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -21,7 +23,7 @@ import (
 
 // Root shard management contract (2026-12-16-architecture.md §4 创建分片).
 //
-// A KindCreateShard transaction asks the root shard to register a new child
+// A "CreateShard" transaction asks the root shard to register a new child
 // of an active parent. The root alone executes it: it burns Amount (at least
 // CreateFee), checks that the target ID is free and representable, that the
 // parent is active at the current slot, that the activation slot leaves at
@@ -31,19 +33,13 @@ import (
 // Register). The topology never enters a signing domain: existing chains keep
 // their genesis, signatures and transaction IDs.
 
-// KindCreateShard is the root management contract's creation request.
-const KindCreateShard uint8 = 6
-
 // RootShard is the only shard that executes management transactions.
 const RootShard = 1
 
 // MaxShardMembers bounds the member list of a creation request.
 const MaxShardMembers = 64
 
-// receiptCreate tags the receipt of a creation: the tag, then the new ID.
-const receiptCreate uint8 = 7
-
-// CreateShard is the payload of KindCreateShard.
+// CreateShard is the payload of "CreateShard".
 type CreateShard struct {
 	// Parent is the active shard that receives the new child.
 	Parent uint64
@@ -123,6 +119,7 @@ func (c *CreateShard) checkShape() error {
 // genesis (activation slot per ID) and Keys every initial member key, so
 // that created shards never reuse one.
 type Management struct {
+	Governor       assetcap.Address
 	CreateFee      assetcap.Amount
 	PublicitySlots uint64
 	// Members is the required member count of a created shard.
@@ -134,7 +131,7 @@ type Management struct {
 	Keys                     [][]byte
 }
 
-func (m *Management) validate() error {
+func (m *Management) Validate() error {
 	if m.CreateFee.IsZero() || m.PublicitySlots == 0 || m.Members <= 0 || m.Members > MaxShardMembers || m.PairMessages == 0 || m.MaxInbound == 0 || m.MaxShards == 0 {
 		return fmt.Errorf("invalid shard management configuration")
 	}
@@ -145,7 +142,7 @@ func (m *Management) validate() error {
 	return shardcap.ValidateTable(t)
 }
 
-func (m *Management) binding() string {
+func (m *Management) Binding() string {
 	ids := make([]uint64, 0, len(m.Initial))
 	for id := range m.Initial {
 		ids = append(ids, id)
@@ -154,6 +151,7 @@ func (m *Management) binding() string {
 	keys := slices.Clone(m.Keys)
 	slices.SortFunc(keys, bytes.Compare)
 	h := sha256.New()
+	h.Write(m.Governor[:])
 	fmt.Fprintf(h, "%s/%d/%d/%d/%d/%d/", m.CreateFee, m.PublicitySlots, m.Members, m.PairMessages, m.MaxInbound, m.MaxShards)
 	for _, id := range ids {
 		fmt.Fprintf(h, "%d@%d,", id, m.Initial[id])
@@ -223,8 +221,8 @@ func encodeTopology(t map[uint64]uint64) []byte {
 
 // checkManagementKind applies the stateless authority rule: only the root
 // shard's management contract creates shards.
-func (e *Engine) checkManagementKind(t Transaction) error {
-	if t.Kind != KindCreateShard {
+func (e *Engine) checkManagementKind(t Invocation) error {
+	if t.Method != "CreateShard" && t.Method != "SetCreateFee" {
 		return nil
 	}
 	if e.shard == nil {
@@ -236,11 +234,17 @@ func (e *Engine) checkManagementKind(t Transaction) error {
 	if e.shard.ID == RootShard && e.shard.Management == nil {
 		return fmt.Errorf("root shard has no management contract")
 	}
+	if t.Method == "SetCreateFee" && e.shard.ID == RootShard {
+		a := e.shard.Management.Governor
+		if a == (assetcap.Address{}) || a != t.Sender() {
+			return fmt.Errorf("unauthorized root governance call")
+		}
+	}
 	return nil
 }
 
 // createShard executes one creation request on the root at global slot.
-func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction, t Transaction, rule FeeRule, b *shardcap.Block) ([]byte, assetcap.Amount, assetcap.Amount, error) {
+func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction, t Invocation, rule FeeRule, b *shardcap.Block) ([]byte, assetcap.Amount, assetcap.Amount, error) {
 	reject := func(d core.TransactionDisposition, f string, a ...any) ([]byte, assetcap.Amount, assetcap.Amount, error) {
 		return nil, assetcap.Amount{}, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
 	}
@@ -248,7 +252,7 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 		return reject(core.TransactionRejected, "shard creation outside a sharded root block")
 	}
 	sender := asset.AddressOf(t.PublicKey)
-	balance, nonce, err := read(ctx, st, sender)
+	balance, nonce, err := execution.Read(ctx, st, sender)
 	if err != nil {
 		return nil, assetcap.Amount{}, assetcap.Amount{}, err
 	}
@@ -258,30 +262,30 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 	if t.Nonce != nonce+1 {
 		return reject(core.TransactionDeferred, "nonce predecessor missing")
 	}
-	if err := e.checkFee(t, rule); err != nil {
+	if err := t.CheckFee(rule); err != nil {
 		return reject(core.TransactionRejected, "%v", err)
 	}
-	if err := e.checkCreate(ctx, st, t.Amount, t.Create, b.Slot); err != nil {
+	if err := e.checkCreate(ctx, st, t.Amount(), t.Creation(), b.Slot); err != nil {
 		return reject(core.TransactionRejected, "%w", err)
 	}
-	cost, _ := t.cost()
+	cost, _ := t.Cost()
 	left, err := balance.Sub(cost)
 	if err != nil {
 		return reject(core.TransactionDeferred, "insufficient balance")
 	}
-	c := t.Create
+	c := t.Creation()
 	id, _ := c.Child()
 	topo, err := readTopology(ctx, st)
 	if err != nil {
 		return nil, assetcap.Amount{}, assetcap.Amount{}, err
 	}
 	topo[id] = c.Activation
-	r := Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Members: c.clone().Members, Requester: sender, Burned: t.Amount, Slot: b.Slot, Tx: []byte(tx.ID())}
+	r := Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Members: c.clone().Members, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
 	data, err := json.Marshal(r)
 	if err != nil {
 		return nil, assetcap.Amount{}, assetcap.Amount{}, err
 	}
-	writes := map[string][]byte{key(sender): encodeAccount(left, t.Nonce), registryKey(id): data, topologyKey: encodeTopology(topo)}
+	writes := map[string][]byte{execution.Key(sender): execution.EncodeAccount(left, t.Nonce), registryKey(id): data, topologyKey: encodeTopology(topo)}
 	for _, mem := range c.Members {
 		writes[memberKeyIndex+string(mem.Key)] = binary.BigEndian.AppendUint64(nil, id)
 	}
@@ -291,7 +295,7 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 		}
 	}
 	// Fee and creation amount are both burned.
-	return append([]byte{receiptCreate}, binary.BigEndian.AppendUint64(nil, id)...), t.Fee, t.Amount, nil
+	return binary.BigEndian.AppendUint64(nil, id), t.Fee, t.Amount(), nil
 }
 
 // ErrShardExists reports a creation request for a registered ID.
@@ -303,8 +307,12 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 	if c == nil {
 		return fmt.Errorf("shard creation payload required")
 	}
-	if amount.Less(m.CreateFee) {
-		return fmt.Errorf("creation amount %s below the platform's %s", amount, m.CreateFee)
+	fee, err := m.createFee(ctx, g)
+	if err != nil {
+		return err
+	}
+	if amount.Less(fee) {
+		return fmt.Errorf("creation amount %s below the platform's %s", amount, fee)
 	}
 	id, err := c.Child()
 	if err != nil {
@@ -401,10 +409,11 @@ func ReadRegistrations(ctx context.Context, s core.StateReader) ([]Registration,
 
 // CreatedShard returns the ID a creation receipt registered.
 func CreatedShard(receipt []byte) (uint64, bool) {
-	if len(receipt) != 9 || receipt[0] != receiptCreate {
+	r, err := execution.DecodeReceipt(receipt)
+	if err != nil || r.Status != "success" || r.Contract != fmt.Sprintf("contract_%x", ShardManager.Address()) || len(r.Output) != 8 {
 		return 0, false
 	}
-	return binary.BigEndian.Uint64(receipt[1:]), true
+	return binary.BigEndian.Uint64(r.Output), true
 }
 
 // ShardRegistry serves the root registry query (GET /v1/shards/registry):

@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
@@ -51,8 +53,8 @@ func (m outboundCounter) OutboundEnvelopes(rs []core.Receipt) ([]shardcap.Envelo
 		if e != nil {
 			return nil, e
 		}
-		out = append(out, shardcap.Envelope{Version: shardcap.EnvelopeVersion, Kind: shardcap.KindTransfer, Platform: m.platform, Origin: m.self,
-			OriginTx: sha256.Sum256([]byte(r.TransactionID)), Dst: uint64(n), NextHop: uint64(n), Payload: shardcap.Transfer{Amount: assetcap.Units(uint64(i + 1))}.Encode()})
+		out = append(out, shardcap.Envelope{Version: shardcap.EnvelopeVersion, Platform: m.platform, Origin: m.self,
+			OriginTx: sha256.Sum256([]byte(r.TransactionID)), Dst: uint64(n), NextHop: uint64(n), Payload: system.CrossShard.Message(system.Receive, shardcap.Transfer{Amount: assetcap.Units(uint64(i + 1))}.Encode()).Encode()})
 	}
 	return out, nil
 }
@@ -147,6 +149,9 @@ func treeLayout(t *testing.T, platform byte, self uint64, k uint64, act []uint64
 	return &l
 }
 
+type timedPow struct{ *pow.Rules }
+
+func (timedPow) Timestamp(h uint64) (int64, error) { return neighborGenesis + int64(h), nil }
 func neighborProtocol(t *testing.T, l *shardcap.Layout, refs shardcap.ReferenceSource) *composed.WorkProtocol {
 	name, m := "neighbor", outboundCounter{counterModel: counterModel{testprotocol.New("neighbor")}}
 	if l != nil {
@@ -155,7 +160,7 @@ func neighborProtocol(t *testing.T, l *shardcap.Layout, refs shardcap.ReferenceS
 	}
 	r, _ := pow.New(pow.Config{})
 	clock := func() time.Time { return time.Unix(neighborGenesis, 0) }
-	p, e := composed.NewPoW(composed.Config{Network: name, GenesisTime: neighborGenesis, Clock: clock, Shard: l, References: refs}, m, r, r)
+	p, e := composed.NewPoW(composed.Config{Network: name, GenesisTime: neighborGenesis, Clock: clock, Shard: l, References: refs}, m, timedPow{r}, r)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -241,17 +246,17 @@ func (c *neighborChain) candidate(h uint64, mutate func(*composed.Header)) error
 	return c.p.ValidateCandidate(ctx, c.ledger, c.blocks[h-1], b)
 }
 
-func links(b core.Block) []*composed.Link {
+func links(b core.Block) composed.NeighborRefs {
 	v, _ := composed.Unwrap(b)
-	return v.Header.Links
+	return v.Header.NeighborRefs
 }
 
 func ref(b core.Block, d int) []byte {
 	l := links(b)
-	if l[d] == nil {
+	if l[d] == ([32]byte{}) {
 		return nil
 	}
-	return l[d].Ref
+	return l[d][:]
 }
 
 func TestLinksAcrossWindow(t *testing.T) {
@@ -266,10 +271,8 @@ func TestLinksAcrossWindow(t *testing.T) {
 			if len(g) != 3 {
 				t.Fatalf("genesis links %v", g)
 			}
-			for d, n := range []uint64{1, 4, 5} {
-				if g[d] == nil || g[d].Ref != nil || !bytes.Equal(g[d].Out, shardcap.OutRoot(layout.Platform, 2, 0, n, nil)) {
-					t.Fatalf("genesis link %d: %+v", d, g[d])
-				}
+			if g != (composed.NeighborRefs{}) {
+				t.Fatal("nonzero genesis references")
 			}
 			for uint64(len(c.blocks)) < k+2 {
 				c.extend()
@@ -279,7 +282,7 @@ func TestLinksAcrossWindow(t *testing.T) {
 				if ref(c.blocks[k-1], shardcap.Left) != nil {
 					t.Fatal("reference below K")
 				}
-				if e := c.candidate(k-1, func(h *composed.Header) { h.Links[1].Ref = []byte(layout.Genesis(4)) }); e == nil {
+				if e := c.candidate(k-1, func(h *composed.Header) { h.NeighborRefs[1] = [32]byte([]byte(layout.Genesis(4))) }); e == nil {
 					t.Fatal("accepted a reference below K")
 				}
 			}
@@ -291,19 +294,14 @@ func TestLinksAcrossWindow(t *testing.T) {
 			}
 			foreign := treeLayout(t, 0xbb, 2, k, nil) // same shape, other platform
 			for name, mutate := range map[string]func(*composed.Header){
-				"missing link": func(h *composed.Header) { h.Links[2] = nil },
-				"extra link":   func(h *composed.Header) { h.Links = append(h.Links, h.Links[0]) },
-				"two links":    func(h *composed.Header) { h.Links = h.Links[:2] },
-				"swapped":      func(h *composed.Header) { h.Links[0].Ref, h.Links[1].Ref = h.Links[1].Ref, h.Links[0].Ref },
-				"zero":         func(h *composed.Header) { h.Links[1].Ref = make([]byte, 32) },
-				"short":        func(h *composed.Header) { h.Links[1].Ref = h.Links[1].Ref[:31] },
-				"no ref":       func(h *composed.Header) { h.Links[1].Ref = nil },
-				"no out":       func(h *composed.Header) { h.Links[1].Out = nil },
-				"foreign":      func(h *composed.Header) { h.Links[0].Ref = []byte(foreign.Genesis(1)) },
-				"later":        func(h *composed.Header) { h.Links[2].Ref = []byte(fakeRef(5, 1)) },
+				"missing link": func(h *composed.Header) { h.NeighborRefs[2] = [32]byte{} },
+				"swapped":      func(h *composed.Header) { h.NeighborRefs[0], h.NeighborRefs[1] = h.NeighborRefs[1], h.NeighborRefs[0] },
+				"zero":         func(h *composed.Header) { h.NeighborRefs[1] = [32]byte{} },
+				"foreign":      func(h *composed.Header) { h.NeighborRefs[0] = [32]byte([]byte(foreign.Genesis(1))) },
+				"later":        func(h *composed.Header) { h.NeighborRefs[2] = [32]byte([]byte(fakeRef(5, 1))) },
 				"view":         func(h *composed.Header) { h.View = 1 },
 				"timeout":      func(h *composed.Header) { h.Timeout = []byte{1} },
-				"no links":     func(h *composed.Header) { h.Links = nil },
+				"no links":     func(h *composed.Header) { h.NeighborRefs = composed.NeighborRefs{} },
 			} {
 				if e := c.candidate(k, mutate); e == nil {
 					t.Errorf("h=K %s accepted", name)
@@ -321,15 +319,15 @@ func TestLinksAcrossWindow(t *testing.T) {
 			if src.prevs["4@1"] != layout.Genesis(4) {
 				t.Fatal("continuity: slot 1 must continue the genesis reference")
 			}
-			if e := c.candidate(k+1, func(h *composed.Header) { h.Links[1].Ref = []byte(fakeRef(4, 0)) }); e == nil || errors.Is(e, shardcap.ErrUnavailable) {
+			if e := c.candidate(k+1, func(h *composed.Header) { h.NeighborRefs[1] = [32]byte([]byte(fakeRef(4, 0))) }); e == nil || errors.Is(e, shardcap.ErrUnavailable) {
 				t.Fatalf("wrong reference: %v", e)
 			}
-			if e := c.candidate(k+1, func(h *composed.Header) { h.Links[0], h.Links[1] = h.Links[1], h.Links[0] }); e == nil {
+			if e := c.candidate(k+1, func(h *composed.Header) { h.NeighborRefs[0], h.NeighborRefs[1] = h.NeighborRefs[1], h.NeighborRefs[0] }); e == nil {
 				t.Fatal("misordered links accepted")
 			}
 			// References are part of the block identity (and the sealed header).
 			v, _ := composed.Unwrap(c.blocks[k+1])
-			v.Header.Links[2].Ref = []byte(fakeRef(5, 2))
+			v.Header.NeighborRefs[2] = [32]byte([]byte(fakeRef(5, 2)))
 			if moved, _ := composed.Wrap(v); moved.ID() == c.blocks[k+1].ID() {
 				t.Fatal("references outside the block ID")
 			}
@@ -355,22 +353,20 @@ func TestLinksAcrossWindow(t *testing.T) {
 	// A leaf: only the parent direction exists; the others are null.
 	leaf := newNeighborChain(t, neighborProtocol(t, treeLayout(t, 0xaa, 4, 1, nil), nil))
 	leaf.extend()
-	if l := links(leaf.blocks[1]); l[0] == nil || l[1] != nil || l[2] != nil {
+	if l := links(leaf.blocks[1]); l[0] == ([32]byte{}) || l[1] != ([32]byte{}) || l[2] != ([32]byte{}) {
 		t.Fatalf("leaf links %+v", l)
 	}
-	if e := leaf.candidate(1, func(h *composed.Header) { h.Links[1] = &composed.Link{Out: h.Links[0].Out} }); e == nil {
+	if e := leaf.candidate(1, func(h *composed.Header) { h.NeighborRefs[1] = [32]byte{1} }); e == nil {
 		t.Fatal("link without a neighbor accepted")
 	}
 }
 
-func TestOutRootCommitment(t *testing.T) {
+func TestDerivedNeighborOutputs(t *testing.T) {
 	layout := treeLayout(t, 0xaa, 2, 30, nil)
 	c := newNeighborChain(t, neighborProtocol(t, layout, nil))
 	b := c.extend(testprotocol.Tx{Label: "hop:4", Body: []byte{1}}, testprotocol.Tx{Label: "local"}, testprotocol.Tx{Label: "hop:1"}, testprotocol.Tx{Label: "hop:4", Body: []byte{2}})
 	v, _ := composed.Unwrap(b)
-	if v.Header.Outbox != nil {
-		t.Fatal("shard layout uses links, not Outbox")
-	}
+
 	ctx := context.Background()
 	snap, _ := c.ledger.Snapshot(ctx, c.blocks[0].ID())
 	r, e := c.executor.Execute(ctx, snap, b)
@@ -382,34 +378,24 @@ func TestOutRootCommitment(t *testing.T) {
 	if e != nil || len(outs[0]) != 1 || len(outs[1]) != 2 || outs[2] != nil {
 		t.Fatalf("outputs %+v %v", outs, e)
 	}
-	// Each receiver verifies its complete list against its direction's root.
 	for d, n := range []uint64{1, 4, 5} {
-		if e = shardcap.VerifyList(layout.Platform, 2, 1, n, v.Header.Links[d].Out, outs[d]); e != nil {
-			t.Fatalf("direction %d: %v", d, e)
+		items, err := c.p.NeighborList(ctx, c.ledger, b, n)
+		if err != nil || len(items) != len(outs[d]) {
+			t.Fatal(err)
+		}
+		for i, m := range outs[d] {
+			if !bytes.Equal(items[i], m.Encode()) {
+				t.Fatal("wrong message order")
+			}
 		}
 	}
-	if shardcap.VerifyList(layout.Platform, 2, 1, 5, v.Header.Links[1].Out, nil) == nil {
-		t.Fatal("list of one direction verified against another")
-	}
-	r.BlockID = b.ID()
-	forged := v
-	forged.Header.Links = append([]*composed.Link(nil), v.Header.Links...)
-	forged.Header.Links[1] = &composed.Link{Out: v.Header.Links[2].Out}
-	fb, _ := composed.Wrap(forged)
-	r.BlockID = fb.ID()
-	if e = c.p.ValidateProposal(ctx, c.ledger, c.blocks[0], fb, r); e == nil || !strings.Contains(e.Error(), "out root") {
-		t.Fatalf("forged out root: %v", e)
-	}
-	// Blocks without messages still commit their (empty) lists.
-	if l := links(c.extend()); l[1] == nil || !bytes.Equal(l[1].Out, shardcap.OutRoot(layout.Platform, 2, 2, 4, nil)) {
-		t.Fatal("empty block omitted its out roots")
+	if v.Header.NeighborRefs != (composed.NeighborRefs{}) {
+		t.Fatal("unexpected references")
 	}
 	if _, _, e = c.build(testprotocol.Tx{Label: "hop:3"}); e == nil || !strings.Contains(e.Error(), "off its route") {
 		t.Fatalf("non-neighbor hop: %v", e)
 	}
-	if _, _, e = c.p.Outbox(b, r.Receipts); e == nil {
-		t.Fatal("claim outbox served under a shard layout")
-	}
+
 }
 
 // TestActivationLinks: shard 7 joins as the left child of 3 at slot E. Shard
@@ -429,10 +415,10 @@ func TestActivationLinks(t *testing.T) {
 	for len(old.blocks) <= e+2*k+1 {
 		old.extend()
 	}
-	if ref(old.blocks[e-1], shardcap.Left) != nil || links(old.blocks[e-1])[1] != nil {
+	if ref(old.blocks[e-1], shardcap.Left) != nil {
 		t.Fatal("link to shard 7 before E")
 	}
-	if l := links(old.blocks[e])[1]; l == nil || l.Ref != nil || !bytes.Equal(l.Out, shardcap.OutRoot(grown.Platform, 4, e, 8, nil)) {
+	if l := links(old.blocks[e])[1]; l != ([32]byte{}) {
 		t.Fatalf("slot E link %+v", l)
 	}
 	if ref(old.blocks[e+k-1], shardcap.Left) != nil {
@@ -447,10 +433,10 @@ func TestActivationLinks(t *testing.T) {
 	if string(ref(old.blocks[e+2*k], shardcap.Left)) != string(fakeRef(8, e+k)) {
 		t.Fatal("slot E+2K reference")
 	}
-	if e := old.candidate(e+k-1, func(h *composed.Header) { h.Links[1].Ref = []byte(grown.Genesis(8)) }); e == nil {
+	if e := old.candidate(e+k-1, func(h *composed.Header) { h.NeighborRefs[1] = [32]byte([]byte(grown.Genesis(8))) }); e == nil {
 		t.Fatal("early reference to the new shard accepted")
 	}
-	if e := old.candidate(e-1, func(h *composed.Header) { h.Links[1] = &composed.Link{Out: h.Links[0].Out} }); e == nil {
+	if e := old.candidate(e-1, func(h *composed.Header) { h.NeighborRefs[1] = [32]byte{1} }); e == nil {
 		t.Fatal("link to a shard that does not exist yet accepted")
 	}
 	// The new chain: local height h is slot E+h; its first reference (slot
@@ -458,7 +444,7 @@ func TestActivationLinks(t *testing.T) {
 	child := newNeighborChain(t, neighborProtocol(t, treeLayout(t, 0xaa, 8, k, act), src))
 	src.chains[8] = child
 	g := links(child.blocks[0])
-	if g[0] == nil || g[0].Ref != nil || g[1] != nil || !bytes.Equal(g[0].Out, shardcap.OutRoot(grown.Platform, 8, e, 4, nil)) {
+	if g != (composed.NeighborRefs{}) {
 		t.Fatalf("new chain genesis links %+v", g)
 	}
 	for len(child.blocks) <= k+1 {
@@ -509,10 +495,10 @@ func TestLayoutBindsGenesisAndCodec(t *testing.T) {
 			t.Fatalf("decode: %v", e)
 		}
 	}
-	// Absent, early and referencing links encode distinctly.
+	// Unused directions encode as fixed zero hashes.
 	leaf := newNeighborChain(t, neighborProtocol(t, treeLayout(t, 0xaa, 4, 1, nil), nil))
 	raw, _ := leaf.p.EncodeBlock(leaf.blocks[0])
-	if !strings.Contains(string(raw), `"Links":[{"Out":"`) || !strings.Contains(string(raw), `null,null]`) {
+	if !strings.Contains(string(raw), "NeighborRefs") || strings.Contains(string(raw), "Links") {
 		t.Fatalf("leaf genesis encoding %s", raw)
 	}
 	// Blocks of a chain without (or with another) layout never decode.
@@ -521,15 +507,15 @@ func TestLayoutBindsGenesisAndCodec(t *testing.T) {
 	if _, e := a.p.DecodeBlock(raw); e == nil {
 		t.Fatal("decoded a block of an unsharded chain")
 	}
-	if links(plain.blocks[1]) != nil {
+	if links(plain.blocks[1]) != (composed.NeighborRefs{}) {
 		t.Fatal("unsharded block carries links")
 	}
-	if e := plain.candidate(1, func(h *composed.Header) { h.Links = make([]*composed.Link, 3) }); e == nil {
+	if e := plain.candidate(1, func(h *composed.Header) { h.NeighborRefs[0] = [32]byte{1} }); e == nil {
 		t.Fatal("unsharded chain accepted links")
 	}
 	// A one-shard platform: three null links.
 	solo := newNeighborChain(t, neighborProtocol(t, treeLayout(t, 0xaa, 1, 1, []uint64{0}), nil))
-	if l := links(solo.extend()); len(l) != 3 || l[0] != nil || l[1] != nil || l[2] != nil {
+	if l := links(solo.extend()); l != (composed.NeighborRefs{}) {
 		t.Fatalf("solo links %+v", l)
 	}
 	bad := treeLayout(t, 0xaa, 2, 30, nil)
@@ -601,5 +587,52 @@ func TestBackReference(t *testing.T) {
 				t.Fatalf("drafting reads no back references: %v", e)
 			}
 		})
+	}
+}
+
+type blockReceiptReader struct {
+	core.ChainStore
+	calls    int
+	parent   core.ID
+	receipts []core.Receipt
+}
+
+func (r *blockReceiptReader) Receipt(context.Context, core.ID) (core.Receipt, error) {
+	panic("per-transaction read")
+}
+func (r *blockReceiptReader) ReceiptBlock(_ context.Context, _ core.ID) (core.ID, []core.Receipt, error) {
+	r.calls++
+	return r.parent, r.receipts, nil
+}
+func TestBatchNeighborOutputs(t *testing.T) {
+	ctx := context.Background()
+	layout := treeLayout(t, 0xaa, 2, 30, nil)
+	c := newNeighborChain(t, neighborProtocol(t, layout, nil))
+	b := c.extend(testprotocol.Tx{Label: "hop:4", Body: []byte{1}}, testprotocol.Tx{Label: "local"}, testprotocol.Tx{Label: "hop:1"})
+	parent, rs, err := c.ledger.ReceiptBlock(ctx, b.ID())
+	if err != nil || len(rs) != 3 {
+		t.Fatal(len(rs), err)
+	}
+	p := neighborProtocol(t, layout, nil)
+	r := &blockReceiptReader{parent: "wrong", receipts: rs}
+	if _, e := p.NeighborList(ctx, r, b, 4); e == nil {
+		t.Fatal("wrong parent accepted")
+	}
+	r.parent = parent
+	r.receipts = rs[:2]
+	if _, e := p.NeighborList(ctx, r, b, 4); e == nil {
+		t.Fatal("wrong receipt root accepted")
+	}
+	r.receipts = rs
+	r.calls = 0
+	for _, hop := range []uint64{4, 1, 4} {
+		items, err := p.NeighborList(ctx, r, b, hop)
+		if err != nil || len(items) != 1 || r.calls != 1 {
+			t.Fatal(hop, len(items), err, r.calls)
+		}
+		if _, err = shardcap.DecodeEnvelope(items[0], layout.Platform, 2); err != nil {
+			t.Fatal(err)
+		}
+		clear(items[0])
 	}
 }

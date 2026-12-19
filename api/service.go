@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+
 	"github.com/lengzhao/GoChainKit/cap/query"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -295,3 +296,12 @@ func (s *Service) Snapshot(ctx context.Context, at core.ID) (core.ID, core.State
 }
 
 var _ query.Submitter = (*Service)(nil)
+
+func (s *Service) HeadID(ctx context.Context) (core.ID, error) { return s.ledger.Head(ctx) }
+func (s *Service) ReceiptBlock(ctx context.Context, id core.ID) (core.ID, []core.Receipt, error) {
+	reader, ok := s.ledger.(query.BlockReceipts)
+	if !ok {
+		return "", nil, fmt.Errorf("block receipts unavailable")
+	}
+	return reader.ReceiptBlock(ctx, id)
+}

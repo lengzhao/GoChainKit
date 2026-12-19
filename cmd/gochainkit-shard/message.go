@@ -5,10 +5,13 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/lengzhao/GoChainKit/model/system"
 
 	sc "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -37,13 +40,13 @@ func (g *Gateway) message(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := api.MessageStatus{Origin: origin, Tx: tx, Seq: uint32(seq), Status: api.MessageIncomplete}
-	g.lookupMessage(r.Context(), &s)
+	g.lookupMessage(r.Context(), &s, nil)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(s)
 }
 
-func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
+func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus, transfer *api.TransferStatus) {
 	s.Hops = []api.TransferHop{{Shard: s.Origin, Error: "source unavailable"}}
 	src := &s.Hops[0]
 	r, e := g.do(ctx, g.view().by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
@@ -62,7 +65,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 	if r.status != 200 || json.Unmarshal(r.body, &rec) != nil || rec.ID != s.Tx || len(rec.Data) == 0 {
 		return
 	}
-	msgs, e := account.ReceiptMessages(rec.Data)
+	msgs, e := account.ReceiptMessages(rec.Data, g.view().mf.PlatformID())
 	if e != nil {
 		return
 	}
@@ -72,9 +75,21 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 	}
 	m := msgs[s.Seq]
 	call, e := sc.DecodeCall(m.Payload)
-	if e != nil || m.Kind != sc.KindCall || m.Seq != s.Seq || m.Platform != g.view().mf.PlatformID() || m.Origin != s.Origin || hex.EncodeToString(m.OriginTx[:]) != s.Tx {
+	if e != nil || m.Seq != s.Seq || m.Platform != g.view().mf.PlatformID() || m.Origin != s.Origin || hex.EncodeToString(m.OriginTx[:]) != s.Tx {
 		src.Error = "not a contract call message"
 		return
+	}
+	if transfer != nil {
+		method, args, err := system.ReceiverCall(m, call)
+		if err != nil || method != system.Receive {
+			unknown()
+			return
+		}
+		t, err := sc.DecodeTransfer(args)
+		if err != nil {
+			return
+		}
+		transfer.Amount = t.Amount
 	}
 	id := m.ID()
 	s.ID, s.Dst, s.Contract = hex.EncodeToString(id[:]), m.Dst, string(account.ContractID(call.Contract))
@@ -95,7 +110,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 		return
 	}
 	height := b.Header.Height
-	current, ok := canonical(ctx, c, src, height)
+	current, ok := g.canonical(ctx, c, src, height)
 	if !ok {
 		return
 	}
@@ -116,7 +131,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 	src.Slot, src.ActualSlot, src.Height = slot, slot, height
 	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: slot + g.view().mf.Delay(), Error: "destination unavailable"})
 	dst := &s.Hops[1]
-	if dst.Slot < dstShard.Activation {
+	if dst.Slot < slot || dst.Slot < dstShard.Activation {
 		return
 	}
 	dstHeight := dst.Slot - dstShard.Activation
@@ -130,7 +145,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 		if e != nil {
 			continue
 		}
-		target, ok := canonical(ctx, d, dst, dstHeight)
+		target, ok := g.canonical(ctx, d, dst, dstHeight)
 		if !ok {
 			continue
 		}
@@ -140,13 +155,13 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 		}
 		reachedHeight = true
 		block, e := readHeader(ctx, d, m.Dst, target)
-		if e != nil || block.Header.Height != dstHeight || len(block.Header.Links) != sc.Directions {
+		if e != nil || block.Header.Height != dstHeight {
 			dst.Final = false
 			continue
 		}
 		referenced := false
-		for dir, link := range block.Header.Links {
-			if n, exists := sc.Neighbor(m.Dst, dir); exists && n == s.Origin && link != nil && bytes.Equal(link.Ref, raw) {
+		for dir, link := range block.Header.NeighborRefs {
+			if n, exists := sc.Neighbor(m.Dst, dir); exists && n == s.Origin && bytes.Equal(link[:], raw) {
 				referenced = true
 			}
 		}
@@ -155,20 +170,23 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 			dst.Final, dst.Conflict = false, "destination references another source block"
 			return
 		}
-		if err := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, slot, m, g.view().mf.EdgeLimit(s.Origin, m.Dst)); err != nil {
+		if err := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, m, g.view().mf.EdgeLimit(s.Origin, m.Dst)); err != nil {
+			if errors.Is(err, errNotCarried) {
+				dst.Final, dst.Conflict = false, err.Error()
+				return
+			}
 			dst.Error, dst.Final = "source outbox not verified", false
 			continue
 		}
 		// The consuming block's own state holds the result.
 		at := hex.EncodeToString([]byte(target))
 		var res struct {
-			Origin uint64
-			Slot   uint64
+			At, ID string
 			Found  bool `json:"found"`
-			api.CallResult
+			api.MessageResult
 		}
 		reply, e := g.get(ctx, node, "/v1/messages/"+s.ID+"?at="+at)
-		if e != nil || reply.status != 200 || json.Unmarshal(reply.body, &res) != nil || !res.Found || res.Origin != s.Origin || res.Slot != dst.Slot ||
+		if e != nil || reply.status != 200 || json.Unmarshal(reply.body, &res) != nil || !res.Found || res.At != at || res.ID != s.ID ||
 			!slices.Contains([]string{account.CallSuccess, account.CallFailed, account.CallOutOfGas}, res.Status) ||
 			res.GasUsed > call.Gas || res.Status == account.CallOutOfGas && res.GasUsed != call.Gas {
 			dst.Error, dst.Final = "result unavailable at the consuming block", false
@@ -177,7 +195,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 		dst.Role, dst.Block = "executed", at
 		dst.Height, dst.ActualSlot = dstHeight, dst.Slot
 		dst.Verified, dst.Found = true, true
-		s.Result = &res.CallResult
+		s.Result = &res.MessageResult
 		s.Status = api.MessageFailed
 		if res.Status == account.CallSuccess {
 			s.Status = api.MessageSuccess
@@ -207,4 +225,61 @@ func (g *Gateway) get(ctx context.Context, node, path string) (*reply, error) {
 		return nil, e
 	}
 	return &reply{status: resp.StatusCode, header: resp.Header, body: b.Bytes(), node: node}, nil
+}
+
+// A message ID is opaque. Use branch-local records only to locate the
+// receipt, then verify both canonical blocks just as for a tuple lookup.
+func (g *Gateway) messageByID(w http.ResponseWriter, r *http.Request) {
+	id := strings.ToLower(r.PathValue("id"))
+	if raw, err := hex.DecodeString(id); err != nil || len(raw) != sc.HashSize {
+		gatewayError(w, 400, "invalid_message", "expected a 32-byte message ID")
+		return
+	}
+	v := g.view()
+	by := v.by
+	if hint := r.URL.Query().Get("shard"); hint != "" {
+		n, ok := g.shardID(w, hint)
+		if !ok {
+			return
+		}
+		by = map[uint64]*upstream{n: v.by[n]}
+	}
+	s := api.MessageStatus{ID: id, Status: api.MessageUnknown}
+	for shard, node := range by {
+		if node == nil {
+			s.Status = api.MessageIncomplete
+			continue
+		}
+		reply, err := g.do(r.Context(), node, "GET", "/v1/messages/"+id+"/source", nil)
+		var rec struct {
+			Found  bool
+			Origin uint64
+			Tx     string
+			Seq    uint32
+		}
+		if err != nil || reply.status != 200 || json.Unmarshal(reply.body, &rec) != nil {
+			s.Status = api.MessageIncomplete
+			continue
+		}
+		if !rec.Found {
+			continue
+		}
+		raw, err := hex.DecodeString(rec.Tx)
+		if err != nil || len(raw) != sc.HashSize || v.by[rec.Origin] == nil || shard != rec.Origin {
+			s.Status = api.MessageIncomplete
+			continue
+		}
+		m := sc.Envelope{Platform: v.mf.PlatformID(), Origin: rec.Origin, OriginTx: [32]byte(raw), Seq: rec.Seq}
+		mid := m.ID()
+		if hex.EncodeToString(mid[:]) != id {
+			s.Status = api.MessageIncomplete
+			continue
+		}
+		s.Origin, s.Tx, s.Seq, s.Status = rec.Origin, rec.Tx, rec.Seq, api.MessageIncomplete
+		g.lookupMessage(r.Context(), &s, nil)
+		break
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	_ = json.NewEncoder(w).Encode(s)
 }
