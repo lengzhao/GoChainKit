@@ -2,9 +2,10 @@ package replication
 
 import (
 	"context"
-	"encoding/json"
 	"reflect"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/core"
 	storage "github.com/lengzhao/GoChainKit/storage"
@@ -43,13 +44,13 @@ func TestSyncServesFromLedgerHeightIndex(t *testing.T) {
 		if cursor != "" {
 			req.Cursor = []byte(cursor)
 		}
-		raw, _ := json.Marshal(req)
+		raw, _ := wirecodec.Marshal(req)
 		out, e := s.handle(ctx, "test-peer", raw)
 		if e != nil {
 			t.Fatal(e)
 		}
 		var resp syncMessage
-		if e = json.Unmarshal(out, &resp); e != nil {
+		if e = wirecodec.Unmarshal(out, &resp); e != nil {
 			t.Fatal(e)
 		}
 		return resp

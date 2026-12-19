@@ -2,14 +2,15 @@ package remote
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"testing"
+	"time"
+
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/routertest"
 	"github.com/lengzhao/GoChainKit/internal/testprotocol"
-	"testing"
-	"time"
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 )
 
 type net struct {
@@ -79,7 +80,7 @@ func TestBodyServerSupervisesLocalFailure(t *testing.T) {
 	s.Start(ctx)
 	done := make(chan error, 1)
 	go func() { done <- s.Run(ctx) }()
-	raw, _ := json.Marshal(request{ID: []byte("tx")})
+	raw, _ := wirecodec.Marshal(request{ID: []byte("tx")})
 	if _, e := r.Request(ctx, "peer", Route, raw); !errors.Is(e, disk) {
 		t.Fatal(e)
 	}
@@ -101,7 +102,7 @@ func TestServingBudgetRejectionDoesNotFailNode(t *testing.T) {
 	s, _ := NewServer(Config{MaxTransactionBytes: 1}, ServerDeps{Protocol: p, Source: source{p, tx}, Router: r})
 	s.Start(context.Background())
 	defer s.Stop(context.Background())
-	raw, _ := json.Marshal(request{ID: []byte(tx.ID())})
+	raw, _ := wirecodec.Marshal(request{ID: []byte(tx.ID())})
 	if _, e := r.Request(context.Background(), "peer", Route, raw); !errors.Is(e, core.ErrFull) {
 		t.Fatal(e)
 	}

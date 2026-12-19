@@ -62,8 +62,8 @@ func TestKVCompatibility(t *testing.T) {
 			_, e3 := p.DecodeBlock(append(block, ' '))
 			_, e4 := trusted.DecodeTrustedBlock(append(block, ' '))
 			for _, err := range []error{e1, e2, e3, e4} {
-				if (err != nil) != (p.Protocol().Name == "powkv") {
-					t.Fatalf("%s whitespace: %v", name, err)
+				if err == nil {
+					t.Fatalf("%s accepted trailing bytes: %v", name, err)
 				}
 			}
 		}

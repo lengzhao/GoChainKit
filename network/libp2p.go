@@ -5,14 +5,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
-	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"io"
 	"strings"
 	"sync"
 	"time"
+
+	networkcap "github.com/lengzhao/GoChainKit/cap/network"
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"
@@ -25,7 +26,7 @@ import (
 	ma "github.com/multiformats/go-multiaddr"
 )
 
-const wireProtocol protocol.ID = "/gochainkit/request/1"
+const wireProtocol protocol.ID = "/gochainkit/request/2"
 
 type Config struct {
 	BanFile         string   `json:"banFile"`
@@ -293,7 +294,7 @@ func (t *Transport) Disconnect(ctx context.Context, id string) error {
 	return h.Network().ClosePeer(p)
 }
 func (t *Transport) write(w io.Writer, e envelope) error {
-	data, err := json.Marshal(e)
+	data, err := wirecodec.Marshal(e)
 	if err != nil {
 		return err
 	}
@@ -324,7 +325,7 @@ func (t *Transport) read(r io.Reader) (envelope, error) {
 	if len(data) != int(n) {
 		return e, io.ErrUnexpectedEOF
 	}
-	if err := json.Unmarshal(data, &e); err != nil {
+	if err := wirecodec.Unmarshal(data, &e); err != nil {
 		return e, err
 	}
 	if len(e.Payload) > t.cfg.MaxMessageBytes {

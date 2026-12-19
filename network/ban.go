@@ -2,7 +2,6 @@ package network
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,8 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/libp2p/go-libp2p/core/control"
 	net "github.com/libp2p/go-libp2p/core/network"
@@ -46,7 +47,7 @@ func loadBans(path string) (*banSet, error) {
 	if len(data) > 1<<20 {
 		return nil, fmt.Errorf("network: ban file too large")
 	}
-	if err = json.Unmarshal(data, &ids); err != nil {
+	if err = wirecodec.Unmarshal(data, &ids); err != nil {
 		return nil, fmt.Errorf("network: invalid ban file: %w", err)
 	}
 	if ids == nil || len(ids) > 10000 {
@@ -90,7 +91,7 @@ func (b *banSet) update(id peer.ID, ban bool) error {
 		ids = append(ids, id.String())
 	}
 	sort.Strings(ids)
-	data, err := json.Marshal(ids)
+	data, err := wirecodec.Marshal(ids)
 	if err != nil {
 		return err
 	}

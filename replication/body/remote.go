@@ -4,17 +4,17 @@ package remote
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
+
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	messagecap "github.com/lengzhao/GoChainKit/cap/message"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
-	"sync"
-	"time"
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 )
 
 const Route = "body/transaction/v1"
@@ -100,7 +100,7 @@ func (s *Source) Transaction(ctx context.Context, id core.ID) (core.Transaction,
 	}
 	ctx, cancel := context.WithTimeout(ctx, s.timeout)
 	defer cancel()
-	raw, _ := json.Marshal(request{[]byte(id)})
+	raw, _ := wirecodec.Marshal(request{[]byte(id)})
 	peers := s.d.Network.Peers()
 	if len(peers) > s.c.MaxPeers {
 		peers = peers[:s.c.MaxPeers]
@@ -120,7 +120,7 @@ func (s *Source) Transaction(ctx context.Context, id core.ID) (core.Transaction,
 			continue
 		}
 		var out response
-		if e = jsoncodec.Strict(data, &out); e != nil {
+		if e = wirecodec.Unmarshal(data, &out); e != nil {
 			failures = errors.Join(failures, e)
 			continue
 		}
@@ -218,7 +218,7 @@ func (s *Server) serve(ctx context.Context, _ string, raw []byte) ([]byte, error
 		return nil, core.ErrFull
 	}
 	var req request
-	if e := jsoncodec.Strict(raw, &req); e != nil {
+	if e := wirecodec.Unmarshal(raw, &req); e != nil {
 		return nil, e
 	}
 	if len(req.ID) == 0 || len(req.ID) > 1024 {
@@ -226,7 +226,7 @@ func (s *Server) serve(ctx context.Context, _ string, raw []byte) ([]byte, error
 	}
 	tx, e := s.d.Source.Transaction(ctx, core.ID(req.ID))
 	if pureMissing(e) {
-		return json.Marshal(response{})
+		return wirecodec.Marshal(response{})
 	}
 	if e != nil {
 		return nil, s.sourceFailure(e)
@@ -244,7 +244,7 @@ func (s *Server) serve(ctx context.Context, _ string, raw []byte) ([]byte, error
 	if len(data) > s.c.MaxTransactionBytes {
 		return nil, core.ErrFull
 	}
-	return json.Marshal(response{true, data})
+	return wirecodec.Marshal(response{true, data})
 }
 
 func canceled(e error) bool {

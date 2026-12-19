@@ -3,11 +3,11 @@ package kv
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/protocol/internal/trusted"
 )
 
@@ -118,7 +118,7 @@ func (p *protocol) Protocol() core.ProtocolDescriptor { return p.Descriptor("kv"
 
 // EncodeTransaction checks the chain binding only: every transaction value was
 // signature-checked when it was wrapped, or is a trusted read (TrustedDecoder).
-func (p *protocol) EncodeTransaction(t core.Transaction) ([]byte, error) {
+func (p *Rules) EncodeTransaction(t core.Transaction) ([]byte, error) {
 	v, e := UnwrapTransaction(t)
 	if e != nil {
 		return nil, e
@@ -126,14 +126,14 @@ func (p *protocol) EncodeTransaction(t core.Transaction) ([]byte, error) {
 	if v.ChainID != p.network {
 		return nil, fmt.Errorf("wrong chain ID")
 	}
-	return json.Marshal(v)
+	return wirecodec.Marshal(v)
 }
 
 // DecodeTrustedTransaction implements core.TrustedDecoder: DecodeTransaction
 // without signature verification, for records this node already validated.
-func (p *protocol) DecodeTrustedTransaction(data []byte) (core.Transaction, error) {
+func (p *Rules) DecodeTrustedTransaction(data []byte) (core.Transaction, error) {
 	var t Transaction
-	if e := jsoncodec.Strict(data, &t); e != nil {
+	if e := wirecodec.Unmarshal(data, &t); e != nil {
 		return nil, e
 	}
 	if t.ChainID != p.network {
@@ -146,7 +146,7 @@ func (p *protocol) DecodeTrustedTransaction(data []byte) (core.Transaction, erro
 // transaction signature verification, for blocks this node already validated.
 func (p *protocol) DecodeTrustedBlock(data []byte) (core.Block, error) {
 	var b Block
-	if e := jsoncodec.Strict(data, &b); e != nil {
+	if e := wirecodec.Unmarshal(data, &b); e != nil {
 		return nil, e
 	}
 	if b.Header.ChainID != p.network {
@@ -154,9 +154,9 @@ func (p *protocol) DecodeTrustedBlock(data []byte) (core.Block, error) {
 	}
 	return wrapTrustedBlock(b)
 }
-func (p *protocol) DecodeTransaction(data []byte) (core.Transaction, error) {
+func (p *Rules) DecodeTransaction(data []byte) (core.Transaction, error) {
 	var t Transaction
-	if e := jsoncodec.Strict(data, &t); e != nil {
+	if e := wirecodec.Unmarshal(data, &t); e != nil {
 		return nil, e
 	}
 	if e := t.Verify(p.network); e != nil {
@@ -172,11 +172,11 @@ func (p *protocol) EncodeBlock(b core.Block) ([]byte, error) {
 	if v.Header.ChainID != p.network {
 		return nil, fmt.Errorf("wrong chain")
 	}
-	return json.Marshal(v)
+	return wirecodec.Marshal(v)
 }
 func (p *protocol) DecodeBlock(data []byte) (core.Block, error) {
 	var b Block
-	if e := jsoncodec.Strict(data, &b); e != nil {
+	if e := wirecodec.Unmarshal(data, &b); e != nil {
 		return nil, e
 	}
 	if b.Header.ChainID != p.network {

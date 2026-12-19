@@ -2,18 +2,19 @@ package replication
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"time"
+
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	messagecap "github.com/lengzhao/GoChainKit/cap/message"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 	"github.com/lengzhao/pluginkit"
-	"sync"
-	"time"
 )
 
 type SyncProtocol interface {
@@ -368,7 +369,7 @@ func (p *chainSync) handle(ctx context.Context, peer string, raw []byte) (out []
 		}
 	}()
 	var req syncMessage
-	if e := json.Unmarshal(raw, &req); e != nil {
+	if e := wirecodec.Unmarshal(raw, &req); e != nil {
 		return nil, e
 	}
 	if req.Descriptor != p.Rules.Protocol() {
@@ -463,7 +464,7 @@ func (p *chainSync) handle(ctx context.Context, peer string, raw []byte) (out []
 			return nil, localService(e)
 		}
 	}
-	return json.Marshal(resp)
+	return wirecodec.Marshal(resp)
 }
 func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([]byte, error) {
 	p.mu.Lock()
@@ -503,7 +504,7 @@ func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([
 	if e != nil {
 		return cursor, localService(e)
 	}
-	raw, e := json.Marshal(req)
+	raw, e := wirecodec.Marshal(req)
 	if e != nil {
 		return cursor, e
 	}
@@ -512,7 +513,7 @@ func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([
 		return cursor, e
 	}
 	var resp syncMessage
-	if e = json.Unmarshal(raw, &resp); e != nil {
+	if e = wirecodec.Unmarshal(raw, &resp); e != nil {
 		return cursor, e
 	}
 	if resp.Descriptor != p.Rules.Protocol() {

@@ -2,11 +2,12 @@ package replication
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"sync"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	messagecap "github.com/lengzhao/GoChainKit/cap/message"
@@ -151,7 +152,7 @@ type heightRouter struct {
 }
 
 func (r heightRouter) Request(context.Context, string, string, []byte) ([]byte, error) {
-	return json.Marshal(syncMessage{Descriptor: powTestProtocol{}.Protocol(), Height: r.height})
+	return wirecodec.Marshal(syncMessage{Descriptor: powTestProtocol{}.Protocol(), Height: r.height})
 }
 
 func TestSyncReportsPeerHeightAndGap(t *testing.T) {
@@ -163,13 +164,13 @@ func TestSyncReportsPeerHeightAndGap(t *testing.T) {
 
 	// The responder advertises its canonical height.
 	server := &chainSync{SyncDeps: SyncDeps{Rules: rules, Ledger: ledger, Pool: powTestPool{}}}
-	raw, _ := json.Marshal(syncMessage{Descriptor: rules.Protocol()})
+	raw, _ := wirecodec.Marshal(syncMessage{Descriptor: rules.Protocol()})
 	out, e := server.handle(ctx, "test-peer", raw)
 	if e != nil {
 		t.Fatal(e)
 	}
 	var resp syncMessage
-	if e = json.Unmarshal(out, &resp); e != nil || resp.Height == nil || *resp.Height != 2 {
+	if e = wirecodec.Unmarshal(out, &resp); e != nil || resp.Height == nil || *resp.Height != 2 {
 		t.Fatalf("height not advertised: %v %+v", e, resp.Height)
 	}
 

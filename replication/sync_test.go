@@ -3,27 +3,28 @@ package replication
 import (
 	"context"
 	"crypto/ed25519"
-	"encoding/json"
 	"errors"
+	"testing"
+	"time"
+
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	messagecap "github.com/lengzhao/GoChainKit/cap/message"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
-	"testing"
-	"time"
 )
 
 func TestPoWWirePreservesBinaryID(t *testing.T) {
 	want := []byte{0xff, 0, 0x80}
-	b, err := json.Marshal(syncMessage{Cursor: want})
+	b, err := wirecodec.Marshal(syncMessage{Cursor: want})
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got syncMessage
-	if err = json.Unmarshal(b, &got); err != nil {
+	if err = wirecodec.Unmarshal(b, &got); err != nil {
 		t.Fatal(err)
 	}
 	if string(got.Cursor) != string(want) {
@@ -60,17 +61,17 @@ type powTestPool struct{ core.Mempool }
 func (powTestPool) Candidates(context.Context) ([]core.Transaction, error) { return nil, nil }
 func TestPoWHandlerDescriptorAndSideCursorFallback(t *testing.T) {
 	p := &chainSync{SyncDeps: SyncDeps{Rules: powTestProtocol{}, Ledger: powTestLedger{}, Pool: powTestPool{}}}
-	raw, _ := json.Marshal(syncMessage{})
+	raw, _ := wirecodec.Marshal(syncMessage{})
 	if _, e := p.handle(context.Background(), "test-peer", raw); e == nil {
 		t.Fatal("accepted wrong descriptor")
 	}
-	raw, _ = json.Marshal(syncMessage{Descriptor: p.Rules.Protocol(), Cursor: []byte("side-tip"), Locator: [][]byte{[]byte("genesis")}})
+	raw, _ = wirecodec.Marshal(syncMessage{Descriptor: p.Rules.Protocol(), Cursor: []byte("side-tip"), Locator: [][]byte{[]byte("genesis")}})
 	out, e := p.handle(context.Background(), "test-peer", raw)
 	if e != nil {
 		t.Fatal(e)
 	}
 	var response syncMessage
-	if e = json.Unmarshal(out, &response); e != nil {
+	if e = wirecodec.Unmarshal(out, &response); e != nil {
 		t.Fatal(e)
 	}
 	if len(response.Blocks) != 1 || string(response.Blocks[0]) != "tip" {
@@ -224,7 +225,7 @@ func TestPoWHandlerRequestCancellationNotFatal(t *testing.T) {
 	p := &chainSync{SyncDeps: SyncDeps{Rules: powTestProtocol{}, Ledger: canceledPoWLedger{}, Pool: powTestPool{}}, fatal: make(chan error, 1)}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	raw, _ := json.Marshal(p.message())
+	raw, _ := wirecodec.Marshal(p.message())
 	_, e := p.handle(ctx, "test-peer", raw)
 	if !errors.Is(e, context.Canceled) {
 		t.Fatal(e)
@@ -276,7 +277,7 @@ func TestSyncShutdownJoinsHandlerLocalFailure(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- p.Run(ctx) }()
 	handler := <-network.installed
-	raw, _ := json.Marshal(p.message())
+	raw, _ := wirecodec.Marshal(p.message())
 	handled := make(chan struct{})
 	go func() { defer close(handled); handler(context.Background(), "peer", raw) }()
 	<-entered
@@ -334,7 +335,7 @@ func (importPageProtocol) DecodeBlock(data []byte) (core.Block, error) {
 type importPageNetwork struct{ networkcap.Network }
 
 func (importPageNetwork) Request(context.Context, string, []byte) ([]byte, error) {
-	return json.Marshal(syncMessage{Descriptor: powTestProtocol{}.Protocol(), Blocks: [][]byte{[]byte("received")}})
+	return wirecodec.Marshal(syncMessage{Descriptor: powTestProtocol{}.Protocol(), Blocks: [][]byte{[]byte("received")}})
 }
 
 type importPageFailure struct {
@@ -419,13 +420,13 @@ func TestSyncServeReadsBoundedAndFollowsReorg(t *testing.T) {
 	p := &chainSync{SyncDeps: SyncDeps{Rules: linearProtocol{parents: parents}, Ledger: countingLedger{head: &head, reads: &reads}, Pool: powTestPool{}}}
 	request := func(locator core.ID) []string {
 		t.Helper()
-		raw, _ := json.Marshal(syncMessage{Descriptor: p.Rules.Protocol(), Locator: [][]byte{[]byte(locator)}})
+		raw, _ := wirecodec.Marshal(syncMessage{Descriptor: p.Rules.Protocol(), Locator: [][]byte{[]byte(locator)}})
 		out, e := p.handle(context.Background(), "test-peer", raw)
 		if e != nil {
 			t.Fatal(e)
 		}
 		var resp syncMessage
-		if e = json.Unmarshal(out, &resp); e != nil {
+		if e = wirecodec.Unmarshal(out, &resp); e != nil {
 			t.Fatal(e)
 		}
 		var got []string
