@@ -129,15 +129,24 @@ func (p *Rules) EncodeTransaction(t core.Transaction) ([]byte, error) {
 	return wirecodec.Marshal(v)
 }
 
-// DecodeTrustedTransaction implements core.TrustedDecoder: DecodeTransaction
-// without signature verification, for records this node already validated.
-func (p *Rules) DecodeTrustedTransaction(data []byte) (core.Transaction, error) {
+func (p *Rules) decodeTransaction(data []byte) (Transaction, error) {
 	var t Transaction
-	if e := wirecodec.Unmarshal(data, &t); e != nil {
-		return nil, e
+	if err := wirecodec.Unmarshal(data, &t); err != nil {
+		return Transaction{}, err
 	}
 	if t.ChainID != p.network {
-		return nil, fmt.Errorf("wrong chain ID")
+		return Transaction{}, fmt.Errorf("wrong chain ID")
+	}
+	if t.Value == nil {
+		return Transaction{}, fmt.Errorf("noncanonical null transaction value")
+	}
+	return t, nil
+}
+
+func (p *Rules) DecodeTrustedTransaction(data []byte) (core.Transaction, error) {
+	t, err := p.decodeTransaction(data)
+	if err != nil {
+		return nil, err
 	}
 	return wrapTrustedTransaction(t)
 }
@@ -149,18 +158,15 @@ func (p *protocol) DecodeTrustedBlock(data []byte) (core.Block, error) {
 	if e := wirecodec.Unmarshal(data, &b); e != nil {
 		return nil, e
 	}
-	if b.Header.ChainID != p.network {
-		return nil, fmt.Errorf("wrong chain")
+	if err := p.CheckBlockEncoding(b.Header, b.Transactions); err != nil {
+		return nil, err
 	}
 	return wrapTrustedBlock(b)
 }
 func (p *Rules) DecodeTransaction(data []byte) (core.Transaction, error) {
-	var t Transaction
-	if e := wirecodec.Unmarshal(data, &t); e != nil {
-		return nil, e
-	}
-	if e := t.Verify(p.network); e != nil {
-		return nil, e
+	t, err := p.decodeTransaction(data)
+	if err != nil {
+		return nil, err
 	}
 	return WrapTransaction(t)
 }
@@ -179,8 +185,8 @@ func (p *protocol) DecodeBlock(data []byte) (core.Block, error) {
 	if e := wirecodec.Unmarshal(data, &b); e != nil {
 		return nil, e
 	}
-	if b.Header.ChainID != p.network {
-		return nil, fmt.Errorf("wrong chain")
+	if err := p.CheckBlockEncoding(b.Header, b.Transactions); err != nil {
+		return nil, err
 	}
 	return WrapBlock(b)
 }

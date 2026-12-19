@@ -33,6 +33,23 @@ func (p *Rules) Descriptor(name string) core.ProtocolDescriptor {
 	return core.ProtocolDescriptor{Name: name, Version: fmt.Sprint(uint32(p.scheme)), Network: p.network}
 }
 
+// CheckBlockEncoding rejects nulls before wrapping normalizes the block.
+// Trusted storage reads must enforce the same representation as network reads.
+func (p *Rules) CheckBlockEncoding(h BlockHeader, txs []Transaction) error {
+	if h.ChainID != p.network {
+		return fmt.Errorf("wrong chain")
+	}
+	if txs == nil {
+		return fmt.Errorf("noncanonical null transaction list")
+	}
+	for i := range txs {
+		if txs[i].Value == nil {
+			return fmt.Errorf("noncanonical null transaction value at index %d", i)
+		}
+	}
+	return nil
+}
+
 func (p *Rules) ValidateTransaction(ctx context.Context, t core.Transaction) error {
 	if e := ctx.Err(); e != nil {
 		return e

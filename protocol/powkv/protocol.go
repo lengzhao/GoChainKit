@@ -117,8 +117,8 @@ func (p *protocol) DecodeTrustedBlock(data []byte) (core.Block, error) {
 	if e := wirecodec.Unmarshal(data, &b); e != nil {
 		return nil, e
 	}
-	if b.Header.ChainID != p.ChainID() {
-		return nil, fmt.Errorf("wrong chain")
+	if err := p.CheckBlockEncoding(b.Header, b.Transactions); err != nil {
+		return nil, err
 	}
 	return wrapTrustedBlock(b)
 }
@@ -137,8 +137,8 @@ func (p *protocol) DecodeBlock(data []byte) (core.Block, error) {
 	if e := wirecodec.Unmarshal(data, &b); e != nil {
 		return nil, e
 	}
-	if b.Header.ChainID != p.ChainID() {
-		return nil, fmt.Errorf("wrong chain")
+	if err := p.CheckBlockEncoding(b.Header, b.Transactions); err != nil {
+		return nil, err
 	}
 	return WrapBlock(b)
 }
