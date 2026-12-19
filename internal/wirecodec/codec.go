@@ -9,9 +9,10 @@ import (
 	"github.com/fxamacker/cbor/v2"
 )
 
-var enc, dec = modes()
+var enc = newEncoder()
+var dec = NewDecoder(32)
 
-func modes() (cbor.EncMode, cbor.DecMode) {
+func newEncoder() cbor.EncMode {
 	e := cbor.CoreDetEncOptions()
 	e.TagsMd = cbor.TagsForbidden
 	e.String = cbor.StringToByteString
@@ -20,6 +21,14 @@ func modes() (cbor.EncMode, cbor.DecMode) {
 	if err != nil {
 		panic(err)
 	}
+	return encoder
+}
+
+// Decoder applies the same canonical profile with a type-specific nesting budget.
+type Decoder struct{ mode cbor.DecMode }
+
+// NewDecoder constructs a reusable decoder. The limit is a protocol constant.
+func NewDecoder(maxDepth int) Decoder {
 	decoder, err := (cbor.DecOptions{
 		DupMapKey:          cbor.DupMapKeyEnforcedAPF,
 		IndefLength:        cbor.IndefLengthForbidden,
@@ -27,12 +36,12 @@ func modes() (cbor.EncMode, cbor.DecMode) {
 		ByteStringToString: cbor.ByteStringToStringAllowed,
 		BinaryUnmarshaler:  cbor.BinaryUnmarshalerNone,
 		ExtraReturnErrors:  cbor.ExtraDecErrorUnknownField,
-		MaxNestedLevels:    32, MaxArrayElements: 1 << 20, MaxMapPairs: 1 << 16,
+		MaxNestedLevels:    maxDepth, MaxArrayElements: 1 << 20, MaxMapPairs: 1 << 16,
 	}).DecMode()
 	if err != nil {
 		panic(err)
 	}
-	return encoder, decoder
+	return Decoder{decoder}
 }
 
 func Marshal(v any) ([]byte, error) { return enc.Marshal(v) }
@@ -40,7 +49,11 @@ func Marshal(v any) ([]byte, error) { return enc.Marshal(v) }
 // Unmarshal accepts exactly the representation produced by Marshal. Callers
 // enforce their message size limits before decoding and discard output on error.
 func Unmarshal(data []byte, out any) error {
-	if err := dec.Unmarshal(data, out); err != nil {
+	return dec.Unmarshal(data, out)
+}
+
+func (d Decoder) Unmarshal(data []byte, out any) error {
+	if err := d.mode.Unmarshal(data, out); err != nil {
 		return err
 	}
 	canonical, err := enc.Marshal(out)

@@ -47,6 +47,11 @@ func EncodeCall(function string, args ...any) ([]byte, error) {
 	return out, nil
 }
 
+// The call, argument list and Value use three containers. Each ABI struct
+// adds a Schema, its Fields array and a Field before the next Schema.
+// The terminal scalar needs only one Schema.
+var callDecoder = wirecodec.NewDecoder(3 + 3*(binary.DefaultLimits().MaxDepth-1) + 1)
+
 // decodeCall accepts exactly the bytes EncodeCall produces for the same call,
 // so one call has one Input and therefore one transaction identity.
 func decodeCall(input []byte) (call, error) {
@@ -54,7 +59,7 @@ func decodeCall(input []byte) (call, error) {
 	if len(input) == 0 || len(input) > MaxInput {
 		return c, ErrInput
 	}
-	if err := wirecodec.Unmarshal(input, &c); err != nil {
+	if err := callDecoder.Unmarshal(input, &c); err != nil {
 		return call{}, ErrInput
 	}
 	if c.Function == "" || c.Args == nil || capprotocol.ValidateValues(c.Args) != nil {
