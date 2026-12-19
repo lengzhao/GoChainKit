@@ -15,8 +15,8 @@ COMPOSITION = {
     "node/devnet/authority": {"keystore", "keystore/ed25519", "keystore/secret"},
     # Sharded platform composition: node graphs and genesis identities from
     # the manifest, and the shards a running node adopts from the root.
-    "shard": {"contract", "keystore/ed25519", "model/account", "model/system", "protocol/composed", "protocol/composed/poa",
-              "replication/neighbor", "storage/journal"},
+    "shard/accountpoa": {"contract", "keystore/ed25519", "model/account", "model/system", "protocol/composed", "protocol/composed/poa",
+              "storage/journal"},
 }
 # Client-side composition uses the wire codecs and signing implementation.
 # The HTTP client must remain independent of key storage and the wallet.

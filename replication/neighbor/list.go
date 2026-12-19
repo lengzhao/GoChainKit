@@ -24,11 +24,11 @@ func (s *Sync) List(ctx context.Context, shard uint64, id core.ID) ([][]byte, er
 		return nil, fmt.Errorf("shard %d block %x commits no list to %d", shard, id, s.c.Self)
 	}
 	if s.c.hub != nil {
-		l, err := s.c.hub.get(shard)
+		l, err := s.c.hub.Lookup(shard)
 		if err != nil {
 			return nil, err
 		}
-		items, hit, err := l.executedOutput(ctx, h, s.c.Self)
+		items, hit, err := l.ExecutedOutput(ctx, h, s.c.Self)
 		if err != nil {
 			return nil, fmt.Errorf("%w: local output: %v", ErrUnavailable, err)
 		}

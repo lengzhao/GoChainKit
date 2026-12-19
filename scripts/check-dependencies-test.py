@@ -13,7 +13,9 @@ class Boundaries(unittest.TestCase):
             self.assertFalse(guard.violation(source, guard.MODULE + "model/execution"))
             self.assertTrue(guard.violation("model/execution", guard.MODULE + source))
         self.assertTrue(guard.violation("model/system", guard.MODULE + "model/account"))
-        self.assertFalse(guard.violation("shard", guard.MODULE + "model/system"))
+        self.assertFalse(guard.violation("shard/accountpoa", guard.MODULE + "model/system"))
+        for target in ("model/system", "model/account", "protocol/composed", "protocol/composed/poa", "replication/neighbor"):
+            self.assertTrue(guard.violation("shard", guard.MODULE + target))
 
     def test_wallet_and_gateway_direction(self):
         self.assertFalse(guard.violation("wallet/account", guard.MODULE + "client/gateway"))

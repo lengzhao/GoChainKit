@@ -12,6 +12,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/shard"
+	"github.com/lengzhao/GoChainKit/shard/accountpoa"
 )
 
 func layoutManifest(n uint64) *shard.Manifest {
@@ -46,18 +47,21 @@ func TestLayoutsAgreeWithNeighborGenesis(t *testing.T) {
 			if e = l.Validate(); e != nil || l.Delay != 30 || len(l.Chains) != int(n) {
 				t.Fatalf("N=%d shard %d layout %+v: %v", n, id, l, e)
 			}
-			own, e := shard.GenesisEnvelope(mf, &mf.Shards[i], l, nil)
+			own, e := shard.BuildGenesis(mf, &mf.Shards[i], l)
 			if e != nil {
 				t.Fatal(e)
 			}
 			// Every shard, a root-only platform's included, runs with its
 			// layout: the derived binding is the one nodes sign under.
-			if !bytes.Equal(own.Header.Binding, plain[i].Binding) {
+			if !bytes.Equal(own.Binding, plain[i].Binding) {
 				t.Fatalf("N=%d shard %d: layout and derived binding disagree", n, id)
 			}
-			b, _ := composed.Wrap(own)
+			env, err := composed.DecodeNeighbor(own.Neighbor)
+			if err != nil || env.ID() != own.ID {
+				t.Fatal("invalid genesis header", err)
+			}
 			for _, other := range layouts {
-				if other.Genesis(id) != b.ID() {
+				if other.Genesis(id) != own.ID {
 					t.Fatalf("N=%d shard %d expects another genesis of %d", n, other.Shard, id)
 				}
 			}
@@ -88,11 +92,11 @@ func TestFeesEnterBindings(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if shard.ModelFees(&mf.Shards[0]) != nil {
+	if accountpoa.ModelFees(&mf.Shards[0]) != nil {
 		t.Fatal("a manifest without fees yields a fee table")
 	}
 	mf.Shards[1].Fees = shard.Fees{Transfer: assetcap.Units(5), CrossTransfer: assetcap.Units(7), GasPrice: assetcap.Units(2)}
-	got := shard.ModelFees(&mf.Shards[1])
+	got := accountpoa.ModelFees(&mf.Shards[1])
 	if len(got) != 1 || got[0].From != 0 || got[0].Transfer != assetcap.Units(5) || got[0].CrossTransfer != assetcap.Units(7) || got[0].GasPrice != assetcap.Units(2) {
 		t.Fatalf("fee table %+v", got)
 	}

@@ -7,8 +7,11 @@ import (
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/replication/neighbor"
+	"github.com/lengzhao/pluginkit/build"
 )
+
+// Only identity is needed here. Any calls into the hub during assembly fail.
+type borrowedHub struct{ shardcap.NeighborHub }
 
 type testRoot struct {
 	core.LedgerReader
@@ -53,7 +56,7 @@ func (p testRootProtocol) NewConfirmationReader(chain core.ChainStore) (shardcap
 func TestExpanderInjectedReaders(t *testing.T) {
 	ctx := context.Background()
 	root := new(testRoot)
-	deps := ExpanderDeps{Topology: new(Topology), Root: root, Protocol: testRootProtocol{root: root}, Hub: new(neighbor.Hub)}
+	deps := ExpanderDeps{Topology: new(Topology), Root: root, Protocol: testRootProtocol{root: root}, Hub: new(borrowedHub)}
 	if _, err := NewExpander(ExpanderConfig{}, deps); err == nil {
 		t.Fatal("missing registry accepted")
 	}
@@ -64,6 +67,11 @@ func TestExpanderInjectedReaders(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer x.Close(ctx)
+	graph := map[string]any{"borrowed": plugin("shard/attached-hub", map[string]any{"key": x.key}, nil)}
+	hub, _, err := build.Build[shardcap.NeighborHub](ctx, graph, "borrowed")
+	if err != nil || hub != deps.Hub {
+		t.Fatal("nested graph did not borrow the process hub", err)
+	}
 	h, id, err := x.rootFinal(ctx)
 	if err != nil || h != 9 || id != "confirmed" {
 		t.Fatal(h, id, err)

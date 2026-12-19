@@ -60,6 +60,8 @@ const (
 )
 
 type Manifest struct {
+	// Profile selects the assembly plugin shared by offline and running shards.
+	Profile     string `yaml:"profile,omitempty" json:"profile,omitempty" cbor:",omitempty"`
 	Version     int    `yaml:"version" json:"version"`
 	Name        string `yaml:"name" json:"name"`
 	GenesisTime int64  `yaml:"genesisTime" json:"genesisTime"`
@@ -404,13 +406,16 @@ func (m *Manifest) Validate() error {
 	return nil
 }
 
-// PlatformID = sha256("gochainkit/shard/platform/v4\0" ‖ canonical CBOR of
+// PlatformID = sha256("gochainkit/shard/platform/v5\0" ‖ canonical CBOR of
 // the stable parameters). Every consensus constant (clock, delay, topology,
-// capacity, contracts, management) is included; the shard list is not: each
+// capacity, contracts, management, profile) is included; the shard list is not: each
 // shard's genesis binds its own members, allocations, fees and activation
 // slot, so registering a shard never changes another chain's identity.
 func (m *Manifest) PlatformID() [32]byte {
 	stable := *m
+	if stable.Profile == DefaultProfile {
+		stable.Profile = ""
+	}
 	stable.Shards = nil
 	data, e := wirecodec.Marshal(stable)
 	if e != nil {

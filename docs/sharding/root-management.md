@@ -81,6 +81,8 @@ call, err := system.ShardManager.Call("CreateShard", system.CreatePayload{
 
 ### 3.3 运行新片
 
+平台清单的 `profile` 决定创世计算和节点组装使用的插件。省略该字段和显式指定 `account-poa` 得到相同的平台 ID。其他名称会改变平台 ID。生成清单、运行节点和动态扩片所用的程序都需要注册对应的 `shard/profile/<名称>`。插件缺失时，构建平台计划会报错。具体接口见[分片组装插件](../dependency-boundaries.md#shard-profiles)。
+
 扩片器为每个已采纳且本进程未运行的分片，在进程内另行装配一张子图（`shard.NestedGraph`）并运行，旧分片继续运行。
 
 - 子图只跟随，不签名，账本在 `<节点目录>/shards/<id>`。子图使用节点自己的 keystore 和 p2p 身份，共享进程内的 topology 和邻片 hub。

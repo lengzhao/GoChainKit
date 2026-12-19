@@ -40,6 +40,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/replication"
 	_ "github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/shard"
+	"github.com/lengzhao/GoChainKit/shard/accountpoa"
 	_ "github.com/lengzhao/GoChainKit/storage"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
 	_ "github.com/lengzhao/GoChainKit/storage/journal"
@@ -345,10 +346,10 @@ func TestInitGovernance(t *testing.T) {
 	if g := mf.Governance; g == nil || *g != (shard.Governance{MinStake: assetcap.Units(100), RootMinStake: assetcap.Units(1000), FaultSlots: 30, ActivationDelay: 10}) {
 		t.Fatalf("governance %+v", mf.Governance)
 	}
-	if c := shard.ChainConfig(mf, 1).Governance; c.MinStake != assetcap.Units(1000) {
+	if c := accountpoa.ChainConfig(mf, 1).Governance; c.MinStake != assetcap.Units(1000) {
 		t.Fatalf("root threshold %+v", c)
 	}
-	if c := shard.ChainConfig(mf, 3).Governance; c.MinStake != assetcap.Units(100) || c.ActivationDelay != 10 {
+	if c := accountpoa.ChainConfig(mf, 3).Governance; c.MinStake != assetcap.Units(100) || c.ActivationDelay != 10 {
 		t.Fatalf("shard 3 governance %+v", c)
 	}
 	// Full verification binds every shard's members under its prefix; the

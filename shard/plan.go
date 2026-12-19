@@ -7,15 +7,15 @@ import (
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
 
 // PlatformPlan owns a manifest snapshot and its derived identities. It can
 // render multiple nodes concurrently without sharing mutable layout maps.
 type PlatformPlan struct {
+	profile *Profile
 	mf      *Manifest
 	base    *shardcap.Layout
-	genesis map[uint64]composed.Envelope
+	genesis map[uint64]Genesis
 }
 
 func (m *Manifest) clone() *Manifest {
@@ -51,7 +51,11 @@ func BuildPlatformPlan(mf *Manifest) (*PlatformPlan, error) {
 	if err != nil {
 		return nil, err
 	}
-	contracts, done, err := contractConfig(mf)
+	profile, err := resolveProfile(mf)
+	if err != nil {
+		return nil, err
+	}
+	genesis, done, err := profile.openGenesis(mf)
 	if err != nil {
 		return nil, err
 	}
@@ -64,20 +68,17 @@ func BuildPlatformPlan(mf *Manifest) (*PlatformPlan, error) {
 		base.Chains[id] = c
 	}
 	template := base.Freeze()
-	p := &PlatformPlan{mf: mf, base: base, genesis: make(map[uint64]composed.Envelope, len(mf.Shards))}
+	p := &PlatformPlan{profile: profile, mf: mf, base: base, genesis: make(map[uint64]Genesis, len(mf.Shards))}
 	for i := range mf.Shards {
 		s := &mf.Shards[i]
 		l := *template
 		l.Shard = s.ID
-		g, err := GenesisEnvelope(mf, s, &l, contracts)
+		g, err := genesis(s, &l)
 		if err != nil {
 			return nil, err
 		}
 		c := base.Chains[s.ID]
-		c.Genesis = g.ID()
-		if len(c.Genesis) != shardcap.HashSize {
-			return nil, fmt.Errorf("shard %d: invalid genesis ID", s.ID)
-		}
+		c.Genesis = g.ID
 		base.Chains[s.ID] = c
 		p.genesis[s.ID] = g
 	}

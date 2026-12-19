@@ -6,19 +6,12 @@ import (
 	"fmt"
 	"slices"
 
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
-// Candidate answers a height query: block IDs the provider has at Height (its
-// canonical one first, none above its head) and its head. It only guides
-// discovery.
-type Candidate struct {
-	Height     uint64
-	IDs        []core.ID
-	Head       core.ID
-	HeadHeight uint64
-	Finalized  uint64
-}
+// Candidate adds the HTTP wire encoding to a local height result.
+type Candidate shardcap.NeighborCandidate
 
 // Page is one page of the list block Block sends to NextHop. Every page of a
 // list repeats Block, NextHop, Pages and Count; Index runs 0..Pages−1.

@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 )
 
 // Peer is one neighbor of Self and the global slot it was activated at.
@@ -19,7 +21,7 @@ type Peer struct {
 
 // Config bounds what one Sync fetches and trusts.
 type Config struct {
-	hub            *Hub
+	hub            shardcap.NeighborHub
 	Self           uint64
 	SelfActivation uint64
 	Delay          uint64 // K, in global slots

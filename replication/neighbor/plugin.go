@@ -48,7 +48,7 @@ type ServiceConfig struct {
 type ServiceDeps struct {
 	Verifier shardcap.NeighborVerifier `json:"verifier"`
 	Backend  storagecap.Backend        `json:"backend"`
-	Hub      *Hub                      `json:"hub,omitempty"`
+	Hub      shardcap.NeighborHub      `json:"hub,omitempty"`
 	// Topology adds neighbors registered at run time; they are read from
 	// the hub, so it needs full verification.
 	Topology shardcap.Topology `json:"topology,omitempty"`
@@ -58,7 +58,7 @@ type ServiceDeps struct {
 // prefetches in Run and answers the protocol's ReferenceSource queries.
 // Before Start every query is ErrUnavailable.
 type Service struct {
-	hub       *Hub
+	hub       shardcap.NeighborHub
 	cfg       Config
 	v         shardcap.NeighborVerifier
 	backend   storagecap.Backend
@@ -193,30 +193,32 @@ func (s *Service) adopt(_ *shardcap.TopologySnapshot, added []shardcap.Spec) {
 // happen per request.
 type Hub struct {
 	mu     sync.RWMutex
-	shards map[uint64]*Local
+	shards map[uint64]shardcap.LocalChain
 }
 
-func NewHub(struct{}, struct{}) (*Hub, error) { return &Hub{shards: map[uint64]*Local{}}, nil }
+func NewHub(struct{}, struct{}) (*Hub, error) { return &Hub{}, nil }
 
-func (h *Hub) put(shard uint64, l *Local) error {
+func (h *Hub) Register(id uint64, chain shardcap.LocalChain) (func(), error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if _, dup := h.shards[shard]; dup {
-		return fmt.Errorf("neighbor hub: shard %d registered twice", shard)
+	if chain == nil {
+		return nil, fmt.Errorf("neighbor hub: missing chain")
 	}
-	h.shards[shard] = l
-	return nil
+	if h.shards == nil {
+		h.shards = make(map[uint64]shardcap.LocalChain)
+	}
+	if _, dup := h.shards[id]; dup {
+		return nil, fmt.Errorf("neighbor hub: shard %d registered twice", id)
+	}
+	h.shards[id] = chain
+	return sync.OnceFunc(func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		delete(h.shards, id)
+	}), nil
 }
 
-func (h *Hub) drop(shard uint64, l *Local) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.shards[shard] == l {
-		delete(h.shards, shard)
-	}
-}
-
-func (h *Hub) get(shard uint64) (*Local, error) {
+func (h *Hub) Lookup(shard uint64) (shardcap.LocalChain, error) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	l, ok := h.shards[shard]
@@ -228,22 +230,23 @@ func (h *Hub) get(shard uint64) (*Local, error) {
 
 // hubProvider reads a shard this process executes itself.
 type hubProvider struct {
-	hub   *Hub
+	hub   shardcap.NeighborHub
 	shard uint64
 }
 
 func (p hubProvider) Name() string { return fmt.Sprintf("local/%d", p.shard) }
 
 func (p hubProvider) Height(ctx context.Context, _ uint64, h uint64) (Candidate, error) {
-	l, e := p.hub.get(p.shard)
+	l, e := p.hub.Lookup(p.shard)
 	if e != nil {
 		return Candidate{}, e
 	}
-	return l.localCandidate(ctx, h)
+	v, err := l.LocalCandidate(ctx, h)
+	return Candidate(v), err
 }
 
 func (p hubProvider) Block(ctx context.Context, _ uint64, id core.ID) ([]byte, error) {
-	l, e := p.hub.get(p.shard)
+	l, e := p.hub.Lookup(p.shard)
 	if e != nil {
 		return nil, e
 	}
@@ -251,7 +254,7 @@ func (p hubProvider) Block(ctx context.Context, _ uint64, id core.ID) ([]byte, e
 }
 
 func (p hubProvider) Outbox(ctx context.Context, _ uint64, id core.ID, hop uint64, page uint32) (Page, error) {
-	l, e := p.hub.get(p.shard)
+	l, e := p.hub.Lookup(p.shard)
 	if e != nil {
 		return Page{}, e
 	}
@@ -370,7 +373,7 @@ func (s *Service) Reference(ctx context.Context, shard uint64, slot uint64) (cor
 	}
 	// Full nodes prefetch asynchronously. A tip change may already be
 	// committed locally while the archive still names a displaced empty.
-	l, e := s.hub.get(shard)
+	l, e := s.hub.Lookup(shard)
 	if e != nil {
 		return "", e
 	}
@@ -378,7 +381,7 @@ func (s *Service) Reference(ctx context.Context, shard uint64, slot uint64) (cor
 	if !ok {
 		return "", ErrUnavailable
 	}
-	if e = l.checkDraft(ctx, h, s.cfg.Delay); e != nil {
+	if e = l.CheckDraft(ctx, h, s.cfg.Delay); e != nil {
 		return "", e
 	}
 	return id, nil
@@ -442,14 +445,15 @@ type ServerDeps struct {
 	Neighbors *Service             `json:"neighbors,omitempty"`
 	// Hub, on a full-verification node, receives this shard's chain for the
 	// neighbor services of the other shards in the process.
-	Hub *Hub `json:"hub,omitempty"`
+	Hub shardcap.NeighborHub `json:"hub,omitempty"`
 }
 
 // Server is the D10 read-only API module of a node.
 type Server struct {
-	cfg   ServerConfig
-	d     ServerDeps
-	local *Local
+	cfg     ServerConfig
+	d       ServerDeps
+	local   *Local
+	release func()
 }
 
 func NewServer(c ServerConfig, d ServerDeps) (*Server, error) {
@@ -467,19 +471,21 @@ func NewServer(c ServerConfig, d ServerDeps) (*Server, error) {
 	if e != nil {
 		return nil, e
 	}
+	srv := &Server{cfg: c, d: d, local: local}
 	if d.Hub != nil {
-		if e := d.Hub.put(c.Shard, local); e != nil {
+		srv.release, e = d.Hub.Register(c.Shard, local)
+		if e != nil {
 			return nil, e
 		}
 	}
-	return &Server{cfg: c, d: d, local: local}, nil
+	return srv, nil
 }
 
 // Close withdraws this shard's chain from the hub, so a shard assembled at
 // run time can be assembled again after a failed start.
 func (s *Server) Close(context.Context) error {
-	if s.d.Hub != nil {
-		s.d.Hub.drop(s.cfg.Shard, s.local)
+	if s.release != nil {
+		s.release()
 	}
 	return nil
 }

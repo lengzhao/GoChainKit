@@ -23,6 +23,7 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/shard"
+	"github.com/lengzhao/GoChainKit/shard/accountpoa"
 	"github.com/lengzhao/GoChainKit/storage/backend"
 	"github.com/lengzhao/GoChainKit/tests/modeltest"
 	"github.com/lengzhao/pluginkit/build"
@@ -250,7 +251,7 @@ func TestDynamicTopologyConsumers(t *testing.T) {
 
 	// Protocol of shard 3 under the topology.
 	s3, _ := f.mf.Shard(3)
-	engine, e := account.New(account.Config{Network: f.mf.Network(3), Allocations: s3.AssetAllocations(), Signatures: &gcked.Verifier{}, Shard: shard.ChainConfig(f.mf, 3), Fees: shard.ModelFees(s3)})
+	engine, e := account.New(account.Config{Network: f.mf.Network(3), Allocations: s3.AssetAllocations(), Signatures: &gcked.Verifier{}, Shard: accountpoa.ChainConfig(f.mf, 3), Fees: accountpoa.ModelFees(s3)})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -284,9 +285,7 @@ func TestDynamicTopologyConsumers(t *testing.T) {
 		t.Fatal(e)
 	}
 	for id, env := range envs {
-		if raws[id], e = composed.EncodeNeighbor(env); e != nil {
-			t.Fatal(e)
-		}
+		raws[id] = env.Neighbor
 	}
 	s1, _ := f.mf.Shard(1)
 	v, e := poa.NewNeighborVerifier(poa.NeighborVerifierConfig{GenesisTime: f.mf.GenesisTime, SlotSeconds: f.mf.SlotSeconds, Self: l3,

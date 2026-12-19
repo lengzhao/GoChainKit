@@ -11,7 +11,6 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/model/account"
 )
 
 // sample builds a valid platform of shards × n members.
@@ -413,10 +412,7 @@ func TestPerChainAllocationsAndFees(t *testing.T) {
 	if e != nil || back.Shards[0].Fees != m.Shards[0].Fees || back.PlatformID() != m.PlatformID() {
 		t.Fatalf("fees round trip: %v", e)
 	}
-	table := append(ModelFees(&back.Shards[1]), account.FeeRule{From: 100, Transfer: assetcap.Units(7)})
-	if table.At(0).Transfer != assetcap.Units(5) || table.At(99).Transfer != assetcap.Units(5) || table.At(100).Transfer != assetcap.Units(7) || ModelFees(&back.Shards[0]).At(1<<40).CrossTransfer != assetcap.Units(3) {
-		t.Fatal("fee table lookup")
-	}
+
 }
 
 func TestElectionExcludesParentGovernance(t *testing.T) {

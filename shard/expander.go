@@ -18,7 +18,7 @@ import (
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/replication/neighbor"
+
 	"github.com/lengzhao/pluginkit"
 	"github.com/lengzhao/pluginkit/build"
 )
@@ -52,7 +52,7 @@ type ExpanderDeps struct {
 	Topology *Topology               `json:"topology"`
 	Root     core.LedgerReader       `json:"root"`
 	Protocol RootProtocol            `json:"protocol"`
-	Hub      *neighbor.Hub           `json:"hub"`
+	Hub      shardcap.NeighborHub    `json:"hub"`
 }
 
 // Expander adopts the root management contract's registrations once their
@@ -346,7 +346,7 @@ func NestedGraph(mf *Manifest, id uint64, dir string, ep Endpoint, key string) (
 
 func (plan *PlatformPlan) nestedGraph(id uint64, dir string, ep Endpoint, key string) (map[string]any, error) {
 	sdir := filepath.Join(dir, "shards", fmt.Sprint(id))
-	scope := graphScope{}
+	scope := GraphScope{profile: plan.profile}
 	p, e := scope.shardGraph(plan.mf, id, "", sdir, ep)
 	if e != nil {
 		return nil, e
@@ -354,7 +354,7 @@ func (plan *PlatformPlan) nestedGraph(id uint64, dir string, ep Endpoint, key st
 	if e := scope.neighborGraph(p, plan, id, sdir, nil, nil, true); e != nil {
 		return nil, e
 	}
-	for name, v := range processPlugins(dir, false) {
+	for name, v := range plan.profile.Plugins.processPlugins(dir, false) {
 		p[name] = v
 	}
 	p["neighbor-hub"] = plugin("shard/attached-hub", map[string]any{"key": key}, nil)
@@ -380,7 +380,7 @@ func attached(key string) (*Expander, error) {
 	return v.(*Expander), nil
 }
 
-func attachedHub(c attachConfig, _ struct{}) (*neighbor.Hub, error) {
+func attachedHub(c attachConfig, _ struct{}) (shardcap.NeighborHub, error) {
 	x, e := attached(c.Key)
 	if e != nil {
 		return nil, e

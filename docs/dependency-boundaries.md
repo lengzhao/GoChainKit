@@ -49,6 +49,36 @@ capability itself and delegates to the same cumulative-work/v1 implementation,
 preserving the policy identity and big-endian cumulative score. Composed
 protocols already advertise their own policy.
 
+## Shard profiles
+
+The platform manifest selects a PluginKit constructor named
+`shard/profile/<profile>`. Both command binaries import `shard/accountpoa`
+to register the default `account-poa` profile. A binary embedding the shard
+package must import the chosen profile. Constructors return a fresh
+`*shard.Profile` and must not open resources. Missing profiles fail planning.
+
+The root `shard` package depends on core, cap and shared helpers within this
+module. Only `shard/accountpoa` has composition exceptions for the concrete
+model, signature verifier, composed protocol, PoA, VM and journal. It owns
+the matching offline genesis and online chain configuration. The planner
+opens a genesis builder once per plan, shares a frozen topology across shards
+and releases resources on success and failure. Each result carries a block
+ID, binding, timestamp and encoded neighbor header.
+
+To customize node roles, start with `accountpoa.NewProfile()` in a new
+profile constructor, set `Plugins` and `Policy`, and register the constructor
+in every binary that derives identities or builds graphs. Roles must support
+the configuration and dependency types supplied by the graph. A new chain
+implementation must supply matching `OpenGenesis` and `ConfigureChain`
+functions. Full, local and dynamically adopted shards use the selected profile.
+The default and its explicit spelling share a platform ID. A different profile
+name changes the platform ID, including when it only changes local policy.
+
+The expander shares a `cap/shard.NeighborHub` with dynamically adopted nodes.
+The neighbor server registers a `LocalChain` and releases its registration
+when closed. The hub must reject duplicate registrations and make each
+release idempotent, even after another server registers the same shard.
+
 ## Shard expansion
 
 The expander asks the root protocol for a `cap/shard.ConfirmationReader`.

@@ -1,6 +1,7 @@
 package shard
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -14,7 +15,7 @@ import (
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
-	"github.com/lengzhao/GoChainKit/protocol/composed"
+
 	"github.com/lengzhao/pluginkit"
 )
 
@@ -92,9 +93,7 @@ func NewTopology(c TopologyConfig, _ struct{}) (*Topology, error) {
 	if e != nil {
 		return nil, e
 	}
-	if t.specs, e = t.plan.specs(); e != nil {
-		return nil, fmt.Errorf("topology: %w", e)
-	}
+	t.specs = t.plan.specs()
 	t.snapshot = shardcap.NewTopologySnapshot(t.plan.base.Chains)
 	return t, nil
 }
@@ -106,19 +105,16 @@ func horizon(final, publicity uint64) uint64 {
 	return final + publicity
 }
 
-func (plan *PlatformPlan) specs() (map[uint64]shardcap.Spec, error) {
+func (plan *PlatformPlan) specs() map[uint64]shardcap.Spec {
 	specs := map[uint64]shardcap.Spec{}
 	for _, s := range plan.mf.Shards {
 		if s.Initial() {
 			continue
 		}
-		raw, e := composed.EncodeNeighbor(plan.genesis[s.ID])
-		if e != nil {
-			return nil, e
-		}
+		raw := bytes.Clone(plan.genesis[s.ID].Neighbor)
 		specs[s.ID] = shardcap.Spec{ID: s.ID, Activation: s.Activation, Genesis: raw, Members: s.Validators()}
 	}
-	return specs, nil
+	return specs
 }
 
 // Table returns a detached copy for management queries.
@@ -240,10 +236,7 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 				return nil, fmt.Errorf("topology: adopting %v changed shard %d's identity", added, id)
 			}
 		}
-		specs, e = plan.specs()
-		if e != nil {
-			return nil, e
-		}
+		specs = plan.specs()
 	}
 	if e := ctx.Err(); e != nil {
 		return nil, e
