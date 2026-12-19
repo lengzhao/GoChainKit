@@ -91,6 +91,7 @@
 - `GET /v1/system/{Election地址}/GetTopN` 直接读取排名索引，仅返回前 N 名。可用 at 参数指定历史区块。
 - `GET /v1/election/terms/{term}` 查询锁定快照。区分查询时刻的排名、已锁定的下一届和当前轮值名单。
 - 跨片 `delegate --wait` 在源交易确认后按 MessageID 查询目标片 `/v1/messages/{id}`，从目标片 MessageResult.output 解码 StakeResult。源片按统一 Receipt.messages 建立本地索引，投票进度由网关根据两端记录推导。minted 表示已铸造份额，credited 表示本金已记入投票人余额。
+- 目标片未启用选举、候选人不存在或已辞任、无法按规则铸造份额等业务拒绝发生在写入前，目标片将本金记入投票人余额。读取或写入质押状态失败时，节点中止本次区块执行，丢弃当前状态视图，避免同时记入金库和投票人余额。具体处理见[跨片委托](../../model/system/delegation.go)。
 - [对照测试](../../model/account/ranking_test.go)按金库全量重排，核对实时前 2N 名、递补和历史快照。[锁定测试](../../model/system/ranking_test.go)限制可读键，确保锁定不依赖候选人遍历。
 
 ## 定期换届

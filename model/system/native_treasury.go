@@ -41,28 +41,3 @@ func SettleTreasury(ctx context.Context, state store, f Flow, fees, creationBurn
 	}
 	return state.Set(ctx, supplyKey, s.Burned.Append(s.In.Append(s.Out.Bytes())))
 }
-
-// rewardVault adds x to c's vault without minting shares: every holder,
-// pending withdrawals included, gains in proportion.
-func (e *Engine) RewardVault(ctx context.Context, st store, c assetcap.Address, x assetcap.Amount) error {
-	v, err := readVault(ctx, st, c)
-	if err != nil {
-		return err
-	}
-	if v.Total.IsZero() {
-		return fmt.Errorf("vault %x has no shares to reward", c[:8])
-	}
-	if v.Balance, err = v.Balance.Add(x); err != nil {
-		return fmt.Errorf("vault balance overflow")
-	}
-	if err := addVaultTotal(ctx, st, x, assetcap.Amount{}); err != nil {
-		return err
-	}
-	if err := addFlow(ctx, st, x, assetcap.Amount{}); err != nil {
-		return err
-	}
-	if err := st.Set(ctx, vaultKey(c), v.encode()); err != nil {
-		return err
-	}
-	return e.updateRanking(ctx, st, c)
-}

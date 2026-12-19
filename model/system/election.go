@@ -2,6 +2,7 @@ package system
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 
@@ -37,6 +38,54 @@ type TermSnapshot struct {
 	Status   string   `json:"status"`
 	Epoch    uint64   `json:"epoch,omitempty"` // governed epoch of an elected set
 	Members  []Ranked `json:"members,omitempty"`
+}
+
+// ElectionConfig enables candidate vaults and term elections on a shard. It
+// is a chain rule and enters the protocol version.
+type ElectionConfig struct {
+	// TermSlots is the term length in slots; the next term's set is locked
+	// at the midpoint TermSlots/2. Unbonding locks for TermSlots.
+	TermSlots uint64 `json:"termSlots"`
+	// Seats is the number of members of a term.
+	Seats uint64 `json:"seats"`
+	// MinSelfStake is the exact registration bond. Its initial shares stay
+	// locked separately from optional votes, including votes by the owner.
+	MinSelfStake assetcap.Amount `json:"minSelfStake"`
+	Reward       assetcap.Amount `json:"reward"`
+	AbsencePPM   uint64          `json:"absencePPM"`
+}
+
+func (c *ElectionConfig) Validate() error {
+	if c.TermSlots < 2 || c.Seats == 0 || c.Seats > shardcap.MaxMembers || c.MinSelfStake.IsZero() {
+		return fmt.Errorf("election needs termSlots >= 2, 1..%d seats and a positive minSelfStake", shardcap.MaxMembers)
+	}
+	if _, err := c.bondShares(); err != nil {
+		return fmt.Errorf("registration bond: %w", err)
+	}
+	if c.AbsencePPM > 1_000_000 {
+		return fmt.Errorf("absencePPM exceeds 1000000")
+	}
+	return nil
+}
+
+// Each candidate opens an empty vault. Its fixed bond can therefore be
+// recovered exactly from the immutable configuration, without a new index.
+func (c *ElectionConfig) bondShares() (assetcap.Shares, error) {
+	return assetcap.Issue(c.MinSelfStake, assetcap.Amount{}, assetcap.Shares{})
+}
+
+func (c *ElectionConfig) Binding() string {
+	data, _ := json.Marshal(c)
+	h := sha256.Sum256(data)
+	return fmt.Sprintf("%x", h[:8])
+}
+
+// election returns the configuration, nil when disabled.
+func (e *Engine) election() *ElectionConfig {
+	if e.shard == nil {
+		return nil
+	}
+	return e.shard.Election
 }
 
 func termKey(n uint64) string { return seqKey("shard/elect/term/", n) }
