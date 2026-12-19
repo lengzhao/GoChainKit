@@ -103,3 +103,22 @@ Topology adoption consumes the records defined in `cap/shard`.
 and builds the named plugin with its dependencies. Verify, prune and restore
 request only the ledger capabilities each operation uses. The caller manages
 the resulting lifecycle, including whether to start the ledger.
+
+## Shard command plugins
+
+The executable assembles five groups through `command.Registry`. Each group
+exports `Register` and owns its handlers. Only the executable imports groups
+together. Registration also supplies the usage list.
+
+| Group | Commands |
+| --- | --- |
+| platform | init, keygen, config, create, expand, registry |
+| gateway | gateway |
+| loadtest | bench, probe |
+| checks | isolation, modes, signers |
+| audit | audit |
+
+Shared packages provide network layout types (`workspace`), keystore access
+(`keys`), node queries (`nodeapi`) and dispatch (`command`). A new group
+can register in the executable without editing another group. Integration
+tests may compose multiple groups.

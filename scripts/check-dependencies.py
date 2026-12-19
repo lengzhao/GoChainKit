@@ -58,6 +58,17 @@ def violation(source, target, test=False):
         return not (test or domain == "tests")
     if not test and target == "api/http/ops/resource":
         return source != "api/http/ops"
+    if not test and source.startswith("cmd/gochainkit-shard/"):
+        root = "cmd/gochainkit-shard/"
+        if target.startswith(root):
+            shared = {"command", "nodeapi", "workspace", "keys"}
+            if source.removeprefix(root) in shared:
+                return True
+            if source == root + "gateway" and target == root + "keys":
+                return True
+            return target.removeprefix(root) not in shared
+    if not test and domain == "mempool" and target_domain == "mempool":
+        return source == "mempool/policy" or target != "mempool/policy"
     if test or domain in {"cmd", "tests"}:
         return False
     if source == "model/system" and target == "model/account":

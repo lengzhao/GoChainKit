@@ -50,7 +50,7 @@ if mutation == "partial": target["final"] = False
 if mutation == "conflict": target["conflict"] = "wrong"
 if mutation == "wrong_result": v["result"]["status"] = "success"
 # Chain 2 stopped: the gateway's answer for an unreadable destination
-# (cmd/gochainkit-shard/transfer.go), then variants that are not one.
+# (cmd/gochainkit-shard/gateway/transfer.go), then variants that are not one.
 if mutation.startswith("down"):
     v.update(status="incomplete", final=False)
     v["hops"][1] = dict(shard=3-src, slot="12", error="destination unavailable", verified=False, found=False, final=False)

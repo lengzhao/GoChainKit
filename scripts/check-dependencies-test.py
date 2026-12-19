@@ -65,6 +65,20 @@ class Boundaries(unittest.TestCase):
                                ("cmd/gochainkit-wallet", guard.MODULE + "shard")]:
             self.assertTrue(guard.check([{"ImportPath": guard.MODULE + source, "Deps": [target]}]))
 
+    def test_shard_commands_compose_only_at_root(self):
+        root = "cmd/gochainkit-shard/"
+        for source, target in [("checks", "gateway"), ("platform", "audit"),
+                               ("nodeapi", "platform"), ("gateway", "keys"), ("workspace", "keys")]:
+            self.assertTrue(guard.violation(root + source, guard.MODULE + root + target))
+        self.assertFalse(guard.violation(root + "gateway", guard.MODULE + root + "nodeapi"))
+        self.assertFalse(guard.violation(root[:-1], guard.MODULE + root + "platform"))
+
+    def test_pool_policy_dependencies(self):
+        for source in ("mempool", "mempool/compact"):
+            self.assertFalse(guard.violation(source, guard.MODULE + "mempool/policy"))
+        self.assertTrue(guard.violation("mempool", guard.MODULE + "mempool/compact"))
+        self.assertTrue(guard.violation("mempool/compact", guard.MODULE + "mempool"))
+
     def test_forbidden(self):
         for source, target in [("core", "cap/model"), ("cap/model", "model/account"), ("storage", "protocol/work"), ("api/http", "model/utxo"), ("api/http/ops/resource", "node")]:
             with self.subTest(source=source, target=target):

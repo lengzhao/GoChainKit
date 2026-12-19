@@ -81,3 +81,15 @@ type Signed struct {
 	Contract  string          `json:"contract,omitempty"` // deploy: the contract's 32-byte address
 	Data      string          `json:"data"`               // base64 canonical transaction
 }
+
+// ShardStatus is one row of GET /v1/shards.
+type ShardStatus struct {
+	ID        uint64   `json:"id"`
+	Network   string   `json:"network"`
+	Endpoints []string `json:"endpoints"`
+	Reachable bool     `json:"reachable"`
+	Node      string   `json:"node,omitempty"`
+	Chain     string   `json:"chain,omitempty"`
+	Head      any      `json:"head,omitempty"`
+	Error     string   `json:"error,omitempty"`
+}
