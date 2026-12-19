@@ -270,7 +270,7 @@ func (x *Expander) ensure(ctx context.Context, id uint64) {
 func (x *Expander) run(ctx context.Context, id uint64, ep Endpoint, n *nested) {
 	defer close(n.stopped)
 	e := func() error {
-		g, e := NestedGraph(x.d.Topology.Manifest(), id, x.cfg.Directory, ep, x.key)
+		g, e := x.d.Topology.platformPlan().nestedGraph(id, x.cfg.Directory, ep, x.key)
 		if e != nil {
 			return e
 		}
@@ -348,13 +348,21 @@ func offsetHostPort(a string, k int) (string, error) {
 // (never signs) with its ledger in dir/shards/<id>, the node's own keystore
 // and p2p identity, and the process topology and hub lent under key.
 func NestedGraph(mf *Manifest, id uint64, dir string, ep Endpoint, key string) (map[string]any, error) {
-	sdir := filepath.Join(dir, "shards", fmt.Sprint(id))
-	scope := graphScope{}
-	p, e := scope.shardGraph(mf, id, "", sdir, ep)
+	plan, e := BuildPlatformPlan(mf)
 	if e != nil {
 		return nil, e
 	}
-	if e := scope.neighborGraph(p, mf, id, sdir, nil, nil, true); e != nil {
+	return plan.nestedGraph(id, dir, ep, key)
+}
+
+func (plan *PlatformPlan) nestedGraph(id uint64, dir string, ep Endpoint, key string) (map[string]any, error) {
+	sdir := filepath.Join(dir, "shards", fmt.Sprint(id))
+	scope := graphScope{}
+	p, e := scope.shardGraph(plan.mf, id, "", sdir, ep)
+	if e != nil {
+		return nil, e
+	}
+	if e := scope.neighborGraph(p, plan, id, sdir, nil, nil, true); e != nil {
 		return nil, e
 	}
 	for name, v := range processPlugins(dir, false) {

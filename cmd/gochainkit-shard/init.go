@@ -534,6 +534,10 @@ func (f *feeFlags) Set(v string) error {
 // where it runs the shards the root registers while it runs, seeded with
 // the other full nodes' bases.
 func writeConfigs(mf *shard.Manifest, layout *Layout, mode writeMode) error {
+	plan, err := shard.BuildPlatformPlan(mf)
+	if err != nil {
+		return err
+	}
 	host := "127.0.0.1"
 	if _, _, h, e := portBases(layout); e == nil {
 		host = h
@@ -658,7 +662,7 @@ func writeConfigs(mf *shard.Manifest, layout *Layout, mode writeMode) error {
 					node.Follow[f.Shard] = shard.Endpoint{P2P: f.P2P, API: strings.TrimPrefix(f.API, "http://"), Seeds: fs}
 				}
 			}
-			cfg, e := shard.GraphYAML(mf, sl.ID, n.Member, node)
+			cfg, e := plan.GraphYAML(sl.ID, n.Member, node)
 			if e != nil {
 				return e
 			}

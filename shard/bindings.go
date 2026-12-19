@@ -12,7 +12,6 @@ import (
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/contract"
-	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
@@ -102,14 +101,14 @@ type GenesisBinding struct {
 }
 
 func Bindings(mf *Manifest) ([]GenesisBinding, error) {
-	_, envs, e := Identities(mf)
+	plan, e := BuildPlatformPlan(mf)
 	if e != nil {
 		return nil, e
 	}
 	out := make([]GenesisBinding, len(mf.Shards))
 	for i := range mf.Shards {
 		s := &mf.Shards[i]
-		out[i] = GenesisBinding{Shard: s.ID, Binding: envs[s.ID].Header.Binding}
+		out[i] = GenesisBinding{Shard: s.ID, Binding: plan.genesis[s.ID].Header.Binding}
 	}
 	return out, nil
 }
@@ -126,41 +125,15 @@ func Layouts(mf *Manifest) (map[uint64]*shardcap.Layout, error) {
 
 // Identities returns every shard's layout and genesis envelope.
 func Identities(mf *Manifest) (map[uint64]*shardcap.Layout, map[uint64]composed.Envelope, error) {
-	contracts, done, e := contractConfig(mf)
+	plan, e := BuildPlatformPlan(mf)
 	if e != nil {
 		return nil, nil, e
 	}
-	defer done()
-	out := make(map[uint64]*shardcap.Layout, len(mf.Shards))
-	envs := make(map[uint64]composed.Envelope, len(mf.Shards))
-	ids := make(map[uint64]core.ID, len(mf.Shards))
-	for i := range mf.Shards {
-		id := mf.Shards[i].ID
-		l, e := mf.Layout(id)
-		if e != nil {
-			return nil, nil, e
-		}
-		for k, c := range l.Chains {
-			c.Genesis = core.ID(make([]byte, shardcap.HashSize))
-			l.Chains[k] = c
-		}
-		g, e := GenesisEnvelope(mf, &mf.Shards[i], l, contracts)
-		if e != nil {
-			return nil, nil, e
-		}
-		b, e := composed.Wrap(g)
-		if e != nil {
-			return nil, nil, e
-		}
-		out[id], envs[id], ids[id] = l, g, b.ID()
+	out := make(map[uint64]*shardcap.Layout, len(plan.genesis))
+	for id := range plan.genesis {
+		out[id] = plan.layout(id)
 	}
-	for _, l := range out {
-		for k, c := range l.Chains {
-			c.Genesis = ids[k]
-			l.Chains[k] = c
-		}
-	}
-	return out, envs, nil
+	return out, plan.genesis, nil
 }
 
 // contractConfig opens the contract runtime a node assembles when the
@@ -190,10 +163,23 @@ func contractConfig(mf *Manifest) (*account.ContractConfig, func(), error) {
 	return &account.ContractConfig{Runtime: rt, Journals: journals}, done, nil
 }
 
+// chainSettings supplies identical consensus inputs to offline genesis and node graphs.
+func chainSettings(mf *Manifest, s *Shard) (account.Config, poa.Config, error) {
+	gt, e := mf.ChainGenesisTime(s)
+	if e != nil {
+		return account.Config{}, poa.Config{}, e
+	}
+	return account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Shard: ChainConfig(mf, s.ID), Fees: ModelFees(s)}, poa.Config{GenesisTime: gt, SlotSeconds: mf.SlotSeconds, EmptyBlocks: true}, nil
+}
+
 // GenesisEnvelope composes shard s as a node does and returns its genesis envelope.
 func GenesisEnvelope(mf *Manifest, s *Shard, layout *shardcap.Layout, contracts *account.ContractConfig) (composed.Envelope, error) {
 	verifier := &gcked.Verifier{}
-	c := account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Signatures: verifier, Shard: ChainConfig(mf, s.ID), Contracts: contracts, Fees: ModelFees(s)}
+	c, rc, e := chainSettings(mf, s)
+	if e != nil {
+		return composed.Envelope{}, e
+	}
+	c.Signatures, c.Contracts = verifier, contracts
 	engine, e := account.New(c)
 	if e != nil {
 		return composed.Envelope{}, e
@@ -202,11 +188,7 @@ func GenesisEnvelope(mf *Manifest, s *Shard, layout *shardcap.Layout, contracts 
 	if e != nil {
 		return composed.Envelope{}, e
 	}
-	gt, e := mf.ChainGenesisTime(s)
-	if e != nil {
-		return composed.Envelope{}, e
-	}
-	rule, e := poa.New(poa.Config{GenesisTime: gt, SlotSeconds: mf.SlotSeconds, EmptyBlocks: true}, poa.Deps{Members: members, Verifier: verifier})
+	rule, e := poa.New(rc, poa.Deps{Members: members, Verifier: verifier})
 	if e != nil {
 		return composed.Envelope{}, e
 	}
@@ -214,7 +196,7 @@ func GenesisEnvelope(mf *Manifest, s *Shard, layout *shardcap.Layout, contracts 
 	if e != nil {
 		return composed.Envelope{}, e
 	}
-	p, e := composed.New(composed.Config{Network: mf.Network(s.ID), GenesisTime: gt, StateCommitment: mf.StateCommitment, Shard: layout}, engine, rule, choice)
+	p, e := composed.New(composed.Config{Network: c.Network, GenesisTime: rc.GenesisTime, StateCommitment: mf.StateCommitment, Shard: layout}, engine, rule, choice)
 	if e != nil {
 		return composed.Envelope{}, fmt.Errorf("shard %d: %w", s.ID, e)
 	}
