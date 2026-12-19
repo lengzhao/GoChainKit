@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -170,13 +172,13 @@ func neighborProtocol(t *testing.T, l *shardcap.Layout, refs shardcap.ReferenceS
 type neighborChain struct {
 	t        *testing.T
 	p        *composed.WorkProtocol
-	ledger   *storage.MemoryStore
+	ledger   *storage.KVStore
 	executor *composed.Executor
 	blocks   []core.Block
 }
 
 func newNeighborChain(t *testing.T, p *composed.WorkProtocol) *neighborChain {
-	ledger, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	ledger, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}

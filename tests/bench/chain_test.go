@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
@@ -57,7 +59,7 @@ func newChain(b *testing.B, kind string) *chain {
 	var l ledger
 	switch kind {
 	case "memory":
-		m, err := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+		m, err := testledger.Open(storage.KVDeps{Protocol: p})
 		if err != nil {
 			b.Fatal(err)
 		}

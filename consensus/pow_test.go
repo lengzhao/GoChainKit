@@ -4,6 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math/big"
+	"testing"
+	"time"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
@@ -16,9 +20,7 @@ import (
 	replication "github.com/lengzhao/GoChainKit/replication"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	"github.com/lengzhao/GoChainKit/tests/routertest"
-	"math/big"
-	"testing"
-	"time"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 )
 
 func TestPoWRejectsMissingDependencies(t *testing.T) {
@@ -75,7 +77,7 @@ type boundPoWHost struct {
 func (h boundPoWHost) LedgerID() *core.LedgerIdentity { return h.owner }
 func TestPoWShutdownPreservesCommittedCleanupFailure(t *testing.T) {
 	p, _ := pow.New(pow.Config{ChainID: "shutdown"})
-	ledger, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	ledger, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}

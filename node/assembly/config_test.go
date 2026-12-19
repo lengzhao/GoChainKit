@@ -2,6 +2,7 @@ package assembly
 
 import (
 	"context"
+
 	_ "github.com/lengzhao/GoChainKit/api"
 	_ "github.com/lengzhao/GoChainKit/api/height"
 	_ "github.com/lengzhao/GoChainKit/api/http"
@@ -39,6 +40,12 @@ import (
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
 	_ "github.com/lengzhao/GoChainKit/protocol/powkv"
 	_ "github.com/lengzhao/GoChainKit/replication"
 	_ "github.com/lengzhao/GoChainKit/replication/body"
@@ -50,11 +57,6 @@ import (
 	_ "github.com/lengzhao/GoChainKit/storage/journal"
 	"github.com/lengzhao/pluginkit"
 	"github.com/lengzhao/pluginkit/build"
-	"os"
-	"path/filepath"
-	"strings"
-	"testing"
-	"time"
 )
 
 func TestPresetRunAndReopen(t *testing.T) {
@@ -189,7 +191,7 @@ func TestDecodeRejectsLegacyEnvelope(t *testing.T) {
 }
 
 func TestDecodeMaintenanceGraphWithoutMain(t *testing.T) {
-	cfg, err := Decode(strings.NewReader("ledger: {use: storage/memory}"))
+	cfg, err := Decode(strings.NewReader("ledger: {use: storage/kv}"))
 	if err != nil || cfg.Plugins["ledger"] == nil {
 		t.Fatalf("maintenance graph: %v", err)
 	}

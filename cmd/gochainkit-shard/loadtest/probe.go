@@ -623,12 +623,7 @@ func (p *probe) load(ctx context.Context, f workspace.Faucet, rate float64, st *
 			continue
 		}
 		var to assetcap.Address
-		for {
-			_, _ = rand.Read(to[:])
-			if p.mf.Home(to) == p.sh.ID {
-				break
-			}
-		}
+		rand.Read(to[:])
 		raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(p.sh.ID), Nonce: s.nonce + 1, Payload: &account.TransferPayload{To: to, Amount: assetcap.Units(1)}}
 		if e = raw.Sign(ctx, gcked.Key(s.key), chain); e != nil {
 			note(e)

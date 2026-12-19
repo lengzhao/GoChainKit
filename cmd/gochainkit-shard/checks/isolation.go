@@ -373,26 +373,11 @@ func (d *isolation) checkMisdirected(ctx context.Context) {
 		acct = *f
 		defer clear(f.key)
 	} else {
-		// Shard a is down: its account and chain cannot be read, so sign
-		// with a fresh key whose home is a; routing is checked before the
-		// signature, so the answer must still be 421.
-		for i := 0; ; i++ {
-			seed := make([]byte, 32)
-			seed[0], seed[1] = byte(i), byte(i>>8)
-			k := ed25519.NewKeyFromSeed(seed)
-			if addr := (account.Transaction{PublicKey: k[32:]}).Sender(); d.mf.Home(addr) == a {
-				acct = funded{key: k, address: addr, chain: "unknown"}
-				break
-			}
-		}
+		// Routing uses the explicit shard before signature validation.
+		acct = funded{key: ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize)), chain: "unknown"}
+		defer clear(acct.key)
 	}
-	var to assetcap.Address
-	for i := uint64(1); ; i++ {
-		to[7], to[6] = byte(i), byte(i>>8)
-		if d.mf.Home(to) == a {
-			break
-		}
-	}
+	to := assetcap.Address{1}
 	_, body, e := d.transfer(ctx, a, &acct, to)
 	if e != nil {
 		d.check("misdirected transfer", false, "%v", e)

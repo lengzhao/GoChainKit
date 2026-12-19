@@ -70,13 +70,6 @@ func (w *simWorld) source(height uint64, salt byte, list []sc.Envelope) composed
 	return b
 }
 
-func list0(l []sc.Envelope) sc.Envelope {
-	if len(l) == 0 {
-		return sc.Envelope{}
-	}
-	return l[0]
-}
-
 // target stores block (height, salt) on shard 2 referencing source block ref.
 func (w *simWorld) target(height uint64, salt byte, ref core.ID) composed.Envelope {
 	b := simBlock(height, salt)

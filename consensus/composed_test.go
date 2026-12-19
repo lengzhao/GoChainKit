@@ -3,6 +3,10 @@ package consensus
 import (
 	"context"
 	"errors"
+	"sync/atomic"
+	"testing"
+	"time"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
@@ -15,9 +19,7 @@ import (
 	replication "github.com/lengzhao/GoChainKit/replication"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	"github.com/lengzhao/GoChainKit/tests/routertest"
-	"sync/atomic"
-	"testing"
-	"time"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 )
 
 type countedSeal struct {
@@ -37,7 +39,7 @@ func TestPoWMinerExplicitlySealsFinalizedProposal(t *testing.T) {
 		t.Fatal(e)
 	}
 	p := &countedSeal{WorkProtocol: protocol}
-	ledger, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: protocol})
+	ledger, e := testledger.Open(storage.KVDeps{Protocol: protocol})
 	if e != nil {
 		t.Fatal(e)
 	}

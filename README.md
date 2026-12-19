@@ -32,7 +32,7 @@
 - 有界执行局部 Journal、嵌套 LIFO 回滚和窄快照适配，为独立 Runtime 提供 KV 隔离基础。
 - 消息 Router、独立交易正文归档、composed 可选引用体与本地/远端补齐，覆盖分支恢复。
 - 可选锚定高度查询及 HTTP 路由，支持历史和侧链头；分支账本使用持久化 canonical 高度索引。
-- 运维：独立的令牌鉴权管理入口（健康/就绪探针、Prometheus 指标、peer 断开与持久封禁、审计）、告警规则与 Alertmanager 示例；在线一致性快照备份与校验恢复、离线迁移、全量审计与手动裁剪；侧链准入与交易池状态化准入。见 [生产部署手册](docs/production-deployment.md)。
+- 运维：独立的令牌鉴权管理入口（健康/就绪探针、Prometheus 指标、peer 断开与持久封禁、审计）、告警规则与 Alertmanager 示例；在线一致性快照备份与校验恢复、全量审计与手动裁剪；侧链准入与交易池状态化准入。见 [生产部署手册](docs/production-deployment.md)。
 
 ## 开发
 
@@ -83,7 +83,7 @@ API 默认位于本机 8081–8083，钱包命令为 `gochainkit-wallet`。启�
 
 > 2026-12 起预设默认 `state-tree/v1`，创世随之改变：此前用预设生成的本地开发数据（如 `data/chain.db`）会因协议/创世不匹配被拒绝，需要删除后重新生成，或在配置中显式写回 `stateCommitment: flat/v1` 继续使用。永久无效交易会从池中驱逐，暂不可执行交易保留并跳过；链头冲突会重试，内部执行与存储错误仍向运行器报告。
 
-协议化接口与旧固定格式 API 不兼容。Bolt 使用格式 5（状态树，分支账本带链接与高度索引），并核对协议与创世绑定；格式 2、3、4 的数据库需先停机用 `gochainkit-storage migrate --db <文件>` 迁移，再用 `gochainkit-storage verify --config <节点配置>` 全量审计，见 [持久化存储](docs/storage.md) 和 [生产部署手册](docs/production-deployment.md#8-升级与迁移)；格式 1 会被拒绝。UTXO 模型协议版本为 `3/owner-index`（所有者索引属于共识状态），此前的 UTXO 链需要新链或协调迁移，不能用 `migrate` 转换。
+协议化接口与旧固定格式 API 不兼容。Bolt 使用格式 5（状态树，分支账本带链接与高度索引），并核对协议与创世绑定。数据库和快照只支持格式 5，详见[持久化存储](docs/storage.md)和[生产部署手册](docs/production-deployment.md#8-升级与迁移)。UTXO 模型协议版本为 `3/owner-index`（所有者索引属于共识状态），此前的 UTXO 链需要新链或协调迁移。
 
 ## 启动开发链
 

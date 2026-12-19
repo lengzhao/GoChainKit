@@ -8,7 +8,7 @@
 
 `cap/storage` 只定义命名空间 KV 事务能力，不依赖区块、交易、签名、链头或共识。只读事务不暴露写操作，写回调失败或提交前取消会回滚；事务及命名空间句柄仅在回调期间有效。返回字节由调用方拥有，扫描按字节序确定排列。不得在事务回调内递归开启同一数据库事务或把句柄交给后台任务。
 
-`storage/memory` 是构造时即打开的 `storage/kv + storage/backend/memory`，与 KV 账本共用提交、分支导入与恢复校验的同一实现（2026-12 起，此前为独立实现，维护两份分支与提交逻辑）。它不暴露 Start/Stop，运行器把它视为始终可用的账本，数据随进程释放。需要显式生命周期或验证后端替换时，直接装配 `storage/kv` 与 `storage/backend/memory`。
+内存账本使用 `storage/kv` 与 `storage/backend/memory`，和 Bolt 账本一样需要调用 `Start`、`Stop`。
 
 ## 代码结构
 
@@ -44,7 +44,7 @@ ledger:
 
 交易索引通过可选的 `core.TransactionStore` 访问，返回 `core.ConfirmedTransaction`。它只覆盖已确认交易，待处理交易池不持久化。高度等字段由具体协议解析，不属于通用记录。
 
-区块和交易通过 Protocol 编码为字节，再写入存储封装，恢复时通过对应协议解码；不保存 Go 接口实例，也不依赖默认格式。状态与通用元数据采用 gob 封装，保留二进制键值。当前格式为 5（2026-12 GCK-18：删除分支账本的 branches 记录；GCK-17 的格式 4 增加 branchLinks 和 canonical 派生索引；格式 3 起用状态树替代每块完整快照）。线性账本在格式 5 中的布局与格式 3 相同，只是版本号不同。格式 2、3、4 的库打开时返回 `ErrNeedsMigration`，需先用 `gochainkit-storage migrate` 离线迁移；格式 1、缺少必要创世绑定的库，以及标为格式 5 但仍有 branches 命名空间的库都会被拒绝。
+区块和交易通过 Protocol 编码为字节，再写入存储封装，恢复时通过对应协议解码；不保存 Go 接口实例，也不依赖默认格式。状态与通用元数据采用 gob 封装，保留二进制键值。账本只支持格式 5，打开时拒绝版本不符、缺少创世绑定或仍有 branches 命名空间的数据库。
 
 ### 分支记录按引用组装（格式 5）
 
@@ -69,25 +69,18 @@ branchLinks 和 canonical 与区块记录、链头在同一事务中写入：导
 - `api/height`：先由 anchor 的协议高度和账本高度算出目标的账本高度，再调用 `AncestorAt`，只读取 anchor 和结果两个块，并核对结果的协议高度。`maxDepth`（默认 100,000）仍按 anchor 到目标的距离判定 `ErrFull`，所以错误语义与遍历一致。
 - `chain/sync/v1`：服务端以当前链头为 anchor 读取页内各高度的块，按 `LedgerHeight` 加 `AncestorAt` 判断请求方的 locator 和 cursor 是否在本链上，请求方的 locator 也这样生成。冷启动后第一页只读取页内的块，不再遍历和解码整条链。账本没有该能力时仍使用原来的内存缓存索引。
 
-## 离线维护：迁移与全量审计
+## 离线维护与全量审计
 
 节点必须先停止（Bolt 持有独占锁）。
 
 ```sh
-# format 2/3/4 → 5：写入 chain.db.migrating，成功后原文件改名为 chain.db.bak。
-# 失败时原文件不动，残留输出留待检查。format 2 会逐块核对转换后的状态树
-# （树校验、条目与原快照逐项一致）。
-gochainkit-storage migrate --db data/chain.db
-
 # 全量审计：只按配置构建账本子图（协议、后端、选链策略），不触及网络与密钥；
 # 逐块由父状态与执行结果重新推导，并核对整棵状态树与协议承诺。
 gochainkit-storage verify --config presets/single.yaml   # --ledger 指定账本插件 ID，默认 ledger
 # 通过后输出链头：head <区块ID十六进制> height <高度>（线性账本没有高度索引，只输出 head）
 ```
 
-升级时的完整顺序（先备份，再停机、迁移、审计、启动）与回退方式见 [生产部署手册](production-deployment.md#8-升级与迁移)。
-
-迁移不需要协议：区块、索引、承诺与执行结果逐字节复制，承诺因状态内容不变而保持有效。branches 不复制。格式 2/3 的分支账本，branchLinks 和 canonical 从 branches 和链头推导，推导时检查结构：只有一个创世、父块都存在、没有环；格式 4 原样复制这两个索引。丢弃每条 branches 记录前，先逐条核对它能被保留的记录复现（`checkDroppedBranches`）：区块字节、承诺、状态树根（两边都有时）、执行结果与记录一致，父块、分数、最终性和计数与链接一致，回执与执行结果一致，交易记录都指向本块且序号不重复。任何一项不一致，迁移都会失败，原文件不动。交易编码与区块是否一致需要协议才能判断，这一项和其他协议层面的核对都由 `verify` 完成。确认 `verify` 通过后再删除 `.bak`。迁移在单个写事务中复制整库，需要与原库相当的额外磁盘空间。
+升级前的备份与审计步骤见[生产部署手册](production-deployment.md#8-升级与迁移)。
 
 ## 原子性与恢复
 
@@ -173,7 +166,7 @@ go test ./tests/integration -run TestPersistentProductionGraph -v
 
 ### 侧链准入
 
-分支账本（`storage/kv`、`storage/memory`）对非规范块（侧块）施加本地准入策略，配置项为 `sideBranches`。这些规则不改变区块有效性、选链策略身份或存储格式，只决定本节点保存和执行哪些有效侧块：
+分支账本（`storage/kv`）对非规范块（侧块）施加本地准入策略，配置项为 `sideBranches`。这些规则不改变区块有效性、选链策略身份或存储格式，只决定本节点保存和执行哪些有效侧块：
 
 ```yaml
 ledger:
@@ -196,7 +189,7 @@ ledger:
 
 ## 在线一致性备份与快照恢复
 
-运行中的 `*storage.KVStore` 提供 `ExportSnapshot(ctx, writer)`，在单个只读事务中逐条导出所有命名空间的同一时点视图。内置 Bolt 后端和存储观测包装支持 `storage.StreamingReader`，不改变原 `Scan` 的语义；不支持流式读取的后端明确报错。快照为 `GCKSNAP1` 版本头、存储格式（当前为 5）、按命名空间/键排序的长度前缀记录与 SHA-256 尾部。帧格式未变，导出为格式 5。恢复同时接受格式 3 和 4 的快照：写入临时库后，格式 3 先在同一库内推导 branchLinks 和 canonical；两者都逐条核对 branches 记录能被保留的记录复现，然后删除 branches 命名空间（后端需支持 `cap/storage.NamespaceDropper`，内置 Bolt 和内存后端已支持），升级到格式 5，再照常执行 `Start` 和 `VerifyAll`（完整验签）。核对失败时恢复失败，不发布。其他格式明确拒绝。格式 5 的快照不能导入旧版本节点。单字段上限 64 MiB，超限明确失败；校验和检测损坏，不提供来源认证。旧的未发布 gob 原型不是兼容格式。
+运行中的 `*storage.KVStore` 提供 `ExportSnapshot(ctx, writer)`，在单个只读事务中逐条导出所有命名空间的同一时点视图。内置 Bolt 后端和存储观测包装支持 `storage.StreamingReader`，不改变原 `Scan` 的语义；不支持流式读取的后端明确报错。快照为 `GCKSNAP1` 版本头、存储格式（当前为 5）、按命名空间/键排序的长度前缀记录与 SHA-256 尾部。恢复只接受格式 5。临时库通过 `Start` 和 `VerifyAll` 完整校验后才会发布。单字段上限 64 MiB，超限明确失败；校验和检测损坏，不提供来源认证。旧的未发布 gob 原型不是兼容格式。
 
 在线运维入口为可选 `storage/admin` 插件，默认预设不启用。仅使用 Unix socket，不监听 TCP；授权依赖文件系统权限。先创建由节点用户管理的私有目录（0700），不要与不可信用户共享该用户身份。示例在节点配置中增加：
 

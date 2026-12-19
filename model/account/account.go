@@ -331,8 +331,6 @@ var encodeAccount = execution.EncodeAccount
 var decodeAccount = execution.DecodeAccount
 var read = execution.Read
 
-const accountSize = execution.AccountSize
-
 // Account contains the balance and sequence at one state snapshot.
 type Account = query.AccountState
 

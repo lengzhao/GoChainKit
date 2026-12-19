@@ -174,19 +174,8 @@ func TestValidateRejects(t *testing.T) {
 	}
 }
 
-func TestHomeRotationAndSlots(t *testing.T) {
+func TestRotationAndSlots(t *testing.T) {
 	m := sample(3, 21)
-	counts := map[uint64]int{}
-	for i := range 3000 {
-		var a assetcap.Address
-		binary.BigEndian.PutUint64(a[:8], uint64(i)*0x9e3779b97f4a7c15)
-		counts[m.Home(a)]++
-	}
-	for s := range uint64(3) {
-		if counts[s+1] < 900 {
-			t.Fatalf("home() unbalanced: %v", counts)
-		}
-	}
 	sh, _ := m.Shard(2)
 	if sh.Expected(1).ID != "s1-v00" || sh.Expected(21).ID != "s1-v20" || sh.Expected(22).ID != "s1-v00" {
 		t.Fatal("rotation must be members[(slot-1) % n]")

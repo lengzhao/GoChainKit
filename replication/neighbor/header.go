@@ -202,13 +202,6 @@ func (s *Sync) Discover(ctx context.Context, shard uint64, height uint64) error 
 	})
 }
 
-func cmp(a, b error) error {
-	if a != nil {
-		return a
-	}
-	return b
-}
-
 // Head returns the local canonical head of shard.
 func (s *Sync) Head(shard uint64) (Header, error) {
 	s.mu.Lock()

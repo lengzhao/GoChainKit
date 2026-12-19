@@ -70,18 +70,6 @@ type Vote struct {
 	Members []valcap.Member
 }
 
-func (v *Vote) clone() *Vote {
-	if v == nil {
-		return nil
-	}
-	out := &Vote{Epoch: v.Epoch, Members: make([]valcap.Member, len(v.Members))}
-	for i, m := range v.Members {
-		out.Members[i] = m
-		out.Members[i].Key.Bytes = bytes.Clone(m.Key.Bytes)
-	}
-	return out
-}
-
 func (t Invocation) isGovernance() bool {
 	return t.Method == "Stake" || t.Method == "Unstake" || t.Method == "Vote"
 }

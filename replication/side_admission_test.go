@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
@@ -33,7 +35,7 @@ func (e *executeCounter) Execute(ctx context.Context, s core.StateReader, b core
 type powSource struct {
 	t      *testing.T
 	ctx    context.Context
-	ledger *storage.MemoryStore
+	ledger *storage.KVStore
 	build  core.BlockBuilder
 	pool   core.Mempool
 }
@@ -49,7 +51,7 @@ func powFixture(t *testing.T, chain string) (core.Protocol, core.Executor, func(
 	inner, _ := kv.NewExecutor(base)
 	executor, _ := pow.NewExecutor(p, inner)
 	return p, executor, func() *powSource {
-		ledger, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+		ledger, e := testledger.Open(storage.KVDeps{Protocol: p})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -95,9 +97,9 @@ func (s *powSource) distinct(p core.Protocol, value string) {
 	}
 }
 
-func newLocal(t *testing.T, p core.Protocol, executor core.Executor, c storage.SideBranchConfig, ic ImportConfig) (*storage.MemoryStore, replicationcap.BlockImporter, *executeCounter, *recorder) {
+func newLocal(t *testing.T, p core.Protocol, executor core.Executor, c storage.SideBranchConfig, ic ImportConfig) (*storage.KVStore, replicationcap.BlockImporter, *executeCounter, *recorder) {
 	t.Helper()
-	ledger, e := storage.NewMemory(storage.MemoryConfig{SideBranches: c}, storage.Deps{Protocol: p})
+	ledger, e := testledger.OpenWithConfig(storage.KVConfig{SideBranches: c}, storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}

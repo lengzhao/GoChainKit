@@ -3,13 +3,15 @@ package builder
 import (
 	"context"
 	"errors"
+	"testing"
+	"time"
+
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
 	pool "github.com/lengzhao/GoChainKit/mempool"
 	store "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
-	"testing"
-	"time"
 )
 
 type failingExecutor struct {
@@ -23,7 +25,7 @@ func (e failingExecutor) Execute(context.Context, core.StateReader, core.Block) 
 func TestBuildCustomFormatWithoutRemoving(t *testing.T) {
 	ctx := context.Background()
 	protocol := testprotocol.New("custom")
-	s, err := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: protocol})
+	s, err := testledger.Open(store.KVDeps{Protocol: protocol})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +96,7 @@ func (e deferringExecutor) Execute(ctx context.Context, s core.StateReader, b co
 func TestBuildBoundsDeferredRetries(t *testing.T) {
 	ctx := context.Background()
 	protocol := testprotocol.New("deferred")
-	s, _ := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: protocol})
+	s, _ := testledger.Open(store.KVDeps{Protocol: protocol})
 	p, _ := pool.NewMemory(pool.MemoryConfig{MaxTransactions: 1000, MaxBytes: 1 << 20}, pool.Deps{Protocol: protocol})
 	if err := p.Add(ctx, testprotocol.Tx{Label: "good", Body: []byte("first")}); err != nil {
 		t.Fatal(err)
@@ -134,7 +136,7 @@ func TestBuildBoundsDeferredRetries(t *testing.T) {
 func TestBuildCapsTransactionCount(t *testing.T) {
 	ctx := context.Background()
 	protocol := testprotocol.New("custom")
-	s, err := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: protocol})
+	s, err := testledger.Open(store.KVDeps{Protocol: protocol})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +186,7 @@ func (e slowExecutor) Execute(ctx context.Context, s core.StateReader, b core.Bl
 func TestBuildRespectsTimeBudget(t *testing.T) {
 	ctx := context.Background()
 	protocol := testprotocol.New("budget")
-	s, _ := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: protocol})
+	s, _ := testledger.Open(store.KVDeps{Protocol: protocol})
 	p, _ := pool.NewMemory(pool.MemoryConfig{MaxTransactions: 100, MaxBytes: 1 << 20}, pool.Deps{Protocol: protocol})
 	if err := p.Add(ctx, testprotocol.Tx{Label: "good", Body: []byte("first")}); err != nil {
 		t.Fatal(err)

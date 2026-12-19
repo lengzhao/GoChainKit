@@ -33,15 +33,7 @@ GOCHAINKIT_PORT1=28081 GOCHAINKIT_PORT2=28082 GOCHAINKIT_PORT3=28083 \
 
 ### 旧数据卷
 
-- 存储格式：当前为格式 5。用旧镜像创建的数据卷（格式 2/3/4）启动时会因需要迁移而失败。先停止该节点，再在镜像中执行迁移和审计（镜像包含 `gochainkit-storage`），例如：
-
-  ```sh
-  docker compose stop node1
-  docker compose run --rm --no-deps node1 gochainkit-storage migrate --db /data/node1/chain.db
-  docker compose run --rm --no-deps node1 gochainkit-storage verify --config /network/node1.yaml
-  docker compose start node1
-  ```
-
+- 存储格式仅支持格式 5。旧数据卷请保留备份，并使用新的 Compose project 名初始化独立开发网络。
 - 协议版本：UTXO 模型升级为 `3/owner-index`（GCK-11）后，创世和状态承诺都变了，GCK-11 之前创建的开发网络无法迁移，请用新的 Compose project 名（或删除旧卷后）重新初始化。
 
 ## 钱包与转账

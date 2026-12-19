@@ -5,6 +5,9 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"testing"
+
 	"github.com/lengzhao/GoChainKit/api"
 	"github.com/lengzhao/GoChainKit/cap/query"
 	"github.com/lengzhao/GoChainKit/core"
@@ -12,14 +15,13 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
-	"path/filepath"
-	"testing"
 )
 
 func TestServiceAnchorsAndClosedLedger(t *testing.T) {
 	p, _ := kv.New(kv.Config{ChainID: "api"})
-	l, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, _ := testledger.Open(storage.KVDeps{Protocol: p})
 	pool, _ := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 1, MaxBytes: 10000}, mempool.Deps{Protocol: p})
 	s, err := api.New(api.Config{}, api.Deps{Protocol: p, Ledger: l, Pool: pool})
 	if err != nil {
@@ -71,7 +73,7 @@ func TestAdmissionQueryRealProtocols(t *testing.T) {
 					core.Committer
 				}
 				if kind == "memory" {
-					ledger, _ = storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+					ledger, _ = testledger.Open(storage.KVDeps{Protocol: p})
 				} else {
 					b, err := storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(t.TempDir(), "api.db")), Protocol: p})
 					if err != nil {
@@ -193,7 +195,7 @@ func TestAdmissionQueryRealProtocols(t *testing.T) {
 func TestAdmissionLimitsAndBadSignature(t *testing.T) {
 	ctx := context.Background()
 	p, _ := kv.New(kv.Config{ChainID: "admit"})
-	l, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, _ := testledger.Open(storage.KVDeps{Protocol: p})
 	pool, _ := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 1, MaxBytes: 10000}, mempool.Deps{Protocol: p})
 	s, _ := api.New(api.Config{}, api.Deps{Protocol: p, Ledger: l, Pool: pool})
 	signed := func(n uint64) core.Transaction {
@@ -255,7 +257,7 @@ func (l closingLedger) Snapshot(ctx context.Context, id core.ID) (core.StateRead
 }
 func TestLocalFailuresAndSnapshotCloseArePreserved(t *testing.T) {
 	p := testprotocol.New("faults")
-	l, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, _ := testledger.Open(storage.KVDeps{Protocol: p})
 	pool, _ := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 1, MaxBytes: 10000}, mempool.Deps{Protocol: p})
 	failure := errors.New("disk fault")
 	mixed := errors.Join(core.ErrNotFound, failure)
@@ -289,7 +291,7 @@ func (p failingPool) Add(context.Context, core.Transaction) error            { r
 func (p failingPool) Candidates(context.Context) ([]core.Transaction, error) { return nil, p.failure }
 func TestAdmissionPreservesPoolFaultsAndRejectsOwnerlessLedger(t *testing.T) {
 	p := testprotocol.New("pool-failure")
-	l, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, _ := testledger.Open(storage.KVDeps{Protocol: p})
 	pool, _ := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 1, MaxBytes: 10000}, mempool.Deps{Protocol: p})
 	if _, err := api.New(api.Config{}, api.Deps{Protocol: p, Ledger: ownerlessLedger{l}, Pool: pool}); !errors.Is(err, core.ErrLedgerMismatch) {
 		t.Fatal(err)
@@ -334,7 +336,7 @@ func (l invalidConfirmationLedger) Confirmation(context.Context, core.ID) (query
 }
 func TestValidationFaultTreePreserved(t *testing.T) {
 	base := testprotocol.New("validation-fault")
-	ledger, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: base})
+	ledger, _ := testledger.Open(storage.KVDeps{Protocol: base})
 	pool, _ := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 1, MaxBytes: 10000}, mempool.Deps{Protocol: base})
 	raw, _ := base.EncodeTransaction(testprotocol.Tx{Label: "one"})
 	fault := errors.New("validator backend failure")
@@ -372,7 +374,7 @@ func TestValidationFaultTreePreserved(t *testing.T) {
 }
 func TestInvalidConfirmationCannotReportConfirmed(t *testing.T) {
 	p := testprotocol.New("invalid-confirmation")
-	ledger, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	ledger, _ := testledger.Open(storage.KVDeps{Protocol: p})
 	pool, _ := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 1, MaxBytes: 10000}, mempool.Deps{Protocol: p})
 	tx := testprotocol.Tx{Label: "one"}
 	other := testprotocol.Tx{Label: "other"}
@@ -429,7 +431,7 @@ func (p *countingPool) Candidates(ctx context.Context) ([]core.Transaction, erro
 func TestTransactionLookupAcrossImport(t *testing.T) {
 	ctx := context.Background()
 	p := testprotocol.New("api-race")
-	l, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, _ := testledger.Open(storage.KVDeps{Protocol: p})
 	inner, _ := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 8, MaxBytes: 10000}, mempool.Deps{Protocol: p})
 	pool := &countingPool{Mempool: inner}
 	tx := testprotocol.Tx{Label: "raced", Body: []byte{1}}

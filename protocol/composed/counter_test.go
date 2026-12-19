@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -56,7 +58,7 @@ func TestContextualExecutionErrorsAreNeverConvertedToSuccess(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			ledger, err := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+			ledger, err := testledger.Open(storage.KVDeps{Protocol: p})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +106,7 @@ func TestNonCurrencyModelAndOptionalContext(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	s, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	s, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -193,7 +195,7 @@ func TestExecutionCandidateStableBeforeAfterSeal(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	ledger, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	ledger, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -259,8 +261,8 @@ func TestExecutionHistoryExcludesLocalSideBranches(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	left, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
-	right, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	left, _ := testledger.Open(storage.KVDeps{Protocol: p})
+	right, _ := testledger.Open(storage.KVDeps{Protocol: p})
 	leftExec, _ := composed.NewExecutor(p, left)
 	rightExec, _ := composed.NewExecutor(p, right)
 	g, _ := left.Head(ctx)
@@ -311,7 +313,7 @@ func TestValidateSealRejectsInsufficientWork(t *testing.T) {
 		t.Fatal(e)
 	}
 	var _ consensuscap.SealValidator = p
-	s, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	s, _ := testledger.Open(storage.KVDeps{Protocol: p})
 	head, _ := s.Head(ctx)
 	parent, _ := s.Block(ctx, head)
 	draft, e := p.Draft(ctx, parent, nil)

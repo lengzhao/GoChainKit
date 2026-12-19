@@ -29,7 +29,7 @@
 | `cap/message` | 同步/投票等消息插件：复用一个 Network handler | 已提供有界 Router，sync 与正文服务通过版本化路由共用 Network |
 | `cap/query` | API 领域服务：交易受理结果、同一视图的交易/回执/链头读取、可选历史高度索引 | 受理与确认查询已接入领域服务、内存及 Bolt；可选 api/height 适配器及 api/http/height 路由：分支账本使用持久化 canonical 高度索引（`chain.AncestorIndex`），线性账本回退为祖先遍历 |
 | `cap/http` | 无账本 Transport、绑定链 owner 的 Server 与路由贡献能力 | `api/transport` 共用传输运行器；链 API 保留协议/账本检查，模型路由按需装配 |
-| `cap/storage` | 命名空间 KV 事务、独立拥有的数据库句柄与后端打开器；可选 `KeyPager`（裁剪分页）、`StreamingReader`（在线快照）、`NamespaceDropper`（迁移/快照升级删除命名空间） | 通用账本消费，内存/Bolt 后端实现（Bolt 支持全部可选能力）；不包含链规则 |
+| `cap/storage` | 命名空间 KV 事务、独立拥有的数据库句柄与后端打开器；可选 `KeyPager`（裁剪分页）、`StreamingReader`（在线快照） | 通用账本消费，内存/Bolt 后端实现（Bolt 支持全部可选能力）；不包含链规则 |
 | `cap/keystore` | 可选本地机密保存、独占创建与口令来源 | 内存/加密文件实现，libp2p 身份适配消费；不强制 Signer 导出私钥 |
 | `cap/observe` | 观测能力：出块/导入/重组/被拒块、存储错误、交易池拒绝、同步高度与 HTTP 请求的只写事件接口及指标导出；可选扩展 `AuthorityObserver`（PoA slot 签名/漏块）、`WorkObserver`（PoW 链头难度）、`DataFileProvider`（存储文件） | 已接入 node/coordinator、replication/importer、replication/sync、storage/kv、mempool/memory、api/http、consensus/pow、protocol/composed/poa/sealer、storage/backend/bolt（均为可选依赖）；`api/metrics` 实现、`api/metrics` 注册，`api/http/ops` 输出并附资源指标（`node/resource`：文件系统空间 linux/darwin，文件描述符 linux）；全部内置预设、devnet 模板与 authority-init 已接线，见 [运维探针与指标](operations.md) |
 

@@ -3,13 +3,14 @@ package integration
 import (
 	"context"
 	"errors"
+	"testing"
+	"time"
+
 	consensus "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
 	kv "github.com/lengzhao/GoChainKit/protocol/kv"
 	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/pluginkit/config"
-	"testing"
-	"time"
 )
 
 type stopAfter struct {
@@ -30,11 +31,12 @@ func (h *stopAfter) Commit(ctx context.Context, b core.Block) error {
 }
 func TestSingleNodeProduction(t *testing.T) {
 	ctx := context.Background()
-	graph := productionGraph(config.PluginUse{Use: "storage/memory"}, false)
+	graph := productionGraph(config.PluginUse{Use: "storage/backend/memory"}, false)
 	host, result, err := build.Build[core.ConsensusHost](ctx, graph, "host")
 	if err != nil {
 		t.Fatal(err)
 	}
+	startLedger(t, ctx, result)
 	p, _ := build.RequireByID[core.Mempool](result, "pool", "pool")
 	s, _ := build.RequireByID[core.ChainStore](result, "store", "store")
 	states, _ := build.RequireByID[core.StateStore](result, "store", "store")

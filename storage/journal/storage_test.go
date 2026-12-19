@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	storage "github.com/lengzhao/GoChainKit/storage"
@@ -17,7 +19,7 @@ func TestRealSnapshotRemainsBorrowedAndUnchanged(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	ledger, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	ledger, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}

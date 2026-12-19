@@ -5,22 +5,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
 	"github.com/lengzhao/GoChainKit/api"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	"github.com/lengzhao/GoChainKit/core"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
-	"net/http"
-	"net/http/httptest"
-	"strings"
-	"testing"
 )
 
 func service(t *testing.T) *api.Service {
 	t.Helper()
 	p := testprotocol.New("http")
-	l, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -262,7 +264,7 @@ func TestAtRejectsMalformedQuery(t *testing.T) {
 func TestEmptyReceiptIsBase64String(t *testing.T) {
 	ctx := context.Background()
 	p := testprotocol.New("empty-receipt")
-	ledger, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	ledger, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}

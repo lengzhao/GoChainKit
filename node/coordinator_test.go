@@ -3,13 +3,15 @@ package node
 import (
 	"context"
 	"errors"
+	"testing"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
 	pool "github.com/lengzhao/GoChainKit/mempool"
 	store "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
-	"testing"
 )
 
 type failingCommitter struct {
@@ -26,7 +28,7 @@ func (f *failingCommitter) Commit(ctx context.Context, parent core.ID, b core.Bl
 func TestCommitOrderingAndProtocolValidation(t *testing.T) {
 	ctx := context.Background()
 	protocol := testprotocol.New("custom")
-	s, err := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: protocol})
+	s, err := testledger.Open(store.KVDeps{Protocol: protocol})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,8 +90,8 @@ func (p failingPool) Remove(context.Context, []core.ID) error { return p.err }
 func TestLedgerIdentityAndCommittedCleanupError(t *testing.T) {
 	ctx := context.Background()
 	p := testprotocol.New("identity")
-	a, _ := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: p})
-	other, _ := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: p})
+	a, _ := testledger.Open(store.KVDeps{Protocol: p})
+	other, _ := testledger.Open(store.KVDeps{Protocol: p})
 	pool, _ := pool.NewMemory(pool.MemoryConfig{MaxTransactions: 10, MaxBytes: 4096}, pool.Deps{Protocol: p})
 	pool.Add(ctx, testprotocol.Tx{Label: "one", Body: []byte("v")})
 	e := testprotocol.Executor{P: p}
@@ -136,7 +138,7 @@ func (e *rejectStaleExecutor) Execute(ctx context.Context, s core.StateReader, b
 func TestTwoCoordinatorsRejectStaleBeforeExecution(t *testing.T) {
 	ctx := context.Background()
 	p := testprotocol.New("shared")
-	ledger, _ := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: p})
+	ledger, _ := testledger.Open(store.KVDeps{Protocol: p})
 	m, _ := pool.NewMemory(pool.MemoryConfig{MaxTransactions: 10, MaxBytes: 4096}, pool.Deps{Protocol: p})
 	m.Add(ctx, testprotocol.Tx{Label: "one", Body: []byte("v")})
 	e := &rejectStaleExecutor{Executor: testprotocol.Executor{P: p}}
@@ -182,7 +184,7 @@ func TestCommittedCleanupSurvivesCallerCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	p := testprotocol.New("shutdown")
-	ledger, _ := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: p})
+	ledger, _ := testledger.Open(store.KVDeps{Protocol: p})
 	mem, _ := pool.NewMemory(pool.MemoryConfig{MaxTransactions: 10, MaxBytes: 4096}, pool.Deps{Protocol: p})
 	if err := mem.Add(ctx, testprotocol.Tx{Label: "one", Body: []byte("v")}); err != nil {
 		t.Fatal(err)

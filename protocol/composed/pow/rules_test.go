@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -27,7 +29,7 @@ func TestHistoricalDifficultyTimeAndRetarget(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	s, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	s, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}

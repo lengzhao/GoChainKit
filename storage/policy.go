@@ -7,7 +7,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
-func resolvePolicy(d Deps) (chaincap.BranchPolicy, error) {
+func resolvePolicy(d KVDeps) (chaincap.BranchPolicy, error) {
 	policy := d.Policy
 	if policy == nil {
 		if p, ok := d.Protocol.(chaincap.BranchPolicy); ok {

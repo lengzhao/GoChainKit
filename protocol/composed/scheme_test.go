@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	"github.com/lengzhao/GoChainKit/common/statetree"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
@@ -46,7 +48,7 @@ func TestComposedStateTreeScheme(t *testing.T) {
 		t.Fatal("genesis state root is not the tree root")
 	}
 
-	s, err := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	s, err := testledger.Open(storage.KVDeps{Protocol: p})
 	if err != nil {
 		t.Fatal(err)
 	}

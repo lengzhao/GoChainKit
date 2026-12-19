@@ -9,7 +9,6 @@ import (
 
 	"github.com/lengzhao/GoChainKit/model/system"
 
-	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -135,8 +134,6 @@ func (e *Engine) block(env model.ExecutionContext) (*shardcap.Block, error) {
 	}
 	return b, nil
 }
-
-func addAmount(a, b assetcap.Amount) (assetcap.Amount, error) { return a.Add(b) }
 
 // OutboundEnvelopes implements cap/shard.Outbound: the envelopes one block's
 // receipts send, in execution order.

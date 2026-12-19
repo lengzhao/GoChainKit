@@ -3,13 +3,14 @@ package integration
 import (
 	"context"
 	"errors"
+	"testing"
+	"time"
+
 	consensus "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/pluginkit/config"
-	"testing"
-	"time"
 )
 
 type fillGapHost struct {
@@ -37,11 +38,12 @@ func (h *fillGapHost) Commit(ctx context.Context, b core.Block) error {
 }
 func TestDeferredAndRejectedTransactions(t *testing.T) {
 	ctx := context.Background()
-	graph := productionGraph(config.PluginUse{Use: "storage/memory"}, false)
+	graph := productionGraph(config.PluginUse{Use: "storage/backend/memory"}, false)
 	host, result, err := build.Build[core.ConsensusHost](ctx, graph, "host")
 	if err != nil {
 		t.Fatal(err)
 	}
+	startLedger(t, ctx, result)
 	pool, err := build.RequireByID[core.Mempool](result, "pool", "pool")
 	if err != nil {
 		t.Fatal(err)

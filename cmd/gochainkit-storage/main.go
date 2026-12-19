@@ -55,10 +55,10 @@ import (
 	_ "github.com/lengzhao/GoChainKit/replication/body"
 	_ "github.com/lengzhao/GoChainKit/replication/materializer"
 	_ "github.com/lengzhao/GoChainKit/replication/neighbor"
-	storage "github.com/lengzhao/GoChainKit/storage"
+	_ "github.com/lengzhao/GoChainKit/storage"
 	_ "github.com/lengzhao/GoChainKit/storage/admin"
 	_ "github.com/lengzhao/GoChainKit/storage/archive"
-	"github.com/lengzhao/GoChainKit/storage/backend"
+	_ "github.com/lengzhao/GoChainKit/storage/backend"
 	_ "github.com/lengzhao/GoChainKit/storage/journal"
 	"github.com/lengzhao/pluginkit/build"
 )
@@ -68,9 +68,6 @@ const usage = `Usage:
       Export a running node snapshot (alias: export); never overwrite FILE.
   gochainkit-storage import --config NODE.yaml --in FILE --db NEW_PATH [--ledger ledger]
       Restore and fully audit a snapshot (alias: restore) into a new database.
-  gochainkit-storage migrate --db PATH
-      Convert a format-2, 3 or 4 Bolt ledger to format 5 in place. The
-      result is written to PATH.migrating, then PATH is kept as PATH.bak.
   gochainkit-storage verify --config NODE.yaml [--ledger ledger]
       Open the ledger described by the node configuration and re-derive every
       stored block (state tree, commitment, records). It does not modify an
@@ -116,12 +113,6 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		}
 		return restore(ctx, *config, *ledger, *input, *dest, out)
 
-	case "migrate":
-		db := flags.String("db", "", "Bolt ledger file")
-		if err := flags.Parse(args[1:]); err != nil || *db == "" || flags.NArg() != 0 {
-			return usageError{errors.New("migrate requires --db")}
-		}
-		return migrate(ctx, *db, out)
 	case "verify":
 		config := flags.String("config", "", "node configuration")
 		ledger := flags.String("ledger", "ledger", "ledger plugin id in the configuration")
@@ -151,41 +142,6 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return err
 	}
 	return usageError{fmt.Errorf("unknown command %q", args[0])}
-}
-
-// migrate never modifies the source until a verified copy exists; on any
-// failure the source is untouched and the partial copy is left for inspection.
-func migrate(ctx context.Context, path string, out io.Writer) error {
-	tmp, bak := path+".migrating", path+".bak"
-	for _, p := range []string{tmp, bak} {
-		if _, err := os.Lstat(p); err == nil {
-			return fmt.Errorf("%s already exists; remove it after inspection", p)
-		}
-	}
-	if _, err := os.Stat(path); err != nil {
-		return err
-	}
-	src, err := backend.NewBolt(backend.BoltConfig{Path: path})
-	if err != nil {
-		return err
-	}
-	dst, err := backend.NewBolt(backend.BoltConfig{Path: tmp})
-	if err != nil {
-		return err
-	}
-	report, err := storage.Migrate(ctx, src, dst)
-	if err != nil {
-		return fmt.Errorf("migration failed (source untouched, partial output in %s): %w", tmp, err)
-	}
-	if err := os.Rename(path, bak); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return fmt.Errorf("%w (original is at %s)", err, bak)
-	}
-	_, err = fmt.Fprintf(out, "migrated %s from format %s to format 5: %d converted states, %d branch records checked and dropped, %d tree nodes, %d branch links\noriginal kept at %s; run `gochainkit-storage verify --config <node.yaml>` before deleting it\n",
-		path, report.From, report.Blocks, report.Branches, report.Nodes, report.Links, bak)
-	return err
 }
 
 type auditable interface {

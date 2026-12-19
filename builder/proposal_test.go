@@ -3,12 +3,14 @@ package builder
 import (
 	"context"
 	"errors"
+	"testing"
+
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
 	pool "github.com/lengzhao/GoChainKit/mempool"
 	store "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
-	"testing"
 )
 
 var errUnsealed = errors.New("unsealed proposal")
@@ -24,7 +26,7 @@ func (p proposalProtocol) ValidateProposal(ctx context.Context, c core.ChainStor
 func TestBuilderFinalizesWithoutConsensusSeal(t *testing.T) {
 	ctx := context.Background()
 	p := proposalProtocol{testprotocol.New("proposal")}
-	ledger, e := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: p})
+	ledger, e := testledger.Open(store.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}

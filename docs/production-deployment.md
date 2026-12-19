@@ -9,7 +9,7 @@
 - Go 1.26.1（与 `go.mod` 一致），用 `go build` 构建 `gochainkit`、`gochainkit-storage`，按需构建 `gochainkit-authority-init`、`gochainkit-wallet`。
 - Linux 或 macOS。`storage/admin` 需要 Unix socket，快照导入需要同目录硬链接；文件描述符指标只在 Linux 上输出，文件系统空间指标在 Linux 和 macOS 上输出。
 - 专用的系统用户和私有数据目录（0700）。数据库、密钥目录、审计文件、封禁文件、admin socket 都放在这个用户名下，不与其他用户共享。
-- 磁盘：数据库所在文件系统至少留出与数据库同等大小的空闲空间（`migrate` 会完整复制一份，快照导出和导入也各需要一份）。
+- 磁盘：数据库所在文件系统至少留出与数据库同等大小的空闲空间（快照导出和导入也各需要一份）。
 - 时钟同步（NTP）。PoA 按 slot 出块，并拒绝时间戳超前本机 `futureDrift` 秒的块。
 - 同一主机上的 Prometheus（或带认证隧道的采集端），因为管理入口只监听回环地址。
 - 一个可靠的地方存放密钥口令、管理令牌、快照和密钥目录的备份。
@@ -45,7 +45,7 @@ network:
   config:
     listen: [/ip4/0.0.0.0/tcp/19001]   # 按需；演练用 /ip4/127.0.0.1/tcp/0
     seeds: []                          # 其他节点的完整 multiaddr（含 /p2p/<PeerID>）
-    banFile: /srv/gck/node/peer-bans.json
+    banFile: /srv/gck/node/peer-bans.cbor
     maxInboundPerPeer: 4
   deps: {protocol: protocol, identity: identity}
 admin:
@@ -186,7 +186,7 @@ mv /srv/gck/restore/chain.db /srv/gck/node/chain.db
 systemctl start gochainkit
 ```
 
-- 导入会检查帧、排序、校验和、格式、协议/创世/选链策略绑定，并执行完整审计（完整验签），全部通过后才以硬链接发布。格式 3、4 的快照导入时自动升级到格式 5。
+- 导入会检查帧、排序、校验和、格式、协议/创世/选链策略绑定，并执行完整审计（完整验签），全部通过后才以硬链接发布。只接受格式 5 的快照。
 - 恢复的库停在快照时点。快照之后出的块，在多节点网络中由同步补回；单节点链上这些块就丢失了，恢复后从快照链头继续出块。
 - 不再需要后删除 `chain.db.pre-restore`。
 
@@ -206,29 +206,13 @@ gochainkit-storage prune --config /srv/gck/node/production.yaml --retain 128
 
 ### 8.1 二进制升级与存储格式
 
-当前存储格式为 5。新版本打开格式 2、3、4 的库会拒绝启动（`storage format 2, 3 or 4 requires migration to format 5`），格式 1 不支持。步骤：
+数据库与快照只支持格式 5。升级前按 §6 备份账本，另存密钥与配置，停机后保留原库副本。若原库格式不匹配，请保留旧版二进制和原数据目录，使用独立目录初始化新链。不要直接改写版本标记。
 
-```sh
-# 1. 在线备份（旧版本节点运行中）
-gochainkit-storage backup --socket .../admin.sock --out /backup/gck/pre-upgrade.snap
-# 2. 停机，另外复制一份数据库文件
-systemctl stop gochainkit && cp -p chain.db /backup/gck/chain.db.pre-upgrade
-# 3. 换新二进制后迁移（格式 2/3/4 → 5）。结果先写到 chain.db.migrating，成功后原文件改名为 chain.db.bak
-gochainkit-storage migrate --db /srv/gck/node/chain.db
-# 4. 全量审计，核对输出的链头与升级前一致
-gochainkit-storage verify --config /srv/gck/node/production.yaml
-# 5. 启动，按 §4 检查；确认运行正常后再删除 chain.db.bak
-systemctl start gochainkit
-```
-
-- 迁移失败时原文件不动，`chain.db.migrating` 留作检查；重试前先移走它（存在 `.migrating` 或 `.bak` 时 `migrate` 拒绝执行）。
-- 迁移需要与原库相当的额外磁盘空间。
-- 回退：旧版本二进制打不开格式 5 的库，也不能导入格式 5 的快照。需要回退时，停机后用旧二进制和 `chain.db.bak`（或第 2 步的副本）。
-- 也可以不迁移：用新版本 `import` 旧版本导出的格式 3/4 快照，导入时自动升级。
+格式匹配时，使用新版本执行 `gochainkit-storage verify --config /srv/gck/node/production.yaml`，审计通过后再启动并按 §4 检查。需要回退时，停机并使用原版本和升级前的副本。
 
 ### 8.2 协议或链规则变更
 
-存储格式迁移不改变链规则。协议版本变化会改变创世或状态承诺，旧库因协议/创世不匹配被拒绝，`migrate` 不处理这种情况。已知的例子：
+协议版本变化可能改变创世或状态承诺。节点会拒绝协议或创世不匹配的旧库。已知的例子：
 
 - UTXO 模型 `3/owner-index`（GCK-11）：所有者索引进入共识状态，创世和状态承诺随之改变。旧 UTXO 链需要在新链身份下重新开始，或由所有节点协调一次迁移（重放），没有自动工具。
 - 预设默认 `stateCommitment: state-tree/v1`：用旧预设生成的库需要重新生成，或在配置中显式写回 `stateCommitment: flat/v1`。
@@ -294,7 +278,7 @@ curl -fsS -X DELETE -H "$H" http://127.0.0.1:9190/v1/admin/peers/<PeerID>/ban   
 
 | 原因 | 处理 |
 | --- | --- |
-| `requires migration to format 5` | 按 §8.1 迁移 |
+| `unsupported storage format` | 按 §8.1 检查数据库版本并保留原库 |
 | 协议、创世或选链策略不匹配 | 配置与库不属于同一条链：检查是否用错配置、改过链参数或升级引入了协议变化（§8.2） |
 | 结构或绑定检查失败（链接、索引、状态根、承诺不符） | 停机执行 `verify` 确认；按 §6.2 从快照恢复 |
 | 数据库被占用 | 另一个进程（旧节点、`verify`、`prune`）还持有 Bolt 锁，先停掉它 |
@@ -313,7 +297,7 @@ curl -fsS -X DELETE -H "$H" http://127.0.0.1:9190/v1/admin/peers/<PeerID>/ban   
 | 校验和不符、截断、帧错误 | 快照损坏：换一份快照；检查存放介质和传输过程 |
 | 协议/创世/策略绑定不符 | `--config` 与快照不属于同一条链，换成原节点的配置 |
 | 审计（VerifyAll）失败 | 快照内容不一致：换更早的一份，并检查源节点（§9.3） |
-| 不支持的格式 | 只接受格式 3、4、5 的快照；格式 5 快照不能导入旧版本 |
+| 不支持的格式 | 只接受格式 5 的快照 |
 | 目标已存在 | 换一个新路径，导入从不覆盖 |
 | 不支持硬链接 | 换到支持硬链接的文件系统 |
 | 引用正文链缺少归档 | 先恢复外部正文归档，再导入 |
@@ -343,4 +327,4 @@ GCK_DRILL_KEEP=1 scripts/production-drill.sh    # 保留目录以便检查
 # 可选：GCK_DRILL_DIR=<空目录>  GCK_DRILL_ADMIN_PORT=19190  GCK_DRILL_BLOCKS=5
 ```
 
-步骤：构建二进制 → `authority-init` 生成单成员 PoA 配置 → 套用 §2.2 的覆盖 → 启动 → 校验无令牌返回 401、带令牌访问 `/healthz`、`/readyz`、`/metrics`，公共 API 上没有这些路径 → 20 次只读访问后审计文件大小不变且 `gochainkit_admin_requests_total{class="read"}` 计数 → 封禁一个 PeerID 并检查 `banFile` 与审计中的 ban 记录、截断审计文件后变更操作继续写入 → 把审计文件填到 64 MiB，确认 `/healthz`、`/readyz`、`/metrics`、`/v1/admin/node` 仍返回 200、解封返回 503 且封禁仍在，再截断恢复 → 出块后在线 `backup` → 停机，`verify` 原库 → `import` 到新路径并 `verify`，取得快照链头 → 切换到恢复的库并启动，检查链头高度不低于快照链头、能读到快照链头块、继续出块，封禁在重启后仍在，再解封 → 停机 `prune --retain 128` → 用测试辅助函数 `TestDrillWriteLegacyFormat`（`storage/drill_test.go`）写出原库的格式 4 副本，确认未迁移时被拒绝，`migrate` 后 `verify`，迁移后链头与源库相同。任何一步不符合预期，脚本即以非零码退出并保留目录。
+步骤：构建二进制 → `authority-init` 生成单成员 PoA 配置 → 套用 §2.2 的覆盖 → 启动 → 校验无令牌返回 401、带令牌访问 `/healthz`、`/readyz`、`/metrics`，公共 API 上没有这些路径 → 20 次只读访问后审计文件大小不变且 `gochainkit_admin_requests_total{class="read"}` 计数 → 封禁一个 PeerID 并检查 `banFile` 与审计中的 ban 记录、截断审计文件后变更操作继续写入 → 把审计文件填到 64 MiB，确认 `/healthz`、`/readyz`、`/metrics`、`/v1/admin/node` 仍返回 200、解封返回 503 且封禁仍在，再截断恢复 → 出块后在线 `backup` → 停机，`verify` 原库 → `import` 到新路径并 `verify`，取得快照链头 → 切换到恢复的库并启动，检查链头高度不低于快照链头、能读到快照链头块、继续出块，封禁在重启后仍在，再解封 → 停机 `prune --retain 128`。任何一步不符合预期，脚本即以非零码退出并保留目录。

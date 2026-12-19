@@ -12,4 +12,3 @@ func (s *KVStore) Capabilities() []capability.Entry {
 		capability.Optional("observer", "StorageObserver", s.observer),
 	}
 }
-func (s *MemoryStore) Capabilities() []capability.Entry { return s.kv.Capabilities() }

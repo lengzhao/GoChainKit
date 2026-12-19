@@ -3,13 +3,14 @@ package storage
 import (
 	"context"
 	"fmt"
+	"math/big"
+	"path/filepath"
+	"testing"
+
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
-	"math/big"
-	"path/filepath"
-	"testing"
 )
 
 type linearFormat struct{ *testprotocol.Format }
@@ -57,7 +58,7 @@ func TestNonWorkPolicyAndFinality(t *testing.T) {
 				defer v.Stop(ctx)
 				s = v
 			} else {
-				v, e := NewMemory(MemoryConfig{}, Deps{Protocol: p, Policy: policy})
+				v, e := openMemory(KVDeps{Protocol: p, Policy: policy})
 				if e != nil {
 					t.Fatal(e)
 				}
@@ -137,7 +138,7 @@ func TestCanonicalFinalityCannotBeForgottenAcrossSwitch(t *testing.T) {
 			var s chaincap.BranchLedger
 			open := func() chaincap.BranchLedger {
 				if !disk {
-					v, e := NewMemory(MemoryConfig{}, Deps{Protocol: p, Policy: policy})
+					v, e := openMemory(KVDeps{Protocol: p, Policy: policy})
 					if e != nil {
 						t.Fatal(e)
 					}

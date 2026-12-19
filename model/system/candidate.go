@@ -27,16 +27,6 @@ type Candidate struct {
 // MaxCandidateProof bounds Proof before any signature suite sees it.
 const MaxCandidateProof = 512
 
-func (c *Candidate) clone() *Candidate {
-	if c == nil {
-		return nil
-	}
-	out := *c
-	out.Member.Key.Bytes = bytes.Clone(c.Member.Key.Bytes)
-	out.Proof = bytes.Clone(c.Proof)
-	return &out
-}
-
 // CandidateDomain is the signing domain of a member's registration consent.
 // chain is the shard's genesis binding, as for Domain, so a proof never
 // verifies on another shard or platform; the purpose keeps it apart from

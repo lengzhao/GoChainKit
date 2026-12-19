@@ -204,7 +204,7 @@ func waitConfirmed(t *testing.T, url, id string) map[string]any {
 func TestAPIProtocolSubmissionAndReopen(t *testing.T) {
 	for _, custom := range []bool{false, true} {
 		t.Run(fmt.Sprint(custom), func(t *testing.T) {
-			graph := productionGraph(config.PluginUse{Use: "storage/kv", Config: map[string]any{"path": filepath.Join(t.TempDir(), "chain.db")}}, custom)
+			graph := productionGraph(config.PluginUse{Use: "storage/backend/bolt", Config: map[string]any{"path": filepath.Join(t.TempDir(), "chain.db")}}, custom)
 			addAPI(graph, "store")
 			url, result, stop := startAPIGraph(t, graph)
 			p, e := build.RequireByID[core.Protocol](result, "protocol", "protocol")

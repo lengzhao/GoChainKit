@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	"github.com/lengzhao/GoChainKit/api"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
@@ -22,7 +24,7 @@ func TestHTTPFloodOfDeferredTransactions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, err := testledger.Open(storage.KVDeps{Protocol: p})
 	if err != nil {
 		t.Fatal(err)
 	}

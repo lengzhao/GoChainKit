@@ -7,7 +7,7 @@
 #   audit, banFile, storage/admin socket, side-branch and mempool limits) ->
 #   start -> /healthz /readyz /metrics with the token -> online backup ->
 #   stop -> import into a new database + verify -> switch and start on the
-#   restored ledger -> prune -> write a format-4 copy and migrate + verify it.
+#   restored ledger -> prune.
 #
 # Usage: scripts/production-drill.sh            (run from anywhere)
 # Environment:
@@ -136,7 +136,7 @@ network:
   config:
     listen: [/ip4/127.0.0.1/tcp/0]
     seeds: []
-    banFile: $NODE/peer-bans.json
+    banFile: $NODE/peer-bans.cbor
     maxInboundPerPeer: 4
   deps: {protocol: protocol, identity: identity}
 admin:
@@ -193,8 +193,8 @@ echo "20 reads: audit log unchanged at $after bytes; gochainkit_admin_requests_t
 step "5b. Peer ban persists in banFile and is audited; audit log rotation by truncation"
 BANNED=QmNnooDu7bfjPFoTZYxMNLWUQJyrVwtbZg5gBMjTezGAJN # any valid peer ID
 curl -fsS -X POST -H "Authorization: Bearer $GOCHAINKIT_ADMIN_TOKEN" "$ADMIN/v1/admin/peers/$BANNED/ban"
-grep -q "$BANNED" "$NODE/peer-bans.json" || fail "ban not written to banFile"
-echo "banFile: $(cat "$NODE/peer-bans.json")"
+LC_ALL=C grep -aFq "$BANNED" "$NODE/peer-bans.cbor" || fail "ban not written to banFile"
+echo "banFile contains $BANNED"
 grep -q "\"action\":\"ban\".*\"result\":\"success\".*$BANNED" "$NODE/admin-audit.log" || fail "audit log has no successful ban"
 echo "audit entries: $(grep -c '' "$NODE/admin-audit.log")"
 # copytruncate-style rotation: the audit file is opened O_APPEND, so the
@@ -216,7 +216,7 @@ for path in /healthz /readyz /metrics /v1/admin/node; do
 done
 code=$(curl -s -o /dev/null -w '%{http_code}' -X DELETE -H "Authorization: Bearer $GOCHAINKIT_ADMIN_TOKEN" "$ADMIN/v1/admin/peers/$BANNED/ban")
 [ "$code" = 503 ] || fail "unban returned $code with a full audit log, want 503"
-grep -q "$BANNED" "$NODE/peer-bans.json" || fail "unban ran without an audit record"
+LC_ALL=C grep -aFq "$BANNED" "$NODE/peer-bans.cbor" || fail "unban ran without an audit record"
 refused=$(metric 'gochainkit_admin_requests_total{class="mutation",status="audit_unavailable"}')
 [ "${refused:-0}" -ge 1 ] || fail "refused mutation not counted"
 echo "full audit log: probes and scrapes 200, unban 503 (audit_unavailable=$refused)"
@@ -255,31 +255,13 @@ curl -fsS "$API/v1/blocks/$RESTORED_HEAD" >/dev/null || fail "restored node does
 wait_height $((RESTORED_HEIGHT + 2))
 echo "restored node continues producing: height $(head_height)"
 curl -fsS -X DELETE -H "Authorization: Bearer $GOCHAINKIT_ADMIN_TOKEN" "$ADMIN/v1/admin/peers/$BANNED/ban"
-! grep -q "$BANNED" "$NODE/peer-bans.json" || fail "unban not persisted"
-echo "ban survived the restart and was lifted: $(cat "$NODE/peer-bans.json")"
+! LC_ALL=C grep -aFq "$BANNED" "$NODE/peer-bans.cbor" || fail "unban not persisted"
+echo "ban survived the restart and was lifted"
 stop_node
 "$BIN/gochainkit-storage" verify --config "$CONF"
 
 step "10. Prune (node stopped)"
 "$BIN/gochainkit-storage" prune --config "$CONF" --retain 128
-
-step "11. Migration drill: write a format-4 copy, migrate and verify it"
-mkdir -m 700 "$WORK/legacy"
-(cd "$ROOT" && GCK_DRILL_LEGACY_CONFIG="$CONF" GCK_DRILL_LEGACY_OUT="$WORK/legacy/chain.db" GCK_DRILL_LEGACY_FORMAT=4 \
-	go test ./storage -run '^TestDrillWriteLegacyFormat$' -count=1 -v | grep -E 'wrote|^(ok|FAIL|---)')
-sed "s#path: $NODE/chain.db#path: $WORK/legacy/chain.db#" "$CONF" >"$WORK/legacy/node.yaml"
-if "$BIN/gochainkit-storage" verify --config "$WORK/legacy/node.yaml" >"$WORK/legacy/refused.txt" 2>&1; then
-	fail "format-4 ledger opened without migration"
-fi
-echo "format-4 ledger refused before migration: $(cat "$WORK/legacy/refused.txt")"
-cp "$WORK/legacy/chain.db" "$WORK/legacy/chain.db.backup-before-migrate"
-"$BIN/gochainkit-storage" migrate --db "$WORK/legacy/chain.db"
-"$BIN/gochainkit-storage" verify --config "$WORK/legacy/node.yaml" | tee "$WORK/verify-migrated.txt"
-[ -f "$WORK/legacy/chain.db.bak" ] || fail "migrate did not keep the original as .bak"
-MIGRATED=$(awk '$1 == "head" {print $2, $4}' "$WORK/verify-migrated.txt")
-ORIGINAL=$("$BIN/gochainkit-storage" verify --config "$CONF" | awk '$1 == "head" {print $2, $4}')
-[ "$MIGRATED" = "$ORIGINAL" ] || fail "migrated head ($MIGRATED) differs from the source ($ORIGINAL)"
-echo "migrated head equals the source head: $MIGRATED"
 
 OK=1
 printf '\nDRILL PASSED (work directory: %s)\n' "$WORK"

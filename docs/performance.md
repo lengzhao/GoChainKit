@@ -105,7 +105,7 @@ go test -p 1 -cpu 1 -run '^$' -bench '^BenchmarkWire(Block|Account)$' -benchmem 
 
 三处改动，设计和边界见 [存储](storage.md)：
 
-1. 存储格式 5 删除 branches。它的每个字段都在 branchLinks、blocks、roots、stateRoots、results 中有一份，或者可以从区块和执行结果确定性推导，需要时按块 ID 组装（`loadBranch`）。`migrate` 支持 2/3/4→5，丢弃每条记录前逐条核对；格式 3/4 的快照导入后升级到格式 5。
+1. 存储格式 5 删除 branches。它的每个字段都在 branchLinks、blocks、roots、stateRoots、results 中有一份，或者可以从区块和执行结果确定性推导，需要时按块 ID 组装（`loadBranch`）。
 2. 新增 `chain.AncestorIndex`，在一个读事务内用 canonical 索引回答“anchor 在高度 h 的祖先”。`api/height` 和 `chain/sync/v1` 改用它，不再从链头遍历历史；结果仍只由 anchor 或请求时的链头决定。
 3. 新增 `core.TrustedDecoder`。账本读取已落盘的区块和交易时只做结构、规范编码和 ID 校验，不重验签名。kv/powkv 的 `Transactions`、`EncodeTransaction` 也不再对已验签对象重复验签。导入、`fullBranchCheck` 和 `VerifyAll` 仍完整验签。
 

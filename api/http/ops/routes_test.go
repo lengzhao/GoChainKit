@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	metrics "github.com/lengzhao/GoChainKit/api/metrics"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
@@ -21,7 +23,7 @@ import (
 )
 
 type ledger struct {
-	*storage.MemoryStore
+	*storage.KVStore
 	fail bool
 }
 
@@ -29,13 +31,13 @@ func (l ledger) Head(ctx context.Context) (core.ID, error) {
 	if l.fail {
 		return "", errors.New("secret db path")
 	}
-	return l.MemoryStore.Head(ctx)
+	return l.KVStore.Head(ctx)
 }
 
 func routes(t *testing.T, fail bool, cfg Config) (*Routes, error) {
 	t.Helper()
 	p := testprotocol.New("ops")
-	l, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -129,7 +131,7 @@ func (listedPool) Candidates(context.Context) ([]core.Transaction, error) {
 
 func TestMetricsReadPoolStatsWithoutCandidates(t *testing.T) {
 	p := testprotocol.New("ops")
-	l, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -173,7 +175,7 @@ func (e exporter) WriteMetrics(w io.Writer) error {
 
 func TestMetricsHeightAndExporter(t *testing.T) {
 	p := testprotocol.New("ops")
-	l, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -217,7 +219,7 @@ func TestStorageAndProcessResources(t *testing.T) {
 		t.Fatal(e)
 	}
 	p := testprotocol.New("ops")
-	l, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, _ := testledger.Open(storage.KVDeps{Protocol: p})
 	missing := files{{Name: "later.db", Path: filepath.Join(dir, "later.db")}}
 	r, e := New(Config{}, Deps{Ledger: ledger{l, false}, Storage: []observe.DataFileProvider{files{{Name: "chain.db", Path: path}}, missing}})
 	if e != nil {

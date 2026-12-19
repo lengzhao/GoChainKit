@@ -5,6 +5,8 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"testing"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
@@ -16,7 +18,7 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
 	storage "github.com/lengzhao/GoChainKit/storage"
-	"testing"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 )
 
 type importRules struct{ ImportProtocol }
@@ -28,8 +30,7 @@ func (importRules) ValidateCandidate(context.Context, core.ChainStore, core.Bloc
 
 type snapshotLedger struct {
 	chaincap.BranchLedger
-	reader    core.StateReader
-	importErr error
+	reader core.StateReader
 }
 
 func (snapshotLedger) Block(context.Context, core.ID) (core.Block, error) {
@@ -124,11 +125,11 @@ func TestImporterRecoversValidatedSideBranchTransaction(t *testing.T) {
 		}
 		return block, result
 	}
-	local, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	local, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}
-	side, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	side, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -218,7 +219,7 @@ func TestImporterRecoversValidatedSideBranchTransaction(t *testing.T) {
 	}
 	// A side block is durably saved even when its subsequent pool maintenance
 	// fails. This must remain observable as a committed, non-retryable fault.
-	local2, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	local2, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -64,7 +64,6 @@ func TestContractNodeDeployCallAndRestart(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{9}, 32))
 	sender := asset.AddressOf(key.Public().(ed25519.PublicKey))
 	const supply = uint64(1 << 40)
-	const network = "composed-account"
 
 	data, err := os.ReadFile("../../presets/pow-account.yaml")
 	if err != nil {

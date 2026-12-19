@@ -401,7 +401,6 @@ func (c *contracts) call(ctx context.Context, h *host, call *execution.Context, 
 }
 
 // getter and store let transfers run on a view or on a journal.
-type getter = execution.Getter
 type store = execution.Store
 type viewStore struct{ *view.View }
 

@@ -3,6 +3,7 @@ package integration
 import (
 	"context"
 	"crypto/ed25519"
+
 	_ "github.com/lengzhao/GoChainKit/builder"
 	_ "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
@@ -12,14 +13,15 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 
+	"path/filepath"
+	"testing"
+
 	_ "github.com/lengzhao/GoChainKit/protocol/powkv"
 	_ "github.com/lengzhao/GoChainKit/storage"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
 	"github.com/lengzhao/pluginkit"
 	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/pluginkit/config"
-	"path/filepath"
-	"testing"
 )
 
 func init() {
@@ -30,19 +32,30 @@ func init() {
 		return testprotocol.Executor{P: d.Protocol}, nil
 	})
 }
-func productionGraph(store config.PluginUse, custom bool) map[string]any {
+func startLedger(t *testing.T, ctx context.Context, result *build.Result) core.Lifecycle {
+	t.Helper()
+	l, err := build.RequireByID[core.Lifecycle](result, "store", "store")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := l.Stop(context.Background()); err != nil {
+			t.Error(err)
+		}
+	})
+	return l
+}
+func productionGraph(backend config.PluginUse, custom bool) map[string]any {
 	protocol := config.PluginUse{Use: "protocol/kv", Config: map[string]any{"chainID": "dev"}}
 	executor := config.PluginUse{Use: "protocol/kv/executor", Deps: map[string]any{"protocol": "protocol"}}
 	if custom {
 		protocol = config.PluginUse{Use: "protocol/integration-flex"}
 		executor = config.PluginUse{Use: "executor/integration-flex", Deps: map[string]any{"protocol": "protocol"}}
 	}
-	backend := config.PluginUse{Use: "storage/backend/bolt", Config: store.Config}
-	store.Config = nil
-	store.Deps = map[string]any{"protocol": "protocol"}
-	if store.Use == "storage/kv" {
-		store.Deps["backend"] = "backend"
-	}
+	store := config.PluginUse{Use: "storage/kv", Deps: map[string]any{"protocol": "protocol", "backend": "backend"}}
 	return map[string]any{"backend": backend, "protocol": protocol, "store": store, "pool": config.PluginUse{Use: "mempool/memory", Config: map[string]any{"maxTransactions": 10, "maxBytes": 16384}, Deps: map[string]any{"protocol": "protocol", "ledger": "store"}}, "executor": executor, "selector": config.PluginUse{Use: "builder/selector/fifo", Deps: map[string]any{"protocol": "protocol"}}, "builder": config.PluginUse{Use: "builder/basic", Config: map[string]any{"maxTransactionBytes": 16384}, Deps: map[string]any{"protocol": "protocol", "pool": "pool", "ledger": "store", "selector": "selector", "executor": "executor"}}, "host": config.PluginUse{Use: "node/coordinator", Deps: map[string]any{"protocol": "protocol", "builder": "builder", "ledger": "store", "executor": "executor", "pool": "pool"}}}
 }
 func defaultTransaction(t *testing.T, nonce uint64) core.Transaction {
@@ -59,12 +72,13 @@ func defaultTransaction(t *testing.T, nonce uint64) core.Transaction {
 }
 func TestProductionGraph(t *testing.T) {
 	ctx := context.Background()
-	graph := productionGraph(config.PluginUse{Use: "storage/memory"}, false)
+	graph := productionGraph(config.PluginUse{Use: "storage/backend/memory"}, false)
 	host, result, err := build.Build[core.ConsensusHost](ctx, graph, "host")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Instances) != 7 {
+	startLedger(t, ctx, result)
+	if len(result.Instances) != 8 {
 		t.Fatalf("duplicated shared dependencies: %d", len(result.Instances))
 	}
 	block, err := host.Propose(ctx)
@@ -95,7 +109,7 @@ func TestPersistentProductionGraph(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			path := filepath.Join(t.TempDir(), "chain.db")
-			graph := productionGraph(config.PluginUse{Use: "storage/kv", Config: map[string]any{"path": path}}, custom)
+			graph := productionGraph(config.PluginUse{Use: "storage/backend/bolt", Config: map[string]any{"path": path}}, custom)
 			var confirmed core.ID
 			var previous core.ID
 			for phase := 0; phase < 2; phase++ {
@@ -103,14 +117,7 @@ func TestPersistentProductionGraph(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				lifecycle, err := build.RequireByID[core.Lifecycle](result, "store", "store")
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := lifecycle.Start(ctx); err != nil {
-					t.Fatal(err)
-				}
-				t.Cleanup(func() { _ = lifecycle.Stop(context.Background()) })
+				lifecycle := startLedger(t, ctx, result)
 				pool, err := build.RequireByID[core.Mempool](result, "pool", "pool")
 				if err != nil {
 					t.Fatal(err)

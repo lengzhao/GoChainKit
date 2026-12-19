@@ -5,57 +5,29 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
-
 	"fmt"
-	"github.com/lengzhao/GoChainKit/node/assembly"
-	storage "github.com/lengzhao/GoChainKit/storage"
-	"github.com/lengzhao/GoChainKit/storage/admin"
-	"github.com/lengzhao/pluginkit"
-	"github.com/lengzhao/pluginkit/build"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/node/assembly"
+	"github.com/lengzhao/GoChainKit/storage/admin"
+	"github.com/lengzhao/pluginkit"
+	"github.com/lengzhao/pluginkit/build"
 )
 
 func TestUsageErrors(t *testing.T) {
-	for _, args := range [][]string{nil, {"unknown"}, {"migrate"}, {"verify"}, {"migrate", "--db", "x", "extra"}} {
+	for _, args := range [][]string{nil, {"unknown"}, {"verify"}, {"verify", "--config", "x", "extra"}} {
 		var u usageError
 		if err := run(context.Background(), args, &bytes.Buffer{}); !errors.As(err, &u) {
 			t.Fatalf("%v: %v", args, err)
 		}
 	}
 	var out bytes.Buffer
-	if err := run(context.Background(), []string{"help"}, &out); err != nil || !strings.Contains(out.String(), "migrate --db") {
+	if err := run(context.Background(), []string{"help"}, &out); err != nil || !strings.Contains(out.String(), "verify --config") {
 		t.Fatal(err, out.String())
-	}
-}
-
-// migrate must not touch anything when a previous backup or partial output
-// exists, and must leave the source in place when conversion fails.
-func TestMigrateRefusesLeftoversAndKeepsSource(t *testing.T) {
-	dir := t.TempDir()
-	db := filepath.Join(dir, "chain.db")
-	if err := os.WriteFile(db+".bak", nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := run(context.Background(), []string{"migrate", "--db", db}, &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), ".bak") {
-		t.Fatal("leftover backup ignored:", err)
-	}
-	os.Remove(db + ".bak")
-	// A database that is not format 2 fails conversion; the source stays.
-	if err := os.WriteFile(db, nil, 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := run(context.Background(), []string{"migrate", "--db", db}, &bytes.Buffer{}); err == nil {
-		t.Fatal("non-ledger source migrated")
-	}
-	if _, err := os.Stat(db); err != nil {
-		t.Fatal("source moved after failure:", err)
-	}
-	if _, err := os.Stat(db + ".bak"); err == nil {
-		t.Fatal("backup created after failure")
 	}
 }
 
@@ -121,6 +93,11 @@ func TestSnapshotCommandFailuresPreserveDestination(t *testing.T) {
 	}
 }
 
+type snapshotLedger interface {
+	auditable
+	admin.Exporter
+}
+
 func TestLiveBackupImportRoundTrip(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -150,7 +127,7 @@ func TestLiveBackupImportRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ledger, _, err := build.Build[*storage.KVStore](ctx, cfg.Plugins, "ledger")
+	ledger, _, err := build.Build[snapshotLedger](ctx, cfg.Plugins, "ledger")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,7 +177,7 @@ func TestLiveBackupImportRoundTrip(t *testing.T) {
 	if want := "\nhead " + hex.EncodeToString([]byte(head)) + "\n"; !strings.HasSuffix(verified.String(), want) {
 		t.Fatalf("verify output %q, want suffix %q", verified.String(), want)
 	}
-	restored, _, err := build.Build[*storage.KVStore](ctx, func() map[string]any {
+	restored, _, err := build.Build[snapshotLedger](ctx, func() map[string]any {
 		f, _ := os.Open(config)
 		defer f.Close()
 		c, e := assembly.Decode(f)
@@ -229,7 +206,7 @@ func TestLiveBackupImportRoundTrip(t *testing.T) {
 // Shard members with contracts (shard 12/16 wallet demo) build their ledger
 // over contract/vm and the neighbor service; verify could not open them.
 func TestVerifyBuildsContractShardLedgers(t *testing.T) {
-	for _, kind := range []string{"contract/vm", "replication/neighbor"} {
+	for _, kind := range []string{"contract/vm", "replication/neighbor", "storage/kv", "storage/backend/bolt"} {
 		if _, ok := pluginkit.Describe(kind); !ok {
 			t.Errorf("plugin %q not linked into gochainkit-storage", kind)
 		}

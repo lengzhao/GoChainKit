@@ -126,7 +126,7 @@ func getCanonical(tx capstorage.Reader, h uint64) (core.ID, error) {
 // branchView answers ancestry questions over branch records loaded on demand.
 // A stored view reads branchLinks and uses the canonical height index to jump
 // along the canonical chain, so every query costs O(side-branch length), not
-// O(height). A map view (tests, migration) has no canonical index and walks
+// O(height). A map view (tests) has no canonical index and walks
 // parent links. Records are cached for the view's lifetime; branch records are
 // immutable once published, so a view needs no lock across policy callbacks.
 type branchView struct {
@@ -437,72 +437,6 @@ func putIndex(tx capstorage.Writer, id core.ID, l branchLink, plan branchPlan, s
 		}
 	}
 	return nil
-}
-
-// buildBranchIndex derives branchLinks and canonical in w from the branch
-// records and head of a format-2 or format-3 database read through r (r and w
-// may be the same transaction). It checks structure only (one genesis,
-// parents present, no cycles); policy fields are copied and audited by Start
-// and VerifyAll. Used by migration and format-3 snapshot restore.
-func buildBranchIndex(ctx context.Context, r capstorage.Reader, w capstorage.Writer) (int, error) {
-	if has, e := r.HasNamespace("branches"); e != nil || !has {
-		return 0, e
-	}
-	// Keep only the light fields so memory is O(blocks), not O(history bytes).
-	graph := map[core.ID]branchNode{}
-	counts := map[core.ID][2]uint64{}
-	if e := eachKey(ctx, r, "branches", func(k []byte) error {
-		var n branchNode
-		if e := get(r, "branches", k, &n); e != nil {
-			return e
-		}
-		graph[core.ID(k)] = branchNode{Parent: n.Parent, Score: n.Score, Finalized: n.Finalized}
-		counts[core.ID(k)] = [2]uint64{uint64(len(n.Prepared.Transactions)), uint64(len(n.Prepared.Receipts))}
-		return nil
-	}); e != nil {
-		return 0, e
-	}
-	var head core.ID
-	if e := get(r, "meta", []byte("head"), &head); e != nil {
-		return 0, e
-	}
-	v := mapView(graph)
-	for _, ns := range []string{linksNS, canonicalNS} {
-		if has, e := w.HasNamespace(ns); e != nil {
-			return 0, e
-		} else if !has {
-			if e := w.CreateNamespace(ns); e != nil {
-				return 0, e
-			}
-		}
-	}
-	roots := 0
-	for id := range graph {
-		l, e := v.link(id)
-		if e != nil {
-			return 0, fmt.Errorf("branch %x: %w", []byte(id), e)
-		}
-		if l.Parent == "" {
-			roots++
-		}
-		l.Txs, l.Receipts = counts[id][0], counts[id][1]
-		if e := w.Put(linksNS, []byte(id), encodeLink(l)); e != nil {
-			return 0, e
-		}
-	}
-	if roots != 1 {
-		return 0, fmt.Errorf("branch graph has %d roots", roots)
-	}
-	path, e := branchPath(graph, head)
-	if e != nil {
-		return 0, e
-	}
-	for _, id := range path {
-		if e := w.Put(canonicalNS, heightKey(v.links[id].Height), []byte(id)); e != nil {
-			return 0, e
-		}
-	}
-	return len(graph), nil
 }
 
 // eachKey visits the keys of ns in order, paging keys when the backend offers

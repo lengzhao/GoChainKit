@@ -5,6 +5,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"testing"
+	"time"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
@@ -23,8 +26,7 @@ import (
 	replication "github.com/lengzhao/GoChainKit/replication"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	"github.com/lengzhao/GoChainKit/tests/routertest"
-	"testing"
-	"time"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 )
 
 func TestAuthorityObserverAndOwner(t *testing.T) {
@@ -70,7 +72,7 @@ func TestAuthorityShutdownPreservesCommittedFailure(t *testing.T) {
 	keys.Create(ctx, "consensus", key)
 	signer, _ := custody.New(custody.Config{KeyID: "consensus"}, custody.Deps{Store: keys})
 	producer, _ := seal.NewSealer(seal.SealerConfig{Clock: clock}, seal.SealerDeps{Rule: rule, Signer: signer})
-	ledger, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	ledger, _ := testledger.Open(storage.KVDeps{Protocol: p})
 	base, _ := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 10, MaxBytes: 4096}, mempool.Deps{Protocol: p})
 	failure := errors.New("cleanup failed")
 	pool := &barrierCleanupPool{Mempool: base, entered: make(chan struct{}), release: make(chan struct{}), err: failure}
@@ -128,7 +130,7 @@ func TestAuthoritySlotBoundaryContinues(t *testing.T) {
 	keys.Create(ctx, "consensus", key)
 	signer, _ := custody.New(custody.Config{KeyID: "consensus"}, custody.Deps{Store: keys})
 	producer, _ := seal.NewSealer(seal.SealerConfig{Clock: clock}, seal.SealerDeps{Rule: rule, Signer: signer})
-	ledger, _ := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	ledger, _ := testledger.Open(storage.KVDeps{Protocol: p})
 	pool, _ := mempool.NewMemory(mempool.MemoryConfig{MaxTransactions: 10, MaxBytes: 4096}, mempool.Deps{Protocol: p})
 	ex, _ := composed.NewExecutor(p, ledger)
 	sel, _ := selector.NewFIFO(selector.FIFOConfig{}, selector.Deps{Protocol: p})

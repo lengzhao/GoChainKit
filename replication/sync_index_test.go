@@ -13,13 +13,13 @@ import (
 
 // readCounter counts block reads and keeps the ledger's chain.AncestorIndex.
 type readCounter struct {
-	*storage.MemoryStore
+	*storage.KVStore
 	reads *int
 }
 
 func (l readCounter) Block(ctx context.Context, id core.ID) (core.Block, error) {
 	*l.reads++
-	return l.MemoryStore.Block(ctx, id)
+	return l.KVStore.Block(ctx, id)
 }
 
 // walkOnly hides chain.AncestorIndex, forcing the cached walk.

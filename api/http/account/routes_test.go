@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
 	accountapi "github.com/lengzhao/GoChainKit/api/http/account"
@@ -45,7 +47,7 @@ func setup(t *testing.T, name string) (modelcap.Provider, *api.Service) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	ledger, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	ledger, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -143,7 +145,7 @@ func (l closingLedger) Snapshot(ctx context.Context, id core.ID) (core.StateRead
 }
 func TestCloseFaultCannotBeReportedAsMissing(t *testing.T) {
 	p := testprotocol.New("http")
-	l, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	l, e := testledger.Open(storage.KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}

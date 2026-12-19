@@ -3,7 +3,6 @@ package poa
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"os"
 	"sync"
@@ -333,9 +332,6 @@ func (v *Voter) serve(ctx context.Context, _ string, raw []byte) ([]byte, error)
 	}
 	return []byte{}, nil
 }
-
-// errStale marks votes outside the retained window; they are dropped quietly.
-var errStale = errors.New("vote outside retained window")
 
 // Receive verifies and records a vote from any source. It reports whether the
 // vote was new (and therefore worth relaying).

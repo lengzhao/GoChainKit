@@ -4,6 +4,9 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"path/filepath"
+	"testing"
+
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
@@ -11,8 +14,6 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
-	"path/filepath"
-	"testing"
 )
 
 func powChild(t *testing.T, p consensuscap.WorkProtocol, s chaincap.BranchLedger, parent core.ID, nonce uint64, value string) (core.Block, core.ExecutionResult) {
@@ -64,7 +65,7 @@ func TestPoWBranchStateAndDurability(t *testing.T) {
 			var s chaincap.BranchLedger
 			path := filepath.Join(t.TempDir(), "pow.db")
 			if kind == "memory" {
-				v, e := NewMemory(MemoryConfig{}, Deps{Protocol: p})
+				v, e := openMemory(KVDeps{Protocol: p})
 				if e != nil {
 					t.Fatal(e)
 				}

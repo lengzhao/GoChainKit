@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	"github.com/lengzhao/GoChainKit/api"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
@@ -25,7 +27,7 @@ func TestAddressBalanceAnchoredAndPaged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ledger, err := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p})
+	ledger, err := testledger.Open(storage.KVDeps{Protocol: p})
 	if err != nil {
 		t.Fatal(err)
 	}

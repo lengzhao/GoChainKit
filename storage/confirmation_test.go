@@ -3,14 +3,15 @@ package storage
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"sync"
+	"testing"
+
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/query"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
-	"path/filepath"
-	"sync"
-	"testing"
 )
 
 func TestConfirmationAtomicDuringReorganization(t *testing.T) {
@@ -23,7 +24,7 @@ func TestConfirmationAtomicDuringReorganization(t *testing.T) {
 				query.ConfirmationReader
 			}
 			if kind == "memory" {
-				s, _ = NewMemory(MemoryConfig{}, Deps{Protocol: p})
+				s, _ = openMemory(KVDeps{Protocol: p})
 			} else {
 				b, _ := NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, filepath.Join(t.TempDir(), "c.db")), Protocol: p})
 				if err := b.Start(ctx); err != nil {

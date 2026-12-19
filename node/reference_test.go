@@ -6,6 +6,8 @@ import (
 	"crypto/ed25519"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/tests/testledger"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -41,7 +43,7 @@ func TestReferenceCoordinatorFreezesAndCommits(t *testing.T) {
 	}
 	defer archive.Stop(ctx)
 	local, _ := materializer.New(materializer.Config{}, materializer.Deps{Protocol: p, References: p, Sources: []bodycap.TransactionSource{archive}})
-	ledger, e := storage.NewMemory(storage.MemoryConfig{}, storage.Deps{Protocol: p, Archive: archive, Materializer: local})
+	ledger, e := testledger.Open(storage.KVDeps{Protocol: p, Archive: archive, Materializer: local})
 	if e != nil {
 		t.Fatal(e)
 	}

@@ -2,13 +2,14 @@ package storage
 
 import (
 	"context"
+	"math/big"
+	"path/filepath"
+	"testing"
+
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
-	"math/big"
-	"path/filepath"
-	"testing"
 )
 
 type workFormat struct{ *testprotocol.Format }
@@ -31,7 +32,7 @@ func TestBranchReorg(t *testing.T) {
 			var s chaincap.BranchLedger
 			path := filepath.Join(t.TempDir(), "branches.db")
 			if backend == "memory" {
-				s, _ = NewMemory(MemoryConfig{}, Deps{Protocol: p})
+				s, _ = openMemory(KVDeps{Protocol: p})
 			} else {
 				v, _ := NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})
 				if e := v.Start(ctx); e != nil {

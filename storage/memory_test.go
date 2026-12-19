@@ -3,15 +3,28 @@ package storage
 import (
 	"context"
 	"errors"
+	"testing"
+
 	"github.com/lengzhao/GoChainKit/core"
 	protocol "github.com/lengzhao/GoChainKit/protocol/kv"
-	"testing"
+	"github.com/lengzhao/GoChainKit/storage/backend"
 )
 
+func openMemory(d KVDeps) (*KVStore, error) {
+	d.Backend = backend.NewMemory()
+	s, err := NewKV(KVConfig{}, d)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.Start(context.Background()); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
 func TestCommitAndIsolation(t *testing.T) {
 	ctx := context.Background()
 	p, _ := protocol.New(protocol.Config{ChainID: "dev"})
-	s, e := NewMemory(MemoryConfig{}, Deps{Protocol: p})
+	s, e := openMemory(KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -45,11 +58,11 @@ func TestCommitAndIsolation(t *testing.T) {
 
 func TestMemoryLedgerIdentity(t *testing.T) {
 	p, _ := protocol.New(protocol.Config{ChainID: "identity"})
-	a, e := NewMemory(MemoryConfig{}, Deps{Protocol: p})
+	a, e := openMemory(KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}
-	b, e := NewMemory(MemoryConfig{}, Deps{Protocol: p})
+	b, e := openMemory(KVDeps{Protocol: p})
 	if e != nil {
 		t.Fatal(e)
 	}

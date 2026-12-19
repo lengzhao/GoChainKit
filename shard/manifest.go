@@ -8,7 +8,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"math/bits"
@@ -428,17 +427,6 @@ func (m *Manifest) PlatformID() [32]byte {
 func (m *Manifest) Network(shard uint64) string {
 	id := m.PlatformID()
 	return "gck-shard/" + hex.EncodeToString(id[:]) + "/" + strconv.FormatUint(shard, 10)
-}
-
-// Home is the legacy address-to-shard mapping of protocol v1 over a dense
-// 1..N platform. Accounts are per chain now; only test tooling (probe,
-// isolation) calls it, never consensus or validation.
-func (m *Manifest) Home(a assetcap.Address) uint64 {
-	count := uint64(len(m.Shards))
-	if count == 0 {
-		return 0
-	}
-	return 1 + binary.BigEndian.Uint64(a[:8])%count
 }
 
 // Shard returns shard id, or an error when it is not registered.

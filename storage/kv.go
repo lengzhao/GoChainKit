@@ -21,17 +21,7 @@ import (
 
 var buckets = []string{"meta", "blocks", "stateRoots", "nodes", "transactions", "receipts", "roots", "results"}
 
-// ErrNeedsMigration rejects a format 2, 3 or 4 database; it must be converted
-// offline before this version can open it.
-var ErrNeedsMigration = errors.New("storage format 2, 3 or 4 requires migration to format 5: run gochainkit-storage migrate")
-
-// storageFormat 3 stores state as a content-addressed tree (nodes) with one
-// root per block (stateRoots) instead of a full snapshot per block. Format 4
-// adds the branch ledger's derived link and canonical height indexes
-// (links.go). Format 5 drops the branch ledger's "branches" records, which
-// duplicated the block, root, state root and result records and the link
-// fields: a branch record is assembled from those by block ID (loadBranch).
-// Linear ledgers are laid out as in format 3.
+// Only the current ledger format is supported.
 const storageFormat = "5"
 
 type KVConfig struct {
@@ -101,7 +91,7 @@ func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	if e != nil {
 		return nil, e
 	}
-	policy, e := resolvePolicy(Deps{Protocol: d.Protocol, Policy: d.Policy})
+	policy, e := resolvePolicy(d)
 	if e != nil {
 		return nil, e
 	}
@@ -210,9 +200,6 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 			format, e := tx.Get("meta", []byte("format"))
 			if e != nil {
 				return e
-			}
-			if bytes.Equal(format, []byte("2")) || bytes.Equal(format, []byte("3")) || bytes.Equal(format, []byte("4")) {
-				return ErrNeedsMigration
 			}
 			if !bytes.Equal(format, []byte(storageFormat)) {
 				return fmt.Errorf("unsupported storage format")

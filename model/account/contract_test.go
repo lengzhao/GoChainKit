@@ -715,7 +715,6 @@ func TestCodecAndBinding(t *testing.T) {
 func TestShardedContractRouting(t *testing.T) {
 	ctx := context.Background()
 	platform := bytes.Repeat([]byte{4}, 32)
-	const count = 2
 	net := account.ShardNetwork(platform, 1)
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	sender := asset.AddressOf(key.Public().(ed25519.PublicKey))

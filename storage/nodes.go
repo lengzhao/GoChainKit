@@ -89,20 +89,6 @@ func (s *nodeStore) add(id statetree.NodeID, enc []byte) {
 	}
 }
 
-// overlayStore lets an uncommitted change set read its own new nodes, e.g.
-// when validating a prepared state before it is written.
-type overlayStore struct {
-	base  statetree.Store
-	nodes map[statetree.NodeID][]byte
-}
-
-func (o overlayStore) Node(ctx context.Context, id statetree.NodeID) ([]byte, error) {
-	if enc, ok := o.nodes[id]; ok {
-		return enc, nil
-	}
-	return o.base.Node(ctx, id)
-}
-
 // putNodes writes new nodes inside a ledger transaction.
 func putNodes(tx capstorage.Writer, nodes map[statetree.NodeID][]byte) error {
 	for id, enc := range nodes {

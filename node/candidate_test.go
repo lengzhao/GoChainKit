@@ -4,19 +4,21 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"testing"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
 	pool "github.com/lengzhao/GoChainKit/mempool"
 	kv "github.com/lengzhao/GoChainKit/protocol/kv"
 	store "github.com/lengzhao/GoChainKit/storage"
-	"testing"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 )
 
 func TestKVStaleNonceCandidateConflictsBeforeExecution(t *testing.T) {
 	ctx := context.Background()
 	p, _ := kv.New(kv.Config{ChainID: "dev"})
-	ledger, _ := store.NewMemory(store.MemoryConfig{}, store.Deps{Protocol: p})
+	ledger, _ := testledger.Open(store.KVDeps{Protocol: p})
 	m, _ := pool.NewMemory(pool.MemoryConfig{MaxTransactions: 10, MaxBytes: 4096}, pool.Deps{Protocol: p})
 	tx := kv.Transaction{ChainID: "dev", Nonce: 1, Key: []byte("k"), Value: []byte("v")}
 	if err := tx.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); err != nil {

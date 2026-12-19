@@ -3,12 +3,13 @@ package storage
 import (
 	"context"
 	"errors"
+	"path/filepath"
+	"testing"
+
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
-	"path/filepath"
-	"testing"
 )
 
 func TestExplicitDeletionAndEmptyValue(t *testing.T) {
@@ -20,7 +21,7 @@ func TestExplicitDeletionAndEmptyValue(t *testing.T) {
 			var s core.Ledger
 			open := func() core.Ledger {
 				if !disk {
-					v, e := NewMemory(MemoryConfig{}, Deps{Protocol: p})
+					v, e := openMemory(KVDeps{Protocol: p})
 					if e != nil {
 						t.Fatal(e)
 					}
@@ -104,7 +105,7 @@ func TestDeletionSurvivesBranchReorgAndRecovery(t *testing.T) {
 				}
 				s = v
 			} else {
-				v, e := NewMemory(MemoryConfig{}, Deps{Protocol: p, Policy: policy})
+				v, e := openMemory(KVDeps{Protocol: p, Policy: policy})
 				if e != nil {
 					t.Fatal(e)
 				}

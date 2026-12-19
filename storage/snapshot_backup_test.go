@@ -177,7 +177,7 @@ func (boundedSnapshotWriter) Write(p []byte) (int, error) {
 func TestRestoreRejectsChecksumValidEmptyLedger(t *testing.T) {
 	var archive bytes.Buffer
 	archive.WriteString(snapshotMagic)
-	archive.Write([]byte{0, 0, 0, 1, '3', 0}) // format field followed by end record
+	archive.Write([]byte{0, 0, 0, 1, storageFormat[0], 0}) // format field followed by end record
 	sum := sha256.Sum256(archive.Bytes())
 	archive.Write(sum[:])
 	dest := filepath.Join(t.TempDir(), "must-not-initialize.db")
@@ -189,6 +189,19 @@ func TestRestoreRejectsChecksumValidEmptyLedger(t *testing.T) {
 	}
 }
 
+func TestRestoreRejectsOldFormats(t *testing.T) {
+	for _, format := range []byte{'3', '4'} {
+		data := append([]byte(snapshotMagic), 0, 0, 0, 1, format)
+		path := filepath.Join(t.TempDir(), "old.db")
+		err := RestoreSnapshot(context.Background(), bytes.NewReader(data), path, KVDeps{Protocol: mustProtocol("dev")})
+		if err == nil || err.Error() != "unsupported snapshot storage format" {
+			t.Fatalf("format %c: %v", format, err)
+		}
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("published old snapshot")
+		}
+	}
+}
 func TestRestoreRejectsUnsupportedVersionAndOversizedField(t *testing.T) {
 	for name, data := range map[string][]byte{
 		"version":  []byte("GCKSNAP2"),

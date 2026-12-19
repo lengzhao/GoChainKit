@@ -2,10 +2,11 @@ package storage
 
 import (
 	"context"
-	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
-	"github.com/lengzhao/GoChainKit/tests/testbackend"
 	"path/filepath"
 	"testing"
+
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
@@ -88,7 +89,7 @@ func TestBranchReorgReindexesSharedTransaction(t *testing.T) {
 			p := workFormat{testprotocol.New("shared-index")}
 			var s chaincap.BranchLedger
 			if backend == "memory" {
-				s, _ = NewMemory(MemoryConfig{}, Deps{Protocol: p})
+				s, _ = openMemory(KVDeps{Protocol: p})
 			} else {
 				b, _ := NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, filepath.Join(t.TempDir(), "ledger.db")), Protocol: p})
 				if err := b.Start(ctx); err != nil {

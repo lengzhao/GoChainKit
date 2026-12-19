@@ -3,14 +3,15 @@ package storage
 import (
 	"context"
 	"errors"
-	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
-	"github.com/lengzhao/GoChainKit/common/statetree"
-	"github.com/lengzhao/GoChainKit/tests/testbackend"
-	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"path/filepath"
 	"reflect"
 	"testing"
 	"time"
+
+	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
+	"github.com/lengzhao/GoChainKit/common/statetree"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -170,7 +171,7 @@ func TestPruneAllowsReorgAboveFinality(t *testing.T) {
 	ctx := context.Background()
 	p := linearFormat{testprotocol.New("prune-reorg")}
 	policy := delayedFinalityPolicy{heightPolicy{p: p}}
-	s, err := NewMemory(MemoryConfig{}, Deps{Protocol: p, Policy: policy})
+	s, err := openMemory(KVDeps{Protocol: p, Policy: policy})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,11 +318,11 @@ func TestPruneRemovesExpiredSideBranchWhenBothOptIn(t *testing.T) {
 
 func TestPruneCancellationWhileWaitingForImport(t *testing.T) {
 	p := linearFormat{testprotocol.New("prune-wait")}
-	s, e := NewMemory(MemoryConfig{}, Deps{Protocol: p, Policy: heightPolicy{p: p, final: true}})
+	s, e := openMemory(KVDeps{Protocol: p, Policy: heightPolicy{p: p, final: true}})
 	if e != nil {
 		t.Fatal(e)
 	}
-	s.kv.pruneMu.RLock()
+	s.pruneMu.RLock()
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	done := make(chan error, 1)
@@ -332,18 +333,18 @@ func TestPruneCancellationWhileWaitingForImport(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	case <-time.After(time.Second):
-		s.kv.pruneMu.RUnlock()
+		s.pruneMu.RUnlock()
 		<-done
 		t.Fatal("prune ignored cancellation while waiting")
 	}
-	s.kv.pruneMu.RUnlock()
+	s.pruneMu.RUnlock()
 }
 
 func TestPruneRetainsSideBlocksWithoutProtocolPromise(t *testing.T) {
 	ctx := context.Background()
 	p := linearFormat{testprotocol.New("prune-no-promise")}
 	policy := pruneSafePolicy{heightPolicy{p: p, final: true}}
-	s, e := NewMemory(MemoryConfig{}, Deps{Protocol: p, Policy: policy})
+	s, e := openMemory(KVDeps{Protocol: p, Policy: policy})
 	if e != nil {
 		t.Fatal(e)
 	}
