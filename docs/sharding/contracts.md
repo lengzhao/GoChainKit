@@ -14,7 +14,7 @@
 
 ## 2. 跨链基础库 `contract/crosschain`
 
-合约直接 `import "github.com/lengzhao/GoChainKit/contract/crosschain"`。vm 只编译单个源文件，也不允许包级变量，所以 `contract.Compile` 会把库链接进源码：`crosschain.F(...)` 改写为未导出函数 `crosschainF(...)`。未导出函数不会进入 ABI。链接结果属于编译源码，因此也被代码地址覆盖。
+合约直接 `import "github.com/lengzhao/GoChainKit/contract/crosschain"`。vm 只编译单个源文件，也不允许包级变量，所以 `compiler.Compile` 会把库链接进源码：`crosschain.F(...)` 改写为未导出函数 `crosschainF(...)`。未导出函数不会进入 ABI。链接结果属于编译源码，因此也被代码地址覆盖。
 
 | 函数 | 含义 |
 | --- | --- |

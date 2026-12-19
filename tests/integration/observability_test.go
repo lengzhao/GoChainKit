@@ -3,7 +3,6 @@ package integration
 import (
 	"bytes"
 	"context"
-	apihttp "github.com/lengzhao/GoChainKit/api/http"
 	"io"
 	"net/http"
 	"os"
@@ -15,10 +14,12 @@ import (
 	"testing"
 	"time"
 
+	apihttp "github.com/lengzhao/GoChainKit/api/http"
 	network "github.com/lengzhao/GoChainKit/network"
 	"github.com/lengzhao/GoChainKit/node/assembly"
 	"github.com/lengzhao/GoChainKit/node/devnet"
 	"github.com/lengzhao/GoChainKit/node/devnet/authority"
+	"github.com/lengzhao/GoChainKit/node/devnet/utxopow"
 	"github.com/lengzhao/pluginkit/build"
 	"gopkg.in/yaml.v3"
 )
@@ -267,7 +268,7 @@ func TestPresetsExportCoreMetrics(t *testing.T) {
 		{"native-bitcoin", preset("native-bitcoin.yaml"), true, "pow", []string{"chain.db"}, false},
 		{"native-evm", preset("native-evm.yaml"), true, "pow", []string{"chain.db"}, false},
 		{"devnet-template", func(t *testing.T, dir string) map[string]any {
-			m, e := devnet.Initialize(context.Background(), devnet.Config{Directory: filepath.Join(dir, "devnet"), DataRoot: filepath.Join(dir, "devnet-data")})
+			m, e := devnet.Initialize(context.Background(), devnet.Config{Profile: utxopow.Name, Directory: filepath.Join(dir, "devnet"), DataRoot: filepath.Join(dir, "devnet-data")})
 			if e != nil {
 				t.Fatal(e)
 			}

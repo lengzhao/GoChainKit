@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
-	"github.com/lengzhao/GoChainKit/node/devnet"
 	"os"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/client/httpapi"
+	"github.com/lengzhao/GoChainKit/node/devnet"
+	"github.com/lengzhao/GoChainKit/node/devnet/utxopow"
 )
 
 func main() {
@@ -25,6 +27,7 @@ func run() error {
 		args = args[1:]
 	}
 	flags := flag.NewFlagSet(command, flag.ContinueOnError)
+	profile := flags.String("profile", utxopow.Name, "development network profile")
 	directory := flags.String("directory", "/network", "network configuration directory")
 	data := flags.String("data-root", "/data", "node data root")
 	apiListen := flags.String("api-listen", "127.0.0.1:8080", "generated public API listen address")
@@ -39,13 +42,13 @@ func run() error {
 	defer cancel()
 	switch command {
 	case "init":
-		m, err := devnet.Initialize(ctx, devnet.Config{Directory: *directory, DataRoot: *data, APIListen: *apiListen})
+		m, err := devnet.Initialize(ctx, devnet.Config{Profile: *profile, Directory: *directory, DataRoot: *data, APIListen: *apiListen})
 		if err != nil {
 			return err
 		}
 		return json.NewEncoder(os.Stdout).Encode(m)
 	case "health":
-		client, err := wallet.NewClient(*endpoint)
+		client, err := httpapi.New(*endpoint)
 		if err != nil {
 			return err
 		}

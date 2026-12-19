@@ -1,18 +1,15 @@
 package wallet
 
 import (
-	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"encoding/json"
+	"testing"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	utxoapi "github.com/lengzhao/GoChainKit/cap/query/utxo"
 	"github.com/lengzhao/GoChainKit/common/asset"
-	"github.com/lengzhao/GoChainKit/keystore"
 	"github.com/lengzhao/GoChainKit/model/utxo"
-	"net/http"
-	"net/http/httptest"
-	"testing"
 )
 
 func TestBuildTransferSelectsMatureCoinsChangeAndFee(t *testing.T) {
@@ -24,7 +21,12 @@ func TestBuildTransferSelectsMatureCoinsChangeAndFee(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := utxo.Unwrap(tx)
+	engine, _ := utxo.New(utxo.Config{Network: "dev"})
+	decoded, err := engine.DecodeTransaction(tx.Data)
+	if err != nil || tx.ID != hex.EncodeToString([]byte(decoded.ID())) {
+		t.Fatal("invalid signed transfer", err)
+	}
+	raw, err := utxo.Unwrap(decoded)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,27 +41,6 @@ func TestBuildTransferSelectsMatureCoinsChangeAndFee(t *testing.T) {
 	coins[1].TransactionID = "bad"
 	if _, err = BuildTransfer("dev", key, to, 1, 0, coins); err == nil {
 		t.Fatal("bad outpoint accepted")
-	}
-}
-func TestWalletKeysExclusiveAndValidated(t *testing.T) {
-	ctx := context.Background()
-	store := keystore.NewMemory()
-	address, err := Create(ctx, store, "wallet")
-	if err != nil {
-		t.Fatal(err)
-	}
-	key, err := Load(ctx, store, "wallet")
-	if err != nil || address != asset.AddressOf(key[32:]) {
-		t.Fatal(address, err)
-	}
-	if _, err = Create(ctx, store, "wallet"); err == nil {
-		t.Fatal("overwrote wallet")
-	}
-	if err = store.Create(ctx, "bad", []byte{1}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err = Load(ctx, store, "bad"); err == nil {
-		t.Fatal("malformed key accepted")
 	}
 }
 
@@ -84,37 +65,5 @@ func TestSignEncodedTransactionForOfflineSubmission(t *testing.T) {
 	}
 	if _, err = SignEncoded(key, make([]byte, (1<<20)+1)); err == nil {
 		t.Fatal("oversized input accepted")
-	}
-}
-func TestClientAnchorsPaginationAndRejectsWrongOwner(t *testing.T) {
-	owner := assetcap.Address{1}
-	calls := 0
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
-		if calls == 2 && r.URL.Query().Get("at") != "abcd" {
-			t.Error("unanchored second page")
-		}
-		b := utxoapi.UTXOBalance{At: "abcd", Address: hex.EncodeToString(owner[:]), Height: 3, Coins: []utxoapi.UTXOWireCoin{{Amount: 1}}}
-		if calls == 1 {
-			b.NextOffset = 1
-		}
-		json.NewEncoder(w).Encode(b)
-	}))
-	defer server.Close()
-	client, err := NewClient(server.URL)
-	if err != nil {
-		t.Fatal(err)
-	}
-	b, err := client.Balance(context.Background(), owner)
-	if err != nil || len(b.Coins) != 2 {
-		t.Fatal(b, err)
-	}
-	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(utxoapi.UTXOBalance{Address: "wrong"})
-	}))
-	defer bad.Close()
-	client, _ = NewClient(bad.URL)
-	if _, err = client.Balance(context.Background(), owner); err == nil {
-		t.Fatal("wrong owner response accepted")
 	}
 }

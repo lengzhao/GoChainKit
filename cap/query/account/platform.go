@@ -1,16 +1,11 @@
-package gateway
+package account
 
 import (
-	"encoding/base64"
 	"encoding/hex"
-	"errors"
 	"fmt"
-
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/model/account"
 )
 
 // Platform is what a wallet needs to sign for and route to every shard.
@@ -21,25 +16,10 @@ type Platform struct {
 }
 
 type PlatformShard struct {
-	ID      uint64    `json:"id"`
-	Network string    `json:"network"`
-	Chain   string    `json:"chain"` // hex ShardChainID, the signing domain
-	Fees    ChainFees `json:"fees"`
-}
-
-// ChainFees is one chain's fee table entry (protocol.md 各链独立定价): the
-// minimum Fee of a local and a cross-shard transfer and the contract gas
-// price, in force from local height From. Only the executing chain charges.
-type ChainFees = account.FeeRule
-
-// Quote is the minimum Fee of t on chain shard: the chain's transfer or
-// cross-shard minimum, or GasLimit × gas price for contracts.
-func (p *Platform) Quote(shard uint64, t account.Transaction) (assetcap.Amount, error) {
-	ps, ok := p.Shard(shard)
-	if !ok {
-		return assetcap.Amount{}, fmt.Errorf("shard %d not in platform (shards %v)", shard, p.IDs())
-	}
-	return account.MinimumFee(t, ps.Fees, account.DefaultGasSchedule.GasPrice)
+	ID      uint64           `json:"id"`
+	Network string           `json:"network"`
+	Chain   string           `json:"chain"` // hex ShardChainID, the signing domain
+	Fees    assetcap.FeeRule `json:"fees"`
 }
 
 func (p *Platform) Validate() error {
@@ -100,20 +80,4 @@ type Signed struct {
 	Nonce     uint64          `json:"nonce"`
 	Contract  string          `json:"contract,omitempty"` // deploy: the contract's 32-byte address
 	Data      string          `json:"data"`               // base64 canonical transaction
-}
-
-// Transaction decodes the signed transaction.
-func (s Signed) Transaction() (account.Transaction, error) {
-	data, e := base64.StdEncoding.DecodeString(s.Data)
-	if e != nil {
-		return account.Transaction{}, fmt.Errorf("signed transaction data: %w", e)
-	}
-	var t account.Transaction
-	if e = wirecodec.Unmarshal(data, &t); e != nil {
-		return account.Transaction{}, fmt.Errorf("signed transaction data: %w", e)
-	}
-	if s.Shard == 0 || t.Shard == nil || *t.Shard != s.Shard {
-		return account.Transaction{}, errors.New("signed transaction: shard does not match its data")
-	}
-	return t, nil
 }

@@ -17,6 +17,7 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/model"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/GoChainKit/contract"
+	"github.com/lengzhao/GoChainKit/contract/compiler"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/storage/journal"
 )
@@ -79,7 +80,7 @@ func compile(t *testing.T, source string) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := contract.Compile(context.Background(), source, dir)
+	p, err := compiler.Compile(context.Background(), source, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,14 +6,18 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
-	"github.com/lengzhao/GoChainKit/common/asset"
-	"github.com/lengzhao/GoChainKit/keystore"
-	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
 	"io"
 	"os"
 	"strings"
 	"time"
+
+	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
+	utxoclient "github.com/lengzhao/GoChainKit/client/utxo"
+	"github.com/lengzhao/GoChainKit/common/asset"
+	"github.com/lengzhao/GoChainKit/keystore"
+	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	secret "github.com/lengzhao/GoChainKit/keystore/secret"
+	wallet "github.com/lengzhao/GoChainKit/wallet/utxo"
 )
 
 func main() {
@@ -52,13 +56,17 @@ func run(args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	print := func(v any) error { return json.NewEncoder(os.Stdout).Encode(v) }
-	client, err := wallet.NewClient(*endpoint)
-	if err != nil {
-		return err
+	var client *utxoclient.Client
+	if command != "create" && command != "address" && command != "sign" {
+		c, err := utxoclient.NewClient(*endpoint)
+		if err != nil {
+			return err
+		}
+		client = c
 	}
 	if command == "status" {
 		var out any
-		if err = client.Request(ctx, "GET", "/v1/chain/head", nil, &out); err != nil {
+		if err := client.Request(ctx, "GET", "/v1/chain/head", nil, &out); err != nil {
 			return err
 		}
 		return print(out)
@@ -69,13 +77,13 @@ func run(args []string) error {
 			return fmt.Errorf("transaction ID must be 64 hex characters")
 		}
 		var out any
-		if err = client.Request(ctx, "GET", "/v1/transactions/"+strings.ToLower(*transaction), nil, &out); err != nil {
+		if err := client.Request(ctx, "GET", "/v1/transactions/"+strings.ToLower(*transaction), nil, &out); err != nil {
 			return err
 		}
 		return print(out)
 	}
 	if command == "balance" && *address != "" {
-		owner, err := wallet.ParseAddress(*address)
+		owner, err := asset.ParseAddress(*address)
 		if err != nil {
 			return err
 		}
@@ -85,18 +93,18 @@ func run(args []string) error {
 		}
 		return print(out)
 	}
-	store, err := keystore.NewEncryptedFile(keystore.FileConfig{Directory: *directory}, wallet.EnvironmentSecret{})
+	store, err := keystore.NewEncryptedFile(keystore.FileConfig{Directory: *directory}, secret.Default())
 	if err != nil {
 		return err
 	}
 	if command == "create" {
-		owner, err := wallet.Create(ctx, store, keycap.ID(*id))
+		owner, err := suite.CreateAddress(ctx, store, keycap.ID(*id))
 		if err != nil {
 			return err
 		}
 		return print(map[string]string{"address": hex.EncodeToString(owner[:])})
 	}
-	key, err := wallet.Load(ctx, store, keycap.ID(*id))
+	key, err := suite.Load(ctx, store, keycap.ID(*id))
 	if err != nil {
 		return err
 	}
@@ -123,11 +131,23 @@ func run(args []string) error {
 		}
 		return print(out)
 	}
-	to, err := wallet.ParseAddress(*address)
+	to, err := asset.ParseAddress(*address)
 	if err != nil {
 		return err
 	}
-	out, err := client.Send(ctx, key, to, *amount, *fee)
+	network, err := client.Network(ctx)
+	if err != nil {
+		return err
+	}
+	balance, err := client.Balance(ctx, owner)
+	if err != nil {
+		return err
+	}
+	signed, err := wallet.BuildTransfer(network, key, to, *amount, *fee, balance.Coins)
+	if err != nil {
+		return err
+	}
+	out, err := client.Submit(ctx, signed.ID, signed.Data)
 	if err != nil {
 		return err
 	}

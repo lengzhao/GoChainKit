@@ -74,8 +74,8 @@ values, filesystem paths, tokens or raw dependency errors belong in entries.
 HTTP query contracts live in `cap/query/{account,bitcoin,evm,utxo}`. Existing model
 query types are aliases of those DTOs, retaining their fields and JSON encoding;
 HTTP adapters accept capabilities of the active model rather than its concrete
-engine pointer. UTXO wallet callers update the import from `keystore/wallet` to
-`model/utxo/wallet`. Shared asset and state-tree helpers live in
+engine pointer. UTXO signing lives in `wallet/utxo`. Balance queries and
+submission live in `client/utxo`. Shared asset and state-tree helpers live in
 `common/asset` and `common/statetree`. OS metrics belong to
 `api/http/ops/resource`. The branch policy/state formats and query wire formats are
 unchanged; storage accepts BranchPolicy via cap/chain instead of constructing

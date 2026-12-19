@@ -31,19 +31,22 @@ import (
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
+	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	accountclient "github.com/lengzhao/GoChainKit/client/account"
 	"github.com/lengzhao/GoChainKit/client/gateway"
 	"github.com/lengzhao/GoChainKit/cmd/amountcli"
-	"github.com/lengzhao/GoChainKit/contract"
+	asset "github.com/lengzhao/GoChainKit/common/asset"
+	"github.com/lengzhao/GoChainKit/contract/compiler"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/keystore"
+	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	secret "github.com/lengzhao/GoChainKit/keystore/secret"
 	signer "github.com/lengzhao/GoChainKit/keystore/signer"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
-	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
-	"github.com/lengzhao/GoChainKit/shard"
+
 	accountwallet "github.com/lengzhao/GoChainKit/wallet/account"
 )
 
@@ -95,7 +98,7 @@ confirmation and prints the receipt.`
 // shard checks a --shard / --dst-shard value. Presence is decided by whether
 // the flag was given, never by its value: an absent flag is an error, and an
 // explicit negative value is rejected rather than read as "not given".
-func shardFlagValue(p *gateway.Platform, flag string, given bool, v uint64) (uint64, error) {
+func shardFlagValue(p *query.Platform, flag string, given bool, v uint64) (uint64, error) {
 	if !given {
 		return 0, fmt.Errorf("--%s required: every transaction names its chain explicitly", flag)
 	}
@@ -135,7 +138,7 @@ func parseContract(raw string) (assetcap.Address, error) {
 	if strings.HasPrefix(raw, "contract_") {
 		return account.ContractAddress(core.ID(raw))
 	}
-	return wallet.ParseAddress(raw)
+	return asset.ParseAddress(raw)
 }
 
 type multi []string
@@ -226,13 +229,13 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		return enc.Encode(v)
 	}
 	gw := &gateway.Gateway{BaseURL: *api, PollInterval: trackInterval, HTTP: &http.Client{Timeout: 30 * time.Second}}
-	platform := func() (*gateway.Platform, error) {
+	platform := func() (*query.Platform, error) {
 		if *platformFile != "" {
 			data, e := os.ReadFile(*platformFile)
 			if e != nil {
 				return nil, e
 			}
-			var p gateway.Platform
+			var p query.Platform
 			if e = json.Unmarshal(data, &p); e != nil {
 				return nil, e
 			}
@@ -244,14 +247,14 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		return gw.Platform(ctx)
 	}
 	store := func() (keycap.Store, error) {
-		return keystore.NewEncryptedFile(keystore.FileConfig{Directory: *dir}, wallet.EnvironmentSecret{})
+		return keystore.NewEncryptedFile(keystore.FileConfig{Directory: *dir}, secret.Default())
 	}
 	key := func() (*accountwallet.Wallet, error) {
 		s, e := store()
 		if e != nil {
 			return nil, e
 		}
-		return accountwallet.Open(ctx, s, *keyID)
+		return openAccountWallet(ctx, s, *keyID)
 	}
 
 	switch command {
@@ -260,7 +263,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e != nil {
 			return e
 		}
-		a, e := wallet.Create(ctx, s, keycap.ID(*keyID))
+		a, e := suite.CreateAddress(ctx, s, keycap.ID(*keyID))
 		if e != nil {
 			return e
 		}
@@ -290,7 +293,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		}
 		var a assetcap.Address
 		if *address != "" {
-			if a, e = wallet.ParseAddress(*address); e != nil {
+			if a, e = asset.ParseAddress(*address); e != nil {
 				return e
 			}
 		} else {
@@ -347,7 +350,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e != nil {
 			return e
 		}
-		pkg, e := contract.Compile(ctx, string(src), work)
+		pkg, e := compiler.Compile(ctx, string(src), work)
 		if e != nil {
 			return e
 		}
@@ -367,13 +370,13 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		path := fmt.Sprintf("/v1/shards/%d/election", s)
 		switch {
 		case command == "holding":
-			c, e := wallet.ParseAddress(*candidateFlag)
+			c, e := asset.ParseAddress(*candidateFlag)
 			if e != nil {
 				return fmt.Errorf("--candidate: %w", e)
 			}
 			a := assetcap.Address{}
 			if *address != "" {
-				if a, e = wallet.ParseAddress(*address); e != nil {
+				if a, e = asset.ParseAddress(*address); e != nil {
 					return e
 				}
 			} else {
@@ -437,7 +440,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		var member signcap.Signer
 		switch command {
 		case "transfer":
-			recipient, e := wallet.ParseAddress(*to)
+			recipient, e := asset.ParseAddress(*to)
 			if e != nil {
 				return e
 			}
@@ -509,7 +512,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			defer fh.Close()
 			r = fh
 		}
-		var signed gateway.Signed
+		var signed query.Signed
 		if e := json.NewDecoder(io.LimitReader(r, 8<<20)).Decode(&signed); e != nil {
 			return fmt.Errorf("signed transaction: %w", e)
 		}
@@ -556,7 +559,11 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if *wait {
 			get = gw.Wait
 		}
-		r, e := get(ctx, strings.ToLower(*id), *shardFlag)
+		rawReceipt, e := get(ctx, strings.ToLower(*id), *shardFlag)
+		if e != nil {
+			return e
+		}
+		r, e := accountclient.DecodeReceipt(rawReceipt)
 		if e != nil {
 			return e
 		}
@@ -568,9 +575,9 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	return fmt.Errorf("unknown account command %q\n%s", command, accountUsage)
 }
 
-func submit(ctx context.Context, gw *gateway.Gateway, signed gateway.Signed, wait bool, observe time.Duration, until, result string, print func(any) error) error {
+func submit(ctx context.Context, gw *gateway.Gateway, signed query.Signed, wait bool, observe time.Duration, until, result string, print func(any) error) error {
 	// The signed bytes, not the summary fields, say where value goes.
-	t, e := signed.Transaction()
+	t, e := accountwallet.DecodeSigned(signed)
 	if e != nil {
 		return e
 	}
@@ -597,11 +604,15 @@ func submit(ctx context.Context, gw *gateway.Gateway, signed gateway.Signed, wai
 	if !wait {
 		return print(map[string]any{"submitted": signed, "admission": a})
 	}
-	r, e := gw.Wait(ctx, signed.ID, signed.Shard)
+	rawReceipt, e := gw.Wait(ctx, signed.ID, signed.Shard)
 	if e != nil {
 		// Keep what the submission established: the nonce the wallet chose
 		// and the node's admission tell a missing predecessor from a drop.
 		return fmt.Errorf("%w (nonce %d, admission %q)", e, signed.Nonce, a.Status)
+	}
+	r, e := accountclient.DecodeReceipt(rawReceipt)
+	if e != nil {
+		return e
 	}
 	if e = r.Decode(result); e != nil {
 		return e
@@ -610,7 +621,7 @@ func submit(ctx context.Context, gw *gateway.Gateway, signed gateway.Signed, wai
 	if vote {
 		vctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), observe)
 		defer cancel()
-		v, err := gw.WaitVote(vctx, signed.MessageID, call)
+		v, err := accountclient.WaitVote(vctx, gw, signed.MessageID, call)
 		if err != nil {
 			return err
 		}
@@ -658,8 +669,8 @@ func memberSigner(ctx context.Context, dir, keyID, passwordEnv, want string) (si
 	if e != nil {
 		return nil, fmt.Errorf("member key %s in %s: %w", keyID, dir, e)
 	}
-	if pub.Algorithm != shard.KeyAlgorithm || len(pub.Bytes) != ed25519.PublicKeySize {
-		return nil, fmt.Errorf("member key %s is not a %s key", keyID, shard.KeyAlgorithm)
+	if pub.Algorithm != suite.Algorithm || len(pub.Bytes) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("member key %s is not a %s key", keyID, suite.Algorithm)
 	}
 	if want != "" && !strings.EqualFold(want, hex.EncodeToString(pub.Bytes)) {
 		return nil, fmt.Errorf("--signer-key %s is not the key %s in --member-keystore", want, hex.EncodeToString(pub.Bytes))
@@ -673,7 +684,7 @@ func stakeTransaction(command string, nonce uint64, dst *uint64, amount assetcap
 	var target assetcap.Address
 	if command == "delegate" || command == "unbond" || command == "redeem" {
 		var err error
-		if target, err = wallet.ParseAddress(candidate); err != nil {
+		if target, err = asset.ParseAddress(candidate); err != nil {
 			return t, fmt.Errorf("--candidate: %w", err)
 		}
 	}
@@ -686,7 +697,7 @@ func stakeTransaction(command string, nonce uint64, dst *uint64, amount assetcap
 			return t, errors.New("candidate needs --member-id, --signer-key (hex ed25519 public key) and --amount")
 		}
 		method = "RegisterCandidate"
-		args = system.CandidatePayload{Stake: amount, Candidate: &system.Candidate{Member: valcap.Member{ID: core.ID(memberID), Key: signcap.PublicKey{Algorithm: shard.KeyAlgorithm, Bytes: key}}}}
+		args = system.CandidatePayload{Stake: amount, Candidate: &system.Candidate{Member: valcap.Member{ID: core.ID(memberID), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key}}}}
 	case "delegate":
 		if amount.IsZero() {
 			return t, errors.New("--amount required")
@@ -713,4 +724,12 @@ func stakeTransaction(command string, nonce uint64, dst *uint64, amount assetcap
 	p, err := system.Election.Call(method, args)
 	t.Payload = &p
 	return t, err
+}
+
+func openAccountWallet(ctx context.Context, store keycap.Store, id string) (*accountwallet.Wallet, error) {
+	s, err := signer.New(signer.Config{KeyID: keycap.ID(id)}, signer.Deps{Store: store})
+	if err != nil {
+		return nil, err
+	}
+	return accountwallet.New(ctx, s)
 }

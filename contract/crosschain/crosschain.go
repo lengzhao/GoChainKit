@@ -1,5 +1,5 @@
 // Package crosschain is the cross-chain base library of GoChainKit contracts.
-// A contract imports it like any package; contract.Compile links it into the
+// A contract imports it like any package; compiler.Compile links it into the
 // contract source. Each function is answered by the chain runtime from the
 // trusted context of the current call (see contract/crosschain.go), so the
 // library needs no shard topology of its own and works on any chain: off a

@@ -1,8 +1,8 @@
-package contract
+package compiler
 
 import (
 	"bytes"
-	_ "embed"
+
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -11,15 +11,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/lengzhao/GoChainKit/contract/crosschain"
 )
 
 // CrossChainImport is the import path of the cross-chain base library.
 const CrossChainImport = "github.com/lengzhao/GoChainKit/contract/crosschain"
 
 const contractAPIImport = "github.com/lengzhao/vm/contractapi"
-
-//go:embed crosschain/crosschain.go
-var crossChainSource string
 
 // link resolves the library imports a contract may use beyond the vm's own
 // API. The vm builds one source file and allows no package-level variables,
@@ -130,7 +129,7 @@ func link(source string) (string, error) {
 // crosschainF and returns the names it defines.
 func library() (string, map[string]bool, error) {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "crosschain.go", crossChainSource, 0)
+	file, err := parser.ParseFile(fset, "crosschain.go", crosschain.Source(), 0)
 	if err != nil {
 		return "", nil, err
 	}

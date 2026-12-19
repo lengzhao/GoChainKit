@@ -11,18 +11,21 @@ LOCAL_HELPERS = {"api/http/ops/resource", "cmd/amountcli"}
 # These packages generate runnable devnet configurations and keys. Their exact
 # implementation dependencies are composition, never reusable node services.
 COMPOSITION = {
-    "node/devnet": {"keystore", "model/utxo/wallet", "network/identity", "protocol/composed/pow"},
+    "node/devnet/utxopow": {"keystore", "keystore/secret", "keystore/ed25519", "network/identity", "protocol/composed/pow"},
     "node/devnet/authority": {"keystore", "keystore/ed25519", "keystore/secret"},
     # Sharded platform composition: node graphs and genesis identities from
     # the manifest, and the shards a running node adopts from the root.
     "shard/accountpoa": {"contract", "keystore/ed25519", "model/account", "model/system", "protocol/composed", "protocol/composed/poa",
               "storage/journal"},
 }
-# Client-side composition uses the wire codecs and signing implementation.
-# The HTTP client must remain independent of key storage and the wallet.
+# SDK packages have exact direct dependencies even within their own domain.
 CLIENT_IMPORTS = {
-    "client/gateway": {"contract/codec", "model/account", "model/system"},
-    "wallet/account": {"client/gateway", "contract/codec", "contract/artifact", "keystore/signer", "model/account", "model/system"},
+    "client/httpapi": set(),
+    "client/gateway": {"client/httpapi"},
+    "client/utxo": {"client/httpapi"},
+    "client/account": {"client/gateway", "contract/codec", "model/account", "model/system"},
+    "wallet/account": {"contract/codec", "contract/artifact", "model/account", "model/system"},
+    "wallet/utxo": {"model/utxo"},
 }
 # Test fixtures are explicitly named; no general tests/* escape hatch.
 FIXTURES = {"tests/wiretest", "tests/modeltest", "tests/routertest", "tests/testbackend", "tests/testprotocol"}
@@ -63,7 +66,11 @@ def violation(source, target, test=False):
         return True
     if target_domain in {"core", "cap"} or target in PURE:
         return False
-    if target in COMPOSITION.get(source, set()) or target in CLIENT_IMPORTS.get(source, set()):
+    if source in CLIENT_IMPORTS:
+        return target not in CLIENT_IMPORTS[source]
+    if source == "node/devnet":
+        return True
+    if target in COMPOSITION.get(source, set()):
         return False
     return domain != target_domain or domain == "common"
 
@@ -75,9 +82,28 @@ def check(packages):
         if not name.startswith(MODULE):
             continue
         source = name[len(MODULE):]
+        if source in {"cmd/gochainkit-wallet", "contract/compiler", "contract"}:
+            for dep in package.get("Deps", []):
+                if source == "contract":
+                    forbidden = dep == MODULE + "contract/compiler" or dep.startswith(
+                        ("github.com/lengzhao/vm/plugins/builder", "github.com/lengzhao/vm/plugins/compiler",
+                         "github.com/lengzhao/vm/plugins/frontend/"))
+                else:
+                    forbidden = dep in {MODULE + "contract", MODULE + "shard"} or dep.startswith("github.com/tetratelabs/wazero")
+                if forbidden:
+                    failures.append(f"{source} -> {dep} (Deps)")
         if source in CLIENT_IMPORTS:
             for dep in package.get("Deps", []):
-                if dep == MODULE + "contract" or dep.startswith("github.com/tetratelabs/wazero"):
+                path = dep.removeprefix(MODULE)
+                forbidden = dep == MODULE + "contract" or dep.startswith("github.com/tetratelabs/wazero")
+                if dep.startswith(MODULE):
+                    domain = path.split("/")[0]
+                    forbidden |= domain == "keystore"
+                    if source.startswith("wallet/"):
+                        forbidden |= domain == "client"
+                    elif source != "client/account":
+                        forbidden |= domain in {"contract", "model", "wallet"}
+                if forbidden or (source.startswith("wallet/") and dep == "net/http"):
                     failures.append(f"{source} -> {dep} (Deps)")
         for field in ("Imports", "TestImports", "XTestImports"):
             for target in package.get(field, []):

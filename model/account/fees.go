@@ -8,7 +8,6 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
 
@@ -20,7 +19,7 @@ import (
 // the receiving chain's fees became while they were in flight.
 
 // FeeRule is one fee table entry, in force from local height From.
-type FeeRule = execution.FeeRule
+type FeeRule = assetcap.FeeRule
 
 // FeeTable is a chain's fee schedule ordered by From; the first entry starts
 // at height 0. An empty table charges no minimum.

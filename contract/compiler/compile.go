@@ -1,4 +1,5 @@
-package contract
+// Package compiler assembles the offline Go contract toolchain.
+package compiler
 
 import (
 	"context"
@@ -14,6 +15,9 @@ import (
 	_ "github.com/lengzhao/vm/plugins/builder"
 	_ "github.com/lengzhao/vm/plugins/compiler"
 	_ "github.com/lengzhao/vm/plugins/frontend/golang"
+	_ "github.com/lengzhao/vm/plugins/gas"
+	_ "github.com/lengzhao/vm/plugins/policy"
+	_ "github.com/lengzhao/vm/plugins/security"
 )
 
 // Compile is off-chain tooling: it turns Go contract source into a portable
