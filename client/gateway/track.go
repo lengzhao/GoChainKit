@@ -1,4 +1,4 @@
-package main
+package gateway
 
 // Cross-shard transfer tracking (S6, cross-shard.md D12). The gateway's
 // GET /v1/transfers/{origin}/{tx} follows message (origin, tx) along its
@@ -218,14 +218,12 @@ func (k *tracker) observe(now time.Time, s TransferStatus) {
 	k.t.History = append(k.t.History, ev)
 }
 
-// trackInterval is the polling period of Track.
-var trackInterval = time.Second
+func ValidStage(s string) bool { return stageRank[s] != 0 }
 
-// Track follows (origin, tx) until stage until is reached (and holds for one
-// more poll when settle is set), window ends, or ctx is done. until "" reads
-// once.
+// Track follows (origin, tx) until the requested stage is reached, the
+// window ends, or ctx is done. An empty stage reads once.
 func (g *Gateway) Track(ctx context.Context, origin uint64, tx, until string, window time.Duration) (*Tracking, error) {
-	if until != "" && stageRank[until] == 0 {
+	if until != "" && !ValidStage(until) {
 		return nil, fmt.Errorf("--until %q: want included, arrived or final", until)
 	}
 	t := &Tracking{Origin: origin, Tx: tx}
@@ -256,7 +254,7 @@ func (g *Gateway) Track(ctx context.Context, origin uint64, tx, until string, wi
 				return nil, fmt.Errorf("transfer %d/%s: %w", origin, tx, ctx.Err())
 			}
 			return t, nil
-		case <-time.After(trackInterval):
+		case <-time.After(g.interval()):
 		}
 	}
 }

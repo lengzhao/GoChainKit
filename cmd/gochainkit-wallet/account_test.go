@@ -21,29 +21,30 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
+	"github.com/lengzhao/GoChainKit/client/gateway"
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/keystore"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
+	accountwallet "github.com/lengzhao/GoChainKit/wallet/account"
 )
 
 // fixture is a count-shard platform: one bound engine per shard and the
-// Platform a wallet would load from the gateway.
+// gateway.Platform a wallet would load from the gateway.
 type fixture struct {
 	engines  []*account.Engine
-	platform *Platform
+	platform *gateway.Platform
 }
 
 func newFixture(t *testing.T, count uint64) *fixture {
 	t.Helper()
 	pid := bytes.Repeat([]byte{7}, 32)
-	f := &fixture{platform: &Platform{Platform: hex.EncodeToString(pid), ShardCount: count}}
+	f := &fixture{platform: &gateway.Platform{Platform: hex.EncodeToString(pid), ShardCount: count}}
 	for s := range count {
 		network := account.ShardNetwork(pid, s+1)
 		e, err := account.New(account.Config{Network: network, Signatures: gcked.Verifier{}, Shard: &account.ShardConfig{Platform: pid, ID: s + 1}})
@@ -55,9 +56,9 @@ func newFixture(t *testing.T, count uint64) *fixture {
 			t.Fatal(err)
 		}
 		f.engines = append(f.engines, e)
-		f.platform.Shards = append(f.platform.Shards, PlatformShard{ID: s + 1, Network: network, Chain: hex.EncodeToString([]byte(chain))})
+		f.platform.Shards = append(f.platform.Shards, gateway.PlatformShard{ID: s + 1, Network: network, Chain: hex.EncodeToString([]byte(chain))})
 	}
-	if err := f.platform.check(); err != nil {
+	if err := f.platform.Validate(); err != nil {
 		t.Fatal(err)
 	}
 	return f
@@ -83,20 +84,20 @@ func keystoreWith(t *testing.T, id string) (string, []byte) {
 	return dir, bytes.Clone(key[:32])
 }
 
-func openTestWallet(t *testing.T, dir, id string) *Wallet {
+func openTestWallet(t *testing.T, dir, id string) *accountwallet.Wallet {
 	t.Helper()
 	store, err := keystore.NewEncryptedFile(keystore.FileConfig{Directory: dir}, wallet.EnvironmentSecret{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	w, err := openWallet(context.Background(), store, id)
+	w, err := accountwallet.Open(context.Background(), store, id)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return w
 }
 
-func decodeSigned(t *testing.T, s Signed) []byte {
+func decodeSigned(t *testing.T, s gateway.Signed) []byte {
 	t.Helper()
 	data, err := base64.StdEncoding.DecodeString(s.Data)
 	if err != nil {
@@ -192,7 +193,7 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 
 	// A signature under another chain's ID (stale or swapped platform file).
 	swapped := *f.platform
-	swapped.Shards = append([]PlatformShard(nil), f.platform.Shards...)
+	swapped.Shards = append([]gateway.PlatformShard(nil), f.platform.Shards...)
 	swapped.Shards[1].Chain = f.platform.Shards[0].Chain
 	bad, err := w.Sign(ctx, &swapped, 2, w.Transfer(other, assetcap.Units(10), assetcap.Units(1), 1, nil))
 	if err != nil {
@@ -290,7 +291,7 @@ type gatewayStub struct {
 	// transfers, when set, serves GET /v1/transfers (an S6 gateway): one
 	// view per request, the last repeating. Unset, the route is absent and
 	// answers the mux's plain 404 like a pre-S6 gateway.
-	transfers []TransferStatus
+	transfers []gateway.TransferStatus
 	reads     int
 	foreign   bool // answer with the views' own origin/tx (another transfer)
 }
@@ -427,7 +428,7 @@ func TestCLIExplicitChains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var rows []AccountState
+	var rows []gateway.AccountState
 	if err = json.Unmarshal([]byte(out), &rows); err != nil || len(rows) != 2 || rows[1].Shard != 2 || rows[1].Balance != assetcap.Units(101) {
 		t.Fatal(out, err)
 	}
@@ -445,7 +446,7 @@ func TestCLIExplicitChains(t *testing.T) {
 	if len(stub.submitted) != 0 || len(stub.accountReads) != reads {
 		t.Fatal("offline signing used the network")
 	}
-	var signed Signed
+	var signed gateway.Signed
 	if err = json.Unmarshal([]byte(out), &signed); err != nil || signed.Shard != 2 || signed.DstShard == nil || *signed.DstShard != 1 || signed.Kind != "call" || signed.Operation != "xtransfer" {
 		t.Fatal(out, err)
 	}
@@ -457,7 +458,7 @@ func TestCLIExplicitChains(t *testing.T) {
 		t.Fatal(err, len(stub.submitted))
 	}
 	stub.status = "confirmed"
-	if _, err = run("submit", "--file", signedFile); !errors.Is(err, ErrDuplicate) {
+	if _, err = run("submit", "--file", signedFile); !errors.Is(err, gateway.ErrDuplicate) {
 		t.Fatal("duplicate not reported:", err)
 	}
 	// Online signing takes the next nonce of the named chain.
@@ -466,7 +467,7 @@ func TestCLIExplicitChains(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var res struct{ Submitted Signed }
+	var res struct{ Submitted gateway.Signed }
 	if err = json.Unmarshal([]byte(out), &res); err != nil || res.Submitted.Nonce != 5 || res.Submitted.Shard != 1 || stub.accountReads[len(stub.accountReads)-2] != 1 {
 		t.Fatal(out, err)
 	}
@@ -492,9 +493,9 @@ func TestChainFlagsByPresence(t *testing.T) {
 		t.Fatal(err)
 	}
 	to := hex.EncodeToString(bytes.Repeat([]byte{4}, 32))
-	sign := func(extra ...string) (Signed, error) {
+	sign := func(extra ...string) (gateway.Signed, error) {
 		out, err := run(append([]string{"transfer", "--offline", "--platform", platformFile, "--nonce", "1", "--to", to, "--amount", "2"}, extra...)...)
-		var s Signed
+		var s gateway.Signed
 		if err == nil {
 			err = json.Unmarshal([]byte(out), &s)
 		}
@@ -513,7 +514,7 @@ func TestChainFlagsByPresence(t *testing.T) {
 	if err != nil || s.Kind != "call" || s.Operation != "xtransfer" || s.DstShard == nil || *s.DstShard != 1 {
 		t.Fatalf("--dst-shard 1: %+v %v", s, err)
 	}
-	if tx, err := s.transaction(); err != nil || !tx.CrossTransfer() || *tx.Destination() != 1 {
+	if tx, err := s.Transaction(); err != nil || !tx.CrossTransfer() || *tx.Destination() != 1 {
 		t.Fatal("destination not signed", err)
 	}
 	if s, err = sign("--shard", "1"); err != nil || s.Shard != 1 || s.Kind != "transfer" {
@@ -557,7 +558,7 @@ func TestChainFlagsByPresence(t *testing.T) {
 	}
 }
 
-func mustTx(t *testing.T, s Signed) map[string]any {
+func mustTx(t *testing.T, s gateway.Signed) map[string]any {
 	t.Helper()
 	var tx map[string]any
 	if err := json.Unmarshal(decodeSigned(t, s), &tx); err != nil {
@@ -573,8 +574,8 @@ func mustTx(t *testing.T, s Signed) map[string]any {
 // priced as chain 1. A cross-shard transfer reports the full amount arriving.
 func TestFeesQuotedByExecutingChain(t *testing.T) {
 	f := newFixture(t, 2)
-	f.platform.Shards[0].Fees = ChainFees{Transfer: assetcap.Units(1), CrossTransfer: assetcap.Units(3), GasPrice: assetcap.Units(1)}
-	f.platform.Shards[1].Fees = ChainFees{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(5), GasPrice: assetcap.Units(2)}
+	f.platform.Shards[0].Fees = gateway.ChainFees{Transfer: assetcap.Units(1), CrossTransfer: assetcap.Units(3), GasPrice: assetcap.Units(1)}
+	f.platform.Shards[1].Fees = gateway.ChainFees{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(5), GasPrice: assetcap.Units(2)}
 	dir, _ := keystoreWith(t, "dora")
 	stub := &gatewayStub{f: f, status: "pending"}
 	srv := httptest.NewServer(stub)
@@ -596,9 +597,9 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 		t.Fatal("fees without --shard")
 	}
 	to := hex.EncodeToString(bytes.Repeat([]byte{5}, 32))
-	sign := func(extra ...string) (Signed, error) {
+	sign := func(extra ...string) (gateway.Signed, error) {
 		out, err := run(append(extra, "--offline", "--platform", platformFile, "--nonce", "1")...)
-		var s Signed
+		var s gateway.Signed
 		if err == nil {
 			err = json.Unmarshal([]byte(out), &s)
 		}
@@ -653,15 +654,15 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 			t.Fatal(err)
 		}
 		var res struct {
-			Submitted   Signed
-			Destination DestinationObservation
+			Submitted   gateway.Signed
+			Destination gateway.DestinationObservation
 		}
 		if err = json.Unmarshal([]byte(out), &res); err != nil {
 			t.Fatal(out, err)
 		}
 		src, d := res.Submitted.Shard, res.Destination
 		want := map[uint64]uint64{1: 3, 2: 5}[src]
-		if d.Observation != BalanceIncreaseObserved || d.Verified || d.Amount != assetcap.Units(40) || d.Increase != "40" || res.Submitted.Fee != assetcap.Units(want) || fmt.Sprint(d.Shard) != dir[1] || d.To != who.Address {
+		if d.Observation != gateway.BalanceIncreaseObserved || d.Verified || d.Amount != assetcap.Units(40) || d.Increase != "40" || res.Submitted.Fee != assetcap.Units(want) || fmt.Sprint(d.Shard) != dir[1] || d.To != who.Address {
 			t.Fatalf("%v: %s", dir, out)
 		}
 		if strings.Contains(out, "credited") {
@@ -676,18 +677,18 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 // observation window that ends with nothing visible are all reported
 // faithfully, and none of them is "credited" or verified.
 func TestDestinationObservationNeverClaimsArrival(t *testing.T) {
-	old := observeInterval
-	observeInterval = 10 * time.Millisecond
-	defer func() { observeInterval = old }()
+	old := trackInterval
+	trackInterval = 10 * time.Millisecond
+	defer func() { trackInterval = old }()
 	f := newFixture(t, 2)
 	dir, _ := keystoreWith(t, "erin")
 	to := hex.EncodeToString(bytes.Repeat([]byte{6}, 32))
 	for _, c := range []struct {
 		mode, observation, increase string
 	}{
-		{"unrelated", BalanceIncreaseObserved, "25"},
-		{"spent", NoIncreaseObserved, "0"},
-		{"none", NoIncreaseObserved, "0"},
+		{"unrelated", gateway.BalanceIncreaseObserved, "25"},
+		{"spent", gateway.NoIncreaseObserved, "0"},
+		{"none", gateway.NoIncreaseObserved, "0"},
 	} {
 		stub := &gatewayStub{f: f, status: "pending", creditMode: c.mode}
 		srv := httptest.NewServer(stub)
@@ -709,14 +710,14 @@ func TestDestinationObservationNeverClaimsArrival(t *testing.T) {
 		if strings.Contains(out.String(), "credited") {
 			t.Fatalf("%s: claims arrival: %s", c.mode, out.String())
 		}
-		if c.observation == NoIncreaseObserved && time.Since(start) < 300*time.Millisecond {
+		if c.observation == gateway.NoIncreaseObserved && time.Since(start) < 300*time.Millisecond {
 			t.Fatalf("%s: stopped observing before the window ended", c.mode)
 		}
 	}
 	// A balance that fell is reported as a negative change.
-	o := newObservation(1, assetcap.Address{1}, assetcap.Units(10), assetcap.Units(100))
-	o.sample(assetcap.Units(90))
-	if o.Increase != "-10" || o.Observation != NoIncreaseObserved || o.Verified {
+	o := gateway.NewObservation(1, assetcap.Address{1}, assetcap.Units(10), assetcap.Units(100))
+	o.Sample(assetcap.Units(90))
+	if o.Increase != "-10" || o.Observation != gateway.NoIncreaseObserved || o.Verified {
 		t.Fatalf("%+v", o)
 	}
 }
@@ -744,8 +745,8 @@ func TestQuoteRejectsUnknownShard(t *testing.T) {
 // chain's transfer minimum, or its cross-shard minimum for a neighbor vote.
 func TestStakeCommands(t *testing.T) {
 	f := newFixture(t, 2)
-	f.platform.Shards[0].Fees = ChainFees{Transfer: assetcap.Units(1), CrossTransfer: assetcap.Units(3)}
-	f.platform.Shards[1].Fees = ChainFees{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(5)}
+	f.platform.Shards[0].Fees = gateway.ChainFees{Transfer: assetcap.Units(1), CrossTransfer: assetcap.Units(3)}
+	f.platform.Shards[1].Fees = gateway.ChainFees{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(5)}
 	dir, _ := keystoreWith(t, "dora")
 	stub := &gatewayStub{f: f, status: "pending"}
 	srv := httptest.NewServer(stub)
@@ -768,7 +769,7 @@ func TestStakeCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = elect.BindChain(f.platform.chain(1)); err != nil {
+	if err = elect.BindChain(f.platform.ChainID(1)); err != nil {
 		t.Fatal(err)
 	}
 	signer := hex.EncodeToString(ed25519.NewKeyFromSeed(seed)[32:])
@@ -806,7 +807,7 @@ func TestStakeCommands(t *testing.T) {
 			return false
 		}
 		payload, err := call.CandidatePayload()
-		if err != nil || (gcked.Verifier{}).Verify(context.Background(), candidate.Member.Key, system.CandidateDomain(f.platform.chain(1)), payload, candidate.Proof) != nil {
+		if err != nil || (gcked.Verifier{}).Verify(context.Background(), candidate.Member.Key, system.CandidateDomain(f.platform.ChainID(1)), payload, candidate.Proof) != nil {
 			return false
 		}
 		// The executing chain's own decoder checks both signatures.
@@ -836,7 +837,7 @@ func TestStakeCommands(t *testing.T) {
 		{[]string{"resign", "--shard", "1"}, "resign", 1, func(map[string]any) bool { return true }},
 	} {
 		out, err := run(append(c.args, "--offline", "--platform", platformFile, "--nonce", "1")...)
-		var s Signed
+		var s gateway.Signed
 		if err == nil {
 			err = json.Unmarshal([]byte(out), &s)
 		}
@@ -879,31 +880,11 @@ func TestWaitForElectionMessage(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]any{"found": true, "output": raw})
 			}))
 			defer srv.Close()
-			g := Gateway{base: srv.URL, http: srv.Client()}
-			got, err := g.waitVote(context.Background(), id, call)
+			g := gateway.Gateway{BaseURL: srv.URL, HTTP: srv.Client()}
+			got, err := g.WaitVote(context.Background(), id, call)
 			if err != nil || got.Status != status {
 				t.Fatalf("got %v: %v", got, err)
 			}
 		})
-	}
-}
-
-func TestQuoteMatchesNativeMinimum(t *testing.T) {
-	rule := account.FeeRule{Transfer: assetcap.Units(3), CrossTransfer: assetcap.Units(7)}
-	p := Platform{Shards: []PlatformShard{{ID: 1, Fees: ChainFees(rule)}}}
-	dst := uint64(2)
-	for _, tc := range []struct {
-		name string
-		args any
-		want uint64
-	}{
-		{"Stake", system.StakeArgs{}, 0}, {"Unstake", system.StakeArgs{}, 0}, {"Vote", system.VoteArgs{Child: &dst}, 0},
-		{"Delegate", system.DelegatePayload{}, 3}, {"Delegate", system.DelegatePayload{ToShard: &dst}, 7},
-	} {
-		tx := account.Transaction{Kind: account.KindCall, Payload: system.Election.MustCall(tc.name, tc.args)}
-		q, err := p.Quote(1, tx)
-		if err != nil || q != assetcap.Units(tc.want) {
-			t.Errorf("%s quote %v, %v; want %d", tc.name, q, err, tc.want)
-		}
 	}
 }

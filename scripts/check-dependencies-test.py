@@ -15,6 +15,14 @@ class Boundaries(unittest.TestCase):
         self.assertTrue(guard.violation("model/system", guard.MODULE + "model/account"))
         self.assertFalse(guard.violation("shard", guard.MODULE + "model/system"))
 
+    def test_wallet_and_gateway_direction(self):
+        self.assertFalse(guard.violation("wallet/account", guard.MODULE + "client/gateway"))
+        for target in ("wallet/account", "keystore/signer", "model/utxo/wallet", "storage"):
+            self.assertTrue(guard.violation("client/gateway", guard.MODULE + target))
+        for source in ("model/account", "model/system", "client/other", "wallet/other"):
+            target = "wallet/account" if source.startswith("client/") else "client/gateway"
+            self.assertTrue(guard.violation(source, guard.MODULE + target))
+
     def test_forbidden(self):
         for source, target in [("core", "cap/model"), ("cap/model", "model/account"), ("storage", "protocol/work"), ("api/http", "model/utxo"), ("internal/resource", "node")]:
             with self.subTest(source=source, target=target):

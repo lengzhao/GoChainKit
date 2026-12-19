@@ -17,6 +17,12 @@ COMPOSITION = {
     "shard": {"contract", "keystore/ed25519", "model/account", "model/system", "protocol/composed", "protocol/composed/poa",
               "replication/neighbor", "storage/journal"},
 }
+# Client-side composition uses the wire codecs and signing implementation.
+# The HTTP client must remain independent of key storage and the wallet.
+CLIENT_IMPORTS = {
+    "client/gateway": {"internal/transferapi", "contract", "model/account", "model/system"},
+    "wallet/account": {"client/gateway", "contract", "keystore/signer", "model/account", "model/system"},
+}
 # Test fixtures are explicitly named; no general internal/* escape hatch.
 FIXTURES = {"internal/modeltest", "internal/routertest", "internal/testbackend", "internal/testprotocol"}
 FIXTURE_IMPORTS = {
@@ -52,7 +58,7 @@ def violation(source, target, test=False):
         return False
     if target_domain in {"core", "cap"} or target in PURE:
         return False
-    if target in COMPOSITION.get(source, set()):
+    if target in COMPOSITION.get(source, set()) or target in CLIENT_IMPORTS.get(source, set()):
         return False
     return domain != target_domain or domain == "internal"
 

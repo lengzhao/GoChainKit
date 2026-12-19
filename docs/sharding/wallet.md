@@ -1,6 +1,6 @@
-# 分片账户钱包（分片 07，账户 v3）
+# 分片账户钱包（分片 07，账户 v8）
 
-`gochainkit-wallet account` 是分片平台的账户钱包。按账户 v3（[protocol.md](protocol.md) D4）：每个分片都是独立的链，同一密钥在每条链上各有一个独立账户，余额、nonce 和合约状态互不相干。
+`gochainkit-wallet account` 是分片平台的账户钱包。按账户 v8（[protocol.md](protocol.md) D4）：每个分片都是独立的链，同一密钥在每条链上各有一个独立账户，余额、nonce 和合约状态互不相干。
 
 - 每笔交易都由用户显式指定执行链（`--shard`），跨片转账另外指定目的链（`--dst-shard`）。
 - 费用按执行链的费表报价。
@@ -9,10 +9,16 @@
 
 原有的 `gochainkit-wallet create|send|...` 命令仍服务 UTXO 节点，保持不变。
 
+## 在 Go 中复用账户钱包
+
+- `client/gateway` 负责平台查询、报价、交易提交、回执和跨片跟踪。用 `Gateway{BaseURL: url, HTTP: client}` 创建客户端，调用 `Platform(ctx)` 获取各分片的签名域和费表。离线加载快照后先调用 `Platform.Validate()`。
+- `wallet/account` 的包名为 `accountwallet`。用 `accountwallet.Open(ctx, store, keyID)` 打开本地密钥，调用 `Transfer`、`Deploy` 或 `Call` 构造交易，再用 `QuoteAndSign` 报价并签名。费用覆盖值传 `nil` 时使用最低报价，只有候选人注册需要传入成员签名器。
+- 签名结果可离线保存。在线提交时调用 `Gateway.Submit`，用 `Wait` 等待源链确认。跨片转账用 `Track` 按交易 ID 跟踪到账，余额变化不能证明单笔交易到账。
+
 ## 安全约束
 
 - **私钥不离开钱包**：密钥保存在加密 keystore 中，口令通过 `GOCHAINKIT_KEYSTORE_PASSWORD` 提供。签名经 `keystore/signer` 完成：每次签名时临时解密，签完即清除。CLI 不提供导出私钥的命令，输出中也不含私钥。
-- **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "4"}`（v4 起金额为 uint128 带引号十进制）。签名覆盖 `Shard`、`DstShard`、`Amount` 和 `Fee`。签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，链都会拒绝。
+- **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "8"}`（v4 起金额为 uint128 带引号十进制）。签名覆盖 `Shard`、`DstShard`、`Amount` 和 `Fee`。签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，链都会拒绝。
 - **片号必须显式给出**：`balance`、`fees`、`transfer`、`deploy`、`call`、`receipt` 缺少 `--shard` 时直接报错，从不默认为 0；超出平台范围的片号同样报错。
 - 不给 `--dst-shard` 就是链内转账。跨片转账必须指定相邻目的片，例如 `--shard 1 --dst-shard 2`。分片编号使用 uint64，从 1 开始，0 专用于纯单链。
 - **非法片号提前拒绝**：显式负值（如 `--shard -1`、`--dst-shard -2`）一律拒绝，`deploy`、`call` 带 `--dst-shard` 也拒绝。这些检查都在任何请求、签名或广播之前完成。`--dst-shard` 必须不同于 `--shard`，目的地址可以是自己。
