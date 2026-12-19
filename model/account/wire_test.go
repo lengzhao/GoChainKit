@@ -126,3 +126,37 @@ func mustReceipt(t *testing.T, raw []byte) Receipt {
 	}
 	return r
 }
+
+func TestDecodedTransactionOwnsCanonicalBytes(t *testing.T) {
+	tx := Transaction{Kind: KindTransfer, Nonce: 42, PublicKey: make([]byte, 32), Signature: make([]byte, 64), Payload: &TransferPayload{Amount: asset.Units(1)}}
+	raw, err := wirecodec.Marshal(tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := bytes.Clone(raw)
+	v, err := decodeBinaryBody(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := prepare(v, "chain", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(raw)
+	again, err := wirecodec.Marshal(p.value)
+	if err != nil || !bytes.Equal(p.encoded, original) || !bytes.Equal(again, original) {
+		t.Fatalf("input buffer retained: %v", err)
+	}
+	wrapped, err := Wrap(tx, "chain")
+	if err != nil || wrapped.ID() != p.ID() {
+		t.Fatal("transaction identity changed", err)
+	}
+	long := bytes.Replace(original, []byte("Nonce\x18\x2a"), []byte("Nonce\x19\x00\x2a"), 1)
+	if bytes.Equal(long, original) {
+		t.Fatal("missing nonce")
+	}
+	var out Transaction
+	if wirecodec.Unmarshal(long, &out) == nil {
+		t.Fatal("accepted noncanonical nonce")
+	}
+}

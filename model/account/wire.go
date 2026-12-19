@@ -130,7 +130,10 @@ func decodeBinaryBody(data []byte) (Transaction, error) {
 	}
 	return v, nil
 }
-func (t *Transaction) UnmarshalCBOR(data []byte) error {
+func (t *Transaction) UnmarshalCBOR(data []byte) error { return t.UnmarshalCanonicalCBOR(data) }
+
+// Both the outer record and its typed payload are canonicalized in decodeBinaryBody.
+func (t *Transaction) UnmarshalCanonicalCBOR(data []byte) error {
 	v, err := decodeBinaryBody(data)
 	if err != nil {
 		return err

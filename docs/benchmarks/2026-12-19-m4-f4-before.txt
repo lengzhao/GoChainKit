@@ -1,0 +1,72 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/lengzhao/GoChainKit/protocol/composed
+cpu: Apple M4
+BenchmarkWireBlock/Generic/Header         	  122156	      2425 ns/op	 141.03 MB/s	    2912 B/op	      18 allocs/op
+BenchmarkWireBlock/Generic/Header         	  130220	      2391 ns/op	 143.02 MB/s	    2912 B/op	      18 allocs/op
+BenchmarkWireBlock/Generic/Header         	  120835	      2418 ns/op	 141.44 MB/s	    2912 B/op	      18 allocs/op
+BenchmarkWireBlock/Generic/Header         	  129494	      2419 ns/op	 141.38 MB/s	    2912 B/op	      18 allocs/op
+BenchmarkWireBlock/Generic/Header         	  128335	      2386 ns/op	 143.34 MB/s	    2912 B/op	      18 allocs/op
+BenchmarkWireBlock/Generic/Header         	  124977	      2371 ns/op	 144.22 MB/s	    2912 B/op	      18 allocs/op
+BenchmarkWireBlock/Generic/Empty          	   65248	      4578 ns/op	  95.23 MB/s	    6432 B/op	      30 allocs/op
+BenchmarkWireBlock/Generic/Empty          	   66238	      4594 ns/op	  94.90 MB/s	    6432 B/op	      30 allocs/op
+BenchmarkWireBlock/Generic/Empty          	   66709	      4587 ns/op	  95.05 MB/s	    6432 B/op	      30 allocs/op
+BenchmarkWireBlock/Generic/Empty          	   64970	      4621 ns/op	  94.34 MB/s	    6432 B/op	      30 allocs/op
+BenchmarkWireBlock/Generic/Empty          	   64698	      4692 ns/op	  92.93 MB/s	    6432 B/op	      30 allocs/op
+BenchmarkWireBlock/Generic/Empty          	   64149	      4600 ns/op	  94.78 MB/s	    6432 B/op	      30 allocs/op
+BenchmarkWireBlock/Generic/256Tx          	    4064	     73331 ns/op	 910.14 MB/s	  298452 B/op	     288 allocs/op
+BenchmarkWireBlock/Generic/256Tx          	    4119	     72168 ns/op	 924.81 MB/s	  298388 B/op	     288 allocs/op
+BenchmarkWireBlock/Generic/256Tx          	    4154	     76494 ns/op	 872.51 MB/s	  298388 B/op	     288 allocs/op
+BenchmarkWireBlock/Generic/256Tx          	    3876	     73979 ns/op	 902.17 MB/s	  298388 B/op	     288 allocs/op
+BenchmarkWireBlock/Generic/256Tx          	    4147	     71800 ns/op	 929.56 MB/s	  298388 B/op	     288 allocs/op
+BenchmarkWireBlock/Generic/256Tx          	    4338	     71782 ns/op	 929.79 MB/s	  298388 B/op	     288 allocs/op
+BenchmarkWireBlock/Shard/Header           	  121436	      2516 ns/op	 168.09 MB/s	    3360 B/op	      25 allocs/op
+BenchmarkWireBlock/Shard/Header           	  120435	      2565 ns/op	 164.88 MB/s	    3360 B/op	      25 allocs/op
+BenchmarkWireBlock/Shard/Header           	  116750	      2651 ns/op	 159.54 MB/s	    3360 B/op	      25 allocs/op
+BenchmarkWireBlock/Shard/Header           	  119136	      2608 ns/op	 162.21 MB/s	    3360 B/op	      25 allocs/op
+BenchmarkWireBlock/Shard/Header           	  110022	      2527 ns/op	 167.37 MB/s	    3360 B/op	      25 allocs/op
+BenchmarkWireBlock/Shard/Header           	  119119	      2530 ns/op	 167.23 MB/s	    3360 B/op	      25 allocs/op
+BenchmarkWireBlock/Shard/Empty            	   63621	      4748 ns/op	 109.74 MB/s	    7176 B/op	      38 allocs/op
+BenchmarkWireBlock/Shard/Empty            	   62806	      4721 ns/op	 110.36 MB/s	    7176 B/op	      38 allocs/op
+BenchmarkWireBlock/Shard/Empty            	   63896	      4658 ns/op	 111.86 MB/s	    7176 B/op	      38 allocs/op
+BenchmarkWireBlock/Shard/Empty            	   65034	      4689 ns/op	 111.12 MB/s	    7176 B/op	      38 allocs/op
+BenchmarkWireBlock/Shard/Empty            	   64557	      4755 ns/op	 109.57 MB/s	    7176 B/op	      38 allocs/op
+BenchmarkWireBlock/Shard/Empty            	   64516	      4677 ns/op	 111.41 MB/s	    7176 B/op	      38 allocs/op
+BenchmarkWireBlock/Shard/256Tx            	    4146	     70851 ns/op	 943.20 MB/s	  298812 B/op	     296 allocs/op
+BenchmarkWireBlock/Shard/256Tx            	    4227	     72476 ns/op	 922.06 MB/s	  298749 B/op	     296 allocs/op
+BenchmarkWireBlock/Shard/256Tx            	    3996	     74553 ns/op	 896.37 MB/s	  298749 B/op	     296 allocs/op
+BenchmarkWireBlock/Shard/256Tx            	    4201	     70403 ns/op	 949.21 MB/s	  298749 B/op	     296 allocs/op
+BenchmarkWireBlock/Shard/256Tx            	    4294	     70772 ns/op	 944.26 MB/s	  298749 B/op	     296 allocs/op
+BenchmarkWireBlock/Shard/256Tx            	    4028	     71159 ns/op	 939.12 MB/s	  298814 B/op	     296 allocs/op
+PASS
+ok  	github.com/lengzhao/GoChainKit/protocol/composed	11.823s
+goos: darwin
+goarch: arm64
+pkg: github.com/lengzhao/GoChainKit/model/account
+cpu: Apple M4
+BenchmarkWireAccount/Transfer/Decode         	  147231	      1993 ns/op	 118.42 MB/s	    1748 B/op	      28 allocs/op
+BenchmarkWireAccount/Transfer/Decode         	  152530	      1950 ns/op	 121.05 MB/s	    1748 B/op	      28 allocs/op
+BenchmarkWireAccount/Transfer/Decode         	  158268	      1968 ns/op	 119.92 MB/s	    1748 B/op	      28 allocs/op
+BenchmarkWireAccount/Transfer/Decode         	  153565	      1938 ns/op	 121.80 MB/s	    1748 B/op	      28 allocs/op
+BenchmarkWireAccount/Transfer/Decode         	  155047	      1932 ns/op	 122.12 MB/s	    1748 B/op	      28 allocs/op
+BenchmarkWireAccount/Transfer/Decode         	  155888	      1931 ns/op	 122.25 MB/s	    1748 B/op	      28 allocs/op
+BenchmarkWireAccount/Transfer/Prepare        	  151148	      2012 ns/op	 117.31 MB/s	    1924 B/op	      30 allocs/op
+BenchmarkWireAccount/Transfer/Prepare        	  151701	      2016 ns/op	 117.06 MB/s	    1924 B/op	      30 allocs/op
+BenchmarkWireAccount/Transfer/Prepare        	  151118	      2028 ns/op	 116.35 MB/s	    1924 B/op	      30 allocs/op
+BenchmarkWireAccount/Transfer/Prepare        	  148369	      2046 ns/op	 115.32 MB/s	    1924 B/op	      30 allocs/op
+BenchmarkWireAccount/Transfer/Prepare        	  149989	      2030 ns/op	 116.27 MB/s	    1924 B/op	      30 allocs/op
+BenchmarkWireAccount/Transfer/Prepare        	  151338	      2023 ns/op	 116.68 MB/s	    1924 B/op	      30 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Decode      	    6403	     48099 ns/op	1366.63 MB/s	  508654 B/op	      21 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Decode      	    6032	     51586 ns/op	1274.26 MB/s	  508654 B/op	      21 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Decode      	    6219	     49064 ns/op	1339.76 MB/s	  508654 B/op	      21 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Decode      	    6301	     48655 ns/op	1351.04 MB/s	  508654 B/op	      21 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Decode      	    6345	     48644 ns/op	1351.31 MB/s	  508654 B/op	      21 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Decode      	    6278	     48201 ns/op	1363.74 MB/s	  508654 B/op	      21 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Prepare     	    4382	     68715 ns/op	 956.62 MB/s	  508830 B/op	      23 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Prepare     	    3890	     72284 ns/op	 909.39 MB/s	  508830 B/op	      23 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Prepare     	    4146	     71409 ns/op	 920.53 MB/s	  508830 B/op	      23 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Prepare     	    4203	     69968 ns/op	 939.49 MB/s	  508830 B/op	      23 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Prepare     	    4484	     68497 ns/op	 959.66 MB/s	  508830 B/op	      23 allocs/op
+BenchmarkWireAccount/Deploy64KiB/Prepare     	    4374	     68564 ns/op	 958.73 MB/s	  508830 B/op	      23 allocs/op
+PASS
+ok  	github.com/lengzhao/GoChainKit/model/account	7.631s

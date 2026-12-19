@@ -15,6 +15,29 @@ GCK_BENCH_DISK_STATE=10000 GCK_BENCH_WRITES=1,10,100,1000 GCK_BENCH_BLOCKS=50 go
 
 状态值为每次写入唯一的 64 字节伪随机数据，避免全零叶子去重低估 nodes 存储。旧 partial/smoke 日志保留为历史记录，其中磁盘数据已被 unique-partial 日志取代。
 
+## F4 区块和账户交易的 CBOR 解码
+
+在 Apple M4、macOS arm64、Go 1.27.3 上，以 `58fa8e6` 加上本次新增的两个 `wire_bench_test.go` 文件作为基线。优化前后各采样 6 次，下表使用中位数。见[优化前日志](benchmarks/2026-12-19-m4-f4-before.txt)和[优化后日志](benchmarks/2026-12-19-m4-f4-after.txt)。
+
+```sh
+go test -p 1 -cpu 1 -run '^$' -bench '^BenchmarkWire(Block|Account)$' -benchmem -benchtime=250ms -count=6 ./protocol/composed ./model/account
+```
+
+区块测试只解析外层和区块头，256Tx 使用 256 条各 256 字节的模拟交易数据。账户测试的 Decode 包括规范性校验，Prepare 从原始字节开始，另含交易结构检查、保留独立副本和计算 ID。两条账户路径均不计验签及验证缓存。结果只反映本机编解码开销，不能直接换算成出块吞吐量。
+
+| 场景 | ns/op 前 → 后 | 耗时下降 | B/op 前 → 后 | 分配次数/op 前 → 后 |
+|---|---:|---:|---:|---:|
+| Generic/Header | 2404.5 → 1332.0 | 44.6% | 2912 → 1728 | 18 → 11 |
+| Generic/Empty | 4597.0 → 1963.5 | 57.3% | 6432 → 2848 | 30 → 14 |
+| Generic/256Tx | 72749.5 → 40230.5 | 44.7% | 298388 → 148268 | 288 → 272 |
+| Shard/Header | 2547.5 → 1724.0 | 32.3% | 3360 → 2368 | 25 → 22 |
+| Shard/Empty | 4705.0 → 2437.5 | 48.2% | 7176 → 3616 | 38 → 25 |
+| Shard/256Tx | 71005.0 → 39777.0 | 44.0% | 298749 → 148907 | 296 → 283 |
+| Transfer/Decode | 1944.0 → 1169.5 | 39.8% | 1748 → 866 | 28 → 16 |
+| Transfer/Prepare | 2025.5 → 1444.5 | 28.7% | 1924 → 1282 | 30 → 19 |
+| Deploy64KiB/Decode | 48649.5 → 26033.0 | 46.5% | 508654 → 287152 | 21 → 13 |
+| Deploy64KiB/Prepare | 69341.5 → 52691.0 | 24.0% | 508830 → 361060 | 23 → 16 |
+
 ## 初始观测
 
 2026-12-11，本机 macOS arm64、Apple M4；单机观测，不是跨机器性能承诺。以下来自 [唯一值重跑日志](benchmarks/2026-12-11-m4-unique-partial.txt) 的部分运行；恢复状态规模数据见 [唯一值恢复日志](benchmarks/2026-12-11-m4-unique-restart.txt)，高度恢复仍来自旧单次运行，未完成全部默认规模；重复采样和不同机器的数据仍需补充。

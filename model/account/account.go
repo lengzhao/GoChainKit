@@ -173,12 +173,16 @@ func prepare(t Transaction, chain core.ID, raw []byte) (*transaction, error) {
 	if t.Nonce == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("invalid account transaction")
 	}
-	data, err := wirecodec.Marshal(t)
-	if err != nil {
-		return nil, err
-	}
-	if raw != nil && !bytes.Equal(data, raw) {
-		return nil, fmt.Errorf("noncanonical CBOR encoding")
+	// decodeBinaryBody checked both layers. Keep private bytes because the
+	// caller can reuse its buffer as soon as DecodeTransaction returns.
+	var data []byte
+	if raw != nil {
+		data = bytes.Clone(raw)
+	} else {
+		data, err = wirecodec.Marshal(t)
+		if err != nil {
+			return nil, err
+		}
 	}
 	p.sender = t.Sender()
 	p.encoded = data

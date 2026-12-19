@@ -172,21 +172,40 @@ func (h Header) MarshalCBOR() ([]byte, error) {
 	}
 	return wirecodec.Marshal(w)
 }
-func (h *Header) UnmarshalCBOR(data []byte) error {
-	var w ShardHeader
-	if err := wirecodec.Unmarshal(data, &w); err == nil {
-		return h.fromShardWire(w)
-	}
-	var v genericHeader
-	if err := wirecodec.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	if v.Version != 1 {
-		return fmt.Errorf("unexpected generic header version %d", v.Version)
-	}
-	*h = Header(v)
-	return nil
+
+// headerFields is decode-only. Shared fields are decoded once, and the
+// canonical comparison rejects any mixture of generic and shard-only keys.
+type headerFields struct {
+	genericHeader
+	ChainID, ParentHash, Committee []byte
+	ProducerIndex                  *uint16
+	NeighborRefs                   [][]byte
 }
+
+func (f *headerFields) header() (Header, error) {
+	switch f.Version {
+	case 1:
+		return Header(f.genericHeader), nil
+	case ShardHeaderVersion:
+		var h Header
+		err := h.fromShardWire(ShardHeader{
+			Version: f.Version, ChainID: f.ChainID, Height: f.Height, ParentHash: f.ParentHash,
+			TransactionsRoot: f.TransactionsRoot, StateRoot: f.StateRoot, ReceiptsRoot: f.ReceiptsRoot,
+			ProducerIndex: f.ProducerIndex, NeighborRefs: f.NeighborRefs, Committee: f.Committee,
+		})
+		return h, err
+	default:
+		return Header{}, fmt.Errorf("unknown block version %d", f.Version)
+	}
+}
+
+func (h *Header) UnmarshalCBOR(data []byte) error { return h.UnmarshalCanonicalCBOR(data) }
+
+func (h *Header) UnmarshalCanonicalCBOR(data []byte) error {
+	var fields headerFields
+	return wirecodec.UnmarshalVariant(data, &fields, h, fields.header)
+}
+
 func (e Envelope) MarshalCBOR() ([]byte, error) {
 	if e.Header.Version != ShardHeaderVersion {
 		return wirecodec.Marshal(genericEnvelope(e))
@@ -196,22 +215,24 @@ func (e Envelope) MarshalCBOR() ([]byte, error) {
 	}
 	return wirecodec.Marshal(ShardBlock{Header: e.Header, Transactions: e.Transactions, Signature: e.Proof})
 }
-func (e *Envelope) UnmarshalCBOR(data []byte) error {
-	var b ShardBlock
-	if err := wirecodec.Unmarshal(data, &b); err == nil {
-		if b.Header.Version != ShardHeaderVersion {
-			return fmt.Errorf("shard block needs shard header")
+
+func (e *Envelope) UnmarshalCBOR(data []byte) error { return e.UnmarshalCanonicalCBOR(data) }
+
+func (e *Envelope) UnmarshalCanonicalCBOR(data []byte) error {
+	var fields struct {
+		Header                   headerFields
+		Transactions, References [][]byte
+		Proof, Signature         []byte
+	}
+	return wirecodec.UnmarshalVariant(data, &fields, e, func() (Envelope, error) {
+		h, err := fields.Header.header()
+		if err != nil {
+			return Envelope{}, err
 		}
-		*e = Envelope{Header: b.Header, Transactions: b.Transactions, Proof: b.Signature}
-		return nil
-	}
-	var v genericEnvelope
-	if err := wirecodec.Unmarshal(data, &v); err != nil {
-		return err
-	}
-	if v.Header.Version != 1 {
-		return fmt.Errorf("generic block needs generic header")
-	}
-	*e = Envelope(v)
-	return nil
+		proof := fields.Proof
+		if h.Version == ShardHeaderVersion {
+			proof = fields.Signature
+		}
+		return Envelope{Header: h, Transactions: fields.Transactions, References: fields.References, Proof: proof}, nil
+	})
 }
