@@ -102,3 +102,40 @@ func TestSyncServesFromLedgerHeightIndex(t *testing.T) {
 		t.Fatalf("page above canonical locator: %d blocks", len(a.Blocks))
 	}
 }
+
+type failingLocatorChain struct{ cachedChain }
+
+func (c failingLocatorChain) at(ctx context.Context, h uint64) (core.ID, error) {
+	if h == 0 {
+		return "", core.ErrNotFound
+	}
+	return c.cachedChain.at(ctx, h)
+}
+
+func TestLocatorCachePublishesOnlyCompletePaths(t *testing.T) {
+	var cache chainCache
+	ctx := context.Background()
+	first := cachedChain{ids: []core.ID{"genesis", "a", "b", "c"}}
+	next := cachedChain{ids: []core.ID{"genesis", "a", "x", "y"}}
+	old, err := cache.locatorFor(ctx, first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = cache.locatorFor(ctx, failingLocatorChain{next}); err != core.ErrNotFound {
+		t.Fatalf("missing ancestor: %v", err)
+	}
+	if cache.locatorHead != first.tip() || !reflect.DeepEqual(cache.locator, old) {
+		t.Fatal("failed rebuild replaced the published locator")
+	}
+	again, err := cache.locatorFor(ctx, failingLocatorChain{first})
+	if err != nil || !reflect.DeepEqual(again, old) {
+		t.Fatal("cache miss on unchanged head", err)
+	}
+	fresh, err := cache.locatorFor(ctx, next)
+	if err != nil || !reflect.DeepEqual(fresh, [][]byte{[]byte("y"), []byte("x"), []byte("genesis")}) {
+		t.Fatal("reorg locator", fresh, err)
+	}
+	if !reflect.DeepEqual(old, [][]byte{[]byte("c"), []byte("b"), []byte("genesis")}) {
+		t.Fatal("previous locator mutated")
+	}
+}

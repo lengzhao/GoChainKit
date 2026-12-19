@@ -176,7 +176,7 @@ func TestPendingSendsEachTransactionOncePerPeer(t *testing.T) {
 	}
 	// Received from c: never echoed back to it.
 	c.mu.Lock()
-	c.markKnown("c", first.ID())
+	c.known.mark("c", first.ID())
 	c.mu.Unlock()
 	if count("c") != 1 {
 		t.Fatal("echoed a transaction to the peer it came from")
@@ -190,13 +190,13 @@ func TestPendingSendsEachTransactionOncePerPeer(t *testing.T) {
 	}
 	// Still pooled after ResendAfter: offered again (the peer may have dropped it).
 	c.mu.Lock()
-	c.known["a"][second.ID()] = time.Now().Add(-ResendAfter)
+	c.known.peers["a"][second.ID()] = time.Now().Add(-ResendAfter)
 	c.mu.Unlock()
 	if count("a") != 1 || count("a") != 0 {
 		t.Fatal("stale transaction not resent exactly once")
 	}
 	// Disconnected for a round: served afresh.
-	c.forgetPeers([]string{"b"})
+	c.known.forgetPeers([]string{"b"})
 	if count("a") != 2 || count("b") != 1 { // b still knows first; only second is new to it
 		t.Fatal("peer state not reset on disconnect")
 	}
