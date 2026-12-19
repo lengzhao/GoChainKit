@@ -17,7 +17,7 @@ import (
 	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
-	"github.com/lengzhao/GoChainKit/contract"
+	"github.com/lengzhao/GoChainKit/contract/codec"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
@@ -190,23 +190,23 @@ func (r *Receipt) Decode(kind string) error {
 	switch kind {
 	case "int64":
 		var v int64
-		e = contract.DecodeOutput(r.Output, &v)
+		e = codec.DecodeOutput(r.Output, &v)
 		r.Result = v
 	case "uint64":
 		var v uint64
-		e = contract.DecodeOutput(r.Output, &v)
+		e = codec.DecodeOutput(r.Output, &v)
 		r.Result = v
 	case "string":
 		var v string
-		e = contract.DecodeOutput(r.Output, &v)
+		e = codec.DecodeOutput(r.Output, &v)
 		r.Result = v
 	case "bool":
 		var v bool
-		e = contract.DecodeOutput(r.Output, &v)
+		e = codec.DecodeOutput(r.Output, &v)
 		r.Result = v
 	case "bytes":
 		var v []byte
-		e = contract.DecodeOutput(r.Output, &v)
+		e = codec.DecodeOutput(r.Output, &v)
 		r.Result = hex.EncodeToString(v)
 	default:
 		return fmt.Errorf("--result %q not in int64|uint64|string|bool|bytes", kind)

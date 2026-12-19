@@ -6,11 +6,11 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/lengzhao/GoChainKit/contract/artifact"
 	"github.com/lengzhao/vm/assembly"
 	capcompiler "github.com/lengzhao/vm/cap/compiler"
-	integrity "github.com/lengzhao/vm/plugins/artifact"
-
 	_ "github.com/lengzhao/vm/plugins/abi"
+	integrity "github.com/lengzhao/vm/plugins/artifact"
 	_ "github.com/lengzhao/vm/plugins/builder"
 	_ "github.com/lengzhao/vm/plugins/compiler"
 	_ "github.com/lengzhao/vm/plugins/frontend/golang"
@@ -57,5 +57,5 @@ func Compile(ctx context.Context, source, workDir string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return encodePackage(a, code)
+	return artifact.Encode(a, code)
 }

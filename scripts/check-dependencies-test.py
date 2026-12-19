@@ -23,6 +23,13 @@ class Boundaries(unittest.TestCase):
             target = "wallet/account" if source.startswith("client/") else "client/gateway"
             self.assertTrue(guard.violation(source, guard.MODULE + target))
 
+    def test_sdk_runtime_dependencies(self):
+        for source in ("client/gateway", "wallet/account"):
+            pkg = {"ImportPath": guard.MODULE + source, "Deps": [guard.MODULE + "contract/codec"]}
+            self.assertEqual(guard.check([pkg]), [])
+            pkg["Deps"] += [guard.MODULE + "contract", "github.com/tetratelabs/wazero"]
+            self.assertEqual(len(guard.check([pkg])), 2)
+
     def test_forbidden(self):
         for source, target in [("core", "cap/model"), ("cap/model", "model/account"), ("storage", "protocol/work"), ("api/http", "model/utxo"), ("internal/resource", "node")]:
             with self.subTest(source=source, target=target):

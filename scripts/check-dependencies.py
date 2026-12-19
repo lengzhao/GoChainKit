@@ -20,8 +20,8 @@ COMPOSITION = {
 # Client-side composition uses the wire codecs and signing implementation.
 # The HTTP client must remain independent of key storage and the wallet.
 CLIENT_IMPORTS = {
-    "client/gateway": {"internal/transferapi", "contract", "model/account", "model/system"},
-    "wallet/account": {"client/gateway", "contract", "keystore/signer", "model/account", "model/system"},
+    "client/gateway": {"internal/transferapi", "contract/codec", "model/account", "model/system"},
+    "wallet/account": {"client/gateway", "contract/codec", "contract/artifact", "keystore/signer", "model/account", "model/system"},
 }
 # Test fixtures are explicitly named; no general internal/* escape hatch.
 FIXTURES = {"internal/modeltest", "internal/routertest", "internal/testbackend", "internal/testprotocol"}
@@ -72,6 +72,10 @@ def check(packages):
         if not name.startswith(MODULE):
             continue
         source = name[len(MODULE):]
+        if source in CLIENT_IMPORTS:
+            for dep in package.get("Deps", []):
+                if dep == MODULE + "contract" or dep.startswith("github.com/tetratelabs/wazero"):
+                    failures.append(f"{source} -> {dep} (Deps)")
         for field in ("Imports", "TestImports", "XTestImports"):
             for target in package.get(field, []):
                 if violation(source, target, field != "Imports"):

@@ -5,19 +5,17 @@ import (
 	"encoding/hex"
 	"fmt"
 
+	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
+	"github.com/lengzhao/GoChainKit/contract/codec"
+	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/wirecodec"
-
 	"github.com/lengzhao/pluginkit"
+	capartifact "github.com/lengzhao/vm/cap/artifact"
 	capcall "github.com/lengzhao/vm/cap/call"
 	caphost "github.com/lengzhao/vm/cap/host"
 	capprotocol "github.com/lengzhao/vm/cap/protocol"
 	caprunner "github.com/lengzhao/vm/cap/runner"
 	"github.com/lengzhao/vm/plugins/callcontext"
-
-	capartifact "github.com/lengzhao/vm/cap/artifact"
-
-	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
-	"github.com/lengzhao/GoChainKit/core"
 )
 
 // Cross-chain extension
@@ -137,7 +135,7 @@ func (f *crossFrame) Call(ctx context.Context, req capcall.CrossCallRequest) (*c
 		if i >= len(req.Args) {
 			return crossError("%s: missing argument %d", req.Function, i)
 		}
-		if err := decodeValue(req.Args[i], out); err != nil {
+		if err := codec.DecodeValue(req.Args[i], out); err != nil {
 			return crossError("%s: argument %d: %v", req.Function, i, err)
 		}
 		return nil
@@ -222,7 +220,7 @@ func (f *crossFrame) Call(ctx context.Context, req capcall.CrossCallRequest) (*c
 			return nil, crossError("Send needs a function and a positive gas budget")
 		}
 		args := append([]capprotocol.Value{}, req.Args[4:]...)
-		input, err := wirecodec.Marshal(call{function, args})
+		input, err := wirecodec.Marshal(codec.Call{Function: function, Args: args})
 		if err != nil || len(input) > CrossChainMaxInput {
 			return nil, crossError("Send input exceeds %d bytes", CrossChainMaxInput)
 		}

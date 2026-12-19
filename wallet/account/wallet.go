@@ -9,15 +9,15 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/lengzhao/GoChainKit/internal/wirecodec"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	"github.com/lengzhao/GoChainKit/client/gateway"
-	"github.com/lengzhao/GoChainKit/contract"
+	"github.com/lengzhao/GoChainKit/contract/artifact"
+	"github.com/lengzhao/GoChainKit/contract/codec"
 	"github.com/lengzhao/GoChainKit/internal/asset"
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 	signer "github.com/lengzhao/GoChainKit/keystore/signer"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
@@ -160,7 +160,7 @@ func (w *Wallet) Deploy(p *gateway.Platform, shard uint64, pkg []byte, gas uint6
 	if e != nil {
 		return account.Transaction{}, assetcap.Address{}, e
 	}
-	id, e := contract.Address(pkg)
+	id, e := artifact.Address(pkg)
 	if e != nil {
 		return account.Transaction{}, assetcap.Address{}, e
 	}
@@ -173,7 +173,7 @@ func (w *Wallet) Deploy(p *gateway.Platform, shard uint64, pkg []byte, gas uint6
 
 // Call builds a call of function on contract with typed args.
 func (w *Wallet) Call(c assetcap.Address, function string, args []any, gas uint64, fee assetcap.Amount, nonce uint64) (account.Transaction, error) {
-	in, e := contract.EncodeCall(function, args...)
+	in, e := codec.EncodeCall(function, args...)
 	if e != nil {
 		return account.Transaction{}, e
 	}
