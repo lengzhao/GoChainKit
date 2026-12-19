@@ -4,13 +4,10 @@ package authority
 
 import (
 	"context"
-	"crypto/ed25519"
-	"crypto/rand"
 	"encoding/hex"
 	"os"
 	"path/filepath"
 
-	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/keystore"
@@ -27,7 +24,7 @@ func Initialize(ctx context.Context, dir string, genesis int64) (string, error) 
 	if e != nil {
 		return "", e
 	}
-	source, _ := secret.NewEnvironment(secret.Config{Environment: "GOCHAINKIT_KEYSTORE_PASSWORD"}, struct{}{})
+	source := secret.Default()
 	password, e := source.Secret(ctx)
 	clear(password)
 	if e != nil {
@@ -39,20 +36,15 @@ func Initialize(ctx context.Context, dir string, genesis int64) (string, error) 
 	if e = os.Mkdir(dir, 0700); e != nil {
 		return "", e
 	}
-	pub, key, e := ed25519.GenerateKey(rand.Reader)
-	if e != nil {
-		return "", e
-	}
-	defer clear(key)
 	keys, e := keystore.NewEncryptedFile(keystore.FileConfig{Directory: filepath.Join(dir, "keys")}, source)
 	if e != nil {
 		return "", e
 	}
-	if e = keys.Create(ctx, "consensus", key); e != nil {
+	pub, e := suite.Generate(ctx, keys, "consensus")
+	if e != nil {
 		return "", e
 	}
-	id := hex.EncodeToString(pub)
-	member := valcap.Member{ID: core.ID(id), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: pub}}
+	member := valcap.Member{ID: core.ID(hex.EncodeToString(pub.Bytes)), Key: pub}
 	cfg := Configuration(dir, genesis, member)
 	data, e := yaml.Marshal(cfg)
 	if e != nil {

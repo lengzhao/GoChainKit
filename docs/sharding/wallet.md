@@ -11,9 +11,11 @@
 
 ## 在 Go 中复用账户钱包
 
-- `client/gateway` 负责平台查询、报价、交易提交、回执和跨片跟踪。用 `Gateway{BaseURL: url, HTTP: client}` 创建客户端，调用 `Platform(ctx)` 获取各分片的签名域和费表。离线加载快照后先调用 `Platform.Validate()`。
-- `wallet/account` 的包名为 `accountwallet`。用 `accountwallet.Open(ctx, store, keyID)` 打开本地密钥，调用 `Transfer`、`Deploy` 或 `Call` 构造交易，再用 `QuoteAndSign` 报价并签名。费用覆盖值传 `nil` 时使用最低报价，只有候选人注册需要传入成员签名器。
-- 签名结果可离线保存。在线提交时调用 `Gateway.Submit`，用 `Wait` 等待源链确认。跨片转账用 `Track` 按交易 ID 跟踪到账，余额变化不能证明单笔交易到账。
+- 用 `client/gateway` 的 `Gateway{BaseURL: url, HTTP: client}` 查询平台。签名域、费表和签名信封定义在 `cap/query/account`。离线加载快照后先调用 `Platform.Validate()`。
+- 向 `wallet/account` 的 `accountwallet.New(ctx, signer)` 传入 `cap/signer.Signer`。用 `Transfer`、`Deploy` 或 `Call` 构造交易，用 `accountwallet.Quote` 估算费用，或直接用 `QuoteAndSign` 报价并签名。费用覆盖值传 `nil` 时使用最低报价。
+- 用 `accountwallet.DecodeSigned` 检查离线签名交易。在线提交时调用 `Gateway.Submit`，用 `Wait` 等待源链确认，再用 `client/account` 的 `accountclient.DecodeReceipt` 解码回执。跨片转账用 `Track` 按交易 ID 跟踪，跨片委托用 `accountclient.WaitVote` 获取结果。
+
+UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据已取得的可用输出离线构造并签名，返回交易 ID 和编码后的数据。
 
 ## 安全约束
 

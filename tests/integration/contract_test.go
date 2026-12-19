@@ -16,6 +16,7 @@ import (
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/contract"
+	"github.com/lengzhao/GoChainKit/contract/compiler"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -52,7 +53,7 @@ func TestContractNodeDeployCallAndRestart(t *testing.T) {
 		t.Skip("contract node test runs without -race")
 	}
 	work := t.TempDir()
-	pkg, err := contract.Compile(context.Background(), counterContract, filepath.Join(work, "build"))
+	pkg, err := compiler.Compile(context.Background(), counterContract, filepath.Join(work, "build"))
 	if err != nil {
 		t.Fatal(err)
 	}

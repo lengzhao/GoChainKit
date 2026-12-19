@@ -183,4 +183,4 @@ Input 内的 Method 选择函数，Args 是下表对应的参数对象。合约�
 - [消息编码测试](../../cap/shard/outbound_test.go)覆盖固定向量、平台上下文和多跳重新路由后身份不变。
 - [交易复用测试](../../model/account/sigcache_test.go)覆盖并发读取、重复验签、跨引擎隔离和缓存淘汰。
 - [跨片输入测试](../../protocol/composed/input_test.go)覆盖不同源块、拓扑和槽位，以及执行副本隔离。
-- [消息查询测试](../../cmd/gochainkit-shard/transfer_test.go)核对同笔转账的 MessageID 与业务到账视图。
+- [消息查询测试](../../cmd/gochainkit-shard/gateway/transfer_test.go)核对同笔转账的 MessageID 与业务到账视图。

@@ -16,6 +16,22 @@
 
 Coordinator 位于 node 层，不导入插件实现。PluginKit 构造适配与注册也位于 node 包。
 
+## 可选交易池策略
+
+默认按到达顺序淘汰暂不可执行的交易。要优先保留 nonce 距离近、占用空间小的交易，可在节点插件图中加入 `mempool/compact`，并通过 `pool.deps.policy` 注入。以下片段沿用 `presets/single.yaml` 的节点名。
+
+```yaml
+priority:
+  use: mempool/compact
+  config: {maxAge: 2m}
+pool:
+  use: mempool/memory
+  config: {maxTransactions: 1000, maxBytes: 16777216}
+  deps: {protocol: protocol, ledger: ledger, observer: metrics, policy: priority}
+```
+
+发生容量压力时，策略先淘汰 nonce 缺口最大的暂缓交易，缺口相同时先淘汰较大的交易。候选交易在相同 nonce 距离内按体积从小到大排列，同等条件保留到达顺序。可选的 `maxAge` 只会缩短暂缓交易的有效期，交易池仍强制执行 `deferredTTL` 和容量限制。自定义策略实现 `mempool/policy.Policy`，在应用入口注册。方法在锁内执行，只能使用传入的元数据做快速计算。
+
 ## 数据和接口补充
 
 默认 KV 区块 ID 使用域分离的规范头部编码。它的交易根和回执根是列表哈希，不提供 Merkle 包含证明；其他协议可以使用自己的格式和承诺算法。

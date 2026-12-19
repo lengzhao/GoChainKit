@@ -1,0 +1,95 @@
+package account
+
+import (
+	"encoding/hex"
+	"fmt"
+
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/core"
+)
+
+// Platform is what a wallet needs to sign for and route to every shard.
+type Platform struct {
+	Platform   string          `json:"platform"`
+	ShardCount uint64          `json:"shardCount"`
+	Shards     []PlatformShard `json:"shards"`
+}
+
+type PlatformShard struct {
+	ID      uint64           `json:"id"`
+	Network string           `json:"network"`
+	Chain   string           `json:"chain"` // hex ShardChainID, the signing domain
+	Fees    assetcap.FeeRule `json:"fees"`
+}
+
+func (p *Platform) Validate() error {
+	if p.ShardCount == 0 || int(p.ShardCount) != len(p.Shards) {
+		return fmt.Errorf("platform: shardCount %d with %d shards", p.ShardCount, len(p.Shards))
+	}
+	for i, s := range p.Shards {
+		if s.ID == 0 || i > 0 && s.ID <= p.Shards[i-1].ID || s.Network == "" {
+			return fmt.Errorf("platform: shard %d incomplete or out of order", s.ID)
+		}
+		if c, e := hex.DecodeString(s.Chain); e != nil || len(c) == 0 {
+			return fmt.Errorf("platform: shard %d chain unknown (unreachable when saved?)", s.ID)
+		}
+	}
+	return nil
+}
+
+// Shard returns shard id; IDs are sparse once the root creates shards.
+func (p *Platform) Shard(id uint64) (*PlatformShard, bool) {
+	for i := range p.Shards {
+		if p.Shards[i].ID == id {
+			return &p.Shards[i], true
+		}
+	}
+	return nil, false
+}
+
+func (p *Platform) IDs() []uint64 {
+	out := make([]uint64, len(p.Shards))
+	for i, s := range p.Shards {
+		out[i] = s.ID
+	}
+	return out
+}
+
+func (p *Platform) ChainID(s uint64) core.ID {
+	ps, ok := p.Shard(s)
+	if !ok {
+		return ""
+	}
+	c, err := hex.DecodeString(ps.Chain)
+	if err != nil {
+		return ""
+	}
+	return core.ID(c)
+}
+
+// Signed is a signed transaction ready for submission.
+type Signed struct {
+	MessageID string          `json:"messageID,omitempty"`
+	ID        string          `json:"id"`
+	Shard     uint64          `json:"shard"`
+	DstShard  *uint64         `json:"dstShard,omitempty"`
+	Kind      string          `json:"kind"`
+	Operation string          `json:"operation"`
+	Fee       assetcap.Amount `json:"fee"`             // charged on Shard only (cap for contracts)
+	Amount    assetcap.Amount `json:"amount,omitzero"` // credited in full on DstShard for xtransfer
+	Nonce     uint64          `json:"nonce"`
+	Contract  string          `json:"contract,omitempty"` // deploy: the contract's 32-byte address
+	Data      string          `json:"data"`               // base64 canonical transaction
+}
+
+// ShardStatus is one row of GET /v1/shards.
+type ShardStatus struct {
+	ID        uint64   `json:"id"`
+	Network   string   `json:"network"`
+	Endpoints []string `json:"endpoints"`
+	Reachable bool     `json:"reachable"`
+	Node      string   `json:"node,omitempty"`
+	Chain     string   `json:"chain,omitempty"`
+	Head      any      `json:"head,omitempty"`
+	Error     string   `json:"error,omitempty"`
+}

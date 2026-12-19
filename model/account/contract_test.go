@@ -20,6 +20,7 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/contract"
+	"github.com/lengzhao/GoChainKit/contract/compiler"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -107,7 +108,7 @@ func compile(t *testing.T, source string) []byte {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(dir)
-	p, err := contract.Compile(context.Background(), source, dir)
+	p, err := compiler.Compile(context.Background(), source, dir)
 	if err != nil {
 		t.Fatal(err)
 	}

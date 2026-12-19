@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/cap/query/transferapi"
+	"github.com/lengzhao/GoChainKit/client/httpapi"
 )
 
 const (
@@ -86,7 +87,7 @@ var ErrNoTransferQuery = errors.New("gateway has no /v1/transfers endpoint (S6)"
 func (g *Gateway) Transfer(ctx context.Context, origin uint64, tx string) (TransferStatus, error) {
 	var out TransferStatus
 	e := g.do(ctx, "GET", "/v1/transfers/"+strconv.FormatUint(uint64(origin), 10)+"/"+tx, nil, &out)
-	var api *APIError
+	var api *httpapi.APIError
 	if errors.As(e, &api) && api.Status == http.StatusNotFound && api.Code == "" {
 		// The mux's plain 404: the route does not exist (pre-S6 gateway).
 		return out, ErrNoTransferQuery

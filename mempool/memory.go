@@ -7,12 +7,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"github.com/lengzhao/GoChainKit/cap/capability"
-	"github.com/lengzhao/GoChainKit/cap/observe"
-	"github.com/lengzhao/GoChainKit/core"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/cap/capability"
+	"github.com/lengzhao/GoChainKit/cap/observe"
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/mempool/policy"
 )
 
 type MemoryConfig struct {
@@ -24,7 +26,7 @@ type MemoryConfig struct {
 	//
 	// MaxDeferred bounds entries not executable at head; default
 	// max(1, maxTransactions/4). A new deferred entry beyond it evicts the
-	// oldest deferred entry.
+	// oldest deferred entry by default.
 	MaxDeferred int `json:"maxDeferred"`
 	// DeferredTTL evicts entries that stay deferred this long; default 10m,
 	// at most 24h.
@@ -55,6 +57,7 @@ const (
 // canonical head, and entries are reclassified after the head moves. Without
 // either, the pool keeps stateless admission.
 type Deps struct {
+	Policy   policy.Policy            `json:"policy,omitempty"`
 	Protocol core.TransactionProtocol `json:"protocol"`
 	Ledger   core.LedgerReader        `json:"ledger,omitempty"`
 	// Observer optionally counts admission rejections (full or invalid).
@@ -76,7 +79,13 @@ type entry struct {
 	since    time.Time // when the entry last became deferred
 	checked  uint64    // classification sequence; lower was checked earlier
 }
+
+func (e entry) metadata() policy.Entry {
+	return policy.Entry{ID: e.id, Sender: e.sender, Bytes: len(e.data), Gap: e.gap}
+}
+
 type pool struct {
+	policy              policy.Policy
 	mu                  sync.Mutex
 	maintain            sync.Mutex // serializes rechecks; always acquired before mu
 	cfg                 MemoryConfig
@@ -126,6 +135,9 @@ func NewMemory(cfg MemoryConfig, deps Deps) (core.Mempool, error) {
 		}
 	}
 	p := &pool{admissionConfigured: admissionConfigured, cfg: cfg, ttl: ttl, protocol: deps.Protocol, observer: deps.Observer, now: time.Now, ids: make(map[core.ID]bool), senders: make(map[string]int)}
+	if !capability.IsNil(deps.Policy) {
+		p.policy = deps.Policy
+	}
 	if !capability.IsNil(deps.Ledger) {
 		if deps.Ledger.LedgerID() == nil {
 			return nil, core.ErrLedgerMismatch
@@ -265,7 +277,7 @@ func (p *pool) add(ctx context.Context, t core.Transaction) error {
 	if len(e.data) > p.cfg.MaxBytes || e.sender != "" && p.senders[e.sender] >= p.cfg.MaxPerSender {
 		return core.ErrFull
 	}
-	// Only deferred entries are evicted, oldest first, and only when the new
+	// Only deferred entries are evicted, oldest first by default, and only when the new
 	// entry then fits; executable entries are never displaced.
 	need := 0
 	if e.deferred {
@@ -274,20 +286,9 @@ func (p *pool) add(ctx context.Context, t core.Transaction) error {
 	fits := func(n, freed int) bool {
 		return n >= need && len(p.entries)-n < p.cfg.MaxTransactions && len(e.data) <= p.cfg.MaxBytes-p.bytes+freed
 	}
-	n, freed := 0, 0
-	for _, old := range p.entries {
-		if fits(n, freed) {
-			break
-		}
-		if old.deferred {
-			n++
-			freed += len(old.data)
-		}
-	}
-	if !fits(n, freed) {
+	if !fits(0, 0) && !p.evictUntil(fits) {
 		return core.ErrFull
 	}
-	p.evictOldestDeferred(n)
 	if e.deferred {
 		e.since = now
 	}
@@ -327,23 +328,68 @@ func (p *pool) filter(keep func(entry) bool) {
 	clear(p.entries[len(kept):])
 	p.entries = kept
 }
-func (p *pool) evictOldestDeferred(n int) {
-	if n <= 0 {
-		return
+
+// Plan first so an oversized admission never partially evicts the pool.
+func (p *pool) evictUntil(fits func(count, freed int) bool) bool {
+	if p.deferred == 0 {
+		return false
 	}
-	p.filter(func(e entry) bool {
-		if e.deferred && n > 0 {
-			n--
-			return false
+	// FIFO needs only a count and no auxiliary storage.
+	if p.policy == nil {
+		n, freed := 0, 0
+		for _, e := range p.entries {
+			if !e.deferred {
+				continue
+			}
+			n++
+			freed += len(e.data)
+			if fits(n, freed) {
+				p.filter(func(e entry) bool {
+					if !e.deferred || n == 0 {
+						return true
+					}
+					n--
+					return false
+				})
+				return true
+			}
 		}
+		return false
+	}
+	victims := make([]policy.Entry, 0, p.deferred)
+	for _, e := range p.entries {
+		if e.deferred {
+			victims = append(victims, e.metadata())
+		}
+	}
+	slices.SortStableFunc(victims, p.policy.Eviction)
+	freed := 0
+	for i, v := range victims {
+		freed += v.Bytes
+		if !fits(i+1, freed) {
+			continue
+		}
+		drop := make(map[core.ID]bool, i+1)
+		for _, v := range victims[:i+1] {
+			drop[v.ID] = true
+		}
+		p.filter(func(e entry) bool { return !drop[e.id] })
 		return true
-	})
+	}
+	return false
 }
+
 func (p *pool) expire(now time.Time) {
 	if p.deferred == 0 {
 		return
 	}
-	p.filter(func(e entry) bool { return !e.deferred || now.Sub(e.since) < p.ttl })
+	p.filter(func(e entry) bool {
+		if !e.deferred {
+			return true
+		}
+		age := now.Sub(e.since)
+		return age < p.ttl && (p.policy == nil || !p.policy.Expired(e.metadata(), age))
+	})
 }
 
 // refresh reclassifies at most RecheckBudget entries checked against another
@@ -414,7 +460,9 @@ func (p *pool) refresh(ctx context.Context) error {
 		p.account(*e, 1)
 	}
 	// Entries that turned deferred still respect the deferred bound.
-	p.evictOldestDeferred(p.deferred - p.cfg.MaxDeferred)
+	if excess := p.deferred - p.cfg.MaxDeferred; excess > 0 {
+		p.evictUntil(func(n, _ int) bool { return n >= excess })
+	}
 	return nil
 }
 
@@ -450,8 +498,13 @@ func (p *pool) list(ctx context.Context, executable bool) ([]core.Transaction, e
 	if p.checker == nil {
 		p.mu.Lock()
 		defer p.mu.Unlock()
-		out := make([]core.Transaction, len(p.entries))
-		for i, e := range p.entries {
+		entries := p.entries
+		if p.policy != nil {
+			entries = slices.Clone(entries)
+			slices.SortStableFunc(entries, func(a, b entry) int { return p.policy.Candidate(a.metadata(), b.metadata()) })
+		}
+		out := make([]core.Transaction, len(entries))
+		for i, e := range entries {
 			out[i] = e.tx
 		}
 		return out, nil
@@ -474,7 +527,7 @@ func (p *pool) list(ctx context.Context, executable bool) ([]core.Transaction, e
 			rest = append(rest, e)
 		}
 	}
-	// Stable: arrival order within one distance from the head nonce.
+	// Policy breaks ties within one distance from the head nonce.
 	slices.SortStableFunc(current, func(a, b entry) int {
 		ga, gb := a.gap, b.gap
 		if !a.deferred {
@@ -482,6 +535,9 @@ func (p *pool) list(ctx context.Context, executable bool) ([]core.Transaction, e
 		}
 		if !b.deferred {
 			gb = 0
+		}
+		if ga == gb && p.policy != nil {
+			return p.policy.Candidate(a.metadata(), b.metadata())
 		}
 		return cmp.Compare(ga, gb)
 	})

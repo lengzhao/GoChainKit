@@ -32,6 +32,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/keystore/secret"
 	_ "github.com/lengzhao/GoChainKit/keystore/signer"
 	_ "github.com/lengzhao/GoChainKit/mempool"
+	_ "github.com/lengzhao/GoChainKit/mempool/compact"
 	_ "github.com/lengzhao/GoChainKit/model/account"
 	_ "github.com/lengzhao/GoChainKit/model/bitcoin"
 	_ "github.com/lengzhao/GoChainKit/model/bitcoin/adapter"
@@ -58,7 +59,6 @@ import (
 	_ "github.com/lengzhao/GoChainKit/storage/admin"
 	_ "github.com/lengzhao/GoChainKit/storage/archive"
 	"github.com/lengzhao/GoChainKit/storage/backend"
-
 	_ "github.com/lengzhao/GoChainKit/storage/journal"
 	"github.com/lengzhao/pluginkit/build"
 )

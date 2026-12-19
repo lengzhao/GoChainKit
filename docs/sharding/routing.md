@@ -109,9 +109,9 @@ scripts/shardnet.sh stop
 | T-ID-2、T-ID-3、T-WS-1（HTTP）、T-WS-4、单片停机 | `tests/integration/shard_isolation_test.go` `TestShardIsolationAndRouting`：进程内启动同一平台的两个分片 |
 | T-WS-1/2/3、未知 Kind、非分片链的 Shard 字段 | `model/account/routing_test.go` `TestWrongShardRejected` |
 | T-RP-1/2、篡改 Shard、重复绑定、未绑定 | `model/account/routing_test.go` `TestCrossChainReplayRejected` |
-| 节点图的分片模式、离线 binding 与装配结果一致 | `cmd/gochainkit-shard/init_test.go` |
+| 节点图的分片模式、离线 binding 与装配结果一致 | `cmd/gochainkit-shard/platform/init_test.go` |
 | 邻片自动入账 | `protocol/composed/poa/credit_test.go` |
-| 网关路由、按片查询、故障切换、整片下线、421 重路由 | `cmd/gochainkit-shard/gateway_test.go` |
+| 网关路由、按片查询、故障切换、整片下线、421 重路由 | `cmd/gochainkit-shard/gateway/gateway_test.go` |
 
 ## 8. 后续调整
 

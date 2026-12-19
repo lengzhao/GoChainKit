@@ -4,6 +4,7 @@ package asset
 
 import (
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -38,4 +39,14 @@ func AddUint64(a, b uint64) (uint64, error) {
 		return 0, assetcap.ErrAmountOverflow
 	}
 	return a + b, nil
+}
+
+func ParseAddress(raw string) (assetcap.Address, error) {
+	var address assetcap.Address
+	data, err := hex.DecodeString(raw)
+	if err != nil || len(data) != 32 {
+		return address, fmt.Errorf("address must be 64 hex characters")
+	}
+	copy(address[:], data)
+	return address, nil
 }

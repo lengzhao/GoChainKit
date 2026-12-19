@@ -18,16 +18,20 @@ class Boundaries(unittest.TestCase):
             self.assertTrue(guard.violation("shard", guard.MODULE + target))
 
     def test_wallet_and_gateway_direction(self):
-        self.assertFalse(guard.violation("wallet/account", guard.MODULE + "client/gateway"))
-        for target in ("wallet/account", "keystore/signer", "model/utxo/wallet", "storage"):
+        self.assertTrue(guard.violation("wallet/account", guard.MODULE + "client/gateway"))
+        self.assertFalse(guard.violation("client/account", guard.MODULE + "client/gateway"))
+        for source in ("client/gateway", "client/utxo", "client/httpapi"):
+            for target in ("client/account", "contract/codec", "model/account", "model/utxo"):
+                self.assertTrue(guard.violation(source, guard.MODULE + target))
+        for target in ("wallet/account", "keystore/signer", "wallet/utxo", "storage"):
             self.assertTrue(guard.violation("client/gateway", guard.MODULE + target))
         for source in ("model/account", "model/system", "client/other", "wallet/other"):
             target = "wallet/account" if source.startswith("client/") else "client/gateway"
             self.assertTrue(guard.violation(source, guard.MODULE + target))
 
     def test_sdk_runtime_dependencies(self):
-        for source in ("client/gateway", "wallet/account"):
-            pkg = {"ImportPath": guard.MODULE + source, "Deps": [guard.MODULE + "contract/codec"]}
+        for source in guard.CLIENT_IMPORTS:
+            pkg = {"ImportPath": guard.MODULE + source, "Deps": [guard.MODULE + "cap/asset"]}
             self.assertEqual(guard.check([pkg]), [])
             pkg["Deps"] += [guard.MODULE + "contract", "github.com/tetratelabs/wazero"]
             self.assertEqual(len(guard.check([pkg])), 2)
@@ -44,6 +48,37 @@ class Boundaries(unittest.TestCase):
                                ("tests/wiretest", "storage")]:
             self.assertTrue(guard.violation(source, guard.MODULE + target))
 
+    def test_transitive_sdk_isolation(self):
+        for source, target in [("client/gateway", guard.MODULE + "model/account"),
+                               ("wallet/account", guard.MODULE + "keystore/signer"),
+                               ("wallet/utxo", "net/http")]:
+            self.assertTrue(guard.check([{"ImportPath": guard.MODULE + source, "Deps": [target]}]))
+
+    def test_devnet_core_has_no_profile_dependencies(self):
+        for target in ("keystore", "network/identity", "node/devnet/utxopow", "protocol/composed/pow"):
+            self.assertTrue(guard.violation("node/devnet", guard.MODULE + target))
+
+    def test_contract_toolchain_isolation(self):
+        for source, target in [("contract", guard.MODULE + "contract/compiler"),
+                               ("contract", "github.com/lengzhao/vm/plugins/builder"),
+                               ("contract/compiler", "github.com/tetratelabs/wazero"),
+                               ("cmd/gochainkit-wallet", guard.MODULE + "shard")]:
+            self.assertTrue(guard.check([{"ImportPath": guard.MODULE + source, "Deps": [target]}]))
+
+    def test_shard_commands_compose_only_at_root(self):
+        root = "cmd/gochainkit-shard/"
+        for source, target in [("checks", "gateway"), ("platform", "audit"),
+                               ("nodeapi", "platform"), ("gateway", "keys"), ("workspace", "keys")]:
+            self.assertTrue(guard.violation(root + source, guard.MODULE + root + target))
+        self.assertFalse(guard.violation(root + "gateway", guard.MODULE + root + "nodeapi"))
+        self.assertFalse(guard.violation(root[:-1], guard.MODULE + root + "platform"))
+
+    def test_pool_policy_dependencies(self):
+        for source in ("mempool", "mempool/compact"):
+            self.assertFalse(guard.violation(source, guard.MODULE + "mempool/policy"))
+        self.assertTrue(guard.violation("mempool", guard.MODULE + "mempool/compact"))
+        self.assertTrue(guard.violation("mempool/compact", guard.MODULE + "mempool"))
+
     def test_forbidden(self):
         for source, target in [("core", "cap/model"), ("cap/model", "model/account"), ("storage", "protocol/work"), ("api/http", "model/utxo"), ("api/http/ops/resource", "node")]:
             with self.subTest(source=source, target=target):
@@ -52,7 +87,7 @@ class Boundaries(unittest.TestCase):
         self.assertTrue(guard.violation("core", guard.MODULE + "cap/model", True))
         self.assertTrue(guard.violation("cap/model", guard.MODULE + "model/account", True))
     def test_allowed(self):
-        for source, target in [("storage", "storage/backend"), ("api/http", "cap/model"), ("protocol/kv", "common/statetree"), ("node/devnet", "model/utxo/wallet")]:
+        for source, target in [("storage", "storage/backend"), ("api/http", "cap/model"), ("protocol/kv", "common/statetree"), ("node/devnet/utxopow", "network/identity")]:
             self.assertFalse(guard.violation(source, guard.MODULE + target))
     def test_composition_does_not_cover_new_edges(self):
         self.assertTrue(guard.violation("node/devnet", guard.MODULE + "storage"))

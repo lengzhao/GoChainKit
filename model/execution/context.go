@@ -6,14 +6,12 @@ import (
 	"encoding/binary"
 	"fmt"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
-	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/common/asset"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -24,18 +22,6 @@ type Store interface {
 	Delete(context.Context, string) error
 	Getter
 	Set(context.Context, string, []byte) error
-}
-
-// FeeRule is one fee table entry, in force from local height From.
-type FeeRule struct {
-	From uint64 `json:"from"`
-	// Transfer and CrossTransfer are the minimum Fee of a local and of a
-	// cross-shard transfer; zero means no minimum.
-	Transfer      assetcap.Amount `json:"transfer"`
-	CrossTransfer assetcap.Amount `json:"crossTransfer"`
-	// GasPrice prices contract gas in smallest units per gas; zero keeps the
-	// gas schedule's price.
-	GasPrice assetcap.Amount `json:"gasPrice"`
 }
 
 func Key(address assetcap.Address) string { return "model/account/address/" + string(address[:]) }
@@ -104,7 +90,7 @@ type Context struct {
 	events   []Event
 	Block    *shardcap.Block
 	Outbound *Sender
-	Rule     FeeRule
+	Rule     assetcap.FeeRule
 }
 
 func (c *Context) Caller() assetcap.Address  { return c.Sender() }

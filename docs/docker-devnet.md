@@ -2,6 +2,8 @@
 
 本网络使用 GoChainKit 自己的 Ed25519 交易、组合式区块格式与 libp2p 通信，提供 UTXO 货币、签名转账、手续费、PoW、奖励成熟期、减半、难度调整、累计工作量选链及分叉恢复。没有创世预分配，资产由挖矿产生。
 
+`gochainkit-devnet init --profile utxo-pow` 选择默认的三节点模板。初始化时会把模板名写入清单，重新打开时会校验该名称。旧清单缺少此字段，请用新目录初始化并保留原目录。
+
 ## 一键启动
 
 需要 Docker Engine 与 Docker Compose v2，支持 Linux amd64/arm64。宿主机不必安装 Go。

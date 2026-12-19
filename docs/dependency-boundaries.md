@@ -35,13 +35,18 @@ network/router and testbackend → storage/backend. New implementation edges are
 rejected. Only actual test files and tests/* packages may import fixtures;
 production consumers, including cmd/*, cannot use them to bridge domains.
 
-Two exact configuration-generation entry points have explicit composition
-imports: node/devnet may import keystore, model/utxo/wallet, network/identity and protocol/composed/pow;
-node/devnet/authority may import keystore, keystore/ed25519 and keystore/secret.
-These exceptions do not cover descendants, other node packages, or newly added
-implementation dependencies. Their pure asset helpers use common/asset.
-node/assembly and node/startup require no exception: their node dependencies
-remain in the same domain.
+The devnet initializer resolves a profile by name and records it in the manifest.
+Only `node/devnet/utxopow` selects PoW, network identity and key storage.
+The authority generator selects its own key storage. The generic initializer
+has no dependency on either generator.
+
+Offline wallets accept signing material from their callers. HTTP transport lives
+in `client/httpapi`, gateway and UTXO endpoints in their respective clients,
+and account receipt interpretation in `client/account`. The dependency check
+rejects transitive HTTP and key storage imports in wallets.
+The wallet command uses `contract/compiler` for local builds. The execution
+runtime in `contract` loads no compiler plugins, and offline builds require
+neither the runtime nor the shard coordinator.
 
 Storage discovers BranchPolicy through cap/chain, or accepts an explicitly
 injected policy. It does not construct protocol/work. powkv advertises that
@@ -98,3 +103,22 @@ Topology adoption consumes the records defined in `cap/shard`.
 and builds the named plugin with its dependencies. Verify, prune and restore
 request only the ledger capabilities each operation uses. The caller manages
 the resulting lifecycle, including whether to start the ledger.
+
+## Shard command plugins
+
+The executable assembles five groups through `command.Registry`. Each group
+exports `Register` and owns its handlers. Only the executable imports groups
+together. Registration also supplies the usage list.
+
+| Group | Commands |
+| --- | --- |
+| platform | init, keygen, config, create, expand, registry |
+| gateway | gateway |
+| loadtest | bench, probe |
+| checks | isolation, modes, signers |
+| audit | audit |
+
+Shared packages provide network layout types (`workspace`), keystore access
+(`keys`), node queries (`nodeapi`) and dispatch (`command`). A new group
+can register in the executable without editing another group. Integration
+tests may compose multiple groups.

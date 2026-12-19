@@ -118,8 +118,8 @@ gochainkit-shard registry --manifest m.yaml --root URL [--out]   # 只导出扩�
 |---|---|
 | 越权、零号、溢出、重复（初始片、待激活、已激活）、公示边界、费用、成员、密钥复用、容量、片数上限、交易池预检 | `model/account/management_test.go` |
 | 清单 v5：稀疏 ID、父片约束、登记片形状、`PlatformID` 只随稳定参数变化 | `shard/manifest_test.go` |
-| 根片登记 6 和 13 后，`PlatformID`、1–3 号片的网络名、创世绑定和 Layout 绑定都不变；加片前签名的交易在重建的 2 号片上验证通过且 ID 不变；新片创世时间、3↔6 边在激活槽和激活槽 + K 时的状态；新片节点配置可生成；`Adopt` 规则 | `cmd/gochainkit-shard/registry_test.go` |
-| 运行中采纳：未确认不采纳、horizon 门控、重复和过期通知无效果、稀疏 ID（6、13）的登记序号、重启后从 topology.json 恢复、登记冲突或收缩时 horizon 不动、配置中待确认分片在激活前等待而在激活时报错；邻片校验器和邻片同步在采纳时追加新邻片，3→6 边自激活槽出现，新片无数据时引用返回 `ErrUnavailable`；新片子图通过装配类型检查且不签名；网关只为已采纳且有服务的新片加路由 | `cmd/gochainkit-shard/activation_test.go` |
+| 根片登记 6 和 13 后，`PlatformID`、1–3 号片的网络名、创世绑定和 Layout 绑定都不变；加片前签名的交易在重建的 2 号片上验证通过且 ID 不变；新片创世时间、3↔6 边在激活槽和激活槽 + K 时的状态；新片节点配置可生成；`Adopt` 规则 | `cmd/gochainkit-shard/platform/registry_test.go` |
+| 运行中采纳：未确认不采纳、horizon 门控、重复和过期通知无效果、稀疏 ID（6、13）的登记序号、重启后从 topology.json 恢复、登记冲突或收缩时 horizon 不动、配置中待确认分片在激活前等待而在激活时报错；邻片校验器和邻片同步在采纳时追加新邻片，3→6 边自激活槽出现，新片无数据时引用返回 `ErrUnavailable`；新片子图通过装配类型检查且不签名；网关只为已采纳且有服务的新片加路由 | `cmd/gochainkit-shard/platform/activation_test.go` |
 | 多进程演练（运行中自动激活）：见 §4.1 | `scripts/shard-auto-activate-demo.sh` |
 | 多进程演练：单根片 4 节点起步 → 链上拒绝（公示期、未激活父片、重复）→ 登记 2 号片 → expand → 全员重启（4 个根片节点的链绑定和登记一致）→ 加片前离线签名的交易重启后被接受 → 2 号片按时出块 → 1→2 转账 50 入账，网关按 `本地高度 = 槽 − 激活槽` 追踪 | `scripts/shard-create-demo.sh` |
 
