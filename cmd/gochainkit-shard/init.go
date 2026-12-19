@@ -416,8 +416,7 @@ func runConfig(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	i, e := s.Member(*member)
-	if e != nil {
+	if e = signs(mf, s, *member); e != nil {
 		return e
 	}
 	abs, e := filepath.Abs(*dir)
@@ -428,7 +427,10 @@ func runConfig(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	if !bytes.Equal(key.Bytes, s.Members[i].Key.Bytes) {
+	// A genesis member's key is fixed by the manifest. Any other ID on a
+	// governed shard is a candidate: the chain decides when its key signs,
+	// and a key that differs from the registered one never does.
+	if i, e := s.Member(*member); e == nil && !bytes.Equal(key.Bytes, s.Members[i].Key.Bytes) {
 		return fmt.Errorf("keystore consensus key does not match manifest member %s", *member)
 	}
 	byShard := func(name string, vs multi) (map[uint64][]string, error) {

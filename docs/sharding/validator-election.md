@@ -56,3 +56,16 @@
 初始化示例为 `--election 60:4:10coin:10coin:1coin --absence-ppm 100`。依次指定每届槽数、席位数、普通片注册金额、根片注册金额和每块奖励。半届须长于 K。旧模式 `--governance` 单独保留，与定期选举互斥。
 
 运行 `scripts/shard-election-drill.sh` 验证两片全验证网络。短时演练将扣罚率提高到 50000 ppm（5%），方便观察缺席者在下届落选。默认 100 ppm（0.01%）下能否落选取决于票差和缺席次数。
+
+## 新密钥加入
+
+选举片的出块权限只看链上名单，不看节点配置。新节点不需要出现在初始清单里，其他节点也不需要改配置或重启：
+
+1. `gochainkit-shard keygen --dir <dir>` 生成共识密钥和 p2p 身份。
+2. `gochainkit-shard config --manifest platform.yaml --shard <id> --member <自选 ID> --dir <dir> --seed ... --follow ...` 生成全验证配置。清单里没有这个 ID 时，节点照样装配本片的 signer、sealer 和 voter，其余分片只跟随验证。清单里已有的 ID 仍必须使用清单中的密钥。静态 PoA（没有 `--election` 或 `--governance`）拒绝清单外的 ID。
+3. 启动后节点先同步并验证所有分片，再用同一 ID 和公钥按固定金额登记候选人（`gochainkit-wallet account candidate --member-id <ID> --signer-key <hex>`）。
+4. sealer 和 voter 按每个父块状态里的名单，用自己的公钥判断是否轮到自己。当选那一届从起始高度开始出块和投票；落选后从下一届起始高度停止签名，继续同步和验证。重启后同样从链上状态重新计算，不依赖本地记忆。
+
+同一 ID 换用其他密钥的节点不会签名，其他节点也会拒绝它签的块。同一 ID 或同一公钥不能再次登记。
+
+演练：`scripts/shard-newcomer-drill.sh`（约 7 分钟，2 片 × 4 名成员加一个新密钥节点和一个冒名节点），结果见 `docs/sharding/results/newcomer-drill/`。
