@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -206,7 +207,7 @@ func (r *Rules) Genesis(h composed.Header) ([]byte, error) {
 	if e != nil {
 		return nil, e
 	}
-	return ConsensusV2{MemberSet: setID(s.ID)}.Encode(), nil
+	return ConsensusV2{MemberSet: setID(s.ID)}.forHeader(h, len(s.Members)), nil
 }
 
 // Position sets the timestamp, view and timeout certificate of the next
@@ -222,6 +223,21 @@ func (r *Rules) Position(ctx context.Context, parent composed.Envelope, h *compo
 		return e
 	}
 	h.Timestamp, h.View, h.Timeout = ts, parent.Header.View, nil
+	if h.Version == composed.ShardHeaderVersion && len(h.Producer) > 0 {
+		pb, err := composed.Wrap(parent)
+		if err != nil {
+			return err
+		}
+		set, err := r.members(ctx, pb)
+		if err != nil {
+			return err
+		}
+		idx := Proposer(h.Height, 0, len(set.Members))
+		if !bytes.Equal(h.Producer, []byte(set.Members[idx].ID)) {
+			return core.ErrNoProposal
+		}
+		h.Producer = binary.BigEndian.AppendUint16(nil, uint16(idx))
+	}
 	if r.cfg.EmptyBlocks {
 		return nil // missed slots are filled by empty blocks
 	}
@@ -301,14 +317,18 @@ func (r *Rules) Expected(ctx context.Context, parent composed.Envelope, h compos
 	if e != nil {
 		return valcap.Member{}, nil, e
 	}
-	m := s.Members[Proposer(h.Height, h.View, len(s.Members))]
+	idx := Proposer(h.Height, h.View, len(s.Members))
+	if h.Version == composed.ShardHeaderVersion && len(h.Producer) > 0 && (len(h.Producer) != 2 || int(binary.BigEndian.Uint16(h.Producer)) != idx) {
+		return valcap.Member{}, nil, &ScheduleError{Reason: "incorrect producer index"}
+	}
+	m := s.Members[idx]
 	c := ConsensusV2{Height: h.Height, View: h.View, MemberSet: setID(s.ID)}
 	// The first block of a new set announces it (governed.go). Validated
 	// parents always carry a v2 field; bare fixtures announce nothing.
-	if pc, e := DecodeConsensusV2(parent.Header.Consensus); e == nil && pc.MemberSet != c.MemberSet {
+	if pc, e := HeaderCommittee(parent.Header); e == nil && pc.MemberSet != c.MemberSet {
 		c.Announce = s.Members
 	}
-	return m, c.Encode(), nil
+	return m, c.forHeader(h, len(s.Members)), nil
 }
 
 // verifyTimeout checks the signatures of a fill block's certificate: a
@@ -373,7 +393,7 @@ func (r *Rules) ValidateCandidate(ctx context.Context, _ core.ChainStore, parent
 	if composed.IsEmpty(b) {
 		return r.validateEmpty(b, expected)
 	}
-	if !bytes.Equal(expected, b.Header.Consensus) || !bytes.Equal(b.Header.Producer, []byte(m.ID)) {
+	if !bytes.Equal(expected, b.Header.Consensus) || (b.Header.Version != composed.ShardHeaderVersion && !bytes.Equal(b.Header.Producer, []byte(m.ID))) {
 		return &ScheduleError{Reason: "invalid member/position/set"}
 	}
 	if len(b.Header.Timeout) != 0 && (len(b.Transactions) != 0 || len(b.References) != 0) {

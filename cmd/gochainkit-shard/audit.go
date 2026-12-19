@@ -7,25 +7,23 @@ package main
 //     names (genesis set, or the set announced at the first block of a new
 //     set), the scheduled producer, and the producer's seal verified with
 //     that set's key; empty blocks carry no producer or seal;
-//   - every finality certificate against the set signing its block, the
-//     justification/finality transition it implies, and that each finalized
-//     checkpoint is the canonical block at its height;
+//   - confirmation depth derived from ordinary producer signatures;
 //   - agreement of all members' canonical chains up to the lowest finalized
 //     height;
 //   - a restart checkpoint: the finality committed at a block before the
-//     restart stays canonical on every member, and certificates signed by
-//     the then-current set finalize later blocks stamped after the restart;
+//     restart stays canonical and later confirmations advance;
 //   - cross-shard votes, one by one: the source receipt and envelope, the
 //     target's recorded outcome, and the voter's shares or balance and the
 //     vault before and after the crediting block.
 //
 // It also runs the same checks on altered copies (a seal removed, a
-// certificate below quorum, headers that grow without finality) and
+// headers that grow without finality) and
 // requires each to fail.
 
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/gob"
 	"encoding/hex"
 	"encoding/json"
@@ -36,6 +34,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -158,7 +158,6 @@ type setInfo struct {
 	From    uint64   `json:"from"` // first height signed by this set
 	Normal  int      `json:"normalBlocks"`
 	Empty   int      `json:"emptyBlocks"`
-	Certs   int      `json:"certificates"`
 	// Term and Keys come from the term snapshot in state.
 	// EmptyBy counts empty blocks by the member the schedule assigned.
 	EmptyBy map[string]int `json:"emptyBy,omitempty"`
@@ -175,7 +174,6 @@ type blockRow struct {
 	Empty     bool   `json:"empty,omitempty"`
 	Seal      string `json:"seal"`
 	Finalized uint64 `json:"finalized"`
-	Cert      string `json:"certificate,omitempty"`
 }
 
 type chainAudit struct {
@@ -185,7 +183,6 @@ type chainAudit struct {
 	FinalID   string         `json:"finalizedId"`
 	Sets      []*setInfo     `json:"sets"`
 	Seals     int            `json:"sealsVerified"`
-	Certs     int            `json:"certificatesVerified"`
 	rows      []blockRow
 	setAt     []int // set index per height
 	finalAt   []poa.Finality
@@ -208,21 +205,24 @@ func auditChain(ctx context.Context, genesis []valcap.Member, ids []core.ID, blo
 	sets := [][]valcap.Member{genesis}
 	setIDs := [][32]byte{[32]byte([]byte(shardcap.SetID(genesis)))}
 	a := &chainAudit{Sets: []*setInfo{{ID: shortID(setIDs[0][:]), Members: memberIDs(genesis), From: 1}}, setAt: []int{0}}
-	f0, e := poa.HeaderFinality(blocks[0])
-	if e != nil {
-		return a, e
+	if blocks[0].Header.Version != composed.ShardHeaderVersion {
+		return a, fmt.Errorf("expected shard genesis")
 	}
-	a.finalAt = []poa.Finality{f0}
+	a.finalAt = []poa.Finality{{Finalized: poa.Checkpoint{ID: []byte(ids[0])}}}
 	cur := 0
+	var confirmations poa.Confirmations
 	for h := 1; h < len(blocks); h++ {
-		b, parent := blocks[h], blocks[h-1]
+		b := blocks[h]
 		fail := func(f string, x ...any) (*chainAudit, error) {
 			return a, fmt.Errorf("height %d: %s", h, fmt.Sprintf(f, x...))
+		}
+		if b.Header.Version != composed.ShardHeaderVersion {
+			return fail("expected shard header")
 		}
 		if b.Header.Height != uint64(h) || !bytes.Equal(b.Header.Parent, []byte(ids[h-1])) {
 			return fail("does not extend the canonical parent")
 		}
-		c, e := poa.DecodeConsensusV2(b.Header.Consensus)
+		c, e := poa.HeaderCommittee(b.Header)
 		if e != nil {
 			return fail("%v", e)
 		}
@@ -239,6 +239,9 @@ func auditChain(ctx context.Context, genesis []valcap.Member, ids []core.ID, blo
 			return fail("announcement of the unchanged set")
 		}
 		ms, si := sets[cur], a.Sets[cur]
+		if int(binary.BigEndian.Uint16(b.Header.Consensus)) != len(ms) {
+			return fail("committee size mismatch")
+		}
 		a.setAt = append(a.setAt, cur)
 		if c.Height != uint64(h) {
 			return fail("consensus height %d", c.Height)
@@ -255,10 +258,11 @@ func auditChain(ctx context.Context, genesis []valcap.Member, ids []core.ID, blo
 			si.EmptyBy[string(ms[poa.Proposer(uint64(h), c.View, len(ms))].ID)]++
 		} else {
 			m := ms[poa.Proposer(uint64(h), c.View, len(ms))]
-			row.Producer = string(b.Header.Producer)
-			if string(b.Header.Producer) != string(m.ID) {
-				return fail("producer %q, schedule names %q", b.Header.Producer, m.ID)
+			if len(b.Header.Producer) != 2 || int(binary.BigEndian.Uint16(b.Header.Producer)) != poa.Proposer(uint64(h), 0, len(ms)) {
+				return fail("invalid producer index")
 			}
+			row.Producer = string(m.ID)
+
 			if len(b.Proof) == 0 {
 				return fail("normal block without seal")
 			}
@@ -273,43 +277,22 @@ func auditChain(ctx context.Context, genesis []valcap.Member, ids []core.ID, blo
 			si.Normal++
 			a.Seals++
 		}
-		// Finality: derived from the parent plus an optional certificate,
-		// which the set signing this block verifies.
-		f, e := poa.HeaderFinality(b)
-		if e != nil {
-			return fail("%v", e)
-		}
-		pf := a.finalAt[h-1]
-		want := poa.Finality{Justified: pf.Justified, Finalized: pf.Finalized}
-		if cert := f.Certificate; cert != nil {
-			if composed.IsEmpty(b) {
-				return fail("empty block carries a certificate")
+
+		i := h
+		cp, err := confirmations.Update(ctx, b, func(id core.ID) (composed.Envelope, error) {
+			i--
+			if i < 0 || ids[i] != id {
+				return composed.Envelope{}, fmt.Errorf("invalid ancestor")
 			}
-			if cert.Target.Height != parent.Header.Height || !bytes.Equal(cert.Target.ID, []byte(ids[h-1])) ||
-				cert.Source.Height != pf.Justified.Height || !bytes.Equal(cert.Source.ID, pf.Justified.ID) {
-				return fail("certificate does not link the parent's justification to the parent")
-			}
-			if e := poa.VerifyCertificate(ctx, v, b.Header.Binding, ms, *cert); e != nil {
-				return fail("%v", e)
-			}
-			want.Justified = cert.Target
-			if fin, ok := cert.Finalizes(); ok {
-				want.Finalized = fin
-			}
-			row.Cert = fmt.Sprintf("%d→%d by %d/%d of set %s", cert.Source.Height, cert.Target.Height, len(cert.Signatures), len(ms), si.ID[:8])
-			si.Certs++
-			a.Certs++
+			return blocks[i], nil
+		})
+		if err != nil {
+			return fail("%v", err)
 		}
-		if f.Justified.Height != want.Justified.Height || !bytes.Equal(f.Justified.ID, want.Justified.ID) ||
-			f.Finalized.Height != want.Finalized.Height || !bytes.Equal(f.Finalized.ID, want.Finalized.ID) {
-			return fail("finality state does not follow from parent and certificate")
-		}
-		if f.Finalized.Height > uint64(h) || !bytes.Equal(f.Finalized.ID, []byte(ids[f.Finalized.Height])) {
-			return fail("finalized checkpoint is not canonical")
-		}
-		row.Finalized = f.Finalized.Height
-		a.finalAt = append(a.finalAt, f)
+		row.Finalized = cp.Height
+		a.finalAt = append(a.finalAt, poa.Finality{Finalized: cp})
 		a.rows = append(a.rows, row)
+
 	}
 	a.Head = uint64(len(blocks) - 1)
 	last := a.finalAt[len(a.finalAt)-1]
@@ -318,7 +301,7 @@ func auditChain(ctx context.Context, genesis []valcap.Member, ids []core.ID, blo
 }
 
 // Restart audit: the finality committed by the block at the pre-restart head
-// stays canonical, and blocks stamped after restartAfter carry certificates
+// stays canonical, and blocks stamped after restartAfter carry signatures
 // that finalize beyond it.
 type restartAudit struct {
 	PreHead       uint64   `json:"preRestartHead"`
@@ -328,7 +311,6 @@ type restartAudit struct {
 	PostFinalized uint64   `json:"postRestartFinalized"`
 	PostFinalID   string   `json:"postRestartFinalizedId"`
 	Gap           []uint64 `json:"emptyRunAfterRestart"` // heights of the outage's empty blocks
-	PostCerts     int      `json:"certificatesAfterRestart"`
 	SameOnMembers []string `json:"preFinalizedCanonicalOn"`
 }
 
@@ -349,12 +331,9 @@ func auditRestart(a *chainAudit, ids []core.ID, blocks []composed.Envelope, pre 
 			}
 			continue
 		}
-		if f, _ := poa.HeaderFinality(b); f.Certificate != nil {
-			r.PostCerts++
-		}
 	}
-	if r.PostFinalized <= r.PreFinalized || r.PostCerts == 0 {
-		return r, fmt.Errorf("finality did not advance after the restart: %d -> %d with %d certificates", r.PreFinalized, r.PostFinalized, r.PostCerts)
+	if r.PostFinalized <= r.PreFinalized {
+		return r, fmt.Errorf("finality did not advance after the restart: %d -> %d", r.PreFinalized, r.PostFinalized)
 	}
 	return r, nil
 }
@@ -386,8 +365,8 @@ func amountDelta(after, before assetcap.Amount) string {
 	return "-" + d.String()
 }
 
-// auditVotes finds every KindStake envelope sent by src and follows it on dst.
-func auditVotes(ctx context.Context, src, dst *auditDB, srcShard uint64) ([]voteAudit, error) {
+// auditVotes finds every ReceiveStake envelope sent by src and follows it on dst.
+func auditVotes(ctx context.Context, src, dst *auditDB, srcShard uint64, platform [32]byte) ([]voteAudit, error) {
 	var out []voteAudit
 	for h := 1; h < len(src.ids); h++ {
 		rs, e := src.receipts(uint64(h))
@@ -395,11 +374,19 @@ func auditVotes(ctx context.Context, src, dst *auditDB, srcShard uint64) ([]vote
 			return nil, e
 		}
 		for _, r := range rs {
-			m, ok, e := account.ReceiptEnvelope(r.Data)
-			if e != nil || !ok || m.Kind != shardcap.KindStake {
+			ms, e := account.ReceiptMessages(r.Data, platform)
+			if e != nil {
+				return nil, e
+			}
+			if len(ms) != 1 {
 				continue
 			}
-			p, e := shardcap.DecodeTransfer(m.Payload)
+			m := ms[0]
+			method, args, e := system.Receiver(m)
+			if e != nil || method != system.ReceiveStake {
+				continue
+			}
+			p, e := shardcap.DecodeTransfer(args)
 			if e != nil {
 				return nil, e
 			}
@@ -423,7 +410,7 @@ func auditVotes(ctx context.Context, src, dst *auditDB, srcShard uint64) ([]vote
 			if e != nil {
 				return nil, e
 			}
-			res, found, e := account.ReadStakeResult(ctx, head, id)
+			res, found, e := system.ReadStakeResult(ctx, head, id)
 			if e != nil || !found {
 				return nil, fmt.Errorf("vote %s not recorded on the target: %v", va.Message[:16], e)
 			}
@@ -433,7 +420,7 @@ func auditVotes(ctx context.Context, src, dst *auditDB, srcShard uint64) ([]vote
 				if e != nil {
 					return false
 				}
-				_, ok, _ := account.ReadStakeResult(ctx, s, id)
+				_, ok, _ := system.ReadStakeResult(ctx, s, id)
 				return ok
 			})
 			va.CreditBlock = uint64(hc)
@@ -445,14 +432,14 @@ func auditVotes(ctx context.Context, src, dst *auditDB, srcShard uint64) ([]vote
 			if e != nil {
 				return nil, e
 			}
-			h0, _ := account.ReadHolding(ctx, pre, p.To, p.From)
-			h1, _ := account.ReadHolding(ctx, post, p.To, p.From)
+			h0, _ := system.ReadHolding(ctx, pre, p.To, p.From)
+			h1, _ := system.ReadHolding(ctx, post, p.To, p.From)
 			va.SharesDelta = amountDelta(h1.Active.Units(), h0.Active.Units())
 			x0, _ := account.Balance(ctx, pre, p.From)
 			x1, _ := account.Balance(ctx, post, p.From)
 			va.BalanceDelta = amountDelta(x1, x0)
-			v0, _ := account.ReadVault(ctx, pre, p.To)
-			v1, _ := account.ReadVault(ctx, post, p.To)
+			v0, _ := system.ReadVault(ctx, pre, p.To)
+			v1, _ := system.ReadVault(ctx, post, p.To)
 			va.VaultDelta = amountDelta(v1.Balance, v0.Balance)
 			out = append(out, va)
 		}
@@ -497,40 +484,14 @@ func auditNegatives(ctx context.Context, genesis []valcap.Member, ids []core.ID,
 			break
 		}
 	}
-	// 2. The last certificate loses signatures until below quorum.
-	for h := len(blocks) - 1; h > 0; h-- {
-		f, _ := poa.HeaderFinality(blocks[h])
-		if f.Certificate == nil {
-			continue
-		}
-		c := *f.Certificate
-		n := len(c.Signatures)
-		// Drop the last signers until one below quorum.
-		bits := bytes.Clone(c.Signers)
-		sigs := slices.Clone(c.Signatures)
-		q := poa.Quorum(len(membersAt(ctx, genesis, blocks[:h+1])))
-		for i := len(bits)*8 - 1; i >= 0 && len(sigs) >= q; i-- {
-			if bits[i/8]&(0x80>>(i%8)) != 0 {
-				bits[i/8] &^= 0x80 >> (i % 8)
-				sigs = sigs[:len(sigs)-1]
-			}
-		}
-		c.Signers, c.Signatures = bits, sigs
-		e := poa.VerifyCertificate(ctx, gcked.Verifier{}, blocks[h].Header.Binding, membersAt(ctx, genesis, blocks[:h+1]), c)
-		out[fmt.Sprintf("certificate at %d with %d of %d signatures", h, len(sigs), n)] = errString(e)
-		break
-	}
-	// 3. Only the head grows: the blocks after the restart keep their seals
-	// and heights but commit no new finality (each repeats the restart head's
-	// state, no certificate). The restart check must refuse.
+	// A taller head alone does not demonstrate confirmation progress.
 	if a, e := auditChain(ctx, genesis, ids, blocks); e == nil {
 		hollow := *a
 		hollow.finalAt = slices.Clone(a.finalAt)
 		bs := clone()
 		for h := pre + 1; h < uint64(len(bs)); h++ {
 			hollow.finalAt[h] = poa.Finality{Justified: a.finalAt[pre].Justified, Finalized: a.finalAt[pre].Finalized}
-			raw, _ := json.Marshal(hollow.finalAt[h])
-			bs[h].Header.Finality = raw
+
 		}
 		_, e := auditRestart(&hollow, ids, bs, pre, after)
 		out[fmt.Sprintf("head grows %d -> %d, finality stays %d", pre, len(bs)-1, a.finalAt[pre].Finalized.Height)] = errString(e)
@@ -549,17 +510,6 @@ func errString(e error) string {
 		return "ACCEPTED"
 	}
 	return "rejected: " + e.Error()
-}
-
-// membersAt returns the set signing the last block of blocks.
-func membersAt(ctx context.Context, genesis []valcap.Member, blocks []composed.Envelope) []valcap.Member {
-	ms := genesis
-	for _, b := range blocks[1:] {
-		if c, e := poa.DecodeConsensusV2(b.Header.Consensus); e == nil && c.Announce != nil {
-			ms = c.Announce
-		}
-	}
-	return ms
 }
 
 func runAudit(ctx context.Context, args []string) error {
@@ -588,9 +538,19 @@ func runAudit(ctx context.Context, args []string) error {
 				return e
 			}
 			defer d.db.Close()
+			for i := range d.blocks {
+				if d.blocks[i].Header.Version != composed.ShardHeaderVersion {
+					return fmt.Errorf("expected shard header")
+				}
+				ts, err := mf.SlotTime(s.Activation + uint64(i))
+				if err != nil {
+					return err
+				}
+				d.blocks[i].Header.Timestamp = ts
+			}
 			dbs[s.ID] = append(dbs[s.ID], d)
 			a, e := auditChain(ctx, s.Validators(), d.ids, d.blocks)
-			row := map[string]any{"head": a.Head, "finalized": a.FinalH, "finalizedId": a.FinalID, "seals": a.Seals, "certificates": a.Certs}
+			row := map[string]any{"head": a.Head, "finalized": a.FinalH, "finalizedId": a.FinalID, "seals": a.Seals}
 			if e != nil {
 				row["error"] = e.Error()
 				failures = append(failures, fmt.Sprintf("shard %d %s: %v", s.ID, m.ID, e))
@@ -619,12 +579,12 @@ func runAudit(ctx context.Context, args []string) error {
 		// Each announced set is the elected set of the term starting there.
 		if head, e := ref.state(uint64(len(ref.ids) - 1)); e == nil {
 			for _, set := range refAudit.Sets[1:] {
-				term, ok, e := account.ReadTerm(ctx, head, set.From/mf.Election.TermSlots)
+				term, ok, e := system.ReadTerm(ctx, head, set.From/mf.Election.TermSlots)
 				var got []string
 				for _, r := range term.Members {
 					got = append(got, string(r.Member.ID))
 				}
-				if e != nil || !ok || term.Start != set.From || term.Status != account.TermElected || !slices.Equal(got, set.Members) {
+				if e != nil || !ok || term.Start != set.From || term.Status != system.TermElected || !slices.Equal(got, set.Members) {
 					failures = append(failures, fmt.Sprintf("shard %d: set from %d %v is not the locked term %+v", s.ID, set.From, set.Members, got))
 				}
 				set.Term = fmt.Sprintf("term %d locked at %d, epoch %d", term.Term, term.LockedAt, term.Epoch)
@@ -705,14 +665,14 @@ func runAudit(ctx context.Context, args []string) error {
 				continue
 			}
 			src, dst := longest(dbs[s.ID]), longest(dbs[t.ID])
-			vs, e := auditVotes(ctx, src, dst, s.ID)
+			vs, e := auditVotes(ctx, src, dst, s.ID, mf.PlatformID())
 			if e != nil {
 				failures = append(failures, fmt.Sprintf("votes %d->%d: %v", s.ID, t.ID, e))
 			}
 			for _, v := range vs {
 				// Each vote lands exactly once: shares or balance, never both.
-				minted := v.Status == account.StakeMinted && v.SharesDelta != "0" && v.VaultDelta == v.Amount && v.BalanceDelta == "0"
-				credited := v.Status == account.StakeCredited && v.SharesDelta == "0" && v.VaultDelta == "0" && v.BalanceDelta == v.Amount
+				minted := v.Status == system.StakeMinted && v.SharesDelta != "0" && v.VaultDelta == v.Amount && v.BalanceDelta == "0"
+				credited := v.Status == system.StakeCredited && v.SharesDelta == "0" && v.VaultDelta == "0" && v.BalanceDelta == v.Amount
 				if !minted && !credited {
 					failures = append(failures, fmt.Sprintf("vote %s: principal not attributed exactly once", v.Tx[:16]))
 				}

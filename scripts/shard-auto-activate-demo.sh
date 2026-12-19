@@ -231,15 +231,15 @@ def block(h):
     with urllib.request.urlopen(f"{api}/v1/shards/{parent}/blocks/{c['ids'][0]}", timeout=3) as r:
         return json.load(r)
 for h in (act - 1, act, act + k, top - 1):
-    links = json.loads(base64.b64decode(block(h)["raw"]))["Header"]["Links"]
+    links = json.loads(base64.b64decode(block(h)["raw"]))["Header"]["NeighborRefs"]
     right = links[2]
-    print(h, "right link:", None if right is None else {"ref": (right.get("Ref") or "")[:16], "out": (right.get("Out") or "")[:16]})
+    print(h, "right reference:", None if right is None else right[:16])
     if h < act:
         assert right is None, (h, right)
+    elif h < act + k:
+        assert right == "", (h, right)
     else:
-        assert right is not None and right.get("Out"), (h, right)
-        if h >= act + k:
-            assert right.get("Ref"), (h, right)
+        assert right and len(base64.b64decode(right)) == 32, (h, right)
 PY
 cat "$R/links.txt"
 wallet balance --all --key "$A" >"$R/balances-before.json"

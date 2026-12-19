@@ -15,9 +15,10 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
@@ -57,11 +58,12 @@ type ExpanderDeps struct {
 // was, so no shard builds or accepts a block past it; a shard that fails to
 // start is retried and its neighbors wait for its data.
 type Expander struct {
-	cfg      ExpanderConfig
-	d        ExpanderDeps
-	key      string
-	interval time.Duration
-	static   map[uint64]bool
+	confirmations poa.Confirmations
+	cfg           ExpanderConfig
+	d             ExpanderDeps
+	key           string
+	interval      time.Duration
+	static        map[uint64]bool
 
 	mu      sync.Mutex
 	final   uint64 // last root finalized slot adopted
@@ -148,6 +150,13 @@ func (x *Expander) rootFinal(ctx context.Context) (uint64, core.ID, error) {
 	if e != nil {
 		return 0, "", e
 	}
+	if cache, ok := x.d.Protocol.(interface {
+		CachedConfirmation(core.ID) (uint64, core.ID, bool)
+	}); ok {
+		if h, id, hit := cache.CachedConfirmation(head); hit {
+			return h, id, nil
+		}
+	}
 	b, e := x.d.Root.Block(ctx, head)
 	if e != nil {
 		return 0, "", e
@@ -156,11 +165,17 @@ func (x *Expander) rootFinal(ctx context.Context) (uint64, core.ID, error) {
 	if e != nil {
 		return 0, "", e
 	}
-	f, e := poa.HeaderFinality(env)
-	if e != nil {
-		return 0, "", e
+	if env.Header.Version != composed.ShardHeaderVersion {
+		return 0, "", fmt.Errorf("expected shard header")
 	}
-	return f.Finalized.Height, core.ID(string(f.Finalized.ID)), nil
+	cp, err := x.confirmations.Update(ctx, env, func(id core.ID) (composed.Envelope, error) {
+		b, err := x.d.Root.Block(ctx, id)
+		if err != nil {
+			return composed.Envelope{}, err
+		}
+		return composed.Unwrap(b)
+	})
+	return cp.Height, core.ID(cp.ID), err
 }
 
 // Observe adopts the registry of the root block finalized at slot final
@@ -176,7 +191,7 @@ func (x *Expander) Observe(ctx context.Context, final uint64, id core.ID) ([]uin
 	if e != nil {
 		return nil, e
 	}
-	regs, e := account.ReadRegistrations(ctx, snap)
+	regs, e := system.ReadRegistrations(ctx, snap)
 	if ce := snap.Close(); e == nil {
 		e = ce
 	}
@@ -412,7 +427,7 @@ func (x *Expander) View() TopologyView {
 	out := TopologyView{Platform: PlatformHex(mf), RootFinal: x.final, Horizon: horizon, Shards: []TopologyShard{}}
 	for _, s := range mf.Shards {
 		ts := TopologyShard{ID: s.ID, Activation: s.Activation, Genesis: hex.EncodeToString([]byte(table[s.ID].Genesis)), Initial: s.Initial()}
-		if i := slices.IndexFunc(regs, func(r account.Registration) bool { return r.ID == s.ID }); i >= 0 {
+		if i := slices.IndexFunc(regs, func(r system.Registration) bool { return r.ID == s.ID }); i >= 0 {
 			slot := regs[i].Slot
 			ts.Registered = &slot
 		}

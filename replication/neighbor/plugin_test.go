@@ -154,3 +154,22 @@ func TestFullDraftWaitsForArchiveAfterSameHeightSwitch(t *testing.T) {
 		t.Fatalf("accepted stale reference: %v", err)
 	}
 }
+
+type cachedCodec struct{ shardcap.NeighborCodec }
+
+func (cachedCodec) CachedOutput(id core.ID, hop uint64) ([][]byte, bool) {
+	return [][]byte{[]byte("executed")}, id == "block" && hop == 2
+}
+func TestDirectHubOutput(t *testing.T) {
+	// No block reader or paged provider. A hit must only read ledger metadata.
+	l := &Local{chain: &draftLedger{top: 42}, codec: cachedCodec{}}
+	h := shardcap.NeighborHeader{ID: "block", Height: 42, Shard: 1}
+	items, hit, err := l.executedOutput(context.Background(), h, 2)
+	if err != nil || !hit || string(items[0]) != "executed" {
+		t.Fatal(hit, err)
+	}
+	h.Height++
+	if _, _, err = l.executedOutput(context.Background(), h, 2); err == nil {
+		t.Fatal("mismatched ledger accepted")
+	}
+}

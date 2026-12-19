@@ -226,7 +226,7 @@ func TestAuthorityThreeNodesHTTPForkAndObserverRecovery(t *testing.T) {
 		return h
 	}
 	genesis := head(nodes[0])
-	tx := accountTx(t, nodes[0].protocol.ExecutionModel().(*account.Engine), sender, account.Transaction{Nonce: 1, To: recipient, Amount: assetcap.Units(7)})
+	tx := accountTx(t, nodes[0].protocol.ExecutionModel().(*account.Engine), sender, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{To: recipient, Amount: assetcap.Units(7)}})
 	wire, e := nodes[0].protocol.EncodeTransaction(tx)
 	if e != nil {
 		t.Fatal(e)

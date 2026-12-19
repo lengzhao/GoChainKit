@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/modeltest"
@@ -61,9 +63,9 @@ func newTopology(t *testing.T, mf *shard.Manifest, file string) *shard.Topology 
 	return topo
 }
 
-func registrations(t *testing.T, state map[string][]byte) []account.Registration {
+func registrations(t *testing.T, state map[string][]byte) []system.Registration {
 	t.Helper()
-	regs, e := account.ReadRegistrations(context.Background(), modeltest.Reader(state))
+	regs, e := system.ReadRegistrations(context.Background(), modeltest.Reader(state))
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -97,7 +99,7 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "topology.json")
 	topo := newTopology(t, f.mf, file)
 	var seen [][]uint64
-	topo.Watch(func(_ map[uint64]shardcap.Chain, added []shardcap.Spec) {
+	topo.Watch(func(_ *shardcap.TopologySnapshot, added []shardcap.Spec) {
 		var ids []uint64
 		for _, s := range added {
 			ids = append(ids, s.ID)
@@ -113,6 +115,7 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 	beyond(t, topo, 101)
 
 	// Shard 6 (left child of 3) registered by the root block of slot 10.
+	snap, _ := topo.Snapshot(100)
 	before := snapshot(f.state)
 	if id, e := f.create(10, 3, false, 150); e != nil || id != 6 {
 		t.Fatalf("create 6: %d %v", id, e)
@@ -124,12 +127,18 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 	if topo.Horizon() != 109 || topo.Manifest().Has(6) {
 		t.Fatalf("horizon %d, has 6 %v", topo.Horizon(), topo.Manifest().Has(6))
 	}
+	if unchanged, e := topo.Snapshot(109); e != nil || unchanged != snap {
+		t.Fatal("snapshot replaced without topology change")
+	}
 	beyond(t, topo, 150)
 	// Final: adopted, with the genesis the offline derivation computes.
 	regs := registrations(t, f.state)
 	added, e := topo.Advance(ctx, regs, 10)
 	if e != nil || !slices.Equal(added, []uint64{6}) {
 		t.Fatalf("adopt 6: %v %v", added, e)
+	}
+	if grown, e := topo.Snapshot(110); e != nil || grown == snap || snap.Copy()[6].Activation != 0 {
+		t.Fatal("snapshot isolation")
 	}
 	table, e := topo.Table(110)
 	if e != nil {
@@ -190,7 +199,7 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 	h := topo.Horizon()
 	bad := slices.Clone(regs)
 	bad[0].Activation++
-	for name, r := range map[string][]account.Registration{"changed activation": bad, "shrunk": regs[:1]} {
+	for name, r := range map[string][]system.Registration{"changed activation": bad, "shrunk": regs[:1]} {
 		if _, e := topo.Advance(ctx, r, 500); e == nil {
 			t.Fatalf("%s accepted", name)
 		}

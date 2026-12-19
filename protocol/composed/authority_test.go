@@ -71,7 +71,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 				t.Fatal(e)
 			}
 			if m, ok := engine.(*account.Engine); ok {
-				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, To: recipient, Amount: assetcap.Units(7)})
+				tx = accountTx(t, m, key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{To: recipient, Amount: assetcap.Units(7)}})
 			}
 			keys := keystore.NewMemory()
 			if e = keys.Create(ctx, "consensus", consensusKey); e != nil {

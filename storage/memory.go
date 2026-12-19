@@ -93,3 +93,7 @@ var (
 	_ query.ConfirmationReader     = (*MemoryStore)(nil)
 	_ chaincap.AncestorIndex       = (*MemoryStore)(nil)
 )
+
+func (s *MemoryStore) ReceiptBlock(ctx context.Context, id core.ID) (core.ID, []core.Receipt, error) {
+	return s.kv.ReceiptBlock(ctx, id)
+}

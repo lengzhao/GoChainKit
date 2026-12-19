@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -209,6 +210,7 @@ func auditShard(ctx context.Context, plugins map[string]any, ledgerID string, s 
 		return ss, e
 	}
 	ss.HeadID = hex.EncodeToString([]byte(id))
+	var history []composed.Envelope
 	for first := true; ; first = false {
 		b, e := ledger.Block(ctx, id)
 		if e != nil {
@@ -224,13 +226,40 @@ func auditShard(ctx context.Context, plugins map[string]any, ledgerID string, s 
 		if env.Header.Height == 0 {
 			break
 		}
+		env.Transactions = nil
+		history = append(history, env)
+		id = core.ID(env.Header.Parent)
+	}
+	roster := s.Validators()
+	for i := len(history) - 1; i >= 0; i-- {
+		env := history[i]
 		ss.Blocks++
-		a := auditBlock(ctx, members, env)
+		name := string(env.Header.Producer)
+		keys := members
+		if env.Header.Version != composed.ShardHeaderVersion {
+			return ss, fmt.Errorf("expected shard header")
+		}
+		committee, err := poa.HeaderCommittee(env.Header)
+		if err != nil {
+			return ss, err
+		}
+		if committee.Announce != nil {
+			roster = committee.Announce
+		}
+		if !composed.IsEmpty(env) {
+			idx := poa.Proposer(env.Header.Height, 0, len(roster))
+			if len(env.Header.Producer) != 2 || int(binary.BigEndian.Uint16(env.Header.Producer)) != idx {
+				return ss, fmt.Errorf("wrong producer at %d", env.Header.Height)
+			}
+			keys = map[string]signcap.PublicKey{name: roster[idx].Key}
+			name = string(roster[idx].ID)
+		}
+		a := auditBlock(ctx, keys, env)
 		switch {
 		case a.empty:
 			ss.Empty++
 		default:
-			ss.Producers[string(env.Header.Producer)]++
+			ss.Producers[name]++
 		}
 		if a.listed {
 			ss.Listed++
@@ -242,9 +271,8 @@ func auditShard(ctx context.Context, plugins map[string]any, ledgerID string, s 
 			ss.Verified++
 		}
 		if a.problem != "" {
-			ss.Violations = append(ss.Violations, fmt.Sprintf("height %d %x: %s", env.Header.Height, []byte(b.ID()), a.problem))
+			ss.Violations = append(ss.Violations, fmt.Sprintf("height %d %x: %s", env.Header.Height, []byte(env.ID()), a.problem))
 		}
-		id = core.ID(string(env.Header.Parent))
 	}
 	return ss, nil
 }

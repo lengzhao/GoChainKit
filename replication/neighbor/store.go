@@ -1,19 +1,20 @@
 package neighbor
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"sync"
 
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
 const (
-	nsHeaders = "neighbor/headers/v1"
-	nsLists   = "neighbor/lists/v1"
+	nsHeaders = "neighbor/headers/v3"
+	nsLists   = "neighbor/derived/v3"
 	// maxCachedLists bounds the in-memory list cache in front of an archive.
 	maxCachedLists = 4096
 )
@@ -23,9 +24,7 @@ const (
 // in an optional database. Only data that passed verification is written, so
 // an archive can be replayed with the network down and served to peers.
 type Store struct {
-	db    storagecap.Database
-	mu    sync.Mutex
-	lists map[listKey][][]byte
+	db storagecap.Database
 }
 
 type listKey struct {
@@ -36,7 +35,7 @@ type listKey struct {
 
 // NewStore wraps db (nil keeps everything in memory only).
 func NewStore(ctx context.Context, db storagecap.Database) (*Store, error) {
-	s := &Store{db: db, lists: map[listKey][][]byte{}}
+	s := &Store{db: db}
 	if db == nil {
 		return s, nil
 	}
@@ -122,29 +121,17 @@ func (s *Store) headers(ctx context.Context, shard uint64) ([][]byte, error) {
 }
 
 func (s *Store) putList(ctx context.Context, k listKey, items [][]byte) error {
-	s.mu.Lock()
-	if s.db != nil && len(s.lists) >= maxCachedLists {
-		for old := range s.lists { // the archive keeps evicted lists
-			delete(s.lists, old)
-			break
-		}
-	}
-	s.lists[k] = items
-	s.mu.Unlock()
 	if s.db == nil {
 		return nil
 	}
-	return s.db.Update(ctx, func(w storagecap.Writer) error { return w.Put(nsLists, listDBKey(k), encodeList(items)) })
+	key, data := listDBKey(k), encodeList(items)
+	sum := sha256.Sum256(append(bytes.Clone(key), data...))
+	return s.db.Update(ctx, func(w storagecap.Writer) error { return w.Put(nsLists, key, append(sum[:], data...)) })
 }
 
-// list returns a cached or archived list; found is false when neither has it.
-// Archived lists were verified before they were written; callers verify again
-// against the header before use, so a tampered archive is caught too.
+// list checks local archive integrity. This checksum is not a consensus commitment.
 func (s *Store) list(ctx context.Context, k listKey) (items [][]byte, found bool, err error) {
-	s.mu.Lock()
-	items, found = s.lists[k]
-	s.mu.Unlock()
-	if found || s.db == nil {
+	if s.db == nil {
 		return items, found, nil
 	}
 	var raw []byte
@@ -159,12 +146,9 @@ func (s *Store) list(ctx context.Context, k listKey) (items [][]byte, found bool
 	if err != nil {
 		return nil, false, err
 	}
-	items, err = decodeList(raw)
+	if len(raw) < 32 || sha256.Sum256(append(listDBKey(k), raw[32:]...)) != [32]byte(raw[:32]) {
+		return nil, false, errors.New("invalid local output archive")
+	}
+	items, err = decodeList(raw[32:])
 	return items, err == nil, err
-}
-
-func (s *Store) dropList(k listKey) {
-	s.mu.Lock()
-	delete(s.lists, k)
-	s.mu.Unlock()
 }

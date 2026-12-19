@@ -20,6 +20,10 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
+
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -50,9 +54,10 @@ type routes struct {
 func (g *Gateway) view() *routes { return g.routes.Load() }
 
 type upstream struct {
-	id    uint64
-	nodes []string
-	next  atomic.Uint32 // member to try first
+	confirmations poa.Confirmations
+	id            uint64
+	nodes         []string
+	next          atomic.Uint32 // member to try first
 }
 
 // maxGatewayBody fits a base64 deploy transaction of
@@ -81,7 +86,7 @@ func NewGateway(mf *shard.Manifest, endpoints [][]string, c *http.Client) (*Gate
 // routes to every node that serves them. Existing routes never change.
 func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 	cur := g.view()
-	root := cur.by[account.RootShard]
+	root := cur.by[system.RootShard]
 	if root == nil {
 		return nil, fmt.Errorf("gateway has no root shard")
 	}
@@ -126,7 +131,7 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 	if e != nil {
 		return nil, e
 	}
-	var keep []account.Registration
+	var keep []system.Registration
 	for _, r := range regs {
 		if cur.mf.Has(r.ID) || (adopted[r.ID] && len(serving[r.ID]) > 0) {
 			keep = append(keep, r)
@@ -155,6 +160,7 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 func (g *Gateway) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/transfers/{origin}/{tx}", g.transfer)
+	mux.HandleFunc("GET /v1/messages/{id}", g.messageByID)
 	mux.HandleFunc("GET /v1/messages/{origin}/{tx}/{seq}", g.message)
 	mux.HandleFunc("GET /v1/shards", g.list)
 	mux.HandleFunc("GET /v1/shards/{id}/{path...}", g.perShard)
@@ -346,7 +352,7 @@ func (g *Gateway) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s := *tx.Shard
-	if tx.Kind == account.KindXTransfer && (tx.DstShard == nil || !g.view().mf.Has(*tx.DstShard) || !shardcap.Adjacent(s, *tx.DstShard)) {
+	if tx.CrossTransfer() && (tx.Destination() == nil || !g.view().mf.Has(*tx.Destination()) || !shardcap.Adjacent(s, *tx.Destination())) {
 		gatewayError(w, http.StatusUnprocessableEntity, "invalid_transaction", "cross-shard transfer requires an adjacent destination on this platform")
 		return
 	}

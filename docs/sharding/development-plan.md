@@ -31,10 +31,10 @@
 
 清单设置 `governance`（`gochainkit-shard init --governance minStake:rootMinStake:faultSlots:activationDelay`）后，各片模型运行质押投票，各片成员集改由链上状态决定。未设置时仍为静态成员集，规则身份不变。
 
-- **质押**：`KindStake` 把余额转为质押，`KindUnstake` 取回且只付手续费。账户质押为 0 或不低于 `minStake`。根片门槛为 `rootMinStake`，不得低于 `minStake`。根片没有父片，自身成员不受治理。门槛写入创世绑定，不能通过交易降低。
-- **投票条件**：`KindVote` 的 `DstShard` 必须是本片直接子片，`Vote.Epoch` 必须为该子片已发放 epoch + 1。本块引用的子片块必须以至少 `faultSlots` 个连续故障空块结尾，该计数沿邻片头链计算，见 `NeighborHeader.Faults`。子片仍在正常出块时，投票直接拒绝。
+- **质押**：`Election.Stake` 把余额转为质押，`Election.Unstake` 取回且只付手续费。账户质押为 0 或不低于 `minStake`。根片门槛为 `rootMinStake`，不得低于 `minStake`。根片没有父片，自身成员不受治理。门槛写入创世绑定，不能通过交易降低。
+- **投票条件**：`Election.Vote` 的 `Child` 必须是本片直接子片，`Vote.Epoch` 必须为该子片已发放 epoch + 1。本块引用的子片块必须以至少 `faultSlots` 个连续故障空块结尾，该计数沿邻片头链计算，见 `NeighborHeader.Faults`。子片仍在正常出块时，投票直接拒绝。
 - **防重复投票**：同一质押人对同一 (子片, epoch) 只能投一票，改投其他成员集同样拒绝。每次投票都按全部投票人的当前质押重新计票。投票后解押、转给他人并再次质押，原质押不会重复计入。epoch 一经发放即关闭，迟到票拒绝。
-- **生效**：赞成质押超过总质押 2/3 时，决定票的回执发出 `KindMembers` 信封，包含 epoch、生效槽和新成员。生效槽为当前槽 + `activationDelay`，且必须晚于 K。信封只允许父片发往子片，计入该方向的对数配额。
+- **生效**：赞成质押超过总质押 2/3 时，决定票的回执发出 `Election.ApplyMembers` 消息，包含 epoch、生效槽和新成员。生效槽为当前槽 + `activationDelay`，且必须晚于 K。信封只允许父片发往子片，计入该方向的对数配额。
 - **子片执行**：子片在引用该父片块的任意块执行该变更，故障空块同样执行。只有 epoch 连续且生效槽未过时才写入待生效状态，过期、重放或跳号的变更不生效，也不会使区块无效。到生效高度时，待生效成员转为当前成员。
 - **共识读取**：`protocol/composed/poa/governed-members` 从父块执行后的状态读取高度 h 的签名集合。历史块始终按其父块状态验证。`members-binding` 作为节点资源，把提供者绑定到账本，打破“账本依赖协议”的构造环。存储打开阶段校验头块时，经 `composed.WithHistory` 读取同一视图。
 - **公告与邻片**：新集合的第一个块（通常是空块）在 `ConsensusV2` 末尾公告成员列表，集合 ID 必须与列表一致。邻片验证器沿头链携带集合，遇公告即切换，并在该集合下验证签名、调度和终局证书。仅凭头无法判断父片是否真的投过票，伪造的公告需要全节点执行子片才能发现。局部验证模式信任完整节点，与架构文档第 1 节一致。
@@ -76,25 +76,12 @@
 | 05/06 VM 与合约 | 保留运行时和本片合约语义，补测重放、同块入账后调用及状态回退 |
 | 07 钱包 | 保留一次签名和显式选链。改为查询源块、逐跳进度、到账及终局，处理重组 |
 | 08 多片组网 | 保留清单、隔离与网关。增加邻片只读连接、数据同步和能力检查 |
-| 09 跨片 | 复用扣款、回执、Outbox 与供应核算。替换 Claim 的构造、准入、执行与追踪 |
-| 10 集成 | 取消 Relay 插件及 Claim 投递工作。以真实节点自动入账、补块和跨片改选为验收主线 |
+| 09 跨片 | 复用扣款、回执和供应核算。统一消息发送、消费和结果追踪 |
+| 10 集成 | 以真实节点自动入账、补块和跨片改选为验收主线 |
 
-## 代码差距
+## 当前实现
 
-以下路径相对仓库根目录。新增职责放在能力接口和具体插件内，避免 core 依赖固定拓扑或 HTTP。
-
-| 位置 | 当前行为 | 调整与相关阶段 |
-| --- | --- | --- |
-| `shard/manifest.go`、`cmd/gochainkit-shard/{init,bindings,graph}.go` | 已绑定公共槽长、分片成员和 Claim 限制。多片图装配 source-verifier | S1 绑定 K、拓扑、版本和容量，生成邻接表、邻片身份与只读端点。S3 接入投票和同步，S7 清除旧配置 |
-| `consensus/authority.go`、`protocol/composed/poa/{rules,sealer}.go` | 要求槽递增，允许跳槽。Sealer 持久化已签最高槽 | S2 校验精确时间、连续高度，增加缺席补块和历史重建授权。不得清空签名记录 |
-| `protocol/composed/protocol.go`、`outbox.go`（同目录） | Header 已承诺 Outbox，按模型回执计算消息根；没有定高邻片引用 | S1/S3 扩展 Header、深拷贝、编解码、签名、块 ID、Finalize 与各 Validate 路径，改为按父、左、右方向分别承诺完整有序列表 |
-| `cap/shard/shard.go`、`protocol/composed/poa/xshard.go` | Message、Claim、单条路径、SourceProof 和 Outbound | S3 定义按哈希读取与通用消息信封和方向根校验，复用头及证书校验。S7 删除 Claim 专用接口和取数路径 |
-| `api/`、`network/`、`replication/{sync,importer}.go` | 现有分片网络主要同步本片，缺少按邻接关系取数与依赖失效处理 | S3 按块预取、按哈希缓存、缺依赖暂缓、重试及历史归档。S5 追踪源片重组，重验已导入分支 |
-| `protocol/composed/executor.go`、`cap/model/`、`builder/` | 交易列表进入执行器，执行上下文缺少已校验邻片输入 | S4 构块、导入、验证和重放共享固定输入，先执行入站，再执行本地交易。空块也走同一路径 |
-| `model/account/{account,shard,register}.go`、`mempool/` | KindXTransfer 扣款，KindClaim、admitClaim、executeClaim、Inbox 负责入账 | S4/S6 改为系统入站、转发与可回滚供应统计，新协议拒绝 KindClaim。S7 移除旧依赖与队列逻辑 |
-| `protocol/composed/poa/{choice,voter,durable}.go` | 本片评分、终局证书与持久投票锁 | S2/S5 投票前检查依赖，排除失效分支，保护真正终局。签名安全状态与可回退账本分开 |
-| `storage/{branch,graph,recover,prune}.go` | 本片分支导入、终局祖先保护及剪枝 | S5 增加按首个变化槽 r+K 定位失效引用的逻辑、失效标记与持久恢复进度，反向索引仅作可选加速。支持退到较短有效链，并恢复交易池和查询视图 |
-| `cmd/gochainkit-shard/{gateway,probe}.go`、`scripts/shardnet-multi-verify.sh` | 提交路由、隔离与多进程探测 | S6/S7 加入逐跳查询、缺槽、依赖等待、超窗、补块、回滚和到账观测，禁止网关参与共识 |
+账户模型 v9 已移除独立证明、投递交易、收发游标和验源插件。交易准备、跨片结果和查询采用[统一消息流程](cross-shard.md)。源块发送列表仍供全验证节点按哈希重建输入。
 
 ## 独立链账户改造与验收增量
 

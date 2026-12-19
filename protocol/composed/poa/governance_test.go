@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/binary"
 	"fmt"
 	"slices"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -22,12 +25,12 @@ import (
 // every shard: a 400, b 300 and c 300 once staked.
 type govNet struct {
 	*treeNet
-	gov     account.GovernanceConfig
+	gov     system.GovernanceConfig
 	stakers map[string]*user
 	nonces  map[string]uint64
 }
 
-func newGovNet(t *testing.T, ids []uint64, k uint64, gov account.GovernanceConfig) *govNet {
+func newGovNet(t *testing.T, ids []uint64, k uint64, gov system.GovernanceConfig) *govNet {
 	g := &govNet{gov: gov, stakers: map[string]*user{}, nonces: map[string]uint64{}}
 	var funded []assetcap.Allocation
 	for _, name := range []string{"a", "b", "c"} {
@@ -71,7 +74,7 @@ func (g *govNet) rejected(shard uint64, name string, tx core.Transaction) {
 }
 
 func (g *govNet) vote(parent, child, epoch uint64, name string, set []valcap.Member) core.Transaction {
-	return g.submit(parent, name, account.Transaction{Kind: account.KindVote, DstShard: account.ShardID(child), Vote: &account.Vote{Epoch: epoch, Members: set}})
+	return g.submit(parent, name, account.Transaction{Kind: account.KindCall, Payload: system.Election.MustCall("Vote", system.VoteArgs{Child: account.ShardID(child), Vote: &system.Vote{Epoch: epoch, Members: set}})})
 }
 
 // state reads shard id's state at its head with fn.
@@ -90,7 +93,7 @@ func (g *govNet) issued(parent, child uint64) uint64 {
 	var out uint64
 	g.state(parent, func(s core.StateReader) {
 		var e error
-		if out, e = account.IssuedEpoch(g.ctx, s, child); e != nil {
+		if out, e = system.IssuedEpoch(g.ctx, s, child); e != nil {
 			g.t.Fatal(e)
 		}
 	})
@@ -101,7 +104,7 @@ func (g *govNet) governed(id uint64) shardcap.Governed {
 	var out shardcap.Governed
 	g.state(id, func(s core.StateReader) {
 		var e error
-		if out, e = account.ReadGoverned(g.ctx, s); e != nil {
+		if out, e = system.ReadGoverned(g.ctx, s); e != nil {
 			g.t.Fatal(e)
 		}
 	})
@@ -137,17 +140,17 @@ func (g *govNet) replacement(id uint64, keepIDs bool) ([]valcap.Member, []*clust
 // the activation height on, finality resumes and the neighbors follow.
 func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 	const k = 3
-	gov := account.GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 6, ActivationDelay: 2*k + 1}
+	gov := system.GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 6, ActivationDelay: 2*k + 1}
 	g := newGovNet(t, ids, k, gov)
 	parent := down >> 1
 	c := g.shards[down]
 	g.steps(2)
 	for name, amount := range map[string]uint64{"a": 400, "b": 300, "c": 300} {
-		g.submit(parent, name, account.Transaction{Kind: account.KindStake, Amount: assetcap.Units(amount)})
+		g.submit(parent, name, account.Transaction{Kind: account.KindCall, Payload: system.Election.MustCall("Stake", system.StakeArgs{Amount: assetcap.Units(amount)})})
 	}
 	g.step()
 	g.state(parent, func(s core.StateReader) {
-		if _, total, _ := account.ReadStake(g.ctx, s, g.stakers["a"].addr); total != assetcap.Units(1_000) {
+		if _, total, _ := system.ReadStake(g.ctx, s, g.stakers["a"].addr); total != assetcap.Units(1_000) {
 			t.Fatalf("total stake %d", total)
 		}
 	})
@@ -205,9 +208,8 @@ func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 	x := joined[0]
 	chain := c.canonical(x)
 	var signed int
-	newIDs := map[string]bool{}
-	for _, m := range set {
-		newIDs[string(m.ID)] = true
+	validProducer := func(h composed.Header) bool {
+		return len(h.Producer) == 2 && int(binary.BigEndian.Uint16(h.Producer)) == Proposer(h.Height, 0, len(set))
 	}
 	for _, v := range chain[stop:] {
 		h := v.Header.Height
@@ -217,7 +219,7 @@ func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 		if h < activation {
 			t.Fatalf("shard %d@%d signed during the outage", down, h)
 		}
-		if !newIDs[string(v.Header.Producer)] {
+		if !validProducer(v.Header) {
 			t.Fatalf("shard %d@%d signed by %s", down, h, v.Header.Producer)
 		}
 		signed++
@@ -226,17 +228,17 @@ func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 		t.Fatalf("shard %d: %d signed blocks after the switch at %d", down, signed, activation)
 	}
 	// canonical starts at height 1.
-	cv, e := DecodeConsensusV2(chain[activation-1].Header.Consensus)
+	cv, e := HeaderCommittee(chain[activation-1].Header)
 	if e != nil || shardcap.SetID(cv.Announce) != shardcap.SetID(set) {
 		t.Fatalf("activation block announces %v (%v)", cv.Announce, e)
 	}
-	if v, _ := DecodeConsensusV2(chain[activation].Header.Consensus); v.Announce != nil {
+	if v, _ := HeaderCommittee(chain[activation].Header); v.Announce != nil {
 		t.Fatal("announcement repeated")
 	}
 	if gv := g.governed(down); gv.Pending != nil || gv.Epoch != 1 || shardcap.SetID(gv.Members) != shardcap.SetID(set) {
 		t.Fatalf("shard %d governed %+v", down, gv)
 	}
-	f, _ := HeaderFinality(c.head(x))
+	f, _ := c.checkpoint(x)
 	if f.Finalized.Height <= activation {
 		t.Fatalf("shard %d finalized %d, switch at %d", down, f.Finalized.Height, activation)
 	}
@@ -244,7 +246,7 @@ func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 		if id == down {
 			continue
 		}
-		hf, _ := HeaderFinality(g.shards[id].head(g.node(id)))
+		hf, _ := g.shards[id].checkpoint(g.node(id))
 		if hf.Finalized.Height <= activation {
 			t.Fatalf("shard %d finalized %d after shard %d recovered at %d", id, hf.Finalized.Height, down, activation)
 		}
@@ -259,11 +261,11 @@ func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 	}
 	g.steps(6)
 	for _, v := range c.canonical(originals[0])[activation-1:] {
-		if !composed.IsEmpty(v) && !newIDs[string(v.Header.Producer)] {
+		if !composed.IsEmpty(v) && !validProducer(v.Header) {
 			t.Fatalf("old member signed %d", v.Header.Height)
 		}
 		if keepIDs && !composed.IsEmpty(v) {
-			idx := slices.IndexFunc(set, func(m valcap.Member) bool { return string(m.ID) == string(v.Header.Producer) })
+			idx := int(binary.BigEndian.Uint16(v.Header.Producer))
 			if bytes.Equal(set[idx].Key.Bytes, c.members[idx].Key.Bytes) {
 				t.Fatal("key not switched")
 			}
@@ -303,11 +305,11 @@ func TestGovernedMiddleKeySwitch(t *testing.T) {
 // later one would need linked rollback across shards.)
 func TestGovernanceVoteBlockOrphaned(t *testing.T) {
 	const k = 8
-	gov := account.GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 2, ActivationDelay: 12}
+	gov := system.GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 2, ActivationDelay: 12}
 	g := newGovNet(t, []uint64{1, 2}, k, gov)
 	g.steps(2)
 	for name, amount := range map[string]uint64{"a": 400, "b": 300, "c": 300} {
-		g.submit(1, name, account.Transaction{Kind: account.KindStake, Amount: assetcap.Units(amount)})
+		g.submit(1, name, account.Transaction{Kind: account.KindCall, Payload: system.Election.MustCall("Stake", system.StakeArgs{Amount: assetcap.Units(amount)})})
 	}
 	g.step()
 	set, joined := g.replacement(2, false)
@@ -336,7 +338,7 @@ func TestGovernanceVoteBlockOrphaned(t *testing.T) {
 			t.Fatal(e)
 		}
 		defer snap.Close()
-		ep, _ := account.IssuedEpoch(g.ctx, snap, 2)
+		ep, _ := system.IssuedEpoch(g.ctx, snap, 2)
 		return ep
 	}
 	loneBlock := root.block(lone, root.ancestorAt(lone, v))
@@ -374,11 +376,11 @@ func TestGovernanceVoteBlockOrphaned(t *testing.T) {
 		t.Fatalf("child governed %+v", gv)
 	}
 	chain := child.canonical(joined[0])
-	if cv, _ := DecodeConsensusV2(chain[activation-1].Header.Consensus); cv.Announce == nil {
+	if cv, _ := HeaderCommittee(chain[activation-1].Header); cv.Announce == nil {
 		t.Fatalf("no switch at %d (canonical decision %d, orphaned %d)", activation, w, v)
 	}
 	if v+gov.ActivationDelay != activation {
-		if cv, _ := DecodeConsensusV2(chain[v+gov.ActivationDelay-1].Header.Consensus); cv.Announce != nil {
+		if cv, _ := HeaderCommittee(chain[v+gov.ActivationDelay-1].Header); cv.Announce != nil {
 			t.Fatal("the orphaned decision switched the child")
 		}
 	}

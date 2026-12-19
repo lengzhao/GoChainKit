@@ -81,15 +81,15 @@ v1 不支持动态增减分片或成员，也不支持重分片。
 
 ```go
 type Transaction struct {
-    Kind      uint8      // 1 transfer, 2 xtransfer, 3 deploy, 4 call, 5 claim
+    Kind      uint8      // 1 transfer, 2 xtransfer, 3 deploy, 4 call
     Shard     uint32     // 执行分片；必须等于本分片 ID
-    Nonce     uint64     // 发送方在其归属分片上的 nonce（claim 时为 0）
+    Nonce     uint64     // 发送方在其归属分片上的 nonce
     To        [32]byte   // 收款方或合约
     Amount    uint64
     Fee       uint64     // 转账：固定费用；合约：费用上限
     GasLimit  uint64     // 仅 deploy/call 使用
-    Payload   []byte     // deploy/call 参数，或 claim 证明；按种类限长
-    PublicKey []byte     // claim 为空
+    Payload   []byte     // deploy/call 参数；按种类限长
+    PublicKey []byte
     Signature []byte
 }
 ```
@@ -119,7 +119,6 @@ type Transaction struct {
 | xtransfer | `Shard == self && home(sender) == self && home(To) != self` | 错片（同片转账必须使用 transfer） |
 | deploy | `home(sender) == self && home(派生合约地址) == self` | 错片 |
 | call | `home(sender) == self && home(To) == self`（v1 不支持跨片调用合约） | 错片 |
-| claim | `msg.Dst == self` | 错片 |
 
 错片校验分三层，**三处都要拒绝**：
 1. 交易池准入时拒绝；
@@ -155,69 +154,12 @@ HTTP 提交接口对错片返回 `421 Misdirected Request`，响应体为 `{"cod
 
 **供应不变量**：全平台满足 `Σ 各分片余额 + Σ 在途 (outTotal_s − 对应目标分片的 inTotal) + Σ burned = 创世总量`。
 - 创世时要求总量 ≤ 2^63，因此任何入账都不会溢出 u64。
-- claim 入账因此只会成功或在验证时失败，不会出现“已消费但入账失败”的中间状态。
 
 ---
 
-## 6. 跨片转账与消息（决策）
+## 6. 跨片转账与消息
 
-**D9 消息结构与承诺。** 源分片执行 `xtransfer` 时（`Dst = home(To)`）依次完成以下操作：
-1. 扣除 `Amount+Fee`；
-2. 分配序号：取 `seq = outbox[dst]`，然后令 `outbox[dst]++`；
-3. 生成消息：
-
-```go
-type Message struct {
-    Src, Dst uint32
-    Seq      uint64     // (Src,Dst) 内从 1 起严格连续
-    From, To [32]byte
-    Amount   uint64
-    TxID     [32]byte   // 源交易 ID
-}
-// MsgID = sha256("gochainkit/shard/msg/v1\0" ‖ PlatformID ‖ 规范编码)
-```
-
-区块中的全部出站消息按执行顺序组成二叉 Merkle 树，根写入 composed `Header.Outbox`（新增字段；没有消息时为零值）。
-- 叶子哈希为 `sha256(0x00‖MsgID)`，内部节点为 `sha256(0x01‖L‖R)`，奇数个节点时提升（不复制）。
-- `Header.Outbox` 受区块签名和最终性证书保护。
-
-**D10 claim（入账）。** 目标分片只处理 `Kind=claim` 交易。
-
-payload：
-
-```
-Claim{ SourceHeader, FinalityCert, Messages []Message, Proofs [][]Hash }   // 同一源区块，最多 256 条
-```
-
-验证顺序（先做便宜的检查）：
-1. 每条消息都满足 `Dst == self`、`home(To) == self`、`Src != self`、`Src < N`；首条消息 `Seq == inbox[Src]`，后续消息依次 +1。
-2. `SourceHeader.Binding == 平台清单推导出的 ShardChainID(Src)`。
-3. `FinalityCert` 证明 SourceHeader 已终局（§7），签名者取自清单中 Src 分片的成员集。
-4. 每条消息的 Merkle 证明都能对上 `SourceHeader.Outbox`。
-
-全部通过后入账 `To += Amount`，执行 `inbox[Src] += len`，`inTotal += Σ`。
-
-- 目标分片**不需要运行源分片的轻节点**：证明自包含，只依赖平台清单。
-- claim 不收手续费，也不需要签名。
-- 防垃圾依靠两点：验证失败的 claim 在交易池准入阶段就被拒绝，且不消耗区块空间；每个 `(Src,Seq)` 只能被消费一次。
-
-**D11 跨片重放与乱序防护。**
-- `(Src,Dst,Seq)` 严格连续，入账后 `inbox` 状态单调推进：
-  - 重复提交的 claim 首条 `Seq < inbox`，直接拒绝；
-  - 跳号的 claim 进入交易池延迟队列（复用 deferred 机制）。
-- 发往其他分片的消息无法通过第 1 步。
-- 其他平台或分片伪造的区块头无法通过第 2、3 步。
-- MsgID 包含 PlatformID，跨平台的 Merkle 叶子不可能重合。
-
-**D12 中继（relay）。**
-- 中继不可信、可以有多个，任何人都可以运行。
-- 中继从源分片 API `GET /v1/shard/outbox?dst=&from=` 拉取已终局的消息、证明和证书，再提交到目标分片。
-- 节点内置可选插件 `shard/relay`：配置其他分片的 API 端点后，按 `inbox` 进度自动补交。
-- **活性假设**：至少一个诚实中继在线。v1 没有超时退款（待定 P5）。
-
-> **实现说明（分片 09，见 [旧跨片实现](cross-shard-v1.md)）**：受依赖守卫约束，Message/Merkle/Claim 放在 `cap/shard`，源片证明验证与中继取数放在 `protocol/composed/poa`（`source-verifier` 插件、`Outbound`）。claim 携带的证明为“消息所在块到被终局块的区块头链 + 一张相邻证书”，可以跨越终局停滞。claim 交易上限 1 MiB。
-
----
+该历史路径已移除。现行规则见[跨片消息](cross-shard.md)。
 
 ## 7. 确认语义与最终性（决策）
 
@@ -228,7 +170,7 @@ Claim{ SourceHeader, FinalityCert, Messages []Message, Proofs [][]Hash }   // �
 | `pending` | 进入本地交易池 | 仅作提示 |
 | `included` | 位于本地规范链上的区块中，且已提交到 bolt（fsync） | 不保证不回滚 |
 | `finalized` | 所在区块高度 ≤ 本地已终局高度，且处于终局链上 | **TPS 统计口径**、跨片证明、可以裁剪的历史 |
-| 跨片 `delivered` | 目标分片上包含对应 claim 的区块已 finalized | 跨片转账完成 |
+| 跨片 `delivered` | 目标分片上执行对应消息的区块已 finalized | 跨片转账完成 |
 
 **D14 终局投票（PoA + FFG 式证书）。** 区块仍由轮值的单个出块者生成，终局由 21 个成员投票形成证书。
 - **投票**：`Vote{Source{H,ID}, Target{H,ID}}`。
@@ -276,13 +218,10 @@ Claim{ SourceHeader, FinalityCert, Messages []Message, Proofs [][]Hash }   // �
 
 | 包（新增/修改） | 插件名 | 职责 | 负责任务 |
 | --- | --- | --- | --- |
-| `shard`（新增） | `shard/manifest`、`shard/relay` | 平台清单解析与 PlatformID/ShardChainID 推导、`home()` 路由、Message/Merkle/Claim 编解码与验证、中继、`/v1/shard/*` API | 08、09 |
-| `model/account`（修改） | `model/account` | 交易 v2、种类分派、错片校验、outbox/inbox/supply 状态、claim 执行；依赖 `shard/manifest` | 08、09 |
 | `protocol/composed/poa`（修改；原计划新增 `consensus/finality`，因依赖守卫禁止 `consensus/*` 引用 `protocol/composed`，改放此处） | `protocol/composed/poa/choice`、`protocol/composed/poa/voter` | Vote/Cert 编解码与验证、持久化投票锁、`consensus/vote/v1` 路由、聚票与证书池、举证、驱动 `Choice.Finalized` | 03 |
-| `protocol/composed`（修改） | — | 新增 `Header.Outbox`；`poa/choice` 增加“证成优先”和终局；`poa/sealer` 持久化防双签 | 03、09 |
 | `contract`（新增） | `contract/vm` | 宿主侧 StateStore、Deploy/Call 编排、gas 结算、code 正文；导入 `github.com/lengzhao/vm` | 05、06 |
 | `mempool`、`builder`（修改） | — | 按笔数和字节设上限；交易池容量 ≥ 4 个区块的交易量；评估 pubsub 传播 | 02、04 |
-| `cmd/gochainkit-wallet`（修改） | — | 账户 v2 签名、路由、Salt 搜索、跨片转账与 claim 追踪 | 07 |
+| `cmd/gochainkit-wallet`（修改） | — | 账户 v2 签名、路由、Salt 搜索、跨片转账与消息追踪 | 07 |
 | `cmd/gochainkit-shard-init`（新增） | — | 由平台清单生成 N×21 个节点配置与密钥 | 02、08 |
 
 ---
@@ -303,7 +242,7 @@ stateCommitment: state-tree/v1
 limits:
   maxBlockTransactions: 4000
   maxBlockBytes: 3145728
-  maxClaimMessages: 256
+
 contracts:
   runtime: wasi
   determinismPolicy: go-deterministic-v5-binary-codec
@@ -401,13 +340,9 @@ api-shard:  { use: shard/manifest#api }   # /v1/shard/info|outbox|finality；错
 | T-WS-3 | 错片：转账类型错误（transfer 的 To 在他片，或 xtransfer 的 To 在本片） | 拒绝 | U | 08/09 |
 | T-WS-4 | 拜占庭出块者把错片交易打进区块 | 其他节点导入时判定整块非法，选链不受影响 | I | 08 |
 | T-WS-5 | 部署时派生的合约地址不归属本分片 | 拒绝；钱包搜索 Salt 后成功 | U | 06/07 |
-| T-WS-6 | claim 的 `msg.Dst` ≠ 本分片 | 拒绝 | U | 09 |
 | T-RP-1 | 跨片重放：把分片 0 的已签交易原样提交到分片 1（篡改 Shard 字段或不改） | 签名域不匹配，验签失败 | U | 08 |
 | T-RP-2 | 跨平台重放：同一私钥、同名平台，但清单不同 | 验签失败 | U | 08 |
-| T-RP-3 | 同一个 claim 提交两次（同块内、不同块、重启后） | 第二次因 `Seq < inbox` 被拒绝，余额只增加一次 | U/I | 09 |
-| T-RP-4 | claim 跳号（缺少 seq k，先交 k+1） | 进入延迟队列；补交 k 后两条依次入账 | I | 09 |
 | T-RP-5 | 用 Src=0 的消息冒充 Src=2（改写 Src） | Merkle 证明或 binding 校验失败 | U | 09 |
-| T-RP-6 | 源分片发生重组后，对已被回滚的出站消息提交 claim | 没有终局证书，拒绝 | I | 09 |
 | T-RP-7 | 伪造证书：签名不足 15 个、签名者不在清单内、同一成员重复签名、用他片成员签名 | 全部拒绝 | U | 03/09 |
 | T-RP-8 | 证书的 Target 不是 Source 的直接子块 | 不认为 Source 已终局，拒绝 | U | 03 |
 | T-FN-1 | 21 个节点正常出块 | 终局高度持续推进，落后链头 ≤ 2 个块 | I | 03 |
@@ -419,8 +354,6 @@ api-shard:  { use: shard/manifest#api }   # /v1/shard/info|outbox|finality；错
 | T-FN-7 | 构造双签和环绕投票 | 节点能检测到，并输出举证记录 | U | 03 |
 | T-XS-1 | 跨片转账正常路径 | 源分片扣款，目标分片入账；全平台供应不变量成立 | I/E | 09 |
 | T-XS-2 | 中继全部离线后恢复 | 恢复后按序补齐，无重复 | I | 09 |
-| T-XS-3 | 多个中继并发提交同一批 claim | 只有一个生效，其余被拒绝 | I | 09 |
-| T-XS-4 | 目标分片在 claim 入账后崩溃（`included` 但尚未 `finalized`） | 重启后状态一致；若发生重组，claim 可以重新提交 | I | 09 |
 | T-PF-1 | 单片 21 节点，持续 1,000 TPS 转账 30 分钟 | `finalized` 且已落盘的有效交易 ≥ 1,000 TPS；p99 终局延迟和内存平稳 | E | 04 |
 | T-PF-2 | 多片并行压测 | 每个分片各自 ≥ 1,000 TPS，跨片比例 10% 时依然成立 | E | 10 |
 | T-CT-1 | 部署、调用、确定性失败（OutOfGas/Revert）、本地故障 | 前三类写入回执并按规则收费；本地故障不进入区块 | I | 05/06 |

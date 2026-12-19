@@ -97,6 +97,13 @@ for c in json.load(sys.stdin)["election"]["candidates"]:
     if c["member"]["ID"]==sys.argv[1]: print(json.dumps(c))' "$1"; }
 member_ids() { python3 -c 'import json,sys; print(",".join(r["member"]["ID"] for r in json.load(sys.stdin)["term"][sys.argv[1]]))' "$1"; }
 
+check_ranking() {
+    election 1 "" | python3 -c 'import json,sys
+e=json.load(sys.stdin)["election"]
+def names(field): return ",".join(r["member"]["ID"] for r in e[field])
+assert names("topN")==sys.argv[1] and names("reserves")==sys.argv[2], (names("topN"),names("reserves"))' "$1" "$2"
+}
+
 echo "== 1. candidates on shard 1"
 votes=(30 20 15 10 5)
 pids=()
@@ -114,6 +121,7 @@ for i in 0 1 2 3 4; do
     pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p" || die "self-vote failed"; done
+check_ranking s1-v00,s1-v01,s1-v02,s1-v03 s1-v04
 pass candidates "5 registered, bonds 10 coin each, separate votes ${votes[*]} coin"
 
 [ "${STOP_AFTER:-}" = 1 ] && { KEEP=1; exit 0; }
@@ -129,6 +137,8 @@ done
 [ "$h" = "$((6 * 10000))$(printf '%018d' 0)" ] || die "cross-shard shares $h"
 b5=$(wallet balance --shard 1 --key account-005 | j balance)
 [ "$b5" = "$(python3 -c "print(1000*$COIN+2*$COIN)")" ] || die "failed vote principal not on shard 1: $b5"
+check_ranking s1-v00,s1-v01,s1-v02,s1-v04 s1-v03
+[ "$(j vote.status <"$R/xvote.json")" = minted ] && [ "$(j vote.status <"$R/xvote-bad.json")" = credited ] || die "unexpected vote results"
 pass cross-shard-vote "6 coin -> shares 1:10000 on shard 1; failed vote credited 2 coin to the voter on shard 1"
 
 echo "== 3. term 1 locked at the midpoint"

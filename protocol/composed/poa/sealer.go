@@ -172,7 +172,7 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 	if e != nil {
 		return nil, e
 	}
-	if !bytes.Equal(v.Header.Producer, []byte(m.ID)) || !bytes.Equal(consensus, v.Header.Consensus) || key.Algorithm != m.Key.Algorithm || !bytes.Equal(key.Bytes, m.Key.Bytes) {
+	if len(v.Header.Producer) == 0 || (v.Header.Version != composed.ShardHeaderVersion && !bytes.Equal(v.Header.Producer, []byte(m.ID))) || !bytes.Equal(consensus, v.Header.Consensus) || key.Algorithm != m.Key.Algorithm || !bytes.Equal(key.Bytes, m.Key.Bytes) {
 		return nil, core.ErrNoProposal
 	}
 	if len(v.Header.Timeout) != 0 && (len(v.Transactions) != 0 || len(v.References) != 0) {

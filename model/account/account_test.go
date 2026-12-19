@@ -23,7 +23,7 @@ func TestTransferFeesRewardsAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx := signed(t, e, key, Transaction{Nonce: 1, To: recipient, Amount: assetcap.Units(30), Fee: assetcap.Units(2)})
+	tx := signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(2), Payload: &TransferPayload{To: recipient, Amount: assetcap.Units(30)}})
 	result, err := e.Execute(ctx, modeltest.Reader(state), []core.Transaction{tx})
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +99,7 @@ func TestSelfTransferAndInvalidStateTransitions(t *testing.T) {
 	owner := asset.AddressOf(key.Public().(ed25519.PublicKey))
 	e := testEngine(t, "self", assetcap.Allocation{Address: owner, Amount: assetcap.Units(100)})
 	state, _ := e.Genesis(ctx)
-	raw := Transaction{Nonce: 1, To: owner, Amount: assetcap.Units(50), Fee: assetcap.Units(3)}
+	raw := Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(3), Payload: &TransferPayload{To: owner, Amount: assetcap.Units(50)}}
 	tx := signed(t, e, key, raw)
 	result, err := e.Execute(ctx, modeltest.Reader(state), []core.Transaction{tx})
 	if err != nil {
@@ -113,13 +113,13 @@ func TestSelfTransferAndInvalidStateTransitions(t *testing.T) {
 		t.Fatal("self transfer changed principal", balance)
 	}
 	raw.Nonce = 2
-	raw.Amount = assetcap.Units(100)
+	raw.Payload.(*TransferPayload).Amount = assetcap.Units(100)
 	unfunded := signed(t, e, key, raw)
 	if _, err := e.Execute(ctx, modeltest.Reader(next), []core.Transaction{unfunded}); !errors.Is(err, core.ErrDeferredTransaction) {
 		t.Fatal("insufficient funds accepted", err)
 	}
 	raw.Nonce = 3
-	raw.Amount = assetcap.Units(1)
+	raw.Payload.(*TransferPayload).Amount = assetcap.Units(1)
 	gap := signed(t, e, key, raw)
 	if _, err := e.Execute(ctx, modeltest.Reader(next), []core.Transaction{gap}); !errors.Is(err, core.ErrDeferredTransaction) {
 		t.Fatal("nonce gap accepted", err)
@@ -128,7 +128,7 @@ func TestSelfTransferAndInvalidStateTransitions(t *testing.T) {
 	if err := other.ValidateTransaction(ctx, tx); !errors.Is(err, core.ErrInvalidTransaction) {
 		t.Fatal("cross network tx accepted")
 	}
-	raw.Amount = assetcap.MaxAmount
+	raw.Payload.(*TransferPayload).Amount = assetcap.MaxAmount
 	raw.Fee = assetcap.Units(1)
 	if _, err := sign(e, key, raw); err == nil {
 		t.Fatal("overflow accepted")

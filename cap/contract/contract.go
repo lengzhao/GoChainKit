@@ -99,8 +99,7 @@ type Engine interface {
 // CrossChain is the trusted sharding context a chain binds to one top-level
 // contract call. Hosts offering it implement CrossChainHost; contracts reach
 // it through the crosschain library and the runtime, never through call
-// arguments, so a caller cannot choose the source shard, the sending contract
-// or the target address.
+// arguments, so a caller cannot choose the source shard or sending contract.
 type CrossChain interface {
 	// Shard is the executing shard.
 	Shard() uint64
@@ -109,10 +108,12 @@ type CrossChain interface {
 	// Inbound returns the source shard and message ID when the call was
 	// started by a cross-chain message, ok false for user transactions.
 	Inbound() (source uint64, id [32]byte, ok bool)
-	// Send queues a call of input on the contract with the same address on
+	// SourceContract identifies the authenticated sending contract.
+	SourceContract() core.ID
+	// Send returns the message ID of a queued call on
 	// target with gas as its budget. The runtime charges gas to the sending
 	// call first. An error is an agreed failure that reverts the call.
-	Send(contract core.ID, target uint64, gas uint64, input []byte) error
+	Send(contract, destination core.ID, target uint64, gas uint64, input []byte) ([32]byte, error)
 }
 
 // CrossChainHost is a Host that binds a CrossChain context.

@@ -9,11 +9,11 @@ import (
 
 // Ping asks the same contract on neighbor shard target to add n. The target
 // call gets 200,000 gas, charged to this transaction.
-func Ping(target uint64, n int64) error {
+func Ping(target uint64, n int64) (string, error) {
 	if !crosschain.IsNeighbor(target) {
-		return errors.New("not a neighbor")
+		return "", errors.New("not a neighbor")
 	}
-	return crosschain.Send(target, 200000, "Pong", n)
+	return crosschain.Send(target, "", 200000, "Pong", n)
 }
 
 // Pong runs only when a cross-chain message delivers it.

@@ -84,7 +84,7 @@ for pair in $([ "${CROSS:-1}" = 1 ] && echo 1:2 2:1 1:3 3:1); do
 	[ "$dst" -le "$SHARDS" ] && [ "$src" -le "$SHARDS" ] || continue
 	out=$("$BIN/gochainkit-wallet" account transfer --api "http://$GATEWAY_LISTEN" --keystore "$SHARDNET_DIR/faucet/keys" \
 		--shard "$src" --dst-shard "$dst" --key account-007 --to "$TO" --amount 1000 --wait)
-	python3 -c 'import json,sys; d=json.load(sys.stdin)["destination"]; assert d["increase"]=="1000", d; print("cross %s: +%s on shard %s" % (sys.argv[1], d["increase"], d["shard"]))' "$pair" <<<"$out" | tee -a "$R/summary.txt"
+	python3 -c 'import json,sys; r=json.load(sys.stdin); d=r["transfer"]["status"]; assert d["status"]=="credited" and d["amount"]=="1000" and d["messageID"]==r["submitted"]["messageID"], d; print("cross %s: +%s on shard %s" % (sys.argv[1], d["amount"], d["dst"]))' "$pair" <<<"$out" | tee -a "$R/summary.txt"
 done
 wait $(jobs -p | grep -v "^$gw$") 2>/dev/null || true
 grep -h "^offered" "$R"/bench-*-1.log | tee -a "$R/summary.txt"

@@ -26,7 +26,9 @@ from pathlib import Path
 import sys
 import urllib.request
 
-TX_PREFIX = b"gochainkit/account/tx/v4\x00"
+from shard_confirmation import confirmed
+
+TX_PREFIX = b"gochainkit/account/tx/v8\x00"
 
 
 def get(url):
@@ -38,25 +40,18 @@ def env(reply):
     return json.loads(base64.b64decode(reply["data"]))
 
 
-def finality(header):
-    if not header.get("Finality"):
-        return 0, ""
-    f = json.loads(base64.b64decode(header["Finality"]))["Finalized"]
-    return f["Height"], base64.b64decode(f["ID"]).hex() if f.get("ID") else ""
-
-
 def chain(api, lo):
     """height -> (block id, transactions) of a member's canonical chain down
     to lo, plus the (height, id) checkpoint its head finalizes."""
     out, cur = {}, get(api + "/v1/chain/head")
-    fin = finality(env(cur)["Header"])
+    fin = confirmed(api, cur, get)
     while True:
         e = env(cur)
         h = e["Header"]
         out[h["Height"]] = (cur["id"], e.get("Transactions") or [])
         if h["Height"] <= lo:
             return out, fin
-        parent = base64.b64decode(h["Parent"]).hex()
+        parent = base64.b64decode(h["ParentHash"]).hex()
         cur = get(api + "/v1/blocks/" + parent)
         if cur["id"] != parent or env(cur)["Header"]["Height"] != h["Height"] - 1:
             raise ValueError(f"broken parent link at height {h['Height']}")

@@ -24,16 +24,9 @@ type Header struct {
 	// justification/finality state plus an optional certificate for Parent.
 	// It stays empty under choices without finality, keeping their IDs stable.
 	Finality []byte `json:",omitempty"`
-	// Outbox is the Merkle root of the cross-shard messages emitted by this
-	// block (cap/shard), derived from its receipts. Empty without messages,
-	// keeping IDs of unsharded chains stable. Under a shard layout it commits
-	// every neighbor bucket, empty ones included (shard.Layout.OutboxRoot).
-	Outbox []byte `json:",omitempty"`
-	// Links are the neighbor links under a shard layout, always three in
-	// parent, left, right order (cap/shard). A nil entry is a direction without
-	// a neighbor at this slot; Ref is empty before the reference period; Out
-	// commits the complete list sent that way, empty lists included.
-	Links []*Link `json:",omitempty"`
+
+	// NeighborRefs are parent, left, right. Zero until the reference period.
+	NeighborRefs NeighborRefs `json:"-"`
 	// View and Timeout belong to rules implementing ViewRule (consensus.md
 	// §2): the view number and an encoded timeout certificate authorizing a
 	// fill block. They stay zero under other rules, keeping IDs stable.
@@ -41,11 +34,7 @@ type Header struct {
 	Timeout []byte `json:",omitempty"`
 }
 
-// Link is one direction of a block under a shard layout.
-type Link struct {
-	Ref []byte `json:",omitempty"`
-	Out []byte
-}
+type NeighborRefs [3][32]byte
 
 type Envelope struct {
 	Header       Header

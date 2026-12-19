@@ -55,7 +55,6 @@ type neighborShard struct {
 	members []valcap.Member // genesis set
 	head    shardcap.NeighborHeader
 	rule    *Rules
-	choice  *Choice
 }
 
 // NeighborVerifier implements cap/shard.NeighborVerifier for composed PoA
@@ -96,7 +95,7 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 // adopt adds every newly adopted neighbor of Self. Failures are kept and
 // reported by every later query of that shard, which therefore stays
 // unverifiable rather than being judged on a partial identity.
-func (v *NeighborVerifier) adopt(table map[uint64]shardcap.Chain, added []shardcap.Spec) {
+func (v *NeighborVerifier) adopt(snapshot *shardcap.TopologySnapshot, added []shardcap.Spec) {
 	self := v.cfg.Self.Shard
 	for _, sp := range added {
 		if sp.ID == self || (sp.ID != self>>1 && sp.ID>>1 != self) {
@@ -108,8 +107,8 @@ func (v *NeighborVerifier) adopt(table map[uint64]shardcap.Chain, added []shardc
 		if known {
 			continue
 		}
-		l := v.cfg.Self.Clone()
-		l.Shard, l.Chains = sp.ID, table
+		l := v.cfg.Self.WithSnapshot(snapshot)
+		l.Shard = sp.ID
 		if e := v.add(NeighborShard{Layout: l, Members: sp.Members, Genesis: sp.Genesis, EmptyBlocks: true}); e != nil {
 			v.mu.Lock()
 			if v.failed == nil {
@@ -138,7 +137,7 @@ func (v *NeighborVerifier) add(s NeighborShard) error {
 	}
 	// A shard created later starts at its activation slot: its local
 	// height h is global slot Activation+h.
-	act := s.Layout.Chains[id].Activation
+	act := s.Layout.Start(id)
 	hi, off := bits.Mul64(act, uint64(c.SlotSeconds))
 	if c.SlotSeconds <= 0 || hi != 0 || off > uint64(1<<63-1-c.GenesisTime) {
 		return fmt.Errorf("neighbor verifier: shard %d activation overflows the clock", id)
@@ -147,11 +146,7 @@ func (v *NeighborVerifier) add(s NeighborShard) error {
 	if e != nil {
 		return e
 	}
-	choice, e := NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: v.verifier})
-	if e != nil {
-		return e
-	}
-	n := &neighborShard{layout: s.Layout, topo: v.topo, genesis: g, members: clone(s.Members), rule: rule, choice: choice}
+	n := &neighborShard{layout: s.Layout, topo: v.topo, genesis: g, members: clone(s.Members), rule: rule}
 	if n.head, e = n.header(g, s.Genesis, shardcap.NeighborHeader{}, n.members); e != nil {
 		return e
 	}
@@ -181,10 +176,6 @@ func (v *NeighborVerifier) shard(id uint64) (*neighborShard, error) {
 // parent's signed-block count and fault streak forward; set signs env and,
 // unless replaced by an announcement, the next block.
 func (n *neighborShard) header(env composed.Envelope, raw []byte, parent shardcap.NeighborHeader, set []valcap.Member) (shardcap.NeighborHeader, error) {
-	f, e := HeaderFinality(env)
-	if e != nil {
-		return shardcap.NeighborHeader{}, e
-	}
 	empty := composed.IsEmpty(env)
 	signed, faults := parent.Score.Signed, uint64(0)
 	if env.Header.Height > 0 && !empty {
@@ -195,23 +186,29 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte, parent shardca
 	}
 	h := shardcap.NeighborHeader{
 		Shard: n.layout.Shard, ID: env.ID(), Parent: core.ID(string(env.Header.Parent)), Height: env.Header.Height, Empty: empty, Faults: faults,
-		Members:   shardcap.AppendMembers(nil, set),
-		Score:     shardcap.NeighborScore{Justified: f.Justified.Height, View: env.Header.View, Height: env.Header.Height, Signed: signed},
-		Finalized: f.Finalized.Height, FinalizedID: core.ID(string(f.Finalized.ID)),
-		Out: map[uint64][]byte{}, Refs: map[uint64]core.ID{}, Raw: bytes.Clone(raw),
+		Members: shardcap.AppendMembers(nil, set),
+		Score:   shardcap.NeighborScore{View: env.Header.View, Height: env.Header.Height, Signed: signed},
+		Live:    map[uint64]bool{}, Refs: map[uint64]core.ID{}, Raw: bytes.Clone(raw),
 	}
-	// A present link's neighbor is fixed by the tree; links() checked
-	// that the edge is live at the header's slot.
-	for d, link := range env.Header.Links {
-		if link != nil {
-			nb, ok := shardcap.Neighbor(n.layout.Shard, d)
-			if !ok {
-				return shardcap.NeighborHeader{}, fmt.Errorf("link %d without a neighbor", d)
-			}
-			h.Out[nb] = bytes.Clone(link.Out)
-			if len(link.Ref) != 0 {
-				h.Refs[nb] = core.ID(string(link.Ref))
-			}
+	slot, err := n.layout.Slot(env.Header.Height)
+	if err != nil {
+		return h, err
+	}
+	l := n.layout
+	if env.Header.Height > 0 {
+		l, err = shardcap.At(n.layout, n.topo, slot)
+	}
+	if err != nil {
+		return h, err
+	}
+	for d, ref := range env.Header.NeighborRefs {
+		edge := l.Edge(slot, d)
+		if edge.State == shardcap.Absent {
+			continue
+		}
+		h.Live[edge.Neighbor] = true
+		if ref != ([32]byte{}) {
+			h.Refs[edge.Neighbor] = core.ID(ref[:])
 		}
 	}
 	return h, nil
@@ -251,6 +248,12 @@ func (v *NeighborVerifier) Verify(ctx context.Context, shard uint64, raw []byte,
 			return shardcap.NeighborHeader{}, e
 		}
 	}
+	if env.Header.Version != n.genesis.Header.Version {
+		return shardcap.NeighborHeader{}, fmt.Errorf("wrong neighbor version")
+	}
+	if e := env.Header.RestoreTime(n.rule); e != nil {
+		return shardcap.NeighborHeader{}, e
+	}
 	h := env.Header
 	if !bytes.Equal(h.Binding, n.genesis.Header.Binding) || pe.ID() != parent.ID {
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d header binding or parent mismatch", shard)
@@ -266,17 +269,6 @@ func (v *NeighborVerifier) Verify(ctx context.Context, shard uint64, raw []byte,
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d members: %w", shard, e)
 	}
 	ctx = WithSet(ctx, set)
-	if e := n.choice.ValidateFinality(ctx, pe, env); e != nil {
-		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d finality: %w", shard, e)
-	}
-	// The rule checks the exact timestamp, proposer(h, view), the view
-	// transition and, for fill blocks, the timeout certificate's quorum;
-	// for empty blocks the slot position and the absence of a seal.
-	if composed.IsEmpty(env) {
-		if e := n.emptyOut(h); e != nil {
-			return shardcap.NeighborHeader{}, fmt.Errorf("shard %d empty block: %w", shard, e)
-		}
-	}
 	if e := n.rule.Validate(ctx, nil, pe, env, true); e != nil {
 		return shardcap.NeighborHeader{}, fmt.Errorf("shard %d seal: %w", shard, e)
 	}
@@ -298,7 +290,7 @@ func (n *neighborShard) set(parent shardcap.NeighborHeader, h composed.Header) (
 		}
 		set = ms
 	}
-	c, e := DecodeConsensusV2(h.Consensus)
+	c, e := HeaderCommittee(h)
 	if e != nil {
 		return nil, e
 	}
@@ -313,9 +305,6 @@ func (n *neighborShard) set(parent shardcap.NeighborHeader, h composed.Header) (
 // the genesis as first reference to an activation slot, and a predecessor
 // exactly when the edge has referenced before.
 func (n *neighborShard) links(parent, h composed.Header) error {
-	if len(h.Links) != shardcap.Directions {
-		return fmt.Errorf("header needs %d links", shardcap.Directions)
-	}
 	slot, e := n.layout.Slot(h.Height)
 	if e != nil {
 		return e
@@ -325,30 +314,24 @@ func (n *neighborShard) links(parent, h composed.Header) error {
 		return e
 	}
 	var zero [shardcap.HashSize]byte
-	for d, link := range h.Links {
+	for d, ref := range h.NeighborRefs {
 		edge := l.Edge(slot, d)
-		switch {
-		case edge.State == shardcap.Absent:
-			if link != nil {
-				return fmt.Errorf("link %d without a neighbor", d)
-			}
-			continue
-		case link == nil || len(link.Out) != shardcap.HashSize:
-			return fmt.Errorf("link %d missing", d)
-		case edge.State == shardcap.Early:
-			if len(link.Ref) != 0 {
-				return fmt.Errorf("link %d references early", d)
-			}
-			continue
-		case len(link.Ref) != shardcap.HashSize || bytes.Equal(link.Ref, zero[:]):
-			return fmt.Errorf("link %d reference malformed", d)
-		case edge.Target == l.Chains[edge.Neighbor].Activation:
-			if string(link.Ref) != string(l.Genesis(edge.Neighbor)) {
-				return fmt.Errorf("link %d must reference the genesis of shard %d", d, edge.Neighbor)
+		if edge.State != shardcap.Referencing {
+			if ref != zero {
+				return fmt.Errorf("unexpected neighbor reference %d", d)
 			}
 			continue
 		}
-		hasPrev := len(parent.Links) == shardcap.Directions && parent.Links[d] != nil && len(parent.Links[d].Ref) != 0
+		if ref == zero {
+			return fmt.Errorf("missing reference %d", d)
+		}
+		if edge.Target == l.Start(edge.Neighbor) {
+			if core.ID(ref[:]) != l.Genesis(edge.Neighbor) {
+				return fmt.Errorf("wrong genesis reference %d", d)
+			}
+			continue
+		}
+		hasPrev := parent.NeighborRefs[d] != zero
 		if hasPrev == (edge.Target == edge.Start) {
 			return fmt.Errorf("link %d reference continuity broken", d)
 		}
@@ -356,47 +339,16 @@ func (n *neighborShard) links(parent, h composed.Header) error {
 	return nil
 }
 
-// emptyOut requires every out root of an unsigned empty block to commit the
-// empty list. Empty blocks only consume forced inputs and, while transfers
-// go to direct neighbors only, derive no message; without a producer
-// signature nothing else would vouch for a non-empty list.
-func (n *neighborShard) emptyOut(h composed.Header) error {
-	slot, e := n.layout.Slot(h.Height)
-	if e != nil {
-		return e
+func (v *NeighborVerifier) ValidateList(h shardcap.NeighborHeader, nextHop uint64, items [][]byte) error {
+	if _, err := v.shard(h.Shard); err != nil {
+		return err
 	}
-	for d, link := range h.Links {
-		if link == nil {
-			continue
-		}
-		nb, _ := shardcap.Neighbor(n.layout.Shard, d)
-		want := shardcap.OutRoot(n.layout.Platform, n.layout.Shard, slot, nb, nil)
-		if !bytes.Equal(link.Out, want) {
-			return fmt.Errorf("link %d commits messages", d)
+	for i, raw := range items {
+		if err := shardcap.ValidateRoute(raw, h.Shard, nextHop); err != nil {
+			return fmt.Errorf("envelope %d: %w", i, err)
 		}
 	}
 	return nil
-}
-
-func (v *NeighborVerifier) OutRoot(h shardcap.NeighborHeader, nextHop uint64, items [][]byte) ([]byte, error) {
-	n, e := v.shard(h.Shard)
-	if e != nil {
-		return nil, e
-	}
-	slot, e := n.layout.Slot(h.Height)
-	if e != nil {
-		return nil, e
-	}
-	msgs := make([]shardcap.Envelope, len(items))
-	for i, it := range items {
-		if msgs[i], e = shardcap.DecodeEnvelope(it); e != nil {
-			return nil, e
-		}
-		if msgs[i].Platform != n.layout.Platform || msgs[i].NextHop != nextHop {
-			return nil, fmt.Errorf("envelope %d not addressed to shard %d", i, nextHop)
-		}
-	}
-	return shardcap.OutRoot(n.layout.Platform, n.layout.Shard, slot, nextHop, msgs), nil
 }
 
 var _ shardcap.NeighborVerifier = (*NeighborVerifier)(nil)

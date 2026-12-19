@@ -26,6 +26,7 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 		return core.ExecutionResult{}, e
 	}
 	var transition model.Transition
+	var shardBlock *shardcap.Block
 	if contextual, useContext := p.contextual(); useContext {
 		execution, err := p.executionContextFor(ctx, history, v)
 		if err != nil {
@@ -34,6 +35,7 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 		if execution.block, err = p.shardBlock(ctx, v.Header); err != nil {
 			return core.ExecutionResult{}, err
 		}
+		shardBlock = execution.block
 		transition, e = contextual.ExecuteInContext(ctx, s, txs, execution)
 	} else {
 		// Neighbor lists are checked even when the model has nothing to
@@ -42,8 +44,8 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 		if err != nil {
 			return core.ExecutionResult{}, err
 		}
-		if block != nil && len(block.Credits) != 0 {
-			return core.ExecutionResult{}, fmt.Errorf("model cannot credit %d inbound messages without execution context", len(block.Credits))
+		if block != nil && len(block.Inputs) != 0 {
+			return core.ExecutionResult{}, fmt.Errorf("model cannot credit %d inbound messages without execution context", len(block.Inputs))
 		}
 		transition, e = p.engine.Execute(ctx, s, txs)
 	}
@@ -110,6 +112,13 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 	for _, receipt := range transition.Receipts {
 		r.Receipts = append(r.Receipts, core.Receipt{TransactionID: receipt.TransactionID, Data: bytes.Clone(receipt.Data)})
 	}
+	if shardBlock != nil && shardBlock.Output != nil {
+		// Draft and import executions use the same root-bound cache key.
+		h := v.Header
+		h.StateRoot = []byte(root)
+		h.ReceiptsRoot = receiptRoot(r.Receipts)
+		p.outputs.publish(Envelope{Header: h}.ID(), shardBlock.Output.Lists)
+	}
 	return r, nil
 }
 
@@ -146,12 +155,7 @@ func (p *Protocol) executionContextFor(ctx context.Context, history core.ChainSt
 	stableEnvelope.Proof = nil
 	stableEnvelope.Header.StateRoot = nil
 	stableEnvelope.Header.ReceiptsRoot = nil
-	stableEnvelope.Header.Outbox = nil
-	for _, l := range stableEnvelope.Header.Links {
-		if l != nil {
-			l.Out = nil
-		}
-	}
+
 	stableEnvelope.Header.Consensus = nil
 	stableEnvelope.Header.Consensus, err = p.rule.Draft(ctx, parentEnvelope, stableEnvelope.Header)
 	if err != nil {

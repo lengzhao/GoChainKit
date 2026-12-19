@@ -9,16 +9,19 @@ import (
 	"strings"
 	"testing"
 
+	signcap "github.com/lengzhao/GoChainKit/cap/signer"
+
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
-	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/modeltest"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 )
 
-var testGovernance = GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 5, ActivationDelay: 6}
+var testGovernance = system.GovernanceConfig{MinStake: assetcap.Units(100), FaultSlots: 5, ActivationDelay: 6}
 
 type govChain struct {
 	t     *testing.T
@@ -37,7 +40,7 @@ func staker(name string) ed25519.PrivateKey {
 func addrOf(k ed25519.PrivateKey) assetcap.Address { return Transaction{}.withKey(k).Sender() }
 
 // govEngine is shard id with governance; names get 1,000 each.
-func govEngine(t *testing.T, id uint64, g GovernanceConfig, names ...string) *govChain {
+func govEngine(t *testing.T, id uint64, g system.GovernanceConfig, names ...string) *govChain {
 	t.Helper()
 	c := &govChain{t: t, keys: map[string]ed25519.PrivateKey{}, nonce: map[string]uint64{}}
 	var alloc []assetcap.Allocation
@@ -57,8 +60,8 @@ func (c *govChain) tx(name string, raw Transaction) core.Transaction {
 	c.t.Helper()
 	c.nonce[name]++
 	raw.Nonce, raw.Fee = c.nonce[name], assetcap.Units(1)
-	if raw.Kind == KindCandidate && raw.Candidate != nil {
-		c.prove(name, &raw, signerKey(strings.TrimPrefix(string(raw.Candidate.Member.ID), "node-")))
+	if call, ok := raw.Native(); ok && call.Method == "RegisterCandidate" {
+		c.prove(name, &raw, signerKey(strings.TrimPrefix(string(call.Args.(*system.CandidatePayload).Candidate.Member.ID), "node-")))
 	}
 	return signed(c.t, c.e, c.keys[name], raw)
 }
@@ -77,8 +80,8 @@ func (c *govChain) prove(name string, raw *Transaction, member ed25519.PrivateKe
 	c.t.Helper()
 	raw.PublicKey = c.keys[name].Public().(ed25519.PublicKey)
 	raw.Shard = ShardID(c.e.shard.ID)
-	raw.Candidate = raw.Candidate.clone()
-	if err := raw.SignCandidate(context.Background(), gcked.Key(member), c.e.Chain()); err != nil {
+
+	if err := proveCandidate(raw, context.Background(), gcked.Key(member), c.e.Chain()); err != nil {
 		c.t.Fatal(err)
 	}
 }
@@ -129,13 +132,13 @@ func newSet(tag string, n int) []valcap.Member {
 }
 
 func stake(amount uint64) Transaction {
-	return Transaction{Kind: KindStake, Amount: assetcap.Units(amount)}
+	return Transaction{Kind: KindCall, Payload: system.Election.MustCall("Stake", system.StakeArgs{Amount: assetcap.Units(amount)})}
 }
 func unstake(amount uint64) Transaction {
-	return Transaction{Kind: KindUnstake, Amount: assetcap.Units(amount)}
+	return Transaction{Kind: KindCall, Payload: system.Election.MustCall("Unstake", system.StakeArgs{Amount: assetcap.Units(amount)})}
 }
 func vote(child, epoch uint64, ms []valcap.Member) Transaction {
-	return Transaction{Kind: KindVote, DstShard: ShardID(child), Vote: &Vote{Epoch: epoch, Members: ms}}
+	return Transaction{Kind: KindCall, Payload: system.Election.MustCall("Vote", system.VoteArgs{Child: ShardID(child), Vote: &system.Vote{Epoch: epoch, Members: ms}})}
 }
 
 // Stake moves balance into stake within the shard's minimum; unstaking
@@ -149,7 +152,7 @@ func TestStakeAndUnstake(t *testing.T) {
 	if _, err := c.run(0, c.tx("a", stake(400))); err != nil {
 		t.Fatal(err)
 	}
-	s, total, _ := ReadStake(ctx, c.state, addrOf(c.keys["a"]))
+	s, total, _ := system.ReadStake(ctx, c.state, addrOf(c.keys["a"]))
 	a, _ := ReadAccount(ctx, c.state, addrOf(c.keys["a"]))
 	if s != assetcap.Units(400) || total != assetcap.Units(400) || a.Balance != assetcap.Units(1_000-401) {
 		t.Fatalf("stake %d total %d balance %d", s, total, a.Balance)
@@ -163,15 +166,15 @@ func TestStakeAndUnstake(t *testing.T) {
 	if _, err := c.run(0, c.tx("a", unstake(400))); err != nil {
 		t.Fatal(err)
 	}
-	s, total, _ = ReadStake(ctx, c.state, addrOf(c.keys["a"]))
+	s, total, _ = system.ReadStake(ctx, c.state, addrOf(c.keys["a"]))
 	a, _ = ReadAccount(ctx, c.state, addrOf(c.keys["a"]))
 	if s != assetcap.Units(0) || total != assetcap.Units(0) || a.Balance != assetcap.Units(1_000-2) {
 		t.Fatalf("after unstake: stake %d total %d balance %d", s, total, a.Balance)
 	}
 	// Plain chains and shards without governance reject the kinds.
 	plain := testEngine(t, "plain", assetcap.Allocation{Address: addrOf(c.keys["a"]), Amount: assetcap.Units(10)})
-	if _, err := sign(plain, c.keys["a"], Transaction{Kind: KindStake, Nonce: 1, Amount: assetcap.Units(5)}); err == nil {
-		if err = plain.ValidateTransaction(ctx, signed(t, plain, c.keys["a"], Transaction{Kind: KindStake, Nonce: 1, Amount: assetcap.Units(5)})); err == nil {
+	if _, err := sign(plain, c.keys["a"], Transaction{Kind: KindCall, Nonce: 1, Payload: system.Election.MustCall("Stake", system.StakeArgs{Amount: assetcap.Units(5)})}); err == nil {
+		if err = plain.ValidateTransaction(ctx, signed(t, plain, c.keys["a"], Transaction{Kind: KindCall, Nonce: 1, Payload: system.Election.MustCall("Stake", system.StakeArgs{Amount: assetcap.Units(5)})})); err == nil {
 			t.Fatal("plain chain accepted a stake")
 		}
 	}
@@ -205,7 +208,7 @@ func TestVoteTallyAndDoubleVote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(r[0].Data) != 1 || r[0].Data[0] != KindVote {
+	if len(mustReceipt(t, r[0].Data).Messages) != 0 {
 		t.Fatalf("first vote decided: %x", r[0].Data)
 	}
 	// A second ballot of a for the same epoch, even for another set, fails.
@@ -213,7 +216,7 @@ func TestVoteTallyAndDoubleVote(t *testing.T) {
 		t.Fatalf("double vote: %v", err)
 	}
 	// b supports another set: 400 and 300 of 1,000 split, nobody decides.
-	if r, err = c.run(5, c.tx("b", vote(4, 1, other))); err != nil || r[0].Data[0] != KindVote {
+	if r, err = c.run(5, c.tx("b", vote(4, 1, other))); err != nil || len(mustReceipt(t, r[0].Data).Messages) != 0 {
 		t.Fatalf("split vote: %v", err)
 	}
 	slot := c.env.block.Slot
@@ -221,18 +224,23 @@ func TestVoteTallyAndDoubleVote(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m, ok, err := ReceiptEnvelope(r[0].Data)
-	if !ok || err != nil || m.Kind != shardcap.KindMembers || m.Origin != 2 || m.Dst != 4 || m.NextHop != 4 {
+	msgs, err := ReceiptMessages(r[0].Data, neighborPlatform)
+	if err != nil || len(msgs) != 1 {
+		t.Fatal(err)
+	}
+	m, ok := msgs[0], true
+	if !ok || err != nil || !isReceiver(m, system.ApplyMembers) || m.Origin != 2 || m.Dst != 4 || m.NextHop != 4 {
 		t.Fatalf("deciding vote receipt %v %v %+v", ok, err, m)
 	}
-	change, _ := shardcap.DecodeMemberChange(m.Payload)
+	_, input, _ := system.Receiver(m)
+	change, _ := shardcap.DecodeMemberChange(input)
 	if change.Epoch != 1 || change.Activation != slot+testGovernance.ActivationDelay || shardcap.SetID(change.Members) != shardcap.SetID(set) {
 		t.Fatalf("change %+v", change)
 	}
 	if out, _ := c.e.OutboundEnvelopes(r); len(out) != 1 {
 		t.Fatalf("outbound %d", len(out))
 	}
-	if e, _ := IssuedEpoch(ctx, c.state, 4); e != 1 {
+	if e, _ := system.IssuedEpoch(ctx, c.state, 4); e != 1 {
 		t.Fatalf("issued epoch %d", e)
 	}
 	// Epoch 1 is closed; the other child's epochs are independent.
@@ -257,28 +265,28 @@ func TestVoteMovedStakeCountsOnce(t *testing.T) {
 	}
 	// a withdraws, hands its coins to d, d stakes 400 and votes: without
 	// recount 800 of 1,000 would pass.
-	if _, err := c.run(5, c.tx("a", unstake(400)), c.tx("a", Transaction{To: addrOf(c.keys["d"]), Amount: assetcap.Units(500)})); err != nil {
+	if _, err := c.run(5, c.tx("a", unstake(400)), c.tx("a", Transaction{Kind: KindTransfer, Payload: &TransferPayload{To: addrOf(c.keys["d"]), Amount: assetcap.Units(500)}})); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := c.run(5, c.tx("d", stake(400))); err != nil {
 		t.Fatal(err)
 	}
 	r, err := c.run(5, c.tx("d", vote(4, 1, set)))
-	if err != nil || r[0].Data[0] != KindVote {
+	if err != nil || len(mustReceipt(t, r[0].Data).Messages) != 0 {
 		t.Fatalf("moved stake decided: %v", err)
 	}
-	if e, _ := IssuedEpoch(context.Background(), c.state, 4); e != 0 {
+	if e, _ := system.IssuedEpoch(context.Background(), c.state, 4); e != 0 {
 		t.Fatalf("issued epoch %d", e)
 	}
 	r, err = c.run(5, c.tx("b", vote(4, 1, set)))
-	if err != nil || r[0].Data[0] != receiptEnvelope {
+	if err != nil || len(mustReceipt(t, r[0].Data).Messages) != 1 {
 		t.Fatalf("700 of 1,000 should decide: %v", err)
 	}
 }
 
 func members(origin, dst uint64, tag byte, c shardcap.MemberChange) shardcap.Envelope {
-	return shardcap.Envelope{Version: shardcap.EnvelopeVersion, Kind: shardcap.KindMembers, Platform: neighborPlatform, Origin: origin, OriginTx: [32]byte{tag},
-		Dst: dst, NextHop: dst, Payload: c.Encode()}
+	return shardcap.Envelope{Version: shardcap.EnvelopeVersion, Platform: neighborPlatform, Origin: origin, OriginTx: [32]byte{tag},
+		Dst: dst, NextHop: dst, Payload: system.Election.Message(system.ApplyMembers, c.Encode()).Encode()}
 }
 
 // A child executes member changes from its parent in any block, empty or
@@ -301,11 +309,11 @@ func TestChildAppliesMemberChange(t *testing.T) {
 	set1, set2 := newSet("one", 4), newSet("two", 3)
 	apply(env, members(2, 4, 1, shardcap.MemberChange{Epoch: 2, Activation: 20, Members: set1})) // skips epoch 1
 	apply(env, members(2, 4, 2, shardcap.MemberChange{Epoch: 1, Activation: 10, Members: set1})) // activates in the past
-	if g, _ := ReadGoverned(ctx, state); g.Pending != nil || g.Members != nil {
+	if g, _ := system.ReadGoverned(ctx, state); g.Pending != nil || g.Members != nil {
 		t.Fatalf("ignored changes left state %+v", g)
 	}
 	apply(env, members(2, 4, 3, shardcap.MemberChange{Epoch: 1, Activation: 16, Members: set1}))
-	g, _ := ReadGoverned(ctx, state)
+	g, _ := system.ReadGoverned(ctx, state)
 	if g.PendingEpoch != 1 || g.PendingHeight != 16 || shardcap.SetID(g.Pending) != shardcap.SetID(set1) {
 		t.Fatalf("pending %+v", g)
 	}
@@ -317,27 +325,27 @@ func TestChildAppliesMemberChange(t *testing.T) {
 	}
 	// A replay of epoch 1 changes nothing.
 	apply(env.at(11), members(2, 4, 4, shardcap.MemberChange{Epoch: 1, Activation: 30, Members: set2}))
-	if g2, _ := ReadGoverned(ctx, state); g2.PendingHeight != 16 {
+	if g2, _ := system.ReadGoverned(ctx, state); g2.PendingHeight != 16 {
 		t.Fatalf("replay applied: %+v", g2)
 	}
 	// The block at height 16 (an empty one here) promotes the change.
 	b := *env.block
 	b.Slot = 16
 	apply(blockEnv{height: 16, block: &b})
-	g, _ = ReadGoverned(ctx, state)
+	g, _ = system.ReadGoverned(ctx, state)
 	if g.Pending != nil || g.Epoch != 1 || shardcap.SetID(g.Members) != shardcap.SetID(set1) {
 		t.Fatalf("after activation %+v", g)
 	}
 	// Epoch 2 follows the active epoch.
 	b.Slot = 17
 	apply(blockEnv{height: 17, block: &b}, members(2, 4, 5, shardcap.MemberChange{Epoch: 2, Activation: 25, Members: set2}))
-	if g, _ = ReadGoverned(ctx, state); g.PendingEpoch != 2 || g.LastEpoch() != 2 {
+	if g, _ = system.ReadGoverned(ctx, state); g.PendingEpoch != 2 || g.LastEpoch() != 2 {
 		t.Fatalf("epoch 2 %+v", g)
 	}
 	// Envelopes from anywhere but the parent are invalid.
 	bad := members(2, 4, 6, shardcap.MemberChange{Epoch: 3, Activation: 40, Members: set2})
 	bad.Origin, bad.Dst, bad.NextHop = 5, 4, 4
-	if bad.Validate() == nil {
+	if _, _, err := system.Receiver(bad); err == nil {
 		t.Fatal("member change from a sibling validated")
 	}
 }
@@ -361,12 +369,12 @@ func TestGovernanceTransactionEncoding(t *testing.T) {
 	}
 	// Votes carry no amount; stakes no vote; nothing names a destination.
 	bad := []Transaction{
-		{Kind: KindVote, DstShard: ShardID(4), Amount: assetcap.Units(1), Vote: &Vote{Epoch: 1, Members: newSet("x", 1)}},
-		{Kind: KindStake, Amount: assetcap.Units(1), Vote: &Vote{Epoch: 1, Members: newSet("x", 1)}},
-		{Kind: KindStake, Amount: assetcap.Units(1), DstShard: ShardID(4)},
-		{Kind: KindVote, DstShard: ShardID(4), Vote: &Vote{Epoch: 0, Members: newSet("x", 1)}},
-		{Kind: KindVote, DstShard: ShardID(4), Vote: &Vote{Epoch: 1, Members: newSet("x", 17)}},
-		{Kind: KindTransfer, To: assetcap.Address{1}, Amount: assetcap.Units(1), Vote: &Vote{Epoch: 1, Members: newSet("x", 1)}},
+		{Kind: KindCall, Payload: system.Election.MustCall("Vote", map[string]int{"Amount": 1})},
+		{Kind: KindCall, Payload: system.Election.MustCall("Stake", map[string]int{"Vote": 1})},
+		{Kind: KindCall, Payload: system.Election.MustCall("Stake", map[string]int{"DstShard": 1})},
+		{Kind: KindCall, Payload: system.Election.MustCall("Vote", system.VoteArgs{Child: ShardID(4), Vote: &system.Vote{Epoch: 0, Members: newSet("x", 1)}})},
+		{Kind: KindCall, Payload: system.Election.MustCall("Vote", system.VoteArgs{Child: ShardID(4), Vote: &system.Vote{Epoch: 1, Members: newSet("x", 17)}})},
+		{Kind: KindTransfer, Payload: system.Election.MustCall("Vote", map[string]int{"Vote": 1})},
 	}
 	for i, raw := range bad {
 		raw.Nonce, raw.Fee = 1, assetcap.Units(1)
@@ -374,4 +382,34 @@ func TestGovernanceTransactionEncoding(t *testing.T) {
 			t.Fatalf("case %d signed", i)
 		}
 	}
+}
+
+func editArgs[T any](tx *Transaction, edit func(*T)) {
+	v, ok := tx.Native()
+	if !ok {
+		panic("expected native call")
+	}
+	edit(v.Args.(*T))
+	p, err := v.Encode()
+	if err != nil {
+		panic(err)
+	}
+	tx.Payload = &p
+}
+func proveCandidate(tx *Transaction, ctx context.Context, signer signcap.Signer, chain core.ID) error {
+	v, ok := tx.Native()
+	if !ok {
+		return fmt.Errorf("expected candidate call")
+	}
+	if err := v.SignCandidate(ctx, signer, chain); err != nil {
+		return err
+	}
+	p, err := v.Encode()
+	tx.Payload = &p
+	return err
+}
+
+func isReceiver(m shardcap.Envelope, want string) bool {
+	name, _, err := system.Receiver(m)
+	return err == nil && name == want
 }

@@ -4,6 +4,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -30,7 +32,7 @@ func (n *neighborNet) account(s int, id core.ID, addr assetcap.Address) account.
 }
 
 // supply reads shard s's cumulative supply flow at block id.
-func (n *neighborNet) supply(s int, id core.ID) account.Supply {
+func (n *neighborNet) supply(s int, id core.ID) system.Supply {
 	n.t.Helper()
 	snap, e := n.shards[s].nodes[0].store.Snapshot(n.ctx, id)
 	if e != nil {
@@ -114,11 +116,11 @@ func (n *neighborNet) includedAt(s int, tx core.Transaction, top uint64) uint64 
 }
 
 func xfer(shard, dst uint64, nonce, amount, fee uint64, to assetcap.Address) account.Transaction {
-	return account.Transaction{Kind: account.KindXTransfer, Shard: account.ShardID(shard + 1), DstShard: account.ShardID(dst + 1), Nonce: nonce, To: to, Amount: assetcap.Units(amount), Fee: assetcap.Units(fee)}
+	return account.Transaction{Kind: account.KindCall, Shard: account.ShardID(shard + 1), Nonce: nonce, Fee: assetcap.Units(fee), Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: dst + 1, To: to, Amount: assetcap.Units(amount)})}
 }
 
 func local(shard uint64, nonce, amount, fee uint64, to assetcap.Address) account.Transaction {
-	return account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(shard + 1), Nonce: nonce, To: to, Amount: assetcap.Units(amount), Fee: assetcap.Units(fee)}
+	return account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(shard + 1), Nonce: nonce, Fee: assetcap.Units(fee), Payload: &account.TransferPayload{To: to, Amount: assetcap.Units(amount)}}
 }
 
 // K=30: Alice (one key, one address on both chains: 100 on A, 7 on B) sends

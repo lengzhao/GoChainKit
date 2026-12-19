@@ -167,7 +167,7 @@ cross_transfer() {
 	bal; sb=$(field "$OUT" $(( src - 1 )).balance); sn=$(field "$OUT" $(( src - 1 )).nonce); db=$(field "$OUT" $(( dst - 1 )).balance); dn=$(field "$OUT" $(( dst - 1 )).nonce)
 	wallet transfer --shard "$src" --dst-shard "$dst" --key "$A" --to "$AADDR" --amount "$amount" --wait \
 		--timeout "$WAIT_TIMEOUT" --observe-timeout "$OBSERVE_TIMEOUT"
-	[ "$(field "$OUT" submitted.kind)" = xtransfer ] && [ "$(field "$OUT" submitted.dstShard)" = "$dst" ] && [ "$(field "$OUT" submitted.fee)" = "$fee" ] || die "$src->$dst transaction"
+	[ "$(field "$OUT" submitted.kind)" = call ] && [ "$(field "$OUT" submitted.operation)" = xtransfer ] && [ "$(field "$OUT" submitted.messageID)" = "$(field "$OUT" transfer.status.messageID)" ] && [ "$(field "$OUT" submitted.dstShard)" = "$dst" ] && [ "$(field "$OUT" submitted.fee)" = "$fee" ] || die "$src->$dst transaction"
 	[ "$(field "$OUT" transfer.reached)" = True ] && [ "$(field "$OUT" transfer.status.status)" = credited ] && [ "$(field "$OUT" transfer.status.amount)" = "$amount" ] && [ "$(field "$OUT" transfer.status.dst)" = "$dst" ] || die "$src->$dst transfer tracking"
 	local tx
 	tx=$(field "$OUT" submitted.id)
@@ -340,7 +340,7 @@ fi
 
 echo; echo "== 2. transfer on chain 1, priced by chain 1 (no --fee)"
 wallet transfer --shard 1 --key "$A" --to "$B" --amount 100 --wait
-[ "$(field "$OUT" submitted.fee)" = 1 ] && [ "$(field "$OUT" receipt.transfer)" = True ] || die "chain 1 quote / receipt"
+[ "$(field "$OUT" submitted.fee)" = 1 ] && [ "$(field "$OUT" receipt.status)" = success ] || die "chain 1 quote / receipt"
 wallet balance --all --key "$A"
 [ "$(field "$OUT" 0.balance)" = "$(sum_units "$before0" -101)" ] && [ "$(field "$OUT" 0.nonce)" = 1 ] || die "chain 1 balance/nonce"
 [ "$(field "$OUT" 1.balance)" = "$before1" ] && [ "$(field "$OUT" 1.nonce)" = 0 ] || die "chain 2 changed"
@@ -406,23 +406,23 @@ declare -a C
 for s in 1 2; do
 	wallet deploy --shard "$s" --key "$A" --package "$DIR/counter.pkg" --gas 15000000 --wait --timeout 5m
 	C[$s]=$(field "$OUT" submitted.contract)
-	[ "$(field "$OUT" receipt.contract.status)" = success ] || die "deploy on chain $s failed"
-	[ "$(field "$OUT" receipt.contract.contract)" = "contract_${C[$s]}" ] || die "chain $s address differs from the wallet's"
+	[ "$(field "$OUT" receipt.status)" = success ] || die "deploy on chain $s failed"
+	[ "$(field "$OUT" receipt.contract)" = "contract_${C[$s]}" ] || die "chain $s address differs from the wallet's"
 	price=$s
-	[ "$(field "$OUT" submitted.fee)" = $((15000000 * price)) ] && [ "$(field "$OUT" receipt.contract.fee)" = $(( $(field "$OUT" receipt.contract.gasUsed) * price )) ] || die "chain $s gas price"
+	[ "$(field "$OUT" submitted.fee)" = $((15000000 * price)) ] && [ "$(field "$OUT" receipt.fee)" = $(( $(field "$OUT" receipt.gasUsed) * price )) ] || die "chain $s gas price"
 done
 [ "${C[1]}" = "${C[2]}" ] || die "one package got two addresses: ${C[1]} ${C[2]}"
 CTR=${C[1]}
 pass "deployed on chains 1 and 2 at the same code address ${CTR:0:12}…, charged gas × 1 and gas × 2"
 wallet deploy --shard 1 --key "$A" --package "$DIR/counter.pkg" --gas 15000000 --wait --timeout 5m
-[ "$(field "$OUT" receipt.contract.status)" = revert ] || die "same code deployed twice on chain 1"
+[ "$(field "$OUT" receipt.status)" = revert ] || die "same code deployed twice on chain 1"
 pass "redeploying the same code on chain 1 reverts: no upgrade or replacement"
 wallet call --shard 1 --key "$A" --contract "$CTR" --function Incr --arg int64:5 --gas 2000000 --result int64 --wait --timeout 5m
 [ "$(field "$OUT" receipt.result)" = 5 ] || die "chain 1 Incr(5)"
 wallet call --shard 2 --key "$A" --contract "$CTR" --function Incr --arg int64:7 --gas 2000000 --result int64 --wait --timeout 5m
 [ "$(field "$OUT" receipt.result)" = 7 ] || die "chain 2 Incr(7)"
 wallet call --shard 1 --key "$A" --contract "$CTR" --function Fail --arg int64:99 --gas 2000000 --wait
-[ "$(field "$OUT" receipt.contract.status)" = revert ] || die "Fail did not revert"
+[ "$(field "$OUT" receipt.status)" = revert ] || die "Fail did not revert"
 wallet call --shard 1 --key "$A" --contract "$CTR" --function Count --gas 2000000 --result int64 --wait
 [ "$(field "$OUT" receipt.result)" = 5 ] || die "reverted call leaked state or chains mixed"
 id=$(field "$OUT" submitted.id)
@@ -431,7 +431,7 @@ wallet call --shard 2 --key "$A" --contract "$CTR" --function Count --gas 200000
 pass "same address, independent state: chain 1 counts 5, chain 2 counts 7"
 NOWHERE=$(printf 'f%.0s' $(seq 64))   # a code address no package here hashes to
 wallet call --shard 2 --key "$A" --contract "$NOWHERE" --function Count --gas 2000000 --wait
-[ "$(field "$OUT" receipt.contract.status)" = revert ] || die "call to an undeployed address succeeded"
+[ "$(field "$OUT" receipt.status)" = revert ] || die "call to an undeployed address succeeded"
 wallet receipt --id "$id" --shard 1 --result int64
 wallet tx --id "$id"
 pass "calling an address nobody deployed fails; reverted call without state change; receipts"
@@ -440,7 +440,7 @@ echo; echo "== 7. adjacent contract call 1 -> 2 (crosschain library, no second t
 wallet compile --source "$ROOT/examples/contracts/pingpong.contract" --out "$DIR/pingpong.pkg"
 for s in 1 2; do
 	wallet deploy --shard "$s" --key "$A" --package "$DIR/pingpong.pkg" --gas 15000000 --wait --timeout 5m
-	[ "$(field "$OUT" receipt.contract.status)" = success ] || die "pingpong deploy on chain $s"
+	[ "$(field "$OUT" receipt.status)" = success ] || die "pingpong deploy on chain $s"
 	P[$s]=$(field "$OUT" submitted.contract)
 done
 PP=${P[1]}
@@ -465,11 +465,13 @@ track() {
 	done
 	die "message $1/$2 never reached $3 (last: $(cat "$R/message.json"))"
 }
-wallet call --shard 1 --key "$A" --contract "$PP" --function Ping --arg uint64:2 --arg int64:11 --gas 2000000 --wait --timeout 5m
-[ "$(field "$OUT" receipt.contract.status)" = success ] || die "Ping on chain 1"
+wallet call --shard 1 --key "$A" --contract "$PP" --function Ping --arg uint64:2 --arg int64:11 --gas 2000000 --result string --wait --timeout 5m
+[ "$(field "$OUT" receipt.status)" = success ] || die "Ping on chain 1"
 ping=$(field "$OUT" submitted.id)
+sent_id=$(field "$OUT" receipt.result)
 track "$ping" 0 success
 M=$(cat "$R/message.json")
+[ -n "$sent_id" ] && [ "$(field "$M" id)" = "$sent_id" ] || die "Send returned an inconsistent MessageID"
 [ "$(field "$M" dst)" = 2 ] && [ "$(field "$M" contract)" = "contract_$PP" ] && [ "$(field "$M" result.status)" = success ] || die "message identity/result"
 wallet call --shard 2 --key "$A" --contract "$PP" --function Pongs --gas 2000000 --result int64 --wait --timeout 5m
 [ "$(field "$OUT" receipt.result)" = 11 ] || die "chain 2 did not execute Pong(11)"
@@ -477,14 +479,14 @@ wallet call --shard 1 --key "$A" --contract "$PP" --function Pongs --gas 2000000
 [ "$(field "$OUT" receipt.result)" = 0 ] || die "chain 1 state changed by its own Ping"
 pass "Ping on chain 1 executed Pong(11) on chain 2 at the same address; chain 1 state untouched"
 wallet call --shard 1 --key "$A" --contract "$PP" --function Ping --arg uint64:2 --arg int64:-1 --gas 2000000 --wait --timeout 5m
-[ "$(field "$OUT" receipt.contract.status)" = success ] || die "second Ping failed on chain 1 itself: no message was sent"
+[ "$(field "$OUT" receipt.status)" = success ] || die "second Ping failed on chain 1 itself: no message was sent"
 bad=$(field "$OUT" submitted.id)
 track "$bad" 0 failed
 cp "$R/message.json" "$R/pong-failed.json"
 wallet call --shard 2 --key "$A" --contract "$PP" --function Pongs --gas 2000000 --result int64 --wait --timeout 5m
 [ "$(field "$OUT" receipt.result)" = 11 ] || die "failed Pong changed state"
 wallet call --shard 2 --key "$A" --contract "$PP" --function Pong --arg int64:1 --gas 2000000 --wait --timeout 5m
-[ "$(field "$OUT" receipt.contract.status)" = revert ] || die "a user called the cross-chain entry point"
+[ "$(field "$OUT" receipt.status)" = revert ] || die "a user called the cross-chain entry point"
 pass "failing target call recorded as failed without state change; users cannot call Pong directly"
 verify_view "v1/messages/1/$ping/0" "$R/ping-final.json" "$R/message-$ping-0-evidence.json" final message 1 "$ping" 0 2 "contract_$PP" success
 verify_view "v1/messages/1/$bad/0" "$R/pong-failed-final.json" "$R/message-$bad-0-evidence.json" final message 1 "$bad" 0 2 "contract_$PP" failed

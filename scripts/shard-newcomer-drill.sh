@@ -147,10 +147,24 @@ producers() {
 import base64, json, sys, urllib.request
 api, lo, hi = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 get = lambda p: json.load(urllib.request.urlopen(api + p))
-for h in range(lo, hi + 1):
+members = [f"s1-v{i:02d}" for i in range(4)]
+for h in range(1, hi + 1):
     bid = get(f"/v1/shards/1/heights/{h}")["ids"][0]
     hdr = json.loads(base64.b64decode(get(f"/v1/shards/1/blocks/{bid}")["raw"]))["Header"]
-    print(h, base64.b64decode(hdr.get("Producer") or "").decode() or "-")
+    announcement = base64.b64decode(hdr["Committee"])[34:]
+    if announcement:
+        members = []
+        pos = 1
+        for _ in range(announcement[0]):
+            for field in range(3):
+                size = announcement[pos]
+                pos += 1
+                if field == 0:
+                    members.append(announcement[pos:pos+size].decode())
+                pos += size
+    index = hdr["ProducerIndex"]
+    if h >= lo:
+        print(h, members[index] if index is not None else "-")
 EOF2
 }
 synced() { # api-base: newcomer head within 2 of the members'

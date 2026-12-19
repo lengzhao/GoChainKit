@@ -2,6 +2,7 @@ package shard
 
 import (
 	"fmt"
+	"maps"
 
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 )
@@ -13,19 +14,28 @@ import (
 // exists at a slot up to f + publicity is known. That bound is the horizon:
 // the table is certain through it and unknown beyond.
 
+// TopologySnapshot owns an activation table. Pointer identity is the version:
+// equal heights on different branches never alias by accident.
+type TopologySnapshot struct{ chains map[uint64]Chain }
+
+func NewTopologySnapshot(chains map[uint64]Chain) *TopologySnapshot {
+	return &TopologySnapshot{maps.Clone(chains)}
+}
+func (s *TopologySnapshot) Copy() map[uint64]Chain { return maps.Clone(s.chains) }
+
 // Topology is a node's adopted activation table. Implementations only grow:
 // entries are never changed or removed and the horizon never decreases.
 type Topology interface {
-	// Table returns the activation table certain through slot. The map is
+	// Snapshot returns the activation table certain through slot. The map is
 	// a shared snapshot and must not be modified. Slots beyond the horizon
 	// fail with an error wrapping ErrUnavailable: a block there could see a
 	// shard this node has not adopted yet.
-	Table(slot uint64) (map[uint64]Chain, error)
+	Snapshot(slot uint64) (*TopologySnapshot, error)
 	// Watch calls fn with the full adopted table (horizon ignored) and every
 	// registered shard already adopted, then once per adoption with the
 	// grown table and the shards it added, before the horizon moves past
 	// their activation. fn must not call back into the Topology.
-	Watch(fn func(table map[uint64]Chain, added []Spec))
+	Watch(fn func(snapshot *TopologySnapshot, added []Spec))
 }
 
 // Spec is the identity of an adopted shard that neighbors verify against:
@@ -48,14 +58,20 @@ func At(l *Layout, t Topology, slot uint64) (*Layout, error) {
 	if t == nil || l == nil {
 		return l, nil
 	}
-	table, e := t.Table(slot)
+	snap, e := t.Snapshot(slot)
 	if e != nil {
 		return nil, e
 	}
-	if c, ok := table[l.Shard]; !ok || c.Activation != l.Chains[l.Shard].Activation {
+	if c, ok := snap.chains[l.Shard]; !ok || c.Activation != l.Start(l.Shard) {
 		return nil, fmt.Errorf("adopted topology disagrees with shard %d's own activation", l.Shard)
 	}
+	return l.WithSnapshot(snap), nil
+}
+
+// WithSnapshot keeps this shard's parameters and shares only immutable data.
+func (l *Layout) WithSnapshot(snap *TopologySnapshot) *Layout {
 	out := *l
-	out.Chains = table
-	return &out, nil
+	out.Chains = nil
+	out.snapshot = snap
+	return &out
 }

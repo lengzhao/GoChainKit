@@ -35,7 +35,7 @@ type Config struct {
 	Clock           func() time.Time
 	// Shard enables the neighbor-reference protocol (docs/sharding/protocol.md
 	// D3): its binding enters the genesis binding, headers carry neighbor
-	// references and Outbox commits complete buckets.
+	// references. The shard header version selects the output format.
 	Shard *shardcap.Layout
 	// References resolves neighbor references above height K (S3); without
 	// it such blocks can be neither drafted nor validated.
@@ -45,6 +45,8 @@ type Config struct {
 	Topology shardcap.Topology
 }
 type Protocol struct {
+	inputs     inboundCache
+	outputs    outputCache
 	cfg        Config
 	engine     model.Engine
 	economics  Economics
@@ -69,7 +71,10 @@ func DoubleHash(data []byte) []byte {
 	return bytes.Clone(b[:])
 }
 func (e Envelope) ID() core.ID {
-	data, _ := json.Marshal(e.Header)
+	data, err := json.Marshal(e.Header)
+	if err != nil {
+		return ""
+	}
 	return core.ID(string(DoubleHash(append([]byte("gochainkit/composed/block/v1\x00"), data...))))
 }
 func clone(e Envelope) Envelope {
@@ -81,17 +86,9 @@ func clone(e Envelope) Envelope {
 	e.Header.Producer = bytes.Clone(e.Header.Producer)
 	e.Header.Consensus = bytes.Clone(e.Header.Consensus)
 	e.Header.Finality = bytes.Clone(e.Header.Finality)
-	e.Header.Outbox = bytes.Clone(e.Header.Outbox)
+
 	e.Header.Timeout = bytes.Clone(e.Header.Timeout)
-	if e.Header.Links != nil {
-		links := make([]*Link, len(e.Header.Links))
-		for i, l := range e.Header.Links {
-			if l != nil {
-				links[i] = &Link{Ref: bytes.Clone(l.Ref), Out: bytes.Clone(l.Out)}
-			}
-		}
-		e.Header.Links = links
-	}
+
 	e.Proof = bytes.Clone(e.Proof)
 	if e.Transactions != nil {
 		txs := make([][]byte, len(e.Transactions))
@@ -111,11 +108,15 @@ func clone(e Envelope) Envelope {
 }
 
 func Wrap(e Envelope) (core.Block, error) {
-	if e.Header.Version != 1 || len(e.Header.Binding) != 32 {
+	if (e.Header.Version != 1 && e.Header.Version != ShardHeaderVersion) || len(e.Header.Binding) != 32 {
 		return nil, fmt.Errorf("invalid composed envelope")
 	}
 	e = clone(e)
-	return &block{e, e.ID()}, nil
+	id := e.ID()
+	if id == "" {
+		return nil, fmt.Errorf("malformed header")
+	}
+	return &block{e, id}, nil
 }
 func Unwrap(b core.Block) (Envelope, error) {
 	v, ok := b.(*block)
@@ -156,7 +157,10 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 		c.Clock = time.Now
 	}
 	if c.Shard != nil {
-		layout := c.Shard.Clone()
+		layout := c.Shard.Freeze()
+		if c.ReferenceBody {
+			return nil, fmt.Errorf("shard blocks require full transactions")
+		}
 		if e = layout.Validate(); e != nil {
 			return nil, e
 		}
@@ -206,8 +210,11 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	}
 	p := &Protocol{cfg: c, engine: engine, economics: economics, currency: currency, rule: rule, choice: choice, binding: binding, scheme: sc, state: state, descriptor: core.ProtocolDescriptor{Name: "composed", Version: "1/" + hex.EncodeToString(binding), Network: c.Network}}
 	p.genesis = Envelope{Header: Header{Version: 1, Binding: bytes.Clone(binding), Timestamp: c.GenesisTime, StateRoot: root, TransactionsRoot: transactionRoot(nil), ReceiptsRoot: receiptRoot(nil)}}
+	if c.Shard != nil {
+		p.genesis.Header.Version = ShardHeaderVersion
+	}
 	// Genesis sends nothing but commits an empty list on each live edge.
-	if p.genesis.Header.Links, e = p.draftLinks(context.Background(), nil, 0); e != nil {
+	if p.genesis.Header.NeighborRefs, e = p.draftLinks(context.Background(), nil, 0); e != nil {
 		return nil, e
 	}
 	if e = p.finalizeLinks(&p.genesis.Header, nil); e != nil {
@@ -250,6 +257,9 @@ func (p *Protocol) DecodeBlock(raw []byte) (core.Block, error) {
 	}
 	var e Envelope
 	if err := jsoncodec.Canonical(raw, &e); err != nil {
+		return nil, err
+	}
+	if err := p.restoreShard(&e.Header); err != nil {
 		return nil, err
 	}
 	if !bytes.Equal(e.Header.Binding, p.binding) {
@@ -307,7 +317,7 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 	}
 	// Auxiliary parent certificates may vary without changing parent identity.
 	old.Proof = nil
-	b := Envelope{Header: Header{Version: 1, Binding: bytes.Clone(p.binding), Parent: []byte(parent.ID()), Height: old.Header.Height + 1, Timestamp: p.cfg.Clock().Unix(), Producer: bytes.Clone(p.cfg.Producer)}}
+	b := Envelope{Header: Header{Version: p.genesis.Header.Version, Binding: bytes.Clone(p.binding), Parent: []byte(parent.ID()), Height: old.Header.Height + 1, Timestamp: p.cfg.Clock().Unix(), Producer: bytes.Clone(p.cfg.Producer)}}
 	if b.Header.Timestamp <= old.Header.Timestamp {
 		b.Header.Timestamp = old.Header.Timestamp + 1
 	}
@@ -333,7 +343,7 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 		}
 	}
 	b.Header.TransactionsRoot = p.bodyRoot(b)
-	if b.Header.Links, e = p.draftLinks(ctx, &old.Header, b.Header.Height); e != nil {
+	if b.Header.NeighborRefs, e = p.draftLinks(ctx, &old.Header, b.Header.Height); e != nil {
 		if errors.Is(e, shardcap.ErrUnavailable) {
 			// Waiting for neighbor data is not a fault (consensus.md
 			// WaitDeps): no proposal now, the producer retries next tick.
@@ -341,7 +351,7 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 		}
 		return nil, e
 	}
-	if f, ok := p.choice.(FinalityChoice); ok {
+	if f, ok := p.choice.(FinalityChoice); ok && p.genesis.Header.Version != ShardHeaderVersion {
 		if b.Header.Finality, e = f.Certificate(ctx, old); e != nil {
 			return nil, e
 		}
@@ -365,9 +375,7 @@ func (p *Protocol) Finalize(ctx context.Context, d core.Block, r core.ExecutionR
 	}
 	b.Header.StateRoot = []byte(r.StateRoot)
 	b.Header.ReceiptsRoot = receiptRoot(r.Receipts)
-	if b.Header.Outbox, e = p.outboxRoot(r.Receipts); e != nil {
-		return nil, e
-	}
+
 	if e = p.finalizeLinks(&b.Header, r.Receipts); e != nil {
 		return nil, e
 	}
@@ -424,7 +432,7 @@ func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, pa
 	if old.Header.Height == math.MaxUint64 || v.Header.Height != old.Header.Height+1 || core.ID(string(v.Header.Parent)) != parent.ID() {
 		return core.ErrConflict
 	}
-	if v.Header.Version != 1 || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) {
+	if v.Header.Version != p.genesis.Header.Version || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) {
 		return fmt.Errorf("invalid composed header")
 	}
 	if e = p.validateFinality(ctx, old, v); e != nil {
@@ -453,7 +461,7 @@ func (p *Protocol) common(ctx context.Context, history core.ChainStore, parent, 
 	if old.Header.Height == math.MaxUint64 || v.Header.Height != old.Header.Height+1 || core.ID(string(v.Header.Parent)) != parent.ID() {
 		return core.ErrConflict
 	}
-	if v.Header.Version != 1 || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) || !bytes.Equal(p.bodyRoot(v), v.Header.TransactionsRoot) {
+	if v.Header.Version != p.genesis.Header.Version || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) || !bytes.Equal(p.bodyRoot(v), v.Header.TransactionsRoot) {
 		return fmt.Errorf("invalid composed header")
 	}
 	if e = p.validateFinality(ctx, old, v); e != nil {
@@ -480,7 +488,7 @@ func (p *Protocol) common(ctx context.Context, history core.ChainStore, parent, 
 // validateFinality delegates Header.Finality to a FinalityChoice; any other
 // choice requires it empty so the field can never carry unchecked bytes.
 func (p *Protocol) validateFinality(ctx context.Context, parent, b Envelope) error {
-	if f, ok := p.choice.(FinalityChoice); ok {
+	if f, ok := p.choice.(FinalityChoice); ok && p.genesis.Header.Version != ShardHeaderVersion {
 		return f.ValidateFinality(ctx, parent, b)
 	}
 	if len(b.Header.Finality) != 0 {
@@ -498,21 +506,8 @@ func (p *Protocol) validate(ctx context.Context, chain core.ChainStore, parent, 
 	if r.Parent != parent.ID() || r.BlockID != b.ID() || !bytes.Equal(v.Header.StateRoot, []byte(r.StateRoot)) || !bytes.Equal(v.Header.ReceiptsRoot, receiptRoot(r.Receipts)) {
 		return fmt.Errorf("execution commitment mismatch")
 	}
-	outbox, e := p.outboxRoot(r.Receipts)
-	if e != nil {
+	if e := p.finalizeLinks(&v.Header, r.Receipts); e != nil {
 		return e
-	}
-	if !bytes.Equal(v.Header.Outbox, outbox) {
-		return fmt.Errorf("outbox commitment mismatch")
-	}
-	expected := clone(v)
-	if e = p.finalizeLinks(&expected.Header, r.Receipts); e != nil {
-		return e
-	}
-	for i, l := range expected.Header.Links {
-		if l != nil && !bytes.Equal(l.Out, v.Header.Links[i].Out) {
-			return fmt.Errorf("out root %d commitment mismatch", i)
-		}
 	}
 	return p.rule.Validate(ctx, chain, old, v, sealed)
 }
@@ -568,6 +563,16 @@ func receiptRoot(rs []core.Receipt) []byte {
 		data = append(data, r.Data...)
 	}
 	return DoubleHash(data)
+}
+
+// CachedConfirmation exposes advisory progress for the exact requested head.
+func (p *Protocol) CachedConfirmation(id core.ID) (uint64, core.ID, bool) {
+	if c, ok := p.choice.(interface {
+		CachedConfirmation(core.ID) (uint64, core.ID, bool)
+	}); ok {
+		return c.CachedConfirmation(id)
+	}
+	return 0, "", false
 }
 func (p *Protocol) Score(ctx context.Context, h core.ChainStore, b core.Block, parent []byte) ([]byte, error) {
 	e, err := Unwrap(b)

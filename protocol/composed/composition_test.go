@@ -60,7 +60,7 @@ func TestPoWAccountUTXOReorgRecovery(t *testing.T) {
 				t.Fatal(e)
 			}
 			if m, ok := engine.(*account.Engine); ok {
-				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, To: recipient, Amount: assetcap.Units(7), Fee: assetcap.Units(3)})
+				tx = accountTx(t, m, key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Fee: assetcap.Units(3), Payload: &account.TransferPayload{To: recipient, Amount: assetcap.Units(7)}})
 			}
 			path := filepath.Join(t.TempDir(), "chain.db")
 			s, e := storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})

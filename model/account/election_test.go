@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -16,9 +18,9 @@ func (c *govChain) at(h uint64, producer []byte, txs ...core.Transaction) {
 	c.ok(txs...)
 }
 
-func (c *govChain) term(n uint64) (TermSnapshot, bool) {
+func (c *govChain) term(n uint64) (system.TermSnapshot, bool) {
 	c.t.Helper()
-	s, ok, err := ReadTerm(context.Background(), c.state, n)
+	s, ok, err := system.ReadTerm(context.Background(), c.state, n)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -27,14 +29,14 @@ func (c *govChain) term(n uint64) (TermSnapshot, bool) {
 
 func (c *govChain) governed() shardcap.Governed {
 	c.t.Helper()
-	g, err := ReadGoverned(context.Background(), c.state)
+	g, err := system.ReadGoverned(context.Background(), c.state)
 	if err != nil {
 		c.t.Fatal(err)
 	}
 	return g
 }
 
-func names(rs []Ranked) []string {
+func names(rs []system.Ranked) []string {
 	var out []string
 	for _, r := range rs {
 		out = append(out, string(r.Member.ID))
@@ -42,7 +44,7 @@ func names(rs []Ranked) []string {
 	return out
 }
 
-func sameNames(t *testing.T, what string, got []Ranked, want ...string) {
+func sameNames(t *testing.T, what string, got []system.Ranked, want ...string) {
 	t.Helper()
 	g := names(got)
 	if len(g) != len(want) {
@@ -59,11 +61,11 @@ func sameNames(t *testing.T, what string, got []Ranked, want ...string) {
 // slot: changes executed in it, and anything later, count from term n+2. The
 // locked set takes over exactly at the term boundary.
 func TestTermLockAtMidpoint(t *testing.T) {
-	cfg := ElectionConfig{TermSlots: 10, Seats: 2, MinSelfStake: u(100)}
+	cfg := system.ElectionConfig{TermSlots: 10, Seats: 2, MinSelfStake: u(100)}
 	c := electEngine(t, 2, &cfg, "a", "b", "c", "d", "v")
 	c.at(1, []byte("g"), c.tx("a", registerTx("a", 100)), c.tx("b", registerTx("b", 100)), c.tx("c", registerTx("c", 100)), c.tx("d", registerTx("d", 100)))
 	c.at(2, []byte("g"), c.tx("a", delegateTx(c.addr("a"), 200)), c.tx("b", delegateTx(c.addr("b"), 100)), c.tx("c", delegateTx(c.addr("c"), 100)))
-	c.at(3, []byte("g"), c.tx("d", Transaction{Kind: KindResign}))
+	c.at(3, []byte("g"), c.tx("d", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Resign", struct{}{})}))
 	// Slot 4 is the last before the midpoint: v's delegation to c counts.
 	c.at(4, []byte("g"), c.tx("v", delegateTx(c.addr("c"), 50)))
 	if _, ok := c.term(1); ok {
@@ -72,7 +74,7 @@ func TestTermLockAtMidpoint(t *testing.T) {
 	// Executed in the midpoint block itself: after the lock.
 	c.at(5, []byte("g"), c.tx("v", delegateTx(c.addr("b"), 500)))
 	s, ok := c.term(1)
-	if !ok || s.Status != TermElected || s.LockedAt != 5 || s.Start != 10 || s.Epoch != 1 {
+	if !ok || s.Status != system.TermElected || s.LockedAt != 5 || s.Start != 10 || s.Epoch != 1 {
 		t.Fatalf("term 1 %+v", s)
 	}
 	sameNames(t, "members", s.Members, "node-a", "node-c")
@@ -99,12 +101,12 @@ func TestTermLockAtMidpoint(t *testing.T) {
 
 // Too few eligible candidates keep the current set.
 func TestTermInsufficient(t *testing.T) {
-	cfg := ElectionConfig{TermSlots: 10, Seats: 2, MinSelfStake: u(100)}
+	cfg := system.ElectionConfig{TermSlots: 10, Seats: 2, MinSelfStake: u(100)}
 	c := electEngine(t, 2, &cfg, "a")
 	c.at(1, nil, c.tx("a", registerTx("a", 100)))
 	c.at(5, nil)
 	s, _ := c.term(1)
-	if s.Status != TermInsufficient || len(s.Members) != 0 {
+	if s.Status != system.TermInsufficient || len(s.Members) != 0 {
 		t.Fatalf("%+v", s)
 	}
 	c.at(10, nil)
@@ -116,7 +118,7 @@ func TestTermInsufficient(t *testing.T) {
 // A term is driven by local height, even when every block after
 // registration is empty and no signature can finalize the midpoint.
 func TestTermSwitchOnEmptyBlocksWithoutFinality(t *testing.T) {
-	cfg := ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(100)}
+	cfg := system.ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(100)}
 	c := electEngine(t, 2, &cfg, "a")
 	c.at(1, []byte("genesis"), c.tx("a", registerTx("a", 100)))
 	for h := uint64(2); h <= 9; h++ {
@@ -141,11 +143,11 @@ func TestTermSwitchOnEmptyBlocksWithoutFinality(t *testing.T) {
 }
 
 func TestServingMemberBondUntilReplacement(t *testing.T) {
-	cfg := ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(100)}
+	cfg := system.ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(100)}
 	c := electEngine(t, 2, &cfg, "a", "b")
 	c.at(1, []byte("genesis"), c.tx("a", registerTx("a", 100)))
 	c.at(5, nil)
-	c.at(6, []byte("genesis"), c.tx("a", Transaction{Kind: KindResign}))
+	c.at(6, []byte("genesis"), c.tx("a", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Resign", struct{}{})}))
 	leave := func() Transaction { return unbondTx(c.addr("a"), u(1000000)) }
 	c.refused(c.tx("a", leave()), "retain registration bond")
 	c.at(10, []byte("node-a"))
@@ -163,7 +165,7 @@ func TestServingMemberBondUntilReplacement(t *testing.T) {
 
 // All vault shares participate in each reward and missed-slot deduction.
 func TestPerSlotPenaltyAndReelection(t *testing.T) {
-	cfg := ElectionConfig{TermSlots: 20, Seats: 1, MinSelfStake: u(100), Reward: u(100), AbsencePPM: 100000}
+	cfg := system.ElectionConfig{TermSlots: 20, Seats: 1, MinSelfStake: u(100), Reward: u(100), AbsencePPM: 100000}
 	c := electEngine(t, 2, &cfg, "a", "b", "v")
 	a := c.addr("a")
 	c.at(1, []byte("g"), c.tx("a", registerTx("a", 100)), c.tx("b", registerTx("b", 100)))
@@ -196,7 +198,7 @@ func TestPerSlotPenaltyAndReelection(t *testing.T) {
 // Executing the same block on the same parent state gives the same writes:
 // replay on restart or another branch neither repeats nor skips a penalty.
 func TestDutyReplay(t *testing.T) {
-	cfg := ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(5_000), Reward: u(1000), AbsencePPM: 100000}
+	cfg := system.ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(5_000), Reward: u(1000), AbsencePPM: 100000}
 	c := electEngine(t, 2, &cfg, "a")
 	c.at(1, nil, c.tx("a", registerTx("a", 5_000)))
 	c.at(5, nil)

@@ -47,16 +47,16 @@ func TestPathAndHops(t *testing.T) {
 
 func TestRouteAndQuota(t *testing.T) {
 	l := tree7(4, 30)
-	pay := Transfer{From: fill(1), To: fill(1), Amount: assetcap.Units(5)}.Encode()
-	m, e := l.Route(100, KindTransfer, fill(9), 7, pay)
+	pay := testCall(Transfer{From: fill(1), To: fill(1), Amount: assetcap.Units(5)}.Encode())
+	m, e := l.Route(100, fill(9), 7, pay)
 	if e != nil || m.Origin != 4 || m.Dst != 7 || m.NextHop != 2 || m.OriginTx != fill(9) {
 		t.Fatalf("route %+v %v", m, e)
 	}
 	for name, f := range map[string]func() error{
-		"self":         func() error { _, e := l.Route(100, KindTransfer, fill(9), 4, pay); return e },
-		"unknown kind": func() error { _, e := l.Route(100, 9, fill(9), 7, pay); return e },
+		"self":         func() error { _, e := l.Route(100, fill(9), 4, pay); return e },
+		"missing call": func() error { _, e := l.Route(100, fill(9), 7, nil); return e },
 		"no such shard": func() error {
-			_, e := l.Route(100, KindTransfer, fill(9), 8, pay)
+			_, e := l.Route(100, fill(9), 8, pay)
 			return e
 		},
 	} {
@@ -67,10 +67,10 @@ func TestRouteAndQuota(t *testing.T) {
 	// Shard 6 activates at slot 500: unreachable before.
 	late := tree7(4, 30)
 	activate(late, 7, 500)
-	if _, e := late.Route(499, KindTransfer, fill(9), 7, pay); e == nil {
+	if _, e := late.Route(499, fill(9), 7, pay); e == nil {
 		t.Fatal("inactive destination accepted")
 	}
-	if _, e := late.Route(500, KindTransfer, fill(9), 7, pay); e != nil {
+	if _, e := late.Route(500, fill(9), 7, pay); e != nil {
 		t.Fatal(e)
 	}
 
@@ -126,7 +126,7 @@ func TestInboundRejects(t *testing.T) {
 		"detour":       {slot, list(Left, envelope(5, 1, 2, 1)), nil, "off its route"},
 		"send back":    {slot, list(Parent, envelope(4, 7, 2, 1)), nil, "off its route"},
 		"wrong field":  {slot, list(Left, envelope(4, 7, 5, 1)), nil, "off its route"},
-		"unknown kind": {slot, list(Left, func() Envelope { m := envelope(4, 7, 2, 1); m.Kind = 9; return m }()), nil, "kind 9 unknown"},
+		"missing call": {slot, list(Left, func() Envelope { m := envelope(4, 7, 2, 1); m.Payload = nil; return m }()), nil, "invalid call payload"},
 		"platform":     {slot, list(Left, func() Envelope { m := envelope(4, 7, 2, 1); m.Platform[0] = 1; return m }()), nil, "platform"},
 		"duplicate":    {slot, list(Left, envelope(4, 7, 2, 1), envelope(4, 1, 2, 1)), nil, "duplicate"},
 		"over quota":   {slot, list(Left, over...), nil, "exceeds 16"},
@@ -207,10 +207,6 @@ func (w *net) step(slot uint64) {
 			for dd := range Directions {
 				if ne := nb.Edge(e.Target, dd); ne.State != Absent && ne.Neighbor == l.Shard {
 					msgs := w.outs[Hop{e.Neighbor, e.Target}][dd]
-					root := OutRoot(l.Platform, e.Neighbor, e.Target, l.Shard, msgs)
-					if err := VerifyList(l.Platform, e.Neighbor, e.Target, l.Shard, root, msgs); err != nil {
-						w.t.Fatal(err)
-					}
 					if uint64(len(msgs)) > ne.Limit {
 						w.t.Fatalf("edge %d→%d slot %d carries %d > limit %d", e.Neighbor, l.Shard, e.Target, len(msgs), ne.Limit)
 					}
@@ -226,13 +222,13 @@ func (w *net) step(slot uint64) {
 			w.t.Fatalf("shard %d slot %d: %v", s, slot, err)
 		}
 		for _, m := range in.Credits {
-			tr, _ := DecodeTransfer(m.Payload)
+			tr, _ := testTransfer(m.Payload)
 			w.bal[s][tr.To] += u64(tr.Amount)
 			w.in[s] += u64(tr.Amount)
 			w.mark(s, slot, m)
 		}
 		for _, m := range in.Forwards {
-			tr, _ := DecodeTransfer(m.Payload)
+			tr, _ := testTransfer(m.Payload)
 			w.in[s] += u64(tr.Amount)
 			w.out[s] += u64(tr.Amount)
 			w.mark(s, slot, m)
@@ -247,7 +243,7 @@ func (w *net) step(slot uint64) {
 			w.nextTx++
 			var tx [HashSize]byte
 			copy(tx[:], fmt.Appendf(nil, "%d", w.nextTx))
-			m, err := l.Route(slot, KindTransfer, tx, o.dst, Transfer{From: o.from, To: o.to, Amount: assetcap.Units(o.amount)}.Encode())
+			m, err := l.Route(slot, tx, o.dst, testCall(Transfer{From: o.from, To: o.to, Amount: assetcap.Units(o.amount)}.Encode()))
 			if err != nil {
 				w.t.Fatal(err)
 			}
@@ -452,10 +448,10 @@ func TestRouteActivation(t *testing.T) {
 	}
 	src := tree7(7, 30)
 	activate(src, 4, 150)
-	if _, e := src.Route(149, KindTransfer, fill(9), 4, msg.Payload); e == nil {
+	if _, e := src.Route(149, fill(9), 4, msg.Payload); e == nil {
 		t.Fatal("route to a shard before it activates")
 	}
-	if _, e := src.Route(150, KindTransfer, fill(9), 4, msg.Payload); e != nil {
+	if _, e := src.Route(150, fill(9), 4, msg.Payload); e != nil {
 		t.Fatal(e)
 	}
 }

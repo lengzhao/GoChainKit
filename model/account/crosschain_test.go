@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"fmt"
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
@@ -30,19 +33,20 @@ import (
 	"github.com/lengzhao/vm/contractapi"
 )
 
-func Ping(target uint64, n int64) error { return crosschain.Send(target, 200000, "Pong", n) }
+func Ping(target uint64,n int64)(string,error){return crosschain.Send(target,"",200000,"Pong",n)}
+func PingTo(target uint64,contract string)(string,error){return crosschain.Send(target,contract,200000,"Pong",int64(9))}
 func PingTwice(target uint64) error {
-	if err := crosschain.Send(target, 200000, "Pong", int64(1)); err != nil {
+	if _,err := crosschain.Send(target,"", 200000, "Pong", int64(1)); err != nil {
 		return err
 	}
-	return crosschain.Send(target, 200000, "Pong", int64(2))
+	_,err:=crosschain.Send(target,"", 200000, "Pong", int64(2));return err
 }
 func PingThenFail(target uint64) error {
-	crosschain.Send(target, 200000, "Pong", int64(1))
+	crosschain.Send(target,"", 200000, "Pong", int64(1))
 	return errors.New("abort")
 }
 func Pong(n int64) (int64, error) {
-	if !crosschain.IsCrossChain() {
+	if !crosschain.IsCrossChain() || crosschain.SourceContract()=="" {
 		return 0, errors.New("not a cross-chain call")
 	}
 	if n < 0 {
@@ -51,7 +55,7 @@ func Pong(n int64) (int64, error) {
 	}
 	if n == 0 {
 		// A delivered call may not derive further messages.
-		return 0, crosschain.Send(crosschain.SourceShard(), 200000, "Pong", int64(1))
+		_,err:=crosschain.Send(crosschain.SourceShard(),"", 200000, "Pong", int64(1));return 0,err
 	}
 	v, _, _ := contractapi.GetAs[int64](contractapi.DefaultObject(), "pong")
 	v += n
@@ -97,7 +101,7 @@ func newShard(t *testing.T, id uint64, gas account.GasSchedule) *shardChain {
 }
 
 // newShardWith also enables stake governance when gov is set.
-func newShardWith(t *testing.T, id uint64, gas account.GasSchedule, gov *account.GovernanceConfig) *shardChain {
+func newShardWith(t *testing.T, id uint64, gas account.GasSchedule, gov *system.GovernanceConfig) *shardChain {
 	t.Helper()
 	rt, err := contract.Open(context.Background(), contract.Config{CacheDir: t.TempDir(), Timeout: testTimeout})
 	if err != nil {
@@ -126,7 +130,11 @@ func (c *shardChain) env(credits ...shardcap.Envelope) shardEnv {
 		genesis[i] = core.ID(string(make([]byte, 32)))
 	}
 	l := &shardcap.Layout{Platform: xPlatform, Shard: c.id, Delay: 3, PairMessages: 4, Chains: shardcap.Table(make([]uint64, 7), genesis)}
-	return shardEnv{height: c.slot, block: &shardcap.Block{Layout: l, Slot: c.slot, Credits: credits, Faults: c.faults}}
+	inputs, err := shardcap.PrepareMessages(credits)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	return shardEnv{height: c.slot, block: &shardcap.Block{Layout: l, Slot: c.slot, Inputs: inputs, Faults: c.faults}}
 }
 
 func (c *shardChain) sign(tx account.Transaction) core.Transaction {
@@ -145,7 +153,7 @@ func (c *shardChain) sign(tx account.Transaction) core.Transaction {
 
 func (c *shardChain) deploy(pkg []byte) core.Transaction {
 	code, _ := account.CompressCode(pkg)
-	return c.sign(account.Transaction{Kind: account.KindDeploy, Code: code, GasLimit: 11_000_000, Fee: assetcap.Units(11_000_000)})
+	return c.sign(account.Transaction{Kind: account.KindDeploy, Fee: assetcap.Units(11_000_000), Payload: &account.DeployPayload{Code: code, GasLimit: 11_000_000}})
 }
 
 func (c *shardChain) call(address core.ID, fn string, args ...any) core.Transaction {
@@ -155,7 +163,7 @@ func (c *shardChain) call(address core.ID, fn string, args ...any) core.Transact
 		c.t.Fatal(err)
 	}
 	to, _ := account.ContractAddress(address)
-	return c.sign(account.Transaction{Kind: account.KindCall, To: to, Input: in, GasLimit: 2_000_000, Fee: assetcap.Units(2_000_000)})
+	return c.sign(account.Transaction{Kind: account.KindCall, Fee: assetcap.Units(2_000_000), Payload: &account.CallPayload{Contract: to, Input: in, GasLimit: 2_000_000}})
 }
 
 // run executes one block at the next slot and commits it.
@@ -195,9 +203,9 @@ func (c *shardChain) pongs(address core.ID) int64 {
 	return output[int64](c.t, receipts(c.t, []core.Transaction{tx}, out)[0])
 }
 
-func (c *shardChain) result(m shardcap.Envelope) (account.CallResult, bool) {
+func (c *shardChain) result(m shardcap.Envelope) (account.MessageResult, bool) {
 	c.t.Helper()
-	r, ok, err := account.ReadCallResult(context.Background(), core.NewMapState(c.state, ""), m.ID())
+	r, ok, err := account.ReadMessageResult(context.Background(), core.NewMapState(c.state, ""), m.ID())
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -247,14 +255,21 @@ func TestAdjacentContractCalls(t *testing.T) {
 	if len(msgs) != 3 {
 		t.Fatalf("%d messages", len(msgs))
 	}
+	var sentID string
+	if err := contract.DecodeOutput(rs[0].Output, &sentID); err != nil || sentID != fmt.Sprintf("%x", msgs[0].ID()) {
+		t.Fatalf("Send ID %q: %v", sentID, err)
+	}
 	ids := map[[32]byte]bool{}
 	for i, m := range msgs {
 		c, err := shardcap.DecodeCall(m.Payload)
-		if err != nil || m.Kind != shardcap.KindCall || m.Origin != 2 || m.Dst != 4 || m.NextHop != 4 || c.Gas != 200_000 || account.ContractID(c.Contract) != address {
+		if err != nil || m.Origin != 2 || m.Dst != 4 || m.NextHop != 4 || c.Gas != 200_000 || account.ContractID(c.Contract) != address {
 			t.Fatalf("message %d: %+v %+v %v", i, m, c, err)
 		}
 		if want := []uint32{0, 0, 1}[i]; m.Seq != want {
 			t.Fatalf("message %d seq %d", i, m.Seq)
+		}
+		if _, found := src.result(m); found {
+			t.Fatal("source wrote a result")
 		}
 		ids[m.ID()] = true
 	}
@@ -266,7 +281,7 @@ func TestAdjacentContractCalls(t *testing.T) {
 	before := dst.state
 	out, _ = dst.run(msgs)
 	for _, m := range msgs {
-		if r, ok := dst.result(m); !ok || r.Status != account.CallSuccess || r.Origin != 2 || r.Slot != dst.slot || r.GasUsed == 0 {
+		if r, ok := dst.result(m); !ok || r.Status != account.CallSuccess || r.GasUsed == 0 {
 			t.Fatalf("result %+v %v", r, ok)
 		}
 	}
@@ -356,8 +371,37 @@ func TestCrossChainBudget(t *testing.T) {
 func callEnvelope(origin, dst uint64, tag byte, seq uint32, address core.ID, fn string, args ...any) shardcap.Envelope {
 	in, _ := contract.EncodeCall(fn, args...)
 	to, _ := account.ContractAddress(address)
-	return shardcap.Envelope{Version: shardcap.EnvelopeVersion, Kind: shardcap.KindCall, Platform: xPlatform, Origin: origin, OriginTx: [32]byte{tag}, Seq: seq,
-		Dst: dst, NextHop: dst, Payload: shardcap.Call{Contract: to, Gas: 200_000, Input: in}.Encode()}
+	return shardcap.Envelope{Version: shardcap.EnvelopeVersion, Platform: xPlatform, Origin: origin, OriginTx: [32]byte{tag}, Seq: seq,
+		Dst: dst, NextHop: dst, Payload: shardcap.Call{From: to, Contract: to, Gas: 200_000, Input: in}.Encode()}
 }
 
 func (e shardEnv) at(slot uint64) shardEnv { e.height, e.block.Slot = slot, slot; return e }
+
+func TestExplicitRemoteContract(t *testing.T) {
+	src, dst := newShard(t, 2, account.GasSchedule{}), newShard(t, 4, account.GasSchedule{})
+	a := compile(t, pingSource)
+	b := compile(t, strings.Replace(pingSource, "v += n", "v += n + 1", 1))
+	from, err := contract.Address(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	to, err := contract.Address(b)
+	if err != nil || from == to {
+		t.Fatal("distinct contracts required", err)
+	}
+	src.run(nil, src.deploy(a))
+	dst.run(nil, dst.deploy(b))
+	out, rs := src.run(nil, src.call(from, "PingTo", uint64(4), string(to)), src.call(from, "PingTo", uint64(4), string(account.ContractID(system.CrossShard.Address()))))
+	msgs := sent(t, src.engine, out)
+	if len(msgs) != 1 || rs[1].Status != account.StatusRevert {
+		t.Fatalf("expected only VM call: %v", rs)
+	}
+	c, err := shardcap.DecodeCall(msgs[0].Payload)
+	if err != nil || account.ContractID(c.From) != from || account.ContractID(c.Contract) != to {
+		t.Fatal("wrong endpoints", err)
+	}
+	dst.run(msgs)
+	if got := dst.pongs(to); got != 10 {
+		t.Fatal("wrong remote result", got)
+	}
+}

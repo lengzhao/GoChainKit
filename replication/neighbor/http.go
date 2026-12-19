@@ -261,17 +261,10 @@ func (a archive) Outbox(ctx context.Context, id core.ID, nextHop uint64) ([][]by
 	if !ok {
 		return nil, storagecap.ErrNotFound
 	}
-	if _, has := h.Out[nextHop]; !has {
+	if !h.Live[nextHop] {
 		return nil, storagecap.ErrNotFound
 	}
-	items, found, e := a.s.store.list(ctx, listKey{a.shard, id, nextHop})
-	if e != nil {
-		return nil, e
-	}
-	if !found {
-		return nil, storagecap.ErrNotFound
-	}
-	return items, nil
+	return a.s.List(ctx, a.shard, id)
 }
 
 // hexID is a block ID on the wire: lowercase hex.

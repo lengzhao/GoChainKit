@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"testing"
 
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
@@ -28,18 +29,18 @@ func Origin() string {
 }
 func Ping(target uint64, n int64) error {
 	contractapi.Log("before", "n", n)
-	if err := crosschain.Send(target, 50000, "Pong", n); err != nil {
+	if _,err := crosschain.Send(target,"", 50000, "Pong", n); err != nil {
 		return err
 	}
 	contractapi.Log("after", "n", n)
 	return nil
 }
 func PingThenFail(target uint64) error {
-	crosschain.Send(target, 50000, "Pong", int64(1))
+	crosschain.Send(target,"", 50000, "Pong", int64(1))
 	return errors.New("abort after send")
 }
 func PingCaught(target uint64) bool {
-	return crosschain.Send(target, 50000, "Pong", int64(1)) == nil
+	_,err:=crosschain.Send(target,"",50000,"Pong",int64(1));return err==nil
 }
 func Pong(n int64) (int64, error) {
 	if !crosschain.IsCrossChain() {
@@ -73,14 +74,18 @@ type fakeCross struct {
 	sends  []sent
 }
 
-func (f *fakeCross) Shard() uint64 { return 2 }
+func (f *fakeCross) SourceContract() core.ID { return "origin" }
+func (f *fakeCross) Shard() uint64           { return 2 }
 func (f *fakeCross) Neighbor(n uint64) bool {
 	return n == 1 || n == 4 || n == 5
 }
 func (f *fakeCross) Inbound() (uint64, [32]byte, bool) { return f.source, f.id, f.source != 0 }
-func (f *fakeCross) Send(c core.ID, target, gas uint64, input []byte) error {
+func (f *fakeCross) Send(c, dest core.ID, target, gas uint64, input []byte) ([32]byte, error) {
+	if !f.Neighbor(target) {
+		return [32]byte{}, fmt.Errorf("not a live neighbor")
+	}
 	f.sends = append(f.sends, sent{c, target, gas, input})
-	return nil
+	return [32]byte{1}, nil
 }
 
 func crossCall(t *testing.T, rt *contract.Runtime, h capcontract.Host, caller, address core.ID, fn string, args ...any) capcontract.Result {

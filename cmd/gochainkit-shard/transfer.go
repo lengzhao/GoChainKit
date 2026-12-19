@@ -8,15 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 
 	sc "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	api "github.com/lengzhao/GoChainKit/internal/transferapi"
-	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 )
 
@@ -51,7 +48,7 @@ func readHeader(ctx context.Context, c *neighbor.Client, shard uint64, id core.I
 
 // The local height endpoint returns the canonical ID and its snapshot head
 // together. Read finality from that exact head, never a later chain tip.
-func canonical(ctx context.Context, c *neighbor.Client, h *api.TransferHop, height uint64) (core.ID, bool) {
+func (g *Gateway) canonical(ctx context.Context, c *neighbor.Client, h *api.TransferHop, height uint64) (core.ID, bool) {
 	v, e := c.Height(ctx, h.Shard, height)
 	if e != nil || v.Height != height || len(v.Head) != sc.HashSize {
 		return "", false
@@ -85,185 +82,42 @@ func canonical(ctx context.Context, c *neighbor.Client, h *api.TransferHop, heig
 	if !matches(height, id) {
 		return "", false
 	}
-	if len(head.Header.Finality) > 0 {
-		f, err := poa.HeaderFinality(head)
-		fin := f.Finalized
-		if err != nil || len(fin.ID) != sc.HashSize || !matches(fin.Height, core.ID(fin.ID)) || fin.Height == height && core.ID(fin.ID) != id {
-			return "", false
-		}
-		h.Final = fin.Height >= height
+
+	cp, err := g.view().by[h.Shard].confirmations.Update(ctx, head, func(id core.ID) (composed.Envelope, error) { return readHeader(ctx, c, h.Shard, id) })
+	if err != nil {
+		return "", false
 	}
+	h.Final = cp.Height >= height
+
 	return id, true
 }
 
 func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
-	s.Hops = []api.TransferHop{{Shard: s.Origin, Error: "source unavailable"}}
-	src := &s.Hops[0]
-	r, e := g.do(ctx, g.view().by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
-	if e != nil {
-		return
-	}
-	if r.status == 404 {
+	m := api.MessageStatus{Origin: s.Origin, Tx: s.Tx, Status: api.MessageIncomplete}
+	g.lookupMessage(ctx, &m, s)
+	s.MessageID, s.Dst, s.Hops = m.ID, m.Dst, m.Hops
+	switch m.Status {
+	case api.MessageUnknown:
 		s.Status = api.TransferUnknown
-		s.Hops = nil
-		return
-	}
-	var rec struct {
-		ID, BlockID string
-		Data        []byte
-	}
-	if r.status != 200 || json.Unmarshal(r.body, &rec) != nil || rec.ID != s.Tx || len(rec.Data) == 0 {
-		return
-	}
-	m, send, e := account.ReceiptEnvelope(rec.Data)
-	if e != nil {
-		return
-	}
-	if !send {
-		s.Status = api.TransferUnknown
-		s.Hops = nil
-		return
-	}
-	if m.Platform != g.view().mf.PlatformID() || m.Origin != s.Origin || hex.EncodeToString(m.OriginTx[:]) != s.Tx {
-		return
-	}
-	t, e := sc.DecodeTransfer(m.Payload)
-	if e != nil {
-		return
-	}
-	s.Amount, s.Dst = t.Amount, m.Dst
-	if m.NextHop != m.Dst || !slices.Contains(g.view().mf.Neighbors(s.Origin), m.Dst) {
-		src.Error = "only adjacent transfers are supported"
-		return
-	}
-
-	raw, e := hex.DecodeString(rec.BlockID)
-	if e != nil || len(raw) != sc.HashSize {
-		return
-	}
-	id := core.ID(raw)
-	c, e := neighbor.NewClient(r.node, g.http)
-	if e != nil {
-		return
-	}
-	b, e := readHeader(ctx, c, s.Origin, id)
-	if e != nil {
-		return
-	}
-	height := b.Header.Height
-	current, ok := canonical(ctx, c, src, height)
-	if !ok {
-		return
-	}
-	if current != id {
-		src.Error = ""
-		src.Conflict = "source block changed"
-		src.Final = false
-		return
-	}
-	src.Error = ""
-	src.Role = "sent"
-	src.Verified = true
-	src.Found = true
-	src.Block = rec.BlockID
-	// Local height h of a shard is global slot Activation+h; shards
-	// created by the root activate after slot zero.
-	srcShard, e1 := g.view().mf.Shard(s.Origin)
-	dstShard, e2 := g.view().mf.Shard(m.Dst)
-	if e1 != nil || e2 != nil {
-		return
-	}
-	slot := height + srcShard.Activation
-	src.Slot, src.ActualSlot, src.Height = slot, slot, height
-	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: slot + g.view().mf.Delay(), Error: "destination unavailable"})
-	dst := &s.Hops[1]
-	if dst.Slot < slot || dst.Slot < dstShard.Activation {
-		return
-	}
-	dstHeight := dst.Slot - dstShard.Activation
-	u := g.view().by[m.Dst]
-	// A lagging replica cannot rule out execution on a caught-up peer.
-	var pendingAt string
-	var reachedHeight bool
-	start := int(u.next.Load())
-	for i := range u.nodes {
-		d, e := neighbor.NewClient(u.nodes[(start+i)%len(u.nodes)], g.http)
-		if e != nil {
-			continue
-		}
-		target, ok := canonical(ctx, d, dst, dstHeight)
-		if !ok {
-			continue
-		}
-		if target == "" {
-			pendingAt = dst.At
-			continue
-		}
-		reachedHeight = true
-		block, e := readHeader(ctx, d, m.Dst, target)
-		if e != nil || block.Header.Height != dstHeight || len(block.Header.Links) != sc.Directions {
-			dst.Final = false
-			continue
-		}
-		// Canonical execution consumes the entire referenced list before user
-		// transactions. A different source fork at the same slot proves no credit.
-		dst.Error = ""
-		referenced := false
-		for dir, link := range block.Header.Links {
-			n, exists := sc.Neighbor(m.Dst, dir)
-			if exists && n == s.Origin && link != nil && bytes.Equal(link.Ref, raw) {
-				referenced = true
-			}
-		}
-		if !referenced {
-			dst.Final = false
-			dst.Conflict = "destination references another source block"
-			return
-		}
-		// Execution evidence: the referenced source header commits the
-		// complete list it sends to the destination. The destination's own
-		// archive (the list it consumed) is asked first, then the source.
-		switch e := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, slot, m, g.view().mf.EdgeLimit(s.Origin, m.Dst)); {
-		case errors.Is(e, errNotCarried):
-			dst.Final = false
-			dst.Conflict = e.Error()
-			return
-		case e != nil:
-			dst.Final = false
-			dst.Error = e.Error()
-			return
-		}
-		dst.Role = "credited"
-		dst.Block = hex.EncodeToString([]byte(target))
-		dst.Height, dst.ActualSlot = dstHeight, dst.Slot
-		dst.Verified, dst.Found = true, true
-		s.Status, s.Final = api.TransferCredited, s.Hops[0].Final && dst.Final
-		return
-	}
-	if pendingAt != "" && !reachedHeight {
-		dst.At, dst.Error, dst.Final = pendingAt, "", false
+	case api.MessagePending:
 		s.Status = api.TransferInFlight
+	case api.MessageSuccess:
+		s.Status, s.Final = api.TransferCredited, m.Final
+		s.Hops[1].Role = "credited"
+	default:
+		s.Status = api.TransferIncomplete
 	}
 }
 
-// errNotCarried marks a referenced source block whose committed list to the
-// destination does not contain the message: a contradiction, not a read
-// failure.
+// errNotCarried is a routing contradiction. Missing provider data is inconclusive.
 var errNotCarried = errors.New("referenced source block does not carry this message")
 
 // carries checks that source block b (of shard origin, already identified by
-// its ID) sends envelope m in its list to m.Dst: the complete list must hash
-// to the out root b's header commits for that direction, and contain m's
-// exact bytes. Providers are tried in order; a list that is unreadable from
+// its ID) sends the exact envelope m to m.Dst. Hash-reference blocks rely
+// on the configured node's execution. Providers are tried in order; a list that is unreadable from
 // all of them is an error other than errNotCarried.
-func carries(ctx context.Context, providers []*neighbor.Client, b composed.Envelope, origin, slot uint64, m sc.Envelope, limit uint64) error {
-	root := []byte(nil)
-	for dir, link := range b.Header.Links {
-		if n, ok := sc.Neighbor(origin, dir); ok && n == m.Dst && link != nil {
-			root = link.Out
-		}
-	}
-	if root == nil {
+func carries(ctx context.Context, providers []*neighbor.Client, b composed.Envelope, origin uint64, m sc.Envelope, limit uint64) error {
+	if !sc.Adjacent(origin, m.Dst) {
 		return fmt.Errorf("%w: no link to shard %d", errNotCarried, m.Dst)
 	}
 	want := m.Encode()
@@ -274,23 +128,27 @@ func carries(ctx context.Context, providers []*neighbor.Client, b composed.Envel
 			errs = append(errs, e)
 			continue
 		}
-		msgs := make([]sc.Envelope, 0, len(items))
+		ids := map[[32]byte]bool{}
 		found := false
 		for _, raw := range items {
-			x, e := sc.DecodeEnvelope(raw)
+			x, e := sc.DecodeEnvelope(raw, m.Platform, origin)
 			if e != nil {
 				break
 			}
-			msgs = append(msgs, x)
+			if x.NextHop != m.Dst || ids[x.ID()] {
+				break
+			}
+			ids[x.ID()] = true
 			found = found || bytes.Equal(x.Encode(), want)
 		}
-		if len(msgs) != len(items) || !bytes.Equal(sc.OutRoot(m.Platform, origin, slot, m.Dst, msgs), root) {
+		if len(ids) != len(items) {
 			// A provider serving a wrong list proves nothing; ask the next.
-			errs = append(errs, fmt.Errorf("%s: list does not match the committed out root", p.Name()))
+			errs = append(errs, fmt.Errorf("%s: invalid output list", p.Name()))
 			continue
 		}
 		if !found {
-			return errNotCarried
+			errs = append(errs, fmt.Errorf("%s: missing message", p.Name()))
+			continue
 		}
 		return nil
 	}
@@ -314,11 +172,6 @@ func outbox(ctx context.Context, c *neighbor.Client, shard uint64, id core.ID, n
 		}
 		if p.Pages != pages || p.Count != count || uint64(count) > limit || pages > max(1, count) || (count > 0 && len(p.Items) == 0) || uint64(len(items))+uint64(len(p.Items)) > uint64(count) {
 			return nil, fmt.Errorf("%s: inconsistent or oversized outbox", c.Name())
-		}
-		for _, raw := range p.Items {
-			if _, err := sc.DecodeEnvelope(raw); err != nil {
-				return nil, err
-			}
 		}
 		items = append(items, p.Items...)
 		if page+1 >= p.Pages {

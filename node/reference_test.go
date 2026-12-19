@@ -53,7 +53,7 @@ func TestReferenceCoordinatorFreezesAndCommits(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	tx := accountTx(t, engine, key, account.Transaction{Nonce: 1, Amount: assetcap.Units(3), To: assetcap.Address{3}})
+	tx := accountTx(t, engine, key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{To: assetcap.Address{3}, Amount: assetcap.Units(3)}})
 	if e = pool.Add(ctx, tx); e != nil {
 		t.Fatal(e)
 	}

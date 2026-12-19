@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -28,7 +29,7 @@ func TestVerifiedSignaturesAreCached(t *testing.T) {
 	v := &countingVerifier{}
 	e := bound(t, Config{Network: "sigcache", Signatures: v})
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
-	tx := signed(t, e, key, Transaction{Nonce: 1, To: assetcap.Address{1}, Amount: assetcap.Units(1)})
+	tx := signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: 1, Payload: &TransferPayload{To: assetcap.Address{1}, Amount: assetcap.Units(1)}})
 	for range 3 {
 		if err := e.ValidateTransaction(context.Background(), tx); err != nil {
 			t.Fatal(err)
@@ -38,9 +39,28 @@ func TestVerifiedSignaturesAreCached(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if got, err := e.DecodeTransaction(data); err != nil || got != tx {
+		t.Fatalf("prepared transaction not reused: %v", err)
+	}
 	if _, err = e.DecodeTransaction(data); err != nil {
 		t.Fatal(err)
 	}
+	var group sync.WaitGroup
+	for range 8 {
+		group.Add(1)
+		go func() {
+			defer group.Done()
+			got, err := e.DecodeTransaction(data)
+			if err != nil || got != tx {
+				t.Errorf("lost prepared transaction: %v", err)
+				return
+			}
+			if err := e.ValidateTransaction(context.Background(), got); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	group.Wait()
 	if n := v.calls.Load(); n != 1 {
 		t.Fatalf("verifications = %d, want 1", n)
 	}
@@ -70,17 +90,16 @@ func TestVerifiedSignaturesAreCached(t *testing.T) {
 	}
 }
 
-func TestSigCacheEvictsOldest(t *testing.T) {
-	c := newSigCache()
-	first := [32]byte{1}
-	c.add(first)
-	for i := range sigCacheSize {
-		c.add([32]byte{2, byte(i), byte(i >> 8), byte(i >> 16)})
+func TestPreparedCacheEvictsOldest(t *testing.T) {
+	c := newPreparedCache()
+	for i := range preparedEntries + 1 {
+		c.add(&transaction{encoded: []byte{byte(i), byte(i >> 8)}})
 	}
-	if c.has(first) {
-		t.Fatal("oldest entry not evicted")
+	if c.get([]byte{0, 0}) != nil || len(c.byWire) != preparedEntries {
+		t.Fatal("entry limit")
 	}
-	if len(c.set) != sigCacheSize {
-		t.Fatalf("size %d, want %d", len(c.set), sigCacheSize)
+	c.add(&transaction{encoded: make([]byte, preparedBytes)})
+	if len(c.byWire) != 1 || c.bytes != preparedBytes {
+		t.Fatal("byte limit")
 	}
 }

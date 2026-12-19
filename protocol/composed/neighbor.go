@@ -1,9 +1,12 @@
 package composed
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
+
+	querycap "github.com/lengzhao/GoChainKit/cap/query"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -28,7 +31,7 @@ func DecodeNeighbor(raw []byte) (Envelope, error) {
 	if e := jsoncodec.Canonical(raw, &n); e != nil {
 		return Envelope{}, fmt.Errorf("neighbor header: %w", e)
 	}
-	if n.Header.Version != 1 || len(n.Header.Binding) != 32 {
+	if n.Header.Version != ShardHeaderVersion || len(n.Header.Binding) != 32 {
 		return Envelope{}, fmt.Errorf("neighbor header: invalid composed header")
 	}
 	return clone(Envelope{Header: n.Header, Proof: n.Proof}), nil
@@ -45,16 +48,17 @@ func (p *Protocol) NeighborHeader(b core.Block) ([]byte, uint64, error) {
 }
 
 // NeighborList implements cap/shard.NeighborCodec: the complete encoded list
-// b sends to nextHop, rebuilt from its stored receipts and checked against
-// the out root in b's link toward nextHop.
+// b sends to nextHop, from execution or from receipts checked against b.
 func (p *Protocol) NeighborList(ctx context.Context, chain core.ChainStore, b core.Block, nextHop uint64) ([][]byte, error) {
 	if p.cfg.Shard == nil {
 		return nil, fmt.Errorf("protocol has no shard layout")
 	}
-	v, e := Unwrap(b)
-	if e != nil {
-		return nil, e
+	source, ok := b.(*block)
+	if !ok || source == nil {
+		return nil, fmt.Errorf("not a composed block")
 	}
+	// Only the header is needed, even for blocks with large transactions.
+	v := source.value
 	l, slot, e := p.layoutAt(v.Header.Height)
 	if e != nil {
 		return nil, e
@@ -65,31 +69,31 @@ func (p *Protocol) NeighborList(ctx context.Context, chain core.ChainStore, b co
 			d = i
 		}
 	}
-	if d < 0 || len(v.Header.Links) != shardcap.Directions || v.Header.Links[d] == nil {
+	if d < 0 {
 		return nil, fmt.Errorf("block %x has no edge to shard %d: %w", b.ID(), nextHop, core.ErrNotFound)
 	}
-	txs, e := p.Transactions(b)
+	if items, ok := p.outputs.get(b.ID(), d); ok {
+		return items, nil
+	}
+	reader, ok := chain.(querycap.BlockReceipts)
+	if !ok {
+		return nil, fmt.Errorf("ledger cannot read block receipts")
+	}
+	parent, receipts, e := reader.ReceiptBlock(ctx, b.ID())
 	if e != nil {
 		return nil, e
 	}
-	receipts := make([]core.Receipt, len(txs))
-	for i, t := range txs {
-		if receipts[i], e = chain.Receipt(ctx, t.ID()); e != nil {
-			return nil, fmt.Errorf("receipt %x: %w", t.ID(), e)
-		}
+	if parent != core.ID(v.Header.Parent) {
+		return nil, fmt.Errorf("receipt parent mismatch")
+	}
+	if !bytes.Equal(receiptRoot(receipts), v.Header.ReceiptsRoot) {
+		return nil, fmt.Errorf("receipts do not match source block %x", b.ID())
 	}
 	outs, e := p.Outputs(v.Header.Height, receipts)
 	if e != nil {
 		return nil, e
 	}
-	if string(shardcap.OutRoot(l.Platform, l.Shard, slot, nextHop, outs[d])) != string(v.Header.Links[d].Out) {
-		return nil, fmt.Errorf("stored receipts do not match the out root of block %x", b.ID())
-	}
-	items := make([][]byte, len(outs[d]))
-	for i, m := range outs[d] {
-		items[i] = m.Encode()
-	}
-	return items, nil
+	return p.outputs.put(b.ID(), outs).copyList(d), nil
 }
 
 var _ shardcap.NeighborCodec = (*Protocol)(nil)

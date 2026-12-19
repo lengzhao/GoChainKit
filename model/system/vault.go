@@ -1,4 +1,4 @@
-package account
+package system
 
 import (
 	"bytes"
@@ -8,6 +8,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/model/execution"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -30,8 +32,8 @@ import (
 // matures one full term later and redeems floor(q·B/T) at redemption time, so
 // it shares rewards and penalties until then. Shares are not transferable.
 //
-// A neighbor shard's account votes by sending currency: KindDelegate with a
-// DstShard debits the source and emits a KindStake envelope. The target mints
+// A neighbor shard's account votes by sending currency: "Delegate" with a
+// DstShard debits the source and emits a "Stake" envelope. The target mints
 // shares at the net value when it executes the message (empty blocks
 // included); when that fails (unknown or resigned candidate, zero shares,
 // overflow) the principal is credited to the voter's balance on the target.
@@ -42,13 +44,6 @@ import (
 // (ReadElectionFlow; rewards and penalties come with elections).
 
 // Vault transaction kinds.
-const (
-	KindCandidate uint8 = 10 // register Candidate, self-stake Amount
-	KindDelegate  uint8 = 11 // deposit Amount into candidate To's vault
-	KindUnbond    uint8 = 12 // move Shares of vault To into a withdrawal ticket
-	KindRedeem    uint8 = 13 // redeem matured Ticket of vault To
-	KindResign    uint8 = 14 // the sender's candidacy ends
-)
 
 // ElectionConfig enables candidate vaults and term elections on a shard. It
 // is a chain rule and enters the protocol version.
@@ -65,7 +60,7 @@ type ElectionConfig struct {
 	AbsencePPM   uint64          `json:"absencePPM"`
 }
 
-func (c *ElectionConfig) validate() error {
+func (c *ElectionConfig) Validate() error {
 	if c.TermSlots < 2 || c.Seats == 0 || c.Seats > shardcap.MaxMembers || c.MinSelfStake.IsZero() {
 		return fmt.Errorf("election needs termSlots >= 2, 1..%d seats and a positive minSelfStake", shardcap.MaxMembers)
 	}
@@ -84,7 +79,7 @@ func (c *ElectionConfig) bondShares() (assetcap.Shares, error) {
 	return assetcap.Issue(c.MinSelfStake, assetcap.Amount{}, assetcap.Shares{})
 }
 
-func (c *ElectionConfig) binding() string {
+func (c *ElectionConfig) Binding() string {
 	data, _ := json.Marshal(c)
 	h := sha256.Sum256(data)
 	return fmt.Sprintf("%x", h[:8])
@@ -98,7 +93,7 @@ func (e *Engine) election() *ElectionConfig {
 	return e.shard.Election
 }
 
-// Candidate is the KindCandidate payload: the member that signs blocks when
+// Candidate is the "RegisterCandidate" payload: the member that signs blocks when
 // the candidate is elected. Proof is the member key's signature over
 // CandidatePayload under CandidateDomain(chain): the block-signing key
 // consents to this account, shard, chain and nonce, in addition to the
@@ -133,8 +128,8 @@ func CandidateDomain(chain core.ID) signcap.Domain {
 // registering account (sha256 of PublicKey), the registration's nonce and
 // the member's ID and key. The nonce is consumed by the registration, so a
 // proof registers once; a later registration of the same pair needs a new one.
-func (t Transaction) CandidatePayload() ([]byte, error) {
-	if t.Kind != KindCandidate || t.Candidate == nil || len(t.PublicKey) != ed25519.PublicKeySize || t.Nonce == 0 {
+func (t Invocation) CandidatePayload() ([]byte, error) {
+	if t.Method != "RegisterCandidate" || t.Args.(*CandidatePayload).Candidate == nil || len(t.PublicKey) != ed25519.PublicKeySize || t.Nonce == 0 {
 		return nil, fmt.Errorf("candidate payload needs a candidate registration with its account key and nonce")
 	}
 	var shard uint64
@@ -145,13 +140,13 @@ func (t Transaction) CandidatePayload() ([]byte, error) {
 	out := append([]byte("gochainkit/candidate/v1\x00"), binary.BigEndian.AppendUint64(nil, shard)...)
 	out = append(out, sender[:]...)
 	out = binary.BigEndian.AppendUint64(out, t.Nonce)
-	return shardcap.AppendMembers(out, []valcap.Member{t.Candidate.Member}), nil
+	return shardcap.AppendMembers(out, []valcap.Member{t.Args.(*CandidatePayload).Candidate.Member}), nil
 }
 
 // SignCandidate sets Candidate.Proof with the member's signer. Shard, Nonce
 // and PublicKey must be final: the account signature (Sign) comes after and
 // covers the proof.
-func (t *Transaction) SignCandidate(ctx context.Context, member signcap.Signer, chain core.ID) error {
+func (t *Invocation) SignCandidate(ctx context.Context, member signcap.Signer, chain core.ID) error {
 	if t == nil || member == nil || chain == "" {
 		return fmt.Errorf("transaction, member signer and chain required")
 	}
@@ -163,77 +158,54 @@ func (t *Transaction) SignCandidate(ctx context.Context, member signcap.Signer, 
 	if err != nil {
 		return err
 	}
-	m := t.Candidate.Member.Key
+	m := t.Args.(*CandidatePayload).Candidate.Member.Key
 	if key.Algorithm != m.Algorithm || !bytes.Equal(key.Bytes, m.Bytes) {
 		return fmt.Errorf("member signer key does not match the registered member key")
 	}
-	t.Candidate.Proof, err = member.Sign(ctx, CandidateDomain(chain), payload)
+	t.Args.(*CandidatePayload).Candidate.Proof, err = member.Sign(ctx, CandidateDomain(chain), payload)
 	return err
 }
 
 // verifyCandidate checks the member's consent (account.go check).
-func (e *Engine) verifyCandidate(ctx context.Context, t Transaction, chain core.ID) error {
+func (e *Engine) verifyCandidate(ctx context.Context, t Invocation, chain core.ID) error {
 	payload, err := t.CandidatePayload()
 	if err != nil {
 		return err
 	}
-	m := t.Candidate.Member
+	m := t.Args.(*CandidatePayload).Candidate.Member
 	d := CandidateDomain(chain)
-	k := sigKey(string(d.Chain), d.Purpose+"/"+d.Version+"/"+m.Key.Algorithm, m.Key.Bytes, payload, t.Candidate.Proof)
-	if e.verified.has(k) {
-		return nil
-	}
-	if err := e.signatures.Verify(ctx, m.Key, d, payload, t.Candidate.Proof); err != nil {
+	if err := e.signatures.Verify(ctx, m.Key, d, payload, t.Args.(*CandidatePayload).Candidate.Proof); err != nil {
 		return fmt.Errorf("invalid member proof: %w", err)
 	}
-	e.verified.add(k)
+
 	return nil
 }
 
-func (t Transaction) isVault() bool { return t.Kind >= KindCandidate && t.Kind <= KindResign }
-
-// checkVaultShape is the stateless layout of vault kinds.
-func (t Transaction) checkVaultShape() error {
-	if len(t.Code) != 0 || len(t.Input) != 0 || t.GasLimit != 0 || t.Vote != nil || t.Create != nil {
-		return fmt.Errorf("invalid vault transaction")
-	}
-	if (t.Kind == KindCandidate) != (t.Candidate != nil) || (t.Kind == KindUnbond) != (t.Shares != nil) || (t.Kind == KindRedeem) != (t.Ticket != 0) {
-		return fmt.Errorf("vault payload does not match its kind")
-	}
-	if t.DstShard != nil && t.Kind != KindDelegate {
-		return fmt.Errorf("only delegations go to another shard")
-	}
-	none := assetcap.Address{}
-	switch t.Kind {
-	case KindCandidate:
-		if t.Amount.IsZero() || t.To != none {
-			return fmt.Errorf("candidate registration needs a self-stake and no recipient")
+func (t Invocation) isVault() bool { return t.spec.contract == Election && !t.isGovernance() }
+func (t Invocation) checkVaultShape() error {
+	switch p := t.Args.(type) {
+	case *CandidatePayload:
+		if p.Candidate == nil || p.Stake.IsZero() {
+			return fmt.Errorf("candidate registration needs a self-stake")
 		}
-		if n := len(t.Candidate.Proof); n == 0 || n > MaxCandidateProof {
-			return fmt.Errorf("candidate registration needs the member key's proof (1..%d bytes)", MaxCandidateProof)
+		if n := len(p.Candidate.Proof); n == 0 || n > MaxCandidateProof {
+			return fmt.Errorf("invalid member key's proof")
 		}
-		if err := shardcap.CheckMembers([]valcap.Member{t.Candidate.Member}); err != nil {
-			return err
-		}
-	case KindDelegate:
-		if t.Amount.IsZero() || t.To == none {
+		return shardcap.CheckMembers([]valcap.Member{p.Candidate.Member})
+	case *DelegatePayload:
+		if p.Amount.IsZero() || p.Candidate == (assetcap.Address{}) {
 			return fmt.Errorf("delegation needs a candidate and a positive amount")
 		}
-	case KindUnbond:
-		if !t.Amount.IsZero() || t.To == none || t.Shares.IsZero() {
-			return fmt.Errorf("unbonding needs a candidate and positive shares")
+	case *UnbondPayload:
+		if p.Shares == nil || p.Shares.IsZero() || p.Candidate == (assetcap.Address{}) {
+			return fmt.Errorf("invalid unbond")
 		}
-	case KindRedeem:
-		if !t.Amount.IsZero() || t.To == none {
-			return fmt.Errorf("redemption needs a candidate and a ticket")
-		}
-	case KindResign:
-		if !t.Amount.IsZero() || t.To != none {
-			return fmt.Errorf("resignation carries no amount or recipient")
+	case *RedeemPayload:
+		if p.TicketID == 0 || p.Candidate == (assetcap.Address{}) {
+			return fmt.Errorf("invalid redemption")
 		}
 	}
-	_, err := t.cost()
-	return err
+	return nil
 }
 
 // State layout. Addresses are 32 bytes, so every key below is unambiguous.
@@ -301,7 +273,6 @@ func ticketSeqKey(c, owner assetcap.Address) string {
 func ticketKey(c, owner assetcap.Address, n uint64) string {
 	return "shard/elect/ticket/" + string(c[:]) + string(owner[:]) + string(binary.BigEndian.AppendUint64(nil, n))
 }
-func stakeMessageKey(id [shardcap.HashSize]byte) string { return "shard/elect/msg/" + string(id[:]) }
 
 // Vault is one candidate vault. Effective shares are T − P.
 type Vault struct {
@@ -348,7 +319,7 @@ func (v Vault) Value(s assetcap.Shares) (assetcap.Amount, error) {
 func (v Vault) Effective() (assetcap.Amount, error) { return v.Value(v.Active()) }
 
 // deposit mints shares for x at the current net value.
-func (v *Vault) deposit(x assetcap.Amount) (assetcap.Shares, error) {
+func (v *Vault) Deposit(x assetcap.Amount) (assetcap.Shares, error) {
 	if v.Balance.IsZero() && !v.Total.IsZero() {
 		return assetcap.Shares{}, fmt.Errorf("vault lost all its assets; deposits are paused")
 	}
@@ -470,7 +441,7 @@ func depositInto(ctx context.Context, st store, c, owner assetcap.Address, x ass
 	if err != nil {
 		return assetcap.Shares{}, err
 	}
-	m, err := v.deposit(x)
+	m, err := v.Deposit(x)
 	if err != nil {
 		return assetcap.Shares{}, err
 	}
@@ -488,19 +459,19 @@ func depositInto(ctx context.Context, st store, c, owner assetcap.Address, x ass
 
 // vaultOp executes one vault transaction: like a transfer it consumes the
 // next nonce and pays Fee. moved is the principal sent to another shard.
-func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t Transaction, rule FeeRule, b *shardcap.Block, quota *shardcap.Quota) (receipt []byte, fee, moved assetcap.Amount, err error) {
+func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t Invocation, rule FeeRule, b *shardcap.Block, outbound *execution.Sender) (receipt []byte, fee, moved assetcap.Amount, err error) {
 	reject := func(d core.TransactionDisposition, f string, a ...any) ([]byte, assetcap.Amount, assetcap.Amount, error) {
 		return nil, assetcap.Amount{}, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
 	}
 	cfg := e.election()
-	if cfg == nil && !(t.Kind == KindDelegate && t.DstShard != nil) {
+	if cfg == nil && !(t.Method == "Delegate" && t.Destination() != nil) {
 		return reject(core.TransactionRejected, "elections are not enabled on this chain")
 	}
 	if b == nil {
 		return reject(core.TransactionRejected, "vault transactions execute in sharded blocks only")
 	}
 	sender := asset.AddressOf(t.PublicKey)
-	balance, nonce, err := read(ctx, st, sender)
+	balance, nonce, err := execution.Read(ctx, st, sender)
 	if err != nil {
 		return nil, assetcap.Amount{}, assetcap.Amount{}, err
 	}
@@ -510,10 +481,10 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t T
 	if t.Nonce != nonce+1 {
 		return reject(core.TransactionDeferred, "nonce predecessor missing")
 	}
-	if err := e.checkFee(t, rule); err != nil {
+	if err := t.CheckFee(rule); err != nil {
 		return reject(core.TransactionRejected, "%v", err)
 	}
-	cost, _ := t.cost()
+	cost, _ := t.Cost()
 	left, err := balance.Sub(cost)
 	if err != nil {
 		return reject(core.TransactionDeferred, "insufficient balance")
@@ -521,47 +492,41 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t T
 	// Receipts start with the kind, then the shares minted, the ticket
 	// number or the currency redeemed; a cross-shard vote's carries its
 	// envelope like a cross-shard transfer.
-	data := []byte{t.Kind}
-	switch t.Kind {
-	case KindCandidate:
+	var data []byte
+	switch t.Method {
+	case "RegisterCandidate":
 		m, err := e.register(ctx, st, sender, t, b.Slot)
 		if err != nil {
 			return reject(core.TransactionRejected, "%v", err)
 		}
 		data = append(data, m.Bytes()...)
-	case KindDelegate:
-		if t.DstShard != nil {
-			id, err := txHash(tx)
-			if err != nil {
-				return nil, assetcap.Amount{}, assetcap.Amount{}, err
+	case "Delegate":
+		if t.Destination() != nil {
+			payload := shardcap.Transfer{From: sender, To: t.Target(), Amount: t.Amount()}.Encode()
+			m, err := Election.send(outbound, *t.Destination(), ReceiveStake, payload)
+			if err == execution.ErrQuota {
+				return reject(core.TransactionDeferred, "%v", err)
 			}
-			payload := shardcap.Transfer{From: sender, To: t.To, Amount: t.Amount}.Encode()
-			m, err := b.Layout.Route(b.Slot, shardcap.KindStake, id, *t.DstShard, payload)
 			if err != nil {
 				return reject(core.TransactionRejected, "%v", err)
 			}
-			if m.NextHop != m.Dst {
-				return reject(core.TransactionRejected, "shard %d is not a neighbor of shard %d", m.Dst, e.shard.ID)
-			}
-			if quota.Reserve(m.Dst) != nil {
-				return reject(core.TransactionDeferred, "pair quota of this slot used up")
-			}
-			data, moved = append([]byte{receiptEnvelope}, m.Encode()...), t.Amount
+
+			data, moved = m, t.Amount()
 			break
 		}
-		m, err := depositInto(ctx, st, t.To, sender, t.Amount)
+		m, err := depositInto(ctx, st, t.Target(), sender, t.Amount())
 		if err != nil {
 			return reject(core.TransactionRejected, "%v", err)
 		}
 		data = append(data, m.Bytes()...)
-	case KindUnbond:
-		n, err := unbond(ctx, st, t.To, sender, *t.Shares, b.Slot, cfg)
+	case "Unbond":
+		n, err := unbond(ctx, st, t.Target(), sender, *t.Args.(*UnbondPayload).Shares, b.Slot, cfg)
 		if err != nil {
 			return reject(core.TransactionRejected, "%v", err)
 		}
 		data = binary.BigEndian.AppendUint64(data, n)
-	case KindRedeem:
-		y, err := redeem(ctx, st, t.To, sender, t.Ticket, b.Slot)
+	case "Redeem":
+		y, err := redeem(ctx, st, t.Target(), sender, t.Args.(*RedeemPayload).TicketID, b.Slot)
 		if err != nil {
 			return reject(core.TransactionRejected, "%v", err)
 		}
@@ -569,7 +534,7 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t T
 			return reject(core.TransactionRejected, "balance overflow")
 		}
 		data = append(data, y.Bytes()...)
-	case KindResign:
+	case "Resign":
 		c, ok, err := readCandidate(ctx, st, sender)
 		if err != nil {
 			return nil, assetcap.Amount{}, assetcap.Amount{}, err
@@ -582,27 +547,27 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t T
 			return nil, assetcap.Amount{}, assetcap.Amount{}, err
 		}
 	}
-	if err := st.Set(ctx, key(sender), encodeAccount(left, t.Nonce)); err != nil {
+	if t.Destination() == nil {
+		target := t.Target()
+		if t.Method == "RegisterCandidate" || t.Method == "Resign" {
+			target = sender
+		}
+		if err := e.updateRanking(ctx, st, target); err != nil {
+			return nil, assetcap.Amount{}, assetcap.Amount{}, err
+		}
+	}
+	if err := st.Set(ctx, execution.Key(sender), execution.EncodeAccount(left, t.Nonce)); err != nil {
 		return nil, assetcap.Amount{}, assetcap.Amount{}, err
 	}
 	return data, t.Fee, moved, nil
 }
 
-func txHash(tx core.Transaction) ([shardcap.HashSize]byte, error) {
-	var id [shardcap.HashSize]byte
-	if len(tx.ID()) != len(id) {
-		return id, fmt.Errorf("transaction ID must be %d bytes", len(id))
-	}
-	copy(id[:], tx.ID())
-	return id, nil
-}
-
 // register records a candidate and its self-stake. An address registers
 // again, and a member ID or key is registered again, only after the former
 // candidacy fully exited (exited): nothing of the old vault carries over.
-func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t Transaction, slot uint64) (assetcap.Shares, error) {
-	if t.Amount != e.election().MinSelfStake {
-		return assetcap.Shares{}, fmt.Errorf("self-stake %s must equal the registration bond %s", t.Amount, e.election().MinSelfStake)
+func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t Invocation, slot uint64) (assetcap.Shares, error) {
+	if t.Amount() != e.election().MinSelfStake {
+		return assetcap.Shares{}, fmt.Errorf("self-stake %s must equal the registration bond %s", t.Amount(), e.election().MinSelfStake)
 	}
 	old, again, err := readCandidate(ctx, st, c)
 	if err != nil {
@@ -613,7 +578,7 @@ func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t T
 			return assetcap.Shares{}, fmt.Errorf("candidate already registered: %w", err)
 		}
 	}
-	m := t.Candidate.Member
+	m := t.Args.(*CandidatePayload).Candidate.Member
 	for _, k := range memberKeys(m) {
 		v, ok, err := st.Get(ctx, k)
 		if err != nil {
@@ -652,7 +617,7 @@ func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t T
 			return assetcap.Shares{}, err
 		}
 	}
-	return depositInto(ctx, st, c, c, t.Amount)
+	return depositInto(ctx, st, c, c, t.Amount())
 }
 
 // holds reports whether x and m share the member ID or the key.
@@ -849,16 +814,10 @@ type StakeResult struct {
 // creditStake executes one inbound vote: shares in the candidate's vault, or,
 // when that fails, the principal to the voter's balance. It returns the
 // amount that entered the shard.
-func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m shardcap.Envelope) (assetcap.Amount, error) {
-	p, err := shardcap.DecodeTransfer(m.Payload)
+func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m shardcap.Envelope, args []byte) (assetcap.Amount, []byte, error) {
+	p, err := shardcap.DecodeTransfer(args)
 	if err != nil {
-		return assetcap.Amount{}, err
-	}
-	id := m.ID()
-	if _, found, err := st.Get(ctx, stakeMessageKey(id)); err != nil {
-		return assetcap.Amount{}, err
-	} else if found {
-		return assetcap.Amount{}, fmt.Errorf("stake message %x already consumed", id[:8])
+		return assetcap.Amount{}, nil, err
 	}
 	r := StakeResult{Status: StakeMinted, Origin: m.Origin, Voter: p.From, Candidate: p.To, Amount: p.Amount, Slot: b.Slot}
 	var minted assetcap.Shares
@@ -870,23 +829,28 @@ func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m
 	}
 	if err != nil {
 		r.Status, r.Reason = StakeCredited, err.Error()
-		balance, nonce, err := read(ctx, st, p.From)
+		balance, nonce, err := execution.Read(ctx, st, p.From)
 		if err != nil {
-			return assetcap.Amount{}, err
+			return assetcap.Amount{}, nil, err
 		}
 		if balance, err = balance.Add(p.Amount); err != nil {
-			return assetcap.Amount{}, fmt.Errorf("inbound vote overflows the voter balance")
+			return assetcap.Amount{}, nil, fmt.Errorf("inbound vote overflows the voter balance")
 		}
-		if err := st.Set(ctx, key(p.From), encodeAccount(balance, nonce)); err != nil {
-			return assetcap.Amount{}, err
+		if err := st.Set(ctx, execution.Key(p.From), execution.EncodeAccount(balance, nonce)); err != nil {
+			return assetcap.Amount{}, nil, err
+		}
+	}
+	if r.Status == StakeMinted {
+		if err := e.updateRanking(ctx, st, p.To); err != nil {
+			return assetcap.Amount{}, nil, err
 		}
 	}
 	r.Shares = minted
 	data, err := json.Marshal(r)
 	if err != nil {
-		return assetcap.Amount{}, err
+		return assetcap.Amount{}, nil, err
 	}
-	return p.Amount, st.Set(ctx, stakeMessageKey(id), data)
+	return p.Amount, data, nil
 }
 
 // Queries.
@@ -976,7 +940,9 @@ func ReadHolding(ctx context.Context, s core.StateReader, c, owner assetcap.Addr
 
 // ReadStakeResult returns the outcome of inbound vote message id.
 func ReadStakeResult(ctx context.Context, s core.StateReader, id [shardcap.HashSize]byte) (StakeResult, bool, error) {
-	v, ok, err := view.New(s).Get(ctx, stakeMessageKey(id))
+	res, ok, err := execution.ReadMessageResult(ctx, s, id)
+	v := res.Output
+	ok = ok && res.Status == "success" && len(v) > 0
 	if err != nil || !ok {
 		return StakeResult{}, false, err
 	}
@@ -984,7 +950,7 @@ func ReadStakeResult(ctx context.Context, s core.StateReader, id [shardcap.HashS
 	if err := json.Unmarshal(v, &r); err != nil {
 		return StakeResult{}, false, fmt.Errorf("corrupt stake result: %w", err)
 	}
-	return r, true, nil
+	return r, r.Status == StakeMinted || r.Status == StakeCredited, nil
 }
 
 // ReadVaultTotal returns Σ B over the shard's vaults.
@@ -992,31 +958,9 @@ func ReadVaultTotal(ctx context.Context, s core.StateReader) (assetcap.Amount, e
 	return readAmount(ctx, view.New(s), vaultTotalKey)
 }
 
-// rewardVault adds x to c's vault without minting shares: every holder,
-// pending withdrawals included, gains in proportion.
-func rewardVault(ctx context.Context, st store, c assetcap.Address, x assetcap.Amount) error {
-	v, err := readVault(ctx, st, c)
-	if err != nil {
-		return err
-	}
-	if v.Total.IsZero() {
-		return fmt.Errorf("vault %x has no shares to reward", c[:8])
-	}
-	if v.Balance, err = v.Balance.Add(x); err != nil {
-		return fmt.Errorf("vault balance overflow")
-	}
-	if err := addVaultTotal(ctx, st, x, assetcap.Amount{}); err != nil {
-		return err
-	}
-	if err := addFlow(ctx, st, x, assetcap.Amount{}); err != nil {
-		return err
-	}
-	return st.Set(ctx, vaultKey(c), v.encode())
-}
-
 // slashVault takes floor(B·r) from c's vault, computed on the whole balance
 // before the penalty, pending withdrawals included; no shares are burned.
-func slashVault(ctx context.Context, st store, c assetcap.Address, r assetcap.Ratio) (assetcap.Amount, error) {
+func (e *Engine) SlashVault(ctx context.Context, st store, c assetcap.Address, r assetcap.Ratio) (assetcap.Amount, error) {
 	v, err := readVault(ctx, st, c)
 	if err != nil {
 		return assetcap.Amount{}, err
@@ -1037,5 +981,8 @@ func slashVault(ctx context.Context, st store, c assetcap.Address, r assetcap.Ra
 	if err := addFlow(ctx, st, assetcap.Amount{}, cut); err != nil {
 		return assetcap.Amount{}, err
 	}
-	return cut, st.Set(ctx, vaultKey(c), v.encode())
+	if err := st.Set(ctx, vaultKey(c), v.encode()); err != nil {
+		return assetcap.Amount{}, err
+	}
+	return cut, e.updateRanking(ctx, st, c)
 }

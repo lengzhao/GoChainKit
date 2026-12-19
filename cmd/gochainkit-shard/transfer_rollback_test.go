@@ -10,13 +10,15 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 
 	sc "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	api "github.com/lengzhao/GoChainKit/internal/transferapi"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 )
 
@@ -44,8 +46,9 @@ type simWorld struct {
 }
 
 func simBlock(height uint64, salt byte) composed.Envelope {
-	b := composed.Envelope{Header: composed.Header{Version: 1, Binding: make([]byte, 32), Height: height, Links: make([]*composed.Link, sc.Directions)}}
-	b.Header.Binding[0] = salt
+	b := composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Binding: make([]byte, 32), Height: height, Producer: []byte{0, 0}, Parent: make([]byte, 32), Consensus: append([]byte{0, 1}, make([]byte, 32)...)}}
+	b.Header.StateRoot = []byte{salt}
+	b.Proof = []byte{1}
 	return b
 }
 
@@ -59,7 +62,7 @@ func (w *simWorld) put(shard uint64, b composed.Envelope) composed.Envelope {
 // source stores block (height, salt) on shard 1 sending list to shard 2.
 func (w *simWorld) source(height uint64, salt byte, list []sc.Envelope) composed.Envelope {
 	b := simBlock(height, salt)
-	b.Header.Links[sc.Left] = &composed.Link{Out: sc.OutRoot(list0(list).Platform, 1, height, 2, list)}
+	b.Proof = []byte{1}
 	items := [][]byte{}
 	for _, m := range list {
 		items = append(items, m.Encode())
@@ -79,7 +82,8 @@ func list0(l []sc.Envelope) sc.Envelope {
 // target stores block (height, salt) on shard 2 referencing source block ref.
 func (w *simWorld) target(height uint64, salt byte, ref core.ID) composed.Envelope {
 	b := simBlock(height, salt)
-	b.Header.Links[sc.Parent] = &composed.Link{Ref: []byte(ref)}
+	b.Header.NeighborRefs[sc.Parent] = [32]byte([]byte(ref))
+	b.Proof = []byte{1}
 	return w.put(2, b)
 }
 
@@ -94,6 +98,10 @@ func (w *simWorld) node(id uint64) http.Handler {
 		enc := json.NewEncoder(rw)
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		switch {
+		case len(parts) == 3 && parts[1] == "messages":
+			raw, _ := hex.DecodeString(r.URL.Query().Get("at"))
+			b := w.all[core.ID(raw)]
+			enc.Encode(map[string]any{"id": parts[2], "at": r.URL.Query().Get("at"), "found": true, "tx": strings.Repeat("cd", 32), "dst": 2, "contract": string(account.ContractID(system.CrossShard.Address())), "origin": 1, "status": "success", "slot": b.Header.Height})
 		case len(parts) == 3 && parts[1] == "receipts":
 			b, ok := w.receipt[parts[2]]
 			if id != 1 || !ok {
@@ -110,11 +118,18 @@ func (w *simWorld) node(id uint64) http.Handler {
 				return
 			}
 			head := simBlock(c.head, 0xee)
-			if parent, ok := c.byHeight[c.head-1]; ok {
-				head.Header.Parent = []byte(parent.ID())
-			}
-			if c.final != 0 {
-				head.Header.Finality, _ = json.Marshal(poa.Finality{Finalized: poa.Checkpoint{Height: c.final, ID: []byte(c.byHeight[c.final].ID())}})
+			if b, ok := c.byHeight[h]; ok && h < c.head {
+				last := b
+				for height := h + 1; height <= c.head; height++ {
+					head = simBlock(height, 0xee)
+					head.Header.Parent = []byte(last.ID())
+					if height > c.final+1 {
+						head.Header.Producer = nil
+						head.Proof = nil
+					}
+					w.all[head.ID()] = head
+					last = head
+				}
 			}
 			w.all[head.ID()] = head
 			v := neighbor.Candidate{Height: h, Head: head.ID(), HeadHeight: c.head}
@@ -155,7 +170,7 @@ func TestAdjacentTransferAcrossRollbacks(t *testing.T) {
 	mf, _, _, _ := gatewayFixture(t)
 	K := mf.Delay()
 	tx := strings.Repeat("cd", 32)
-	m := sc.Envelope{Version: sc.EnvelopeVersion, Kind: sc.KindTransfer, Origin: 1, NextHop: 2, Dst: 2, Platform: mf.PlatformID(), Payload: sc.Transfer{Amount: assetcap.Units(50)}.Encode()}
+	m := sc.Envelope{Version: sc.EnvelopeVersion, Origin: 1, NextHop: 2, Dst: 2, Platform: mf.PlatformID(), Payload: system.CrossShard.Message(system.Receive, sc.Transfer{Amount: assetcap.Units(50)}.Encode()).Encode()}
 	raw, _ := hex.DecodeString(tx)
 	copy(m.OriginTx[:], raw)
 	other := m
@@ -163,7 +178,7 @@ func TestAdjacentTransferAcrossRollbacks(t *testing.T) {
 
 	w := &simWorld{chains: map[uint64]*simChain{1: {shard: 1, byHeight: map[uint64]composed.Envelope{}}, 2: {shard: 2, byHeight: map[uint64]composed.Envelope{}}},
 		all: map[core.ID]composed.Envelope{}, lists: map[core.ID][][]byte{}, receipt: map[string]core.ID{}, down: map[uint64]bool{},
-		data: append([]byte{6}, m.Encode()...)}
+		data: sendReceipt(m)}
 	n1, n2 := httptest.NewServer(w.node(1)), httptest.NewServer(w.node(2))
 	defer n1.Close()
 	defer n2.Close()

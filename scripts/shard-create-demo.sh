@@ -222,7 +222,7 @@ if [ "$CONTRACTS" = 1 ]; then
 	wallet compile --source "$ROOT/examples/contracts/pingpong.contract" --out "$DIR/pingpong.pkg" >/dev/null
 	for s in "$PARENT" "$CHILD"; do
 		OUT=$(wallet deploy --shard "$s" --key "$A" --package "$DIR/pingpong.pkg" --gas 15000000 --wait --timeout 5m)
-		[ "$(field "$OUT" receipt.contract.status)" = success ] || die "pingpong deploy on chain $s"
+		[ "$(field "$OUT" receipt.status)" = success ] || die "pingpong deploy on chain $s"
 		PP=$(field "$OUT" submitted.contract)
 	done
 	OUT=$(wallet call --shard "$CHILD" --key "$A" --contract "$PP" --function Shard --gas 2000000 --result uint64 --wait --timeout 5m)
@@ -231,7 +231,7 @@ if [ "$CONTRACTS" = 1 ]; then
 	check_ping() {
 		local source=$1 target=$2 hop=$3 report=$4 OUT ping st M
 		OUT=$(wallet call --shard "$source" --key "$A" --contract "$PP" --function Ping --arg "uint64:$target" --arg int64:11 --gas 2000000 --wait --timeout 5m)
-		[ "$(field "$OUT" receipt.contract.status)" = success ] || die "Ping on chain $source"
+		[ "$(field "$OUT" receipt.status)" = success ] || die "Ping on chain $source"
 		ping=$(field "$OUT" submitted.id)
 		for _ in $(seq 300); do
 			curl -fsS "$GATEWAY/v1/messages/$source/$ping/0" >"$report" 2>/dev/null || true

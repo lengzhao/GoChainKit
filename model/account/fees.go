@@ -6,6 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
+	"github.com/lengzhao/GoChainKit/model/execution"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 
 	"github.com/lengzhao/GoChainKit/cap/model"
@@ -19,16 +23,7 @@ import (
 // the receiving chain's fees became while they were in flight.
 
 // FeeRule is one fee table entry, in force from local height From.
-type FeeRule struct {
-	From uint64 `json:"from"`
-	// Transfer and CrossTransfer are the minimum Fee of a local and of a
-	// cross-shard transfer; zero means no minimum.
-	Transfer      assetcap.Amount `json:"transfer"`
-	CrossTransfer assetcap.Amount `json:"crossTransfer"`
-	// GasPrice prices contract gas in smallest units per gas; zero keeps the
-	// gas schedule's price.
-	GasPrice assetcap.Amount `json:"gasPrice"`
-}
+type FeeRule = execution.FeeRule
 
 // FeeTable is a chain's fee schedule ordered by From; the first entry starts
 // at height 0. An empty table charges no minimum.
@@ -94,17 +89,18 @@ func (e *Engine) staticGasPrice() assetcap.Amount {
 }
 
 // checkFee rejects a transaction paying less than rule requires.
-func (e *Engine) checkFee(t Transaction, rule FeeRule) error {
+func (e *Engine) checkFee(t Transaction, native *system.Invocation, rule FeeRule) error {
 	var least assetcap.Amount
 	switch {
 	case t.isContract():
 		var err error
-		if least, err = e.gasPrice(rule).MulUint64(t.GasLimit); err != nil {
+		if least, err = e.gasPrice(rule).MulUint64(t.Gas()); err != nil {
 			return fmt.Errorf("gas limit times gas price overflows")
 		}
-	case t.Kind == KindXTransfer, t.Kind == KindDelegate && t.DstShard != nil:
-		least = rule.CrossTransfer
-	case t.Kind == KindTransfer, t.Kind == KindCreateShard, t.isVault():
+
+	case native != nil:
+		return native.CheckFee(rule)
+	default:
 		least = rule.Transfer
 	}
 	if t.Fee.Less(least) {

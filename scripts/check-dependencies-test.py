@@ -8,6 +8,13 @@ guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 
 class Boundaries(unittest.TestCase):
+    def test_system_execution_direction(self):
+        for source in ("model/account", "model/system"):
+            self.assertFalse(guard.violation(source, guard.MODULE + "model/execution"))
+            self.assertTrue(guard.violation("model/execution", guard.MODULE + source))
+        self.assertTrue(guard.violation("model/system", guard.MODULE + "model/account"))
+        self.assertFalse(guard.violation("shard", guard.MODULE + "model/system"))
+
     def test_forbidden(self):
         for source, target in [("core", "cap/model"), ("cap/model", "model/account"), ("storage", "protocol/work"), ("api/http", "model/utxo"), ("internal/resource", "node")]:
             with self.subTest(source=source, target=target):

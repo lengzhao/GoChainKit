@@ -19,6 +19,8 @@ import sys
 import time
 import urllib.request
 
+from shard_confirmation import confirmed
+
 
 def get(url):
     with urllib.request.urlopen(url, timeout=5) as response:
@@ -31,10 +33,7 @@ def head(api):
     height = header["Height"]
     if not height:
         return 0, 0, reply["id"]
-    checkpoint = json.loads(base64.b64decode(header["Finality"]))["Finalized"]
-    if checkpoint["Height"] > height:
-        raise ValueError(f"{api}: checkpoint above head")
-    return height, checkpoint["Height"], base64.b64decode(checkpoint["ID"]).hex()
+    return height, *confirmed(api, reply, get)
 
 
 def canonical(url, sid, height):

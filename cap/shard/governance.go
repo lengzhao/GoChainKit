@@ -15,17 +15,14 @@ import (
 // Member governance (2026-12-16-architecture.md §4 故障恢复): stakers of a
 // parent shard vote to replace the block producers of a child that has only
 // produced fault empty blocks for a long time. The passing vote emits one
-// KindMembers envelope to the child. The child executes it in whatever block
+// ApplyMembers envelope to the child. The child executes it in whatever block
 // references that parent block, empty blocks included, and switches its
 // member set at the announced slot. The old members never approve it.
-
-// KindMembers carries a MemberChange from a parent to one of its children.
-const KindMembers Kind = 3
 
 // MaxMembers bounds a governed member set.
 const MaxMembers = 16
 
-// MemberChange is the KindMembers payload: from global slot Activation on,
+// MemberChange is the ApplyMembers payload: from global slot Activation on,
 // Members sign the child's blocks. Epoch numbers the child's governed sets:
 // the genesis set is epoch 0 and every accepted change is the previous
 // epoch + 1, so a change never applies twice or out of order.

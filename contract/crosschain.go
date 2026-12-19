@@ -33,9 +33,9 @@ import (
 //   - IsCrossChain() bool, SourceShard() uint64, MessageID() string: whether
 //     the current frame was called by a delivered message (its Sender is
 //     capcontract.CrossChainCaller(source)), and that message's identity.
-//   - Send(target, gas uint64, function string, args...): queue a call of
-//     function on the contract with the calling contract's own address on
-//     target. The caller cannot name another address. gas is charged to the
+//   - Send(target, contract, gas, function, args...) returns the message ID
+//     for an asynchronous VM call. An empty contract uses the sender's
+//     address on the target shard. Gas is charged to the
 //     sending call at once together with CrossChainSendGas and becomes the
 //     target call's budget; unused gas is not refunded. Encoded input above
 //     CrossChainMaxInput, a non-neighbor target or a host without a context
@@ -173,6 +173,14 @@ func (f *crossFrame) Call(ctx context.Context, req capcall.CrossCallRequest) (*c
 			return nil, err
 		}
 		value = inbound
+	case "SourceContract":
+		if err := exact(0); err != nil {
+			return nil, err
+		}
+		value = ""
+		if inbound {
+			value = string(x.SourceContract())
+		}
 	case "SourceShard":
 		if err := exact(0); err != nil {
 			return nil, err
@@ -191,25 +199,28 @@ func (f *crossFrame) Call(ctx context.Context, req capcall.CrossCallRequest) (*c
 		}
 	case "Send":
 		var (
-			target, budget uint64
-			function       string
+			target, budget        uint64
+			function, destination string
 		)
-		if len(req.Args) < 3 {
-			return nil, crossError("Send takes a target, gas, a function and its arguments")
+		if len(req.Args) < 4 {
+			return nil, crossError("Send takes a target, contract, gas, a function and its arguments")
 		}
 		if err := arg(0, &target); err != nil {
 			return nil, err
 		}
-		if err := arg(1, &budget); err != nil {
+		if err := arg(1, &destination); err != nil {
 			return nil, err
 		}
-		if err := arg(2, &function); err != nil {
+		if err := arg(2, &budget); err != nil {
+			return nil, err
+		}
+		if err := arg(3, &function); err != nil {
 			return nil, err
 		}
 		if function == "" || budget == 0 {
 			return nil, crossError("Send needs a function and a positive gas budget")
 		}
-		args := append([]capprotocol.Value{}, req.Args[3:]...)
+		args := append([]capprotocol.Value{}, req.Args[4:]...)
 		input, err := json.Marshal(call{function, args})
 		if err != nil || len(input) > CrossChainMaxInput {
 			return nil, crossError("Send input exceeds %d bytes", CrossChainMaxInput)
@@ -217,16 +228,15 @@ func (f *crossFrame) Call(ctx context.Context, req capcall.CrossCallRequest) (*c
 		if f.contract == "" {
 			return nil, crossError("Send outside a contract")
 		}
-		if !x.Neighbor(target) {
-			return nil, crossError("shard %d is not a live neighbor of shard %d", target, x.Shard())
-		}
+
 		if budget > ^uint64(0)-CrossChainSendGas {
 			return nil, crossError("Send gas overflows")
 		}
-		if err := x.Send(f.contract, target, budget, input); err != nil {
+		sent, err := x.Send(f.contract, core.ID(destination), target, budget, input)
+		if err != nil {
 			return nil, crossError("%v", err)
 		}
-		gas, value = CrossChainSendGas+budget, true
+		gas, value = CrossChainSendGas+budget, hex.EncodeToString(sent[:])
 	default:
 		return nil, crossError("unknown function %q", req.Function)
 	}
@@ -248,9 +258,10 @@ var _ capcall.ContractCaller = (*crossFrame)(nil)
 // neighbors, no messages.
 type plainChain struct{}
 
+func (plainChain) SourceContract() core.ID           { return "" }
 func (plainChain) Shard() uint64                     { return 0 }
 func (plainChain) Neighbor(uint64) bool              { return false }
 func (plainChain) Inbound() (uint64, [32]byte, bool) { return 0, [32]byte{}, false }
-func (plainChain) Send(core.ID, uint64, uint64, []byte) error {
-	return fmt.Errorf("no cross-chain context on this chain")
+func (plainChain) Send(core.ID, core.ID, uint64, uint64, []byte) ([32]byte, error) {
+	return [32]byte{}, fmt.Errorf("no cross-chain context on this chain")
 }

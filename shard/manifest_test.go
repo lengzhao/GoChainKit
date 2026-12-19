@@ -387,7 +387,7 @@ func treeDistance(a, b uint64) int {
 	return d
 }
 
-const platformVector = "c52acfc374b35202c26b92eb2447971e5cf7051b0102dad7c3bceea08b096344"
+const platformVector = "02c16473da353b03ebc0c3a823db192d4ae5cbdde8b5c2e2f500395bb4f6f205"
 
 // TestPerChainAllocationsAndFees: one address funded on every chain, each
 // allocation counted toward the supply; fees per chain and height.

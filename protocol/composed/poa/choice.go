@@ -26,12 +26,13 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sync"
+
 	"github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	"sync"
 )
 
 // VotePurpose and VoteVersion form the vote signing domain together with the
@@ -176,9 +177,10 @@ type ChoiceDeps struct {
 // Choice is the finality-aware PoA branch policy. It also holds the local
 // pool of certificates formed by a Voter, offered to the next proposer.
 type Choice struct {
-	deps ChoiceDeps
-	id   string
-	mu   sync.Mutex
+	confirmations Confirmations
+	deps          ChoiceDeps
+	id            string
+	mu            sync.Mutex
 	// certs maps a target block ID to a certificate for it, keyed further by
 	// source so a proposer can pick the one matching the target's header.
 	certs map[string]map[string]Certificate
@@ -239,9 +241,13 @@ func (c *Choice) Score(ctx context.Context, _ core.ChainStore, b composed.Envelo
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
-	f, e := HeaderFinality(b)
-	if e != nil {
-		return nil, e
+	var f Finality
+	var e error
+	if b.Header.Version != composed.ShardHeaderVersion {
+		f, e = HeaderFinality(b)
+		if e != nil {
+			return nil, e
+		}
 	}
 	var signed uint64
 	if b.Header.Height > 0 {
@@ -253,6 +259,9 @@ func (c *Choice) Score(ctx context.Context, _ core.ChainStore, b composed.Envelo
 		if !composed.IsEmpty(b) {
 			signed++
 		}
+	}
+	if b.Header.Version == composed.ShardHeaderVersion {
+		c.confirmations.observe(b)
 	}
 	return encodeScore(f.Justified.Height, b.Header.View, b.Header.Height, signed), nil
 }
@@ -291,7 +300,7 @@ func (c *Choice) Finalized(ctx context.Context, _ core.ChainStore, b composed.En
 	if e := ctx.Err(); e != nil {
 		return "", e
 	}
-	if b.Header.Height == 0 {
+	if b.Header.Height == 0 || b.Header.Version == composed.ShardHeaderVersion {
 		return "", nil
 	}
 	f, e := HeaderFinality(b)

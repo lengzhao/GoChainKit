@@ -27,7 +27,7 @@ func TestReferenceBodyStableWireAndFailClosed(t *testing.T) {
 		t.Fatal("mode not bound")
 	}
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
-	tx := accountTx(t, m, key, account.Transaction{Nonce: 1, Amount: assetcap.Units(1)})
+	tx := accountTx(t, m, key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{Amount: assetcap.Units(1)}})
 	g, _, _ := p.Genesis(ctx)
 	b, e := p.Draft(ctx, g, []core.Transaction{tx})
 	if e != nil {

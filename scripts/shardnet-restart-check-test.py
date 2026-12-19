@@ -36,11 +36,13 @@ class Net:
         return self.override.get((m, h), bid(h))
 
     def envelope(self, m, h):
-        hd = {"Height": h, "Parent": b64(bytes.fromhex(self.block_id(m, h - 1))) if h else ""}
-        if h == self.top:
-            fh, br = self.fin[m]
-            hd["Finality"] = b64(json.dumps({"Finalized": {"Height": fh, "ID": b64(bytes.fromhex(bid(fh, br)))}}).encode())
-        return {"id": self.block_id(m, h), "data": b64(json.dumps({"Header": hd, "Transactions": self.tx[h]}).encode())}
+        fh, br = self.fin[m]
+        parent = bid(fh, br) if h == fh + 1 else self.block_id(m, h - 1)
+        hd = {"Version": 3, "NeighborRefs": [b64(bytes(32))] * 3, "Height": h, "ParentHash": b64(bytes.fromhex(parent)) if h else "",
+              "Committee": b64(bytes([0, 1]) + bytes(32)), "ChainID": b64(BINDING),
+              "ProducerIndex": 0 if h == fh + 1 else None}
+        block = {"Header": hd, "Transactions": self.tx[h], "Signature": "AQ==" if h == fh + 1 else None}
+        return {"id": self.block_id(m, h), "data": b64(json.dumps(block).encode())}
 
     def get(self, url):
         api, path = url.split("/v1/", 1)
@@ -138,6 +140,7 @@ class RestartCheck(unittest.TestCase):
     def test_checkpoint_on_another_branch_fails(self):
         net = Net()
         net.fin["b"] = (10, "x")
+        net.override[("b", 10)] = bid(10, "x")
         code, out = self.run_check(net)
         self.assertEqual(code, 1)
         self.assertIn("not the reference block", out)
@@ -175,7 +178,7 @@ class RestartCheck(unittest.TestCase):
             self.assertIn("before", out)
 
     def test_tx_id_matches_go(self):
-        # model/account.Wrap: sha256("gochainkit/account/tx/v4\\x00" || chain || json)
+        # model/account.Wrap: sha256("gochainkit/account/tx/v8\\x00" || chain || json)
         import hashlib
         raw = b'{"Nonce":1}'
         self.assertEqual(rc.tx_id(BINDING, b64(raw)), hashlib.sha256(rc.TX_PREFIX + BINDING + raw).hexdigest())

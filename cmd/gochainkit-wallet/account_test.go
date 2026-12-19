@@ -21,9 +21,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
-	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/keystore"
@@ -31,12 +32,6 @@ import (
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
 )
-
-type noClaims struct{}
-
-func (noClaims) VerifySource(context.Context, uint64, []byte) (shardcap.Source, error) {
-	return shardcap.Source{}, errors.New("no claims")
-}
 
 // fixture is a count-shard platform: one bound engine per shard and the
 // Platform a wallet would load from the gateway.
@@ -51,7 +46,7 @@ func newFixture(t *testing.T, count uint64) *fixture {
 	f := &fixture{platform: &Platform{Platform: hex.EncodeToString(pid), ShardCount: count}}
 	for s := range count {
 		network := account.ShardNetwork(pid, s+1)
-		e, err := account.New(account.Config{Network: network, Signatures: gcked.Verifier{}, Shard: &account.ShardConfig{Platform: pid, ID: s + 1}, Verifier: noClaims{}})
+		e, err := account.New(account.Config{Network: network, Signatures: gcked.Verifier{}, Shard: &account.ShardConfig{Platform: pid, ID: s + 1}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +177,7 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if xs.Kind != "xtransfer" || xs.DstShard == nil || *xs.DstShard != 3 {
+	if xs.Kind != "call" || xs.Operation != "xtransfer" || len(xs.MessageID) != 64 || xs.DstShard == nil || *xs.DstShard != 3 {
 		t.Fatalf("%+v", xs)
 	}
 	data := decodeSigned(t, xs)
@@ -343,7 +338,7 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"id": id, "status": "confirmed", "blockId": "bb", "index": "0"})
 	case strings.Contains(r.URL.Path, "/receipts/"):
-		json.NewEncoder(w).Encode(map[string]any{"id": r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:], "data": []byte{1}, "blockId": "bb", "index": "0"})
+		json.NewEncoder(w).Encode(map[string]any{"id": r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:], "data": []byte(`{"status":"success"}`), "blockId": "bb", "index": "0"})
 	case r.URL.Path == "/v1/transactions" && r.Method == "POST":
 		var in struct{ Data string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
@@ -366,14 +361,15 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.confirmed = map[string]bool{}
 		}
 		g.confirmed[hex.EncodeToString([]byte(wrapped.ID()))] = true
-		if tx.DstShard != nil {
+		if tx.Destination() != nil {
 			if g.credits == nil {
 				g.credits = map[uint64]uint64{}
 			}
 			switch g.creditMode {
 			case "", "unrelated": // this transfer, or another of the same amount
-				v, _ := tx.Amount.Uint64()
-				g.credits[*tx.DstShard] += v
+				call, _ := tx.Native()
+				v, _ := call.Amount().Uint64()
+				g.credits[*tx.Destination()] += v
 			case "none", "spent": // in flight; or credited and spent at once
 			}
 		}
@@ -450,7 +446,7 @@ func TestCLIExplicitChains(t *testing.T) {
 		t.Fatal("offline signing used the network")
 	}
 	var signed Signed
-	if err = json.Unmarshal([]byte(out), &signed); err != nil || signed.Shard != 2 || signed.DstShard == nil || *signed.DstShard != 1 || signed.Kind != "xtransfer" {
+	if err = json.Unmarshal([]byte(out), &signed); err != nil || signed.Shard != 2 || signed.DstShard == nil || *signed.DstShard != 1 || signed.Kind != "call" || signed.Operation != "xtransfer" {
 		t.Fatal(out, err)
 	}
 	signedFile := filepath.Join(work, "signed.json")
@@ -514,11 +510,11 @@ func TestChainFlagsByPresence(t *testing.T) {
 	}
 	// Explicit 1 is chain 1, for both flags.
 	s, err = sign("--shard", "2", "--dst-shard", "1")
-	if err != nil || s.Kind != "xtransfer" || s.DstShard == nil || *s.DstShard != 1 {
+	if err != nil || s.Kind != "call" || s.Operation != "xtransfer" || s.DstShard == nil || *s.DstShard != 1 {
 		t.Fatalf("--dst-shard 1: %+v %v", s, err)
 	}
-	if v, ok := mustTx(t, s)["DstShard"]; !ok || v != float64(1) {
-		t.Fatal("explicit --dst-shard 1 not signed", v)
+	if tx, err := s.transaction(); err != nil || !tx.CrossTransfer() || *tx.Destination() != 1 {
+		t.Fatal("destination not signed", err)
 	}
 	if s, err = sign("--shard", "1"); err != nil || s.Shard != 1 || s.Kind != "transfer" {
 		t.Fatalf("--shard 1: %+v %v", s, err)
@@ -730,16 +726,16 @@ func TestDestinationObservationNeverClaimsArrival(t *testing.T) {
 func TestQuoteRejectsUnknownShard(t *testing.T) {
 	f := newFixture(t, 2)
 	for _, s := range []uint64{0, 3, 1 << 32, ^uint64(0)} {
-		if _, err := f.platform.Quote(s, account.Transaction{Kind: account.KindTransfer}); err == nil {
+		if _, err := f.platform.Quote(s, account.Transaction{Kind: account.KindTransfer, Payload: &account.TransferPayload{}}); err == nil {
 			t.Fatalf("shard %d quoted", s)
 		}
 	}
-	if q, err := f.platform.Quote(1, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err != nil || q != assetcap.Units(^uint64(0)) {
+	if q, err := f.platform.Quote(1, account.Transaction{Kind: account.KindCall, Payload: &account.CallPayload{GasLimit: ^uint64(0)}}); err != nil || q != assetcap.Units(^uint64(0)) {
 		t.Fatal(q, err)
 	}
 	// 128-bit fees: a 64-bit gas limit overflows only with a price of 2^65 or more.
 	f.platform.Shards[0].Fees.GasPrice = assetcap.AmountFromParts(2, 0)
-	if _, err := f.platform.Quote(1, account.Transaction{Kind: account.KindCall, GasLimit: ^uint64(0)}); err == nil {
+	if _, err := f.platform.Quote(1, account.Transaction{Kind: account.KindCall, Payload: &account.CallPayload{GasLimit: ^uint64(0)}}); err == nil {
 		t.Fatal("gas × price overflow quoted")
 	}
 }
@@ -767,8 +763,8 @@ func TestStakeCommands(t *testing.T) {
 	memberDir, seed := keystoreWith(t, "consensus")
 	// Shard 1 with elections, bound to the same chain, decodes registrations.
 	pid := bytes.Repeat([]byte{7}, 32)
-	elect, err := account.New(account.Config{Network: f.platform.Shards[0].Network, Signatures: gcked.Verifier{}, Verifier: noClaims{},
-		Shard: &account.ShardConfig{Platform: pid, ID: 1, Election: &account.ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: assetcap.Units(100)}}})
+	elect, err := account.New(account.Config{Network: f.platform.Shards[0].Network, Signatures: gcked.Verifier{},
+		Shard: &account.ShardConfig{Platform: pid, ID: 1, Election: &system.ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: assetcap.Units(100)}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -776,14 +772,41 @@ func TestStakeCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	signer := hex.EncodeToString(ed25519.NewKeyFromSeed(seed)[32:])
+	args := func(m map[string]any) map[string]any {
+		t.Helper()
+		if m["Kind"] != float64(account.KindCall) {
+			t.Fatal("expected call")
+		}
+		raw, _ := json.Marshal(m["Payload"])
+		var call account.CallPayload
+		if json.Unmarshal(raw, &call) != nil || call.Contract != system.Election.Address() || call.GasLimit != 0 {
+			t.Fatal("wrong election call")
+		}
+		var input struct {
+			Method string
+			Args   map[string]any
+		}
+		if json.Unmarshal(call.Input, &input) != nil || input.Method == "" {
+			t.Fatal("missing native method")
+		}
+		return input.Args
+	}
 	proved := func(m map[string]any) bool {
 		data, _ := json.Marshal(m)
 		var tx account.Transaction
-		if json.Unmarshal(data, &tx) != nil || tx.Candidate == nil || hex.EncodeToString(tx.Candidate.Member.Key.Bytes) != signer {
+		if json.Unmarshal(data, &tx) != nil {
 			return false
 		}
-		payload, err := tx.CandidatePayload()
-		if err != nil || (gcked.Verifier{}).Verify(context.Background(), tx.Candidate.Member.Key, account.CandidateDomain(f.platform.chain(1)), payload, tx.Candidate.Proof) != nil {
+		call, ok := tx.Native()
+		if !ok {
+			return false
+		}
+		candidate := call.Args.(*system.CandidatePayload).Candidate
+		if candidate == nil || hex.EncodeToString(candidate.Member.Key.Bytes) != signer {
+			return false
+		}
+		payload, err := call.CandidatePayload()
+		if err != nil || (gcked.Verifier{}).Verify(context.Background(), candidate.Member.Key, system.CandidateDomain(f.platform.chain(1)), payload, candidate.Proof) != nil {
 			return false
 		}
 		// The executing chain's own decoder checks both signatures.
@@ -798,16 +821,18 @@ func TestStakeCommands(t *testing.T) {
 		check func(map[string]any) bool
 	}{
 		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--member-keystore", memberDir, "--amount", "100"}, "candidate", 1,
-			func(m map[string]any) bool { return proved(m) && m["Amount"] == "100" }},
+			func(m map[string]any) bool { return proved(m) && args(m)["Stake"] == "100" }},
 		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--member-keystore", memberDir, "--signer-key", strings.ToUpper(signer), "--amount", "100"}, "candidate", 1, proved},
 		{[]string{"delegate", "--shard", "2", "--candidate", cand, "--amount", "7"}, "delegate", 2,
-			func(m map[string]any) bool { return m["DstShard"] == nil && m["Amount"] == "7" }},
+			func(m map[string]any) bool {
+				return args(m)["ToShard"] == nil && args(m)["Amount"] == "7"
+			}},
 		{[]string{"delegate", "--shard", "2", "--dst-shard", "1", "--candidate", cand, "--amount", "7"}, "delegate", 5,
-			func(m map[string]any) bool { return m["DstShard"] == float64(1) }},
+			func(m map[string]any) bool { return args(m)["ToShard"] == float64(1) }},
 		{[]string{"unbond", "--shard", "1", "--candidate", cand, "--shares", "70000"}, "unbond", 1,
-			func(m map[string]any) bool { return m["Shares"] == "70000" }},
+			func(m map[string]any) bool { return args(m)["Shares"] == "70000" }},
 		{[]string{"redeem", "--shard", "1", "--candidate", cand, "--ticket", "3"}, "redeem", 1,
-			func(m map[string]any) bool { return m["Ticket"] == float64(3) }},
+			func(m map[string]any) bool { return args(m)["TicketID"] == float64(3) }},
 		{[]string{"resign", "--shard", "1"}, "resign", 1, func(map[string]any) bool { return true }},
 	} {
 		out, err := run(append(c.args, "--offline", "--platform", platformFile, "--nonce", "1")...)
@@ -815,7 +840,7 @@ func TestStakeCommands(t *testing.T) {
 		if err == nil {
 			err = json.Unmarshal([]byte(out), &s)
 		}
-		if err != nil || s.Kind != c.kind || s.Fee != assetcap.Units(c.fee) || !c.check(mustTx(t, s)) {
+		if err != nil || s.Kind != "call" || s.Operation != c.kind || s.Fee != assetcap.Units(c.fee) || !c.check(mustTx(t, s)) {
 			t.Fatalf("%v: %+v %v", c.args, s, err)
 		}
 	}
@@ -831,5 +856,34 @@ func TestStakeCommands(t *testing.T) {
 		if _, err := run(append(args, "--offline", "--platform", platformFile, "--nonce", "1")...); err == nil {
 			t.Fatalf("%v accepted", args)
 		}
+	}
+}
+
+func TestWaitForElectionMessage(t *testing.T) {
+	id := strings.Repeat("ab", 32)
+	p := system.Election.MustCall("Delegate", system.DelegatePayload{Candidate: assetcap.Address{8}, ToShard: account.ShardID(2), Amount: assetcap.Units(90)})
+	tx := account.Transaction{Shard: account.ShardID(1), Kind: account.KindCall, PublicKey: bytes.Repeat([]byte{1}, 32), Payload: p}
+	call, ok := tx.Native()
+	if !ok {
+		t.Fatal("expected delegate")
+	}
+	for _, status := range []string{system.StakeMinted, system.StakeCredited} {
+		t.Run(status, func(t *testing.T) {
+			result := system.StakeResult{Origin: 1, Voter: call.Sender(), Candidate: call.Target(), Amount: call.Amount(), Status: status}
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/shards/2/messages/"+id {
+					http.NotFound(w, r)
+					return
+				}
+				raw, _ := json.Marshal(result)
+				json.NewEncoder(w).Encode(map[string]any{"found": true, "output": raw})
+			}))
+			defer srv.Close()
+			g := Gateway{base: srv.URL, http: srv.Client()}
+			got, err := g.waitVote(context.Background(), id, call)
+			if err != nil || got.Status != status {
+				t.Fatalf("got %v: %v", got, err)
+			}
+		})
 	}
 }

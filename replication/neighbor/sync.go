@@ -61,6 +61,7 @@ type Peer struct {
 
 // Config bounds what one Sync fetches and trusts.
 type Config struct {
+	hub            *Hub
 	Self           uint64
 	SelfActivation uint64
 	Delay          uint64 // K, in global slots
@@ -149,13 +150,18 @@ type Sync struct {
 	mu    sync.Mutex
 	// ns is the neighbor set, replaced whole when a neighbor is adopted
 	// at run time (AddNeighbor, serialized by adding).
-	ns         atomic.Pointer[neighborSet]
-	adding     sync.Mutex
-	srcs       []source
-	stats      Stats
-	trust      Trust
-	confirmed  map[trustKey]trusted
-	trustStats TrustStats
+	ns     atomic.Pointer[neighborSet]
+	adding sync.Mutex
+	srcs   []source
+	stats  Stats
+	// Derived lists have no independent out root. Rebuild from the executing
+	// ledger on restart instead of accepting an unverified archive entry.
+	derived      map[listKey][][]byte
+	order        []listKey
+	derivedBytes int
+	trust        Trust
+	confirmed    map[trustKey]trusted
+	trustStats   TrustStats
 }
 
 // neighborSet is an immutable neighbor list with each neighbor's chain;
@@ -182,7 +188,7 @@ func New(ctx context.Context, c Config, v Verifier, store *Store, providers ...P
 	if e := c.defaults(); e != nil {
 		return nil, e
 	}
-	s := &Sync{c: c, v: v, store: store, trust: c.Trust, confirmed: map[trustKey]trusted{}}
+	s := &Sync{derived: make(map[listKey][][]byte), c: c, v: v, store: store, trust: c.Trust, confirmed: map[trustKey]trusted{}}
 	s.ns.Store(&neighborSet{chains: map[uint64]*chain{}, peers: map[uint64]Peer{}})
 	s.stats.ProviderFaults = map[string]uint64{}
 	for _, p := range providers {
@@ -606,35 +612,61 @@ func (s *Sync) List(ctx context.Context, shard uint64, id core.ID) ([][]byte, er
 	if e != nil {
 		return nil, e
 	}
-	root, ok := h.Out[s.c.Self]
-	if !ok {
+	if !h.Live[s.c.Self] {
 		if h.Height == 0 {
 			return nil, nil // genesis sends no messages
 		}
 		return nil, fmt.Errorf("shard %d block %x commits no list to %d", shard, id, s.c.Self)
 	}
+	if s.c.hub != nil {
+		l, err := s.c.hub.get(shard)
+		if err != nil {
+			return nil, err
+		}
+		items, hit, err := l.executedOutput(ctx, h, s.c.Self)
+		if err != nil {
+			return nil, fmt.Errorf("%w: local output: %v", ErrUnavailable, err)
+		}
+		s.count(func(st *Stats) {
+			if hit {
+				st.Hits++
+			} else {
+				st.Misses++
+			}
+		})
+		return items, nil
+	}
 	k := listKey{shard, id, s.c.Self}
-	if items, found, e := s.store.list(ctx, k); e == nil && found {
-		if r, e := s.v.OutRoot(h, s.c.Self, items); e == nil && bytes.Equal(r, root) {
+	s.mu.Lock()
+	cached, ok := s.derived[k]
+	s.mu.Unlock()
+	if ok {
+		s.count(func(st *Stats) { st.Hits++ })
+		return copyItems(cached), nil
+	}
+	if len(s.trust.Nodes) == 0 && len(s.sources()) == 0 {
+		items, found, err := s.store.list(ctx, k)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			if err = s.v.ValidateList(h, s.c.Self, items); err != nil {
+				return nil, err
+			}
+			s.rememberDerived(k, items)
 			s.count(func(st *Stats) { st.Hits++ })
 			return items, nil
 		}
-		s.store.dropList(k)
 	}
 	s.count(func(st *Stats) { st.Misses++ })
-	var out [][]byte
-	e = s.try(ctx, func(ctx context.Context, p Provider) error {
-		items, e := s.fetchList(ctx, p, h, root)
-		out = items
-		return e
-	})
-	if e != nil {
-		return nil, e
+	items, err := s.derivedList(ctx, h)
+	if err == nil {
+		err = s.store.putList(ctx, k, items)
 	}
-	if e := s.store.putList(ctx, k, out); e != nil {
-		return nil, e
+	if err == nil {
+		s.rememberDerived(k, items)
 	}
-	return out, nil
+	return items, err
 }
 
 func (s *Sync) count(fn func(*Stats)) {
@@ -647,7 +679,7 @@ func (s *Sync) count(fn func(*Stats)) {
 // root. Pages must agree on block, direction, page count and item count, and
 // arrive at their own index: mixing pages of fork blocks, reordering,
 // duplicating or dropping pages or items fails.
-func (s *Sync) fetchList(ctx context.Context, p Provider, h Header, root []byte) ([][]byte, error) {
+func (s *Sync) fetchList(ctx context.Context, p Provider, h Header) ([][]byte, error) {
 	var items [][]byte
 	var first Page
 	for i := uint32(0); ; i++ {
@@ -675,13 +707,11 @@ func (s *Sync) fetchList(ctx context.Context, p Provider, h Header, root []byte)
 	if uint32(len(items)) != first.Count {
 		return nil, fmt.Errorf("%w: list holds %d of %d items", ErrProvider, len(items), first.Count)
 	}
-	r, e := s.v.OutRoot(h, s.c.Self, items)
+	e := s.v.ValidateList(h, s.c.Self, items)
 	if e != nil {
 		return nil, fmt.Errorf("%w: %v", ErrProvider, e)
 	}
-	if !bytes.Equal(r, root) {
-		return nil, fmt.Errorf("%w: list does not match the out root of block %x", ErrProvider, h.ID)
-	}
+
 	return items, nil
 }
 
@@ -782,8 +812,12 @@ func (s *Sync) prefetch(ctx context.Context, shard uint64) error {
 	// list; after a reorg this reaches the fork point.
 	var todo []core.ID
 	for h, n := head, 0; n < s.c.Batch; n++ {
-		if _, has := h.Out[s.c.Self]; has {
-			if _, found, _ := s.store.list(ctx, listKey{shard, h.ID, s.c.Self}); found {
+		if h.Live[s.c.Self] {
+			k := listKey{shard, h.ID, s.c.Self}
+			s.mu.Lock()
+			_, found := s.derived[k]
+			s.mu.Unlock()
+			if found {
 				break
 			}
 			todo = append(todo, h.ID)
@@ -831,4 +865,81 @@ func (s *Sync) Stats() Stats {
 		out.ProviderFaults[k] = v
 	}
 	return out
+}
+
+// derivedList is used only for hash-reference blocks. Never accept an
+// unauthenticated provider's list: a full node uses its own executed ledger,
+// while a local verifier needs agreement from its configured full nodes.
+func (s *Sync) derivedList(ctx context.Context, h Header) ([][]byte, error) {
+	if h.Height == 0 {
+		return nil, nil
+	}
+	if len(s.trust.Nodes) == 0 {
+		return nil, fmt.Errorf("%w: no executing ledger for shard %d", ErrUnavailable, h.Shard)
+	}
+	if err := s.confirm(ctx, h.Shard, h.Height, h.ID); err != nil {
+		return nil, err
+	}
+	var list [][]byte
+	var asked, agreed int
+	for _, p := range s.trust.Nodes {
+		if sp, ok := p.(scoped); ok && sp.shard != h.Shard {
+			continue
+		}
+		asked++
+		sub, cancel := context.WithTimeout(ctx, s.c.Timeout)
+		items, e := s.fetchList(sub, p, h)
+		cancel()
+		if e != nil {
+			if errors.Is(e, ErrProvider) {
+				s.fault(p)
+			}
+			continue
+		}
+		if agreed > 0 && !slices.EqualFunc(list, items, bytes.Equal) {
+			return nil, ErrTrustConflict
+		}
+		list = items
+		agreed++
+	}
+	if agreed < max(1, min(asked, s.trust.Quorum)) {
+		return nil, ErrUnavailable
+	}
+	return list, nil
+}
+
+func copyItems(items [][]byte) [][]byte {
+	out := make([][]byte, len(items))
+	for i, b := range items {
+		out[i] = bytes.Clone(b)
+	}
+	return out
+}
+func itemSize(items [][]byte) int {
+	n := 0
+	for _, b := range items {
+		n += len(b)
+	}
+	return n
+}
+func (s *Sync) rememberDerived(k listKey, items [][]byte) {
+	const limit = 16 << 20
+	n := itemSize(items)
+	if n > limit {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.derived[k]; ok {
+		return
+	}
+	for len(s.order) >= maxCachedLists || s.derivedBytes+n > limit {
+		old := s.order[0]
+		s.order = s.order[1:]
+		s.derivedBytes -= itemSize(s.derived[old])
+		delete(s.derived, old)
+	}
+	s.order = append(s.order, k)
+	s.derived[k] = copyItems(items)
+	s.derivedBytes += n
 }

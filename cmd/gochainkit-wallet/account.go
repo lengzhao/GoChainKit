@@ -26,6 +26,8 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/lengzhao/GoChainKit/model/system"
+
 	"net/http"
 	"os"
 	"strconv"
@@ -134,20 +136,20 @@ func (p *Platform) Quote(shard uint64, t account.Transaction) (assetcap.Amount, 
 		return assetcap.Amount{}, fmt.Errorf("shard %d not in platform (shards %v)", shard, p.ids())
 	}
 	f := ps.Fees
-	switch t.Kind {
-	case account.KindTransfer:
-		return f.Transfer, nil
-	case account.KindXTransfer:
+	if t.CrossTransfer() {
 		return f.CrossTransfer, nil
-	case account.KindDelegate:
-		if t.DstShard != nil {
+	}
+	if call, ok := t.Native(); ok {
+		if call.Method == "Delegate" && call.Destination() != nil {
 			return f.CrossTransfer, nil
 		}
 		return f.Transfer, nil
-	case account.KindCandidate, account.KindUnbond, account.KindRedeem, account.KindResign:
+	}
+	switch t.Kind {
+	case account.KindTransfer:
 		return f.Transfer, nil
 	case account.KindDeploy, account.KindCall:
-		q, err := f.gasPrice().MulUint64(t.GasLimit)
+		q, err := f.gasPrice().MulUint64(t.Gas())
 		if err != nil {
 			return assetcap.Amount{}, errors.New("gas × gas price overflows")
 		}
@@ -213,15 +215,17 @@ func (p *Platform) chain(s uint64) core.ID {
 
 // Signed is a signed transaction ready for submission.
 type Signed struct {
-	ID       string          `json:"id"`
-	Shard    uint64          `json:"shard"`
-	DstShard *uint64         `json:"dstShard,omitempty"`
-	Kind     string          `json:"kind"`
-	Fee      assetcap.Amount `json:"fee"`             // charged on Shard only (cap for contracts)
-	Amount   assetcap.Amount `json:"amount,omitzero"` // credited in full on DstShard for xtransfer
-	Nonce    uint64          `json:"nonce"`
-	Contract string          `json:"contract,omitempty"` // deploy: the contract's 32-byte address
-	Data     string          `json:"data"`               // base64 canonical transaction
+	MessageID string          `json:"messageID,omitempty"`
+	ID        string          `json:"id"`
+	Shard     uint64          `json:"shard"`
+	DstShard  *uint64         `json:"dstShard,omitempty"`
+	Kind      string          `json:"kind"`
+	Operation string          `json:"operation"`
+	Fee       assetcap.Amount `json:"fee"`             // charged on Shard only (cap for contracts)
+	Amount    assetcap.Amount `json:"amount,omitzero"` // credited in full on DstShard for xtransfer
+	Nonce     uint64          `json:"nonce"`
+	Contract  string          `json:"contract,omitempty"` // deploy: the contract's 32-byte address
+	Data      string          `json:"data"`               // base64 canonical transaction
 }
 
 // Gateway is a minimal client of `gochainkit-shard gateway`.
@@ -368,45 +372,42 @@ func (g *Gateway) Transaction(ctx context.Context, id string, s uint64) (TxStatu
 	return out, e
 }
 
-// Receipt is a confirmed transaction's receipt; Contract is set for deploy
-// and call transactions.
+// Receipt adds the canonical transaction location to the common execution receipt.
 type Receipt struct {
-	ID       string           `json:"id"`
-	Shard    uint64           `json:"shard"`
-	BlockID  string           `json:"blockId"`
-	Index    uint64           `json:"index,string"`
-	Transfer bool             `json:"transfer,omitempty"`
-	Contract *account.Receipt `json:"contract,omitempty"`
-	Raw      []byte           `json:"raw,omitempty"`
-	Result   any              `json:"result,omitempty"` // decoded call output (--result)
+	ID      string `json:"id"`
+	Shard   uint64 `json:"shard"`
+	BlockID string `json:"blockId"`
+	Index   uint64 `json:"index,string"`
+	account.Receipt
+	Result any `json:"result,omitempty"` // decoded call output (--result)
 }
 
 // decode sets Result from a successful call's output as type kind.
 func (r *Receipt) decode(kind string) error {
-	if kind == "" || r.Contract == nil || r.Contract.Status != account.StatusSuccess || r.Contract.Output == nil {
+	if kind == "" || r.Status != account.StatusSuccess || r.Output == nil {
 		return nil
 	}
 	var e error
 	switch kind {
 	case "int64":
 		var v int64
-		e = contract.DecodeOutput(r.Contract.Output, &v)
+		e = contract.DecodeOutput(r.Output, &v)
 		r.Result = v
 	case "uint64":
 		var v uint64
-		e = contract.DecodeOutput(r.Contract.Output, &v)
+		e = contract.DecodeOutput(r.Output, &v)
 		r.Result = v
 	case "string":
 		var v string
-		e = contract.DecodeOutput(r.Contract.Output, &v)
+		e = contract.DecodeOutput(r.Output, &v)
 		r.Result = v
 	case "bool":
 		var v bool
-		e = contract.DecodeOutput(r.Contract.Output, &v)
+		e = contract.DecodeOutput(r.Output, &v)
 		r.Result = v
 	case "bytes":
 		var v []byte
-		e = contract.DecodeOutput(r.Contract.Output, &v)
+		e = contract.DecodeOutput(r.Output, &v)
 		r.Result = hex.EncodeToString(v)
 	default:
 		return fmt.Errorf("--result %q not in int64|uint64|string|bool|bytes", kind)
@@ -425,13 +426,11 @@ func (g *Gateway) Receipt(ctx context.Context, id string, s uint64) (Receipt, er
 		return Receipt{}, e
 	}
 	out := Receipt{ID: in.ID, Shard: s, BlockID: in.BlockID, Index: in.Index}
-	if bytes.Equal(in.Data, account.TransferReceipt) {
-		out.Transfer = true
-	} else if r, e := account.DecodeReceipt(in.Data); e == nil {
-		out.Contract = &r
-	} else {
-		out.Raw = in.Data
+	r, err := account.DecodeReceipt(in.Data)
+	if err != nil {
+		return Receipt{}, err
 	}
+	out.Receipt = r
 	return out, nil
 }
 
@@ -482,10 +481,10 @@ func (w *Wallet) Sign(ctx context.Context, p *Platform, shard uint64, t account.
 	if _, ok := p.get(shard); !ok {
 		return Signed{}, fmt.Errorf("shard %d not in platform", shard)
 	}
-	if _, ok := p.get(deref(t.DstShard)); t.DstShard != nil && !ok {
-		return Signed{}, fmt.Errorf("destination shard %d not in platform", *t.DstShard)
+	if _, ok := p.get(deref(t.Destination())); t.Destination() != nil && !ok {
+		return Signed{}, fmt.Errorf("destination shard %d not in platform", *t.Destination())
 	}
-	if t.Kind == account.KindXTransfer && (t.DstShard == nil || !shardcap.Adjacent(shard, *t.DstShard)) {
+	if t.CrossTransfer() && (t.Destination() == nil || !shardcap.Adjacent(shard, *t.Destination())) {
 		return Signed{}, fmt.Errorf("cross-shard transfer requires a destination adjacent to shard %d", shard)
 	}
 	t.Shard = account.ShardID(shard)
@@ -501,21 +500,43 @@ func (w *Wallet) Sign(ctx context.Context, p *Platform, shard uint64, t account.
 	if e != nil {
 		return Signed{}, e
 	}
-	if t.Kind == account.KindDelegate && t.DstShard != nil && !shardcap.Adjacent(shard, *t.DstShard) {
+	if call, ok := t.Native(); ok && call.Method == "Delegate" && t.Destination() != nil && !shardcap.Adjacent(shard, *t.Destination()) {
 		return Signed{}, fmt.Errorf("cross-shard delegation requires a destination adjacent to shard %d", shard)
 	}
-	kinds := map[uint8]string{account.KindTransfer: "transfer", account.KindXTransfer: "xtransfer", account.KindDeploy: "deploy", account.KindCall: "call",
-		account.KindCandidate: "candidate", account.KindDelegate: "delegate", account.KindUnbond: "unbond", account.KindRedeem: "redeem", account.KindResign: "resign"}
-	return Signed{ID: hex.EncodeToString([]byte(tx.ID())), Shard: shard, DstShard: t.DstShard, Kind: kinds[t.Kind], Nonce: t.Nonce, Fee: t.Fee, Amount: t.Amount, Data: base64.StdEncoding.EncodeToString(data)}, nil
+	kind := map[uint8]string{account.KindTransfer: "transfer", account.KindDeploy: "deploy", account.KindCall: "call"}[t.Kind]
+	operation := kind
+	var amount assetcap.Amount
+	if p, ok := t.Payload.(*account.TransferPayload); ok {
+		amount = p.Amount
+
+	}
+	if call, ok := t.Native(); ok {
+		operation = strings.ToLower(call.Method[:1]) + call.Method[1:]
+		if call.Method == "Transfer" {
+			operation = "xtransfer"
+		}
+		if call.Method == "RegisterCandidate" {
+			operation = "candidate"
+		}
+		amount = call.Amount()
+	}
+	var messageID string
+	if operation == "xtransfer" || operation == "delegate" && t.Destination() != nil {
+		if platform, err := hex.DecodeString(p.Platform); err == nil && len(platform) == 32 {
+			id := shardcap.MessageID([32]byte(platform), shard, [32]byte([]byte(tx.ID())), 0)
+			messageID = hex.EncodeToString(id[:])
+		}
+	}
+	return Signed{MessageID: messageID, ID: hex.EncodeToString([]byte(tx.ID())), Shard: shard, DstShard: t.Destination(), Kind: kind, Operation: operation, Nonce: t.Nonce, Fee: t.Fee, Amount: amount, Data: base64.StdEncoding.EncodeToString(data)}, nil
 }
 
 // Transfer builds a transfer on the executing chain, or a cross-shard one
 // credited on chain dst when dst is set; to may be the sender itself.
 func (w *Wallet) Transfer(to assetcap.Address, amount, fee assetcap.Amount, nonce uint64, dst *uint64) account.Transaction {
 	if dst == nil {
-		return account.Transaction{Kind: account.KindTransfer, Nonce: nonce, To: to, Amount: amount, Fee: fee}
+		return account.Transaction{Kind: account.KindTransfer, Nonce: nonce, Fee: fee, Payload: &account.TransferPayload{To: to, Amount: amount}}
 	}
-	return account.Transaction{Kind: account.KindXTransfer, DstShard: account.ShardID(*dst), Nonce: nonce, To: to, Amount: amount, Fee: fee}
+	return account.Transaction{Kind: account.KindCall, Nonce: nonce, Fee: fee, Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: *dst, To: to, Amount: amount})}
 }
 
 // Deploy builds a deployment of pkg on chain shard and returns its code
@@ -538,7 +559,7 @@ func (w *Wallet) Deploy(p *Platform, shard uint64, pkg []byte, gas uint64, fee a
 	if e != nil {
 		return account.Transaction{}, assetcap.Address{}, e
 	}
-	return account.Transaction{Kind: account.KindDeploy, Nonce: nonce, Code: code, GasLimit: gas, Fee: fee}, addr, nil
+	return account.Transaction{Kind: account.KindDeploy, Nonce: nonce, Fee: fee, Payload: &account.DeployPayload{Code: code, GasLimit: gas}}, addr, nil
 }
 
 // Call builds a call of function on contract with typed args.
@@ -547,7 +568,7 @@ func (w *Wallet) Call(c assetcap.Address, function string, args []any, gas uint6
 	if e != nil {
 		return account.Transaction{}, e
 	}
-	return account.Transaction{Kind: account.KindCall, Nonce: nonce, To: c, Input: in, GasLimit: gas, Fee: fee}, nil
+	return account.Transaction{Kind: account.KindCall, Nonce: nonce, Fee: fee, Payload: &account.CallPayload{Contract: c, Input: in, GasLimit: gas}}, nil
 }
 
 // parseArg reads one typed contract argument: int64:-5, uint64:7, string:hi,
@@ -827,7 +848,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		case given["term"]:
 			path += fmt.Sprintf("/terms/%d", *term)
 		case *message != "":
-			path += "/messages/" + *message
+			path = strings.TrimSuffix(path, "/election") + "/messages/" + *message
 		}
 		var out json.RawMessage
 		if e := gw.do(ctx, "GET", path, nil, &out); e != nil {
@@ -941,9 +962,18 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			// The member's proof binds the final shard, nonce and account;
 			// the account signature then covers it.
 			t.Shard, t.PublicKey = account.ShardID(shard), w.Key
-			if e := t.SignCandidate(ctx, member, p.chain(shard)); e != nil {
+			call, ok := t.Native()
+			if !ok {
+				return fmt.Errorf("invalid candidate call")
+			}
+			if e := call.SignCandidate(ctx, member, p.chain(shard)); e != nil {
 				return e
 			}
+			payload, e := call.Encode()
+			if e != nil {
+				return e
+			}
+			t.Payload = &payload
 		}
 		signed, e := w.Sign(ctx, p, shard, t)
 		if e != nil {
@@ -1032,12 +1062,20 @@ func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, observe 
 		return e
 	}
 	var dst *DestinationObservation
-	if wait && t.DstShard != nil {
-		st, e := gw.Account(ctx, *t.DstShard, t.To)
-		if e != nil {
-			return fmt.Errorf("destination shard %d: %w", *t.DstShard, e)
+	call, native := t.Native()
+	vote := native && call.Method == "Delegate" && call.Destination() != nil
+	if wait && vote {
+		if id, err := hex.DecodeString(signed.MessageID); err != nil || len(id) != 32 {
+			return fmt.Errorf("invalid vote message ID")
 		}
-		dst = newObservation(*t.DstShard, t.To, t.Amount, st.Balance)
+	}
+	if wait && t.CrossTransfer() {
+		target, amount := call.Target(), call.Amount()
+		st, e := gw.Account(ctx, *t.Destination(), target)
+		if e != nil {
+			return fmt.Errorf("destination shard %d: %w", *t.Destination(), e)
+		}
+		dst = newObservation(*t.Destination(), target, amount, st.Balance)
 	}
 	a, e := gw.Submit(ctx, signed)
 	if e != nil {
@@ -1056,6 +1094,15 @@ func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, observe 
 		return e
 	}
 	out := map[string]any{"submitted": signed, "receipt": r}
+	if vote {
+		vctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), observe)
+		defer cancel()
+		v, err := gw.waitVote(vctx, signed.MessageID, call)
+		if err != nil {
+			return err
+		}
+		out["vote"] = v
+	}
 	if dst != nil {
 		// S6: follow the transfer by origin and transaction ID. A gateway
 		// without the endpoint gets the unverified balance observation.
@@ -1074,6 +1121,36 @@ func submit(ctx context.Context, gw *Gateway, signed Signed, wait bool, observe 
 		}
 	}
 	return print(out)
+}
+
+// A delegation can mint shares or return principal to the voter. Neither
+// outcome is a transfer to the candidate account.
+func (g *Gateway) waitVote(ctx context.Context, id string, call system.Invocation) (system.StakeResult, error) {
+	path := fmt.Sprintf("/v1/shards/%d/messages/%s", *call.Destination(), id)
+	for {
+		var v struct {
+			Found  bool
+			Output []byte
+		}
+		if err := g.do(ctx, "GET", path, nil, &v); err != nil {
+			return system.StakeResult{}, err
+		}
+		if v.Found {
+			var r system.StakeResult
+			if err := json.Unmarshal(v.Output, &r); err != nil {
+				return r, err
+			}
+			if r.Origin != *call.Shard || r.Voter != call.Sender() || r.Candidate != call.Target() || r.Amount != call.Amount() || (r.Status != system.StakeMinted && r.Status != system.StakeCredited) {
+				return system.StakeResult{}, fmt.Errorf("inconsistent vote result for %s", id)
+			}
+			return r, nil
+		}
+		select {
+		case <-ctx.Done():
+			return system.StakeResult{}, fmt.Errorf("vote %s: %w", id, ctx.Err())
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
 }
 
 // Observation values of a DestinationObservation. Neither says the transfer
@@ -1214,45 +1291,48 @@ func memberSigner(ctx context.Context, dir, keyID, passwordEnv, want string) (si
 
 // stakeTransaction builds a vault transaction (validator-election.md).
 func stakeTransaction(command string, nonce uint64, dst *uint64, amount assetcap.Amount, candidate, memberID, signerKey, shares string, ticket uint64) (account.Transaction, error) {
-	t := account.Transaction{Nonce: nonce}
-	needCandidate := func() error {
-		c, e := wallet.ParseAddress(candidate)
-		if e != nil {
-			return fmt.Errorf("--candidate: %w", e)
+	t := account.Transaction{Kind: account.KindCall, Nonce: nonce}
+	var target assetcap.Address
+	if command == "delegate" || command == "unbond" || command == "redeem" {
+		var err error
+		if target, err = wallet.ParseAddress(candidate); err != nil {
+			return t, fmt.Errorf("--candidate: %w", err)
 		}
-		t.To = c
-		return nil
 	}
+	var args any
+	method := strings.ToUpper(command[:1]) + command[1:]
 	switch command {
 	case "candidate":
 		key, e := hex.DecodeString(signerKey)
 		if e != nil || len(key) != ed25519.PublicKeySize || memberID == "" || amount.IsZero() {
 			return t, errors.New("candidate needs --member-id, --signer-key (hex ed25519 public key) and --amount")
 		}
-		t.Kind, t.Amount = account.KindCandidate, amount
-		t.Candidate = &account.Candidate{Member: valcap.Member{ID: core.ID(memberID), Key: signcap.PublicKey{Algorithm: shard.KeyAlgorithm, Bytes: key}}}
+		method = "RegisterCandidate"
+		args = system.CandidatePayload{Stake: amount, Candidate: &system.Candidate{Member: valcap.Member{ID: core.ID(memberID), Key: signcap.PublicKey{Algorithm: shard.KeyAlgorithm, Bytes: key}}}}
 	case "delegate":
 		if amount.IsZero() {
 			return t, errors.New("--amount required")
 		}
-		t.Kind, t.Amount, t.DstShard = account.KindDelegate, amount, dst
-		return t, needCandidate()
+		args = system.DelegatePayload{Amount: amount, ToShard: dst, Candidate: target}
+
 	case "unbond":
 		q, e := assetcap.ParseAmount(shares)
 		if e != nil || q.IsZero() {
 			return t, errors.New("--shares must be a positive count of share units")
 		}
 		s := assetcap.SharesOf(q)
-		t.Kind, t.Shares = account.KindUnbond, &s
-		return t, needCandidate()
+		args = system.UnbondPayload{Shares: &s, Candidate: target}
+
 	case "redeem":
 		if ticket == 0 {
 			return t, errors.New("--ticket required")
 		}
-		t.Kind, t.Ticket = account.KindRedeem, ticket
-		return t, needCandidate()
+		args = system.RedeemPayload{TicketID: ticket, Candidate: target}
+
 	case "resign":
-		t.Kind = account.KindResign
+		args = struct{}{}
 	}
-	return t, nil
+	p, err := system.Election.Call(method, args)
+	t.Payload = &p
+	return t, err
 }

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math/bits"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -72,10 +73,12 @@ type Layout struct {
 	// PairMessages bounds the transfers of one ordered (origin, final
 	// destination) pair per slot; it fixes the worst-case list per edge.
 	PairMessages uint64
-	// Chains is the sparse activation table: every shard that exists or is
+	// Chains is mutable configuration only. Freeze moves it into a private
+	// snapshot for execution. The sparse activation table contains every shard that exists or is
 	// scheduled, keyed by its one-based ID. A shard absent here does not
 	// exist. Every non-root entry's parent is present and activates no later.
-	Chains map[uint64]Chain
+	Chains   map[uint64]Chain
+	snapshot *TopologySnapshot
 }
 
 // Chain is one entry of the activation table.
@@ -88,24 +91,44 @@ type Chain struct {
 	Genesis core.ID
 }
 
-// Clone deep-copies l.
+// Clone copies mutable configuration and shares only frozen snapshots.
 func (l *Layout) Clone() *Layout {
 	out := *l
-	out.Chains = make(map[uint64]Chain, len(l.Chains))
-	for k, v := range l.Chains {
-		out.Chains[k] = v
-	}
+	out.Chains = maps.Clone(l.Chains)
 	return &out
 }
+func (l *Layout) table() map[uint64]Chain {
+	if l.snapshot != nil {
+		return l.snapshot.chains
+	}
+	return l.Chains
+}
+
+// Freeze detaches the execution layout from its mutable configuration.
+func (l *Layout) Freeze() *Layout {
+	out := *l
+	if out.snapshot == nil {
+		out.snapshot = NewTopologySnapshot(l.Chains)
+	}
+	out.Chains = nil
+	return &out
+}
+func (l *Layout) SameTopology(other *Layout) bool {
+	if l.snapshot != nil || other.snapshot != nil {
+		return l.snapshot == other.snapshot
+	}
+	return maps.Equal(l.Chains, other.Chains)
+}
+func (l *Layout) Start(id uint64) uint64 { return l.table()[id].Activation }
 
 // Activation returns the activation slot of shard id.
 func (l *Layout) Activation(id uint64) (uint64, bool) {
-	c, ok := l.Chains[id]
+	c, ok := l.table()[id]
 	return c.Activation, ok
 }
 
 // Genesis returns the genesis block ID of shard id.
-func (l *Layout) Genesis(id uint64) core.ID { return l.Chains[id].Genesis }
+func (l *Layout) Genesis(id uint64) core.ID { return l.table()[id].Genesis }
 
 // ValidateTable checks the tree shape of an activation table: no shard zero,
 // root 1 at slot 0, every other shard's parent present and active no later.
@@ -131,18 +154,19 @@ func ValidateTable(t map[uint64]Chain) error {
 
 // Validate checks the layout's shape.
 func (l *Layout) Validate() error {
+
 	if l.Delay == 0 || l.PairMessages == 0 {
 		return fmt.Errorf("shard layout: delay and pair quota must be positive")
 	}
-	if _, ok := l.Chains[l.Shard]; !ok {
+	if _, ok := l.table()[l.Shard]; !ok {
 		return fmt.Errorf("shard layout: shard %d missing from the activation table", l.Shard)
 	}
-	if e := ValidateTable(l.Chains); e != nil {
+	if e := ValidateTable(l.table()); e != nil {
 		return e
 	}
 	for d := range Directions {
 		n, ok := l.neighbor(d)
-		if ok && len(l.Chains[n].Genesis) != HashSize {
+		if ok && len(l.table()[n].Genesis) != HashSize {
 			return fmt.Errorf("shard layout: neighbor %d genesis must be %d bytes", n, HashSize)
 		}
 	}
@@ -151,12 +175,13 @@ func (l *Layout) Validate() error {
 
 // Binding is the canonical encoding of the consensus part of the layout.
 func (l *Layout) Binding() []byte {
-	out := []byte("gochainkit/shard/layout/v3\x00" + TopologyBinaryTree + "\x00")
+	out := []byte("gochainkit/shard/layout/v5\x00" + TopologyBinaryTree + "\x00")
 	out = append(out, l.Platform[:]...)
+	out = binary.BigEndian.AppendUint32(out, HeaderVersion)
 	out = binary.BigEndian.AppendUint64(out, l.Shard)
 	out = binary.BigEndian.AppendUint64(out, l.Delay)
 	out = binary.BigEndian.AppendUint64(out, l.PairMessages)
-	return binary.BigEndian.AppendUint64(out, l.Chains[l.Shard].Activation)
+	return binary.BigEndian.AppendUint64(out, l.table()[l.Shard].Activation)
 }
 
 func (l *Layout) neighbor(d int) (uint64, bool) {
@@ -164,13 +189,13 @@ func (l *Layout) neighbor(d int) (uint64, bool) {
 	if !ok {
 		return 0, false
 	}
-	_, ok = l.Chains[n]
+	_, ok = l.table()[n]
 	return n, ok
 }
 
 // Slot maps a local height of Shard to its global slot.
 func (l *Layout) Slot(height uint64) (uint64, error) {
-	s, carry := bits.Add64(height, l.Chains[l.Shard].Activation, 0)
+	s, carry := bits.Add64(height, l.table()[l.Shard].Activation, 0)
 	if carry != 0 {
 		return 0, fmt.Errorf("height %d overflows the global slot", height)
 	}
@@ -206,7 +231,7 @@ type Edge struct {
 // no edges.
 func (l *Layout) Edge(slot uint64, d int) Edge {
 	n, ok := l.neighbor(d)
-	self, other := l.Chains[l.Shard].Activation, l.Chains[n].Activation
+	self, other := l.table()[l.Shard].Activation, l.table()[n].Activation
 	if !ok || slot < self || slot < other {
 		return Edge{}
 	}
@@ -220,7 +245,7 @@ func (l *Layout) Edge(slot uint64, d int) Edge {
 
 // active reports whether shard i exists at slot.
 func (l *Layout) active(i uint64, slot uint64) bool {
-	c, ok := l.Chains[i]
+	c, ok := l.table()[i]
 	return ok && i != 0 && c.Activation <= slot
 }
 
@@ -280,10 +305,40 @@ type ReferenceSource interface {
 // D11): its layout and global slot and the verified messages it must credit,
 // in execution order (ascending neighbor ID, then list order). Builders,
 // validators, importers and replay derive it from the same header links.
+// PreparedMessage owns the decoded call. Its metadata contains no second
+// copy of the wire payload. Only the VM boundary needs a mutable input.
+type PreparedMessage struct {
+	meta Envelope
+	call Call
+	id   [HashSize]byte
+}
+
+func PrepareMessages(ms []Envelope) ([]PreparedMessage, error) {
+	out := make([]PreparedMessage, len(ms))
+	for i, m := range ms {
+		c, err := DecodeCall(m.Payload)
+		if err != nil {
+			return nil, err
+		}
+		m.Payload = nil
+		out[i] = PreparedMessage{meta: m, call: c, id: m.ID()}
+	}
+	return out, nil
+}
+func (p PreparedMessage) ID() [HashSize]byte       { return p.id }
+func (p PreparedMessage) Target() assetcap.Address { return p.call.Contract }
+func (p PreparedMessage) Unpack() (Envelope, Call) {
+	c := p.call
+	c.Input = bytes.Clone(c.Input)
+	return p.meta, c
+}
+
 type Block struct {
-	Layout  *Layout
-	Slot    uint64
-	Credits []Envelope
+	// Output is private to this execution, never shared by input cache entries.
+	Output *OutputBuilder
+	Layout *Layout
+	Slot   uint64
+	Inputs []PreparedMessage
 	// Faults maps each referenced neighbor onto the fault streak of the
 	// referenced block (NeighborHeader.Faults). Neighbors missing here are
 	// not referenced or their headers are not available to the builder.
@@ -307,20 +362,10 @@ type BlockContext interface {
 
 // Message envelope (cross-shard.md D9).
 
-// EnvelopeVersion is the only envelope version.
-const EnvelopeVersion = 3
+// EnvelopeVersion identifies the execution context, not a wire field.
+const EnvelopeVersion = 5
 
-// Kind selects the envelope payload. Unknown kinds are invalid.
-type Kind uint16
-
-// Payload kinds: KindTransfer carries a Transfer, KindCall a Call and
-// KindStake a Transfer whose To is the candidate whose vault receives Amount
-// for voter From (validator-election.md §4).
-const (
-	KindTransfer Kind = 1
-	KindCall     Kind = 2
-	KindStake    Kind = 4
-)
+const HeaderVersion = 3
 
 // MaxPayload bounds the payload of any envelope.
 const MaxPayload = 1024
@@ -329,7 +374,6 @@ const MaxPayload = 1024
 // Seq) identifies the message (ID); forwarding changes only NextHop.
 type Envelope struct {
 	Version  uint8
-	Kind     Kind
 	Platform [HashSize]byte
 	Origin   uint64         // shard that executed the user transaction
 	OriginTx [HashSize]byte // that transaction's ID
@@ -340,7 +384,7 @@ type Envelope struct {
 }
 
 // envelopeHeader is the encoded size without the payload bytes.
-const envelopeHeader = 1 + 2 + HashSize + 8 + HashSize + 4 + 8 + 8 + 4
+const envelopeHeader = 8 + HashSize + 4 + 8 + 4
 
 // ID is the message ID: sha256("gochainkit/shard/msg/v1\0" ‖ platform ‖
 // u64 origin ‖ originTx ‖ u32 seq). Wallets derive it from the source
@@ -360,7 +404,7 @@ func MessageID(platform [HashSize]byte, origin uint64, tx [HashSize]byte, seq ui
 	return id
 }
 
-// Validate checks version, kind, payload and endpoints.
+// Validate checks version, call payload and endpoints.
 func (m Envelope) Validate() error {
 	if m.Version != EnvelopeVersion {
 		return fmt.Errorf("envelope version %d unsupported", m.Version)
@@ -371,72 +415,73 @@ func (m Envelope) Validate() error {
 	if len(m.Payload) > MaxPayload {
 		return fmt.Errorf("envelope payload exceeds %d bytes", MaxPayload)
 	}
-	switch m.Kind {
-	case KindTransfer, KindStake:
-		if m.Seq != 0 {
-			return fmt.Errorf("a transfer is the only message of its transaction")
-		}
-		_, e := DecodeTransfer(m.Payload)
-		return e
-	case KindCall:
-		_, e := DecodeCall(m.Payload)
-		return e
-	case KindMembers:
-		// Governance travels one parent→child edge only.
-		if m.Dst>>1 != m.Origin {
-			return fmt.Errorf("member change must go from a parent to its child")
-		}
-		_, e := DecodeMemberChange(m.Payload)
-		return e
-	default:
-		return fmt.Errorf("envelope kind %d unknown", m.Kind)
+	if m.Seq >= MaxCallsPerTransaction {
+		return fmt.Errorf("message sequence exceeds transaction limit")
 	}
+	return validateCall(m.Payload)
 }
 
-// Encode is the canonical big-endian layout: u8 version ‖ u16 kind ‖
-// platform ‖ u64 origin ‖ originTx ‖ u32 seq ‖ u64 dst ‖ u64 nextHop ‖
-// u32 len ‖ payload.
+// WireMessage is invariant across hops. Layout v5 fixes the codec; platform
+// comes from the chain and routing depends on the current sending shard.
+type WireMessage struct {
+	Origin   uint64
+	OriginTx [HashSize]byte
+	Seq      uint32
+	Dst      uint64
+	Payload  []byte
+}
+
 func (m Envelope) Encode() []byte {
+	return WireMessage{m.Origin, m.OriginTx, m.Seq, m.Dst, m.Payload}.Encode()
+}
+
+func (m WireMessage) Encode() []byte {
 	out := make([]byte, 0, envelopeHeader+len(m.Payload))
-	out = append(out, m.Version)
-	out = binary.BigEndian.AppendUint16(out, uint16(m.Kind))
-	out = append(out, m.Platform[:]...)
+
 	out = binary.BigEndian.AppendUint64(out, m.Origin)
 	out = append(out, m.OriginTx[:]...)
 	out = binary.BigEndian.AppendUint32(out, m.Seq)
 	out = binary.BigEndian.AppendUint64(out, m.Dst)
-	out = binary.BigEndian.AppendUint64(out, m.NextHop)
 	out = binary.BigEndian.AppendUint32(out, uint32(len(m.Payload)))
 	return append(out, m.Payload...)
 }
 
-// DecodeEnvelope inverts Encode and validates the result.
-func DecodeEnvelope(data []byte) (Envelope, error) {
-	if len(data) < envelopeHeader {
-		return Envelope{}, fmt.Errorf("envelope too short")
+// DecodeEnvelope restores the hop context. Receipt readers use the original
+// sender (sender=0); neighbor readers supply the actual upstream shard.
+func checkEnvelopeLength(data []byte) error {
+	if len(data) < envelopeHeader || len(data) > envelopeHeader+MaxPayload || uint64(binary.BigEndian.Uint32(data[52:])) != uint64(len(data)-envelopeHeader) {
+		return fmt.Errorf("invalid message length")
 	}
-	var m Envelope
-	m.Version = data[0]
-	m.Kind = Kind(binary.BigEndian.Uint16(data[1:]))
-	p := data[3:]
-	copy(m.Platform[:], p)
-	p = p[HashSize:]
-	m.Origin = binary.BigEndian.Uint64(p)
-	copy(m.OriginTx[:], p[8:])
-	p = p[8+HashSize:]
-	m.Seq = binary.BigEndian.Uint32(p)
-	p = p[4:]
-	m.Dst = binary.BigEndian.Uint64(p)
-	m.NextHop = binary.BigEndian.Uint64(p[8:])
-	n := binary.BigEndian.Uint32(p[16:])
-	if uint64(n) != uint64(len(p)-20) {
-		return Envelope{}, fmt.Errorf("envelope payload length mismatch")
+	return nil
+}
+
+// ValidateRoute checks transport framing and direction without materializing
+// an envelope or copying its payload. Execution decodes the ordered input.
+func ValidateRoute(data []byte, sender, hop uint64) error {
+	if err := checkEnvelopeLength(data); err != nil {
+		return err
 	}
-	m.Payload = bytes.Clone(p[20:])
+	dst := binary.BigEndian.Uint64(data[44:])
+	origin := binary.BigEndian.Uint64(data)
+	if origin == 0 || dst == 0 || origin == dst || hop == 0 || NextHop(sender, dst) != hop || binary.BigEndian.Uint32(data[40:]) >= MaxCallsPerTransaction {
+		return fmt.Errorf("invalid message route or sequence")
+	}
+	return validateCall(data[envelopeHeader:])
+}
+func DecodeEnvelope(data []byte, platform [HashSize]byte, sender uint64) (Envelope, error) {
+	if err := checkEnvelopeLength(data); err != nil {
+		return Envelope{}, err
+	}
+	m := Envelope{Version: EnvelopeVersion, Platform: platform, Origin: binary.BigEndian.Uint64(data), Seq: binary.BigEndian.Uint32(data[40:]), Dst: binary.BigEndian.Uint64(data[44:]), Payload: bytes.Clone(data[envelopeHeader:])}
+	copy(m.OriginTx[:], data[8:40])
+	if sender == 0 {
+		sender = m.Origin
+	}
+	m.NextHop = NextHop(sender, m.Dst)
 	return m, m.Validate()
 }
 
-// Transfer is the KindTransfer payload: credit Amount to To on Dst.
+// Transfer is a binary system method argument: credit Amount to To on Dst.
 type Transfer struct {
 	From, To [32]byte
 	Amount   assetcap.Amount
@@ -468,11 +513,9 @@ func DecodeTransfer(data []byte) (Transfer, error) {
 	return t, nil
 }
 
-// Call is the KindCall payload: call Input (a contract EncodeCall value) on
-// the contract with address Contract on Dst, with Gas as its budget. The
-// source runtime fills Contract with the sending contract's own address and
-// has charged Gas to the sending transaction.
+// Call is the only message body. From is assigned by the source runtime.
 type Call struct {
+	From     [32]byte
 	Contract [32]byte
 	Gas      uint64
 	Input    []byte
@@ -482,106 +525,100 @@ type Call struct {
 const MaxCallsPerTransaction = 16
 
 // callHeader is the encoded Call size without the input.
-const callHeader = 32 + 8
+const callHeader = 64 + 8
 
-// Encode is Contract ‖ u64 Gas ‖ Input.
+// Encode is From ‖ Contract ‖ u64 Gas ‖ Input.
 func (c Call) Encode() []byte {
 	out := make([]byte, 0, callHeader+len(c.Input))
+	out = append(out, c.From[:]...)
 	out = append(out, c.Contract[:]...)
 	out = binary.BigEndian.AppendUint64(out, c.Gas)
 	return append(out, c.Input...)
 }
 
 // DecodeCall inverts Encode.
-func DecodeCall(data []byte) (Call, error) {
+func validateCall(data []byte) error {
 	if len(data) <= callHeader {
-		return Call{}, fmt.Errorf("invalid call payload")
+		return fmt.Errorf("invalid call payload")
+	}
+	if [32]byte(data) == ([32]byte{}) || [32]byte(data[32:]) == ([32]byte{}) {
+		return fmt.Errorf("call needs source and target contracts")
+	}
+	return nil
+}
+func DecodeCall(data []byte) (Call, error) {
+	if err := validateCall(data); err != nil {
+		return Call{}, err
 	}
 	var c Call
-	copy(c.Contract[:], data)
-	c.Gas = binary.BigEndian.Uint64(data[32:])
+	copy(c.From[:], data)
+	copy(c.Contract[:], data[32:])
+	c.Gas = binary.BigEndian.Uint64(data[64:])
 	c.Input = bytes.Clone(data[callHeader:])
-	if c.Gas == 0 {
-		return Call{}, fmt.Errorf("call gas must be positive")
-	}
+
 	return c, nil
 }
 
-// OutRoot commits the complete ordered list a block of source at global slot
-// sends to nextHop: sha256("gochainkit/shard/out/v2\0" ‖ platform ‖
-// u64 source ‖ u64 slot ‖ u64 nextHop ‖ u32 count ‖ (u32 len ‖ envelope)*).
-// The empty list has a root too; the block hash is not an input.
-func OutRoot(platform [HashSize]byte, source uint64, slot uint64, nextHop uint64, msgs []Envelope) []byte {
-	h := sha256.New()
-	h.Write([]byte("gochainkit/shard/out/v2\x00"))
-	h.Write(platform[:])
-	var n [28]byte
-	binary.BigEndian.PutUint64(n[0:], source)
-	binary.BigEndian.PutUint64(n[8:], slot)
-	binary.BigEndian.PutUint64(n[16:], nextHop)
-	binary.BigEndian.PutUint32(n[24:], uint32(len(msgs)))
-	h.Write(n[:])
-	for _, m := range msgs {
-		enc := m.Encode()
-		h.Write(binary.BigEndian.AppendUint32(nil, uint32(len(enc))))
-		h.Write(enc)
-	}
-	return h.Sum(nil)
+// OutputBuilder validates each outgoing hop before encoding. The same
+// immutable bytes feed the receipt and the direction bucket.
+type OutputBuilder struct {
+	counts map[pair]uint64
+	sizes  [Directions]uint64
+	Lists  [Directions][][]byte
 }
 
-// Outputs sorts the envelopes Shard emits at global slot (originated and
-// forwarded) into the three directions, keeping execution order. It rejects
-// envelopes of another platform, off their tree route or its activation
-// schedule, without a live edge to
-// their next hop, above the per-pair quota or above the edge limit.
-func (l *Layout) Outputs(slot uint64, msgs []Envelope) ([Directions][]Envelope, error) {
-	var out [Directions][]Envelope
-	counts := map[pair]uint64{}
-	for _, m := range msgs {
-		if e := m.Validate(); e != nil {
-			return out, e
-		}
-		if m.Platform != l.Platform {
-			return out, fmt.Errorf("envelope of another platform")
-		}
-		if e := l.checkHop(m, l.Shard, m.NextHop, slot); e != nil {
-			return out, e
-		}
-		if e := countPair(counts, m, l.PairMessages); e != nil {
-			return out, e
-		}
-		d := -1
-		for i := range Directions {
-			if e := l.Edge(slot, i); e.State != Absent && e.Neighbor == m.NextHop {
-				d = i
-				if uint64(len(out[i])) == e.Limit {
-					return out, fmt.Errorf("messages to shard %d exceed %d per slot", m.NextHop, e.Limit)
-				}
+func (b *OutputBuilder) direction(l *Layout, slot uint64, m Envelope) (int, error) {
+	if b.counts == nil {
+		b.counts = make(map[pair]uint64)
+	}
+	if e := m.Validate(); e != nil {
+		return 0, e
+	}
+	if m.Platform != l.Platform {
+		return 0, fmt.Errorf("envelope of another platform")
+	}
+	if e := l.checkHop(m, l.Shard, m.NextHop, slot); e != nil {
+		return 0, e
+	}
+	if e := countPair(b.counts, m, l.PairMessages); e != nil {
+		return 0, e
+	}
+	d := -1
+	for i := range Directions {
+		if e := l.Edge(slot, i); e.State != Absent && e.Neighbor == m.NextHop {
+			d = i
+			if b.sizes[i] == e.Limit {
+				return 0, fmt.Errorf("messages to shard %d exceed %d per slot", m.NextHop, e.Limit)
 			}
 		}
-		if d < 0 {
-			return out, fmt.Errorf("next hop %d is not a live neighbor of shard %d at slot %d", m.NextHop, l.Shard, slot)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("next hop %d is not a live neighbor of shard %d at slot %d", m.NextHop, l.Shard, slot)
+	}
+	b.sizes[d]++
+	return d, nil
+}
+func (b *OutputBuilder) Append(l *Layout, slot uint64, m Envelope) ([]byte, error) {
+	d, err := b.direction(l, slot, m)
+	if err != nil {
+		return nil, err
+	}
+	raw := m.Encode()
+	b.Lists[d] = append(b.Lists[d], raw)
+	return raw, nil
+}
+
+func (l *Layout) Outputs(slot uint64, msgs []Envelope) ([Directions][]Envelope, error) {
+	var out [Directions][]Envelope
+	var b OutputBuilder
+	for _, m := range msgs {
+		d, err := b.direction(l, slot, m)
+		if err != nil {
+			return out, err
 		}
 		out[d] = append(out[d], m)
 	}
 	return out, nil
-}
-
-// VerifyList checks that msgs are the complete list source sent to dst at
-// global slot, against the OutRoot in the source block's link toward dst.
-func VerifyList(platform [HashSize]byte, source uint64, slot uint64, dst uint64, root []byte, msgs []Envelope) error {
-	for _, m := range msgs {
-		if e := m.Validate(); e != nil {
-			return e
-		}
-		if m.Platform != platform || m.NextHop != dst {
-			return fmt.Errorf("envelope not addressed to shard %d", dst)
-		}
-	}
-	if !bytes.Equal(OutRoot(platform, source, slot, dst, msgs), root) {
-		return fmt.Errorf("message list does not match the source out root")
-	}
-	return nil
 }
 
 // Outbound is implemented by execution models emitting envelopes under the
