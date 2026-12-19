@@ -349,14 +349,17 @@ func offsetHostPort(a string, k int) (string, error) {
 // and p2p identity, and the process topology and hub lent under key.
 func NestedGraph(mf *Manifest, id uint64, dir string, ep Endpoint, key string) (map[string]any, error) {
 	sdir := filepath.Join(dir, "shards", fmt.Sprint(id))
-	p, e := shardGraph(mf, id, "", sdir, ep)
+	scope := graphScope{}
+	p, e := scope.shardGraph(mf, id, "", sdir, ep)
 	if e != nil {
 		return nil, e
 	}
-	if e := neighborGraph(p, mf, id, sdir, nil, nil, true); e != nil {
+	if e := scope.neighborGraph(p, mf, id, sdir, nil, nil, true); e != nil {
 		return nil, e
 	}
-	p["keys"] = plugin("keystore/encrypted-file", map[string]any{"directory": filepath.Join(dir, "keys")}, m("secret", "key-secret"))
+	for name, v := range processPlugins(dir, false) {
+		p[name] = v
+	}
 	p["neighbor-hub"] = plugin("shard/attached-hub", map[string]any{"key": key}, nil)
 	p["topology"] = plugin("shard/attached-topology", map[string]any{"key": key}, nil)
 	// The same plain JSON shapes a node config decodes to.
