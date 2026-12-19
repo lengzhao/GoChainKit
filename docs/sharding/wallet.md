@@ -1,6 +1,6 @@
-# 分片账户钱包（分片 07，账户 v8）
+# 分片账户钱包（分片 07，账户 v9）
 
-`gochainkit-wallet account` 是分片平台的账户钱包。按账户 v8（[protocol.md](protocol.md) D4）：每个分片都是独立的链，同一密钥在每条链上各有一个独立账户，余额、nonce 和合约状态互不相干。
+`gochainkit-wallet account` 是分片平台的账户钱包。按账户 v9（[protocol.md](protocol.md) D4）：每个分片都是独立的链，同一密钥在每条链上各有一个独立账户，余额、nonce 和合约状态互不相干。
 
 - 每笔交易都由用户显式指定执行链（`--shard`），跨片转账另外指定目的链（`--dst-shard`）。
 - 费用按执行链的费表报价。

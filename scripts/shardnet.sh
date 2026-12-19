@@ -17,6 +17,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}"
 DIR=${SHARDNET_DIR:-$ROOT/data/shardnet}
 BIN=${SHARDNET_BIN:-$(dirname "$DIR")/shardnet-bin}
 export GOCHAINKIT_KEYSTORE_PASSWORD=${GOCHAINKIT_KEYSTORE_PASSWORD:-development-only-change-me}
@@ -89,8 +90,8 @@ cmd_status() {
 	while read -r m d c a; do
 		local pid height head
 		pid=$(pid_of "$d" || echo -)
-		read -r height head < <(curl -fsS --max-time 1 "$a/v1/chain/head" 2>/dev/null | python3 -c 'import json,sys,base64
-r=json.load(sys.stdin); h=json.loads(base64.b64decode(r["data"]))["Header"]; print(h["Height"], r["id"][:16])' 2>/dev/null || echo "- -")
+		read -r height head < <(curl -fsS --max-time 1 "$a/v1/chain/head" 2>/dev/null | python3 -c 'import json,sys,base64,shard_wire
+r=json.load(sys.stdin); h=shard_wire.view(base64.b64decode(r["data"]))["Header"]; print(h["Height"], r["id"][:16])' 2>/dev/null || echo "- -")
 		printf '%-8s %-7s %-7s %s\n' "$m" "$pid" "$height" "$head"
 	done < <(members)
 }

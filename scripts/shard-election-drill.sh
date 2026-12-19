@@ -31,6 +31,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}"
 DIR=${DRILL_DIR:-$ROOT/data/election-drill}
 BIN="$DIR/bin"
 NETDIR="$DIR/net"
@@ -86,7 +87,7 @@ m=yaml.safe_load(open(sys.argv[1]))
 for s in m["shards"]:
     for v in s["members"]:
         if v["id"]==sys.argv[2]: print(base64.b64decode(v["key"]["bytes"]).hex())' "$NETDIR/platform.yaml" "$1"; }
-height() { curl -fsS "$GATEWAY/v1/shards/$1/chain/head" | python3 -c 'import json,sys,base64; b=json.loads(base64.b64decode(json.load(sys.stdin)["data"])); print(b["Header"]["Height"])'; }
+height() { curl -fsS "$GATEWAY/v1/shards/$1/chain/head" | python3 -c 'import json,sys,base64,shard_wire; b=shard_wire.view(base64.b64decode(json.load(sys.stdin)["data"])); print(b["Header"]["Height"])'; }
 wait_height() { # shard height
 	for _ in $(seq 600); do [ "$(height "$1" 2>/dev/null || echo 0)" -ge "$2" ] && return; sleep 1; done
 	die "shard $1 did not reach height $2"

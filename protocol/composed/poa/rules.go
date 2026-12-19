@@ -48,7 +48,7 @@ type Config struct {
 	// timestamp is ahead of the local clock. It is not part of the rule identity.
 	// Zero selects max(15, 2*SlotSeconds); valid values are 1..86400.
 	FutureDrift int64 `json:"futureDrift,omitempty"`
-	// EvidenceFile, if set, receives one JSON BlockEvidence per line.
+	// EvidenceFile, if set, receives a CBOR sequence of BlockEvidence records.
 	EvidenceFile string           `json:"evidenceFile,omitempty"`
 	Clock        func() time.Time `json:"-"`
 	// EmptyBlocks accepts deterministic empty blocks (composed.IsEmpty) in

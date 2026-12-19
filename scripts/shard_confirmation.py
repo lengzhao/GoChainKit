@@ -1,12 +1,12 @@
 """Read normal-path confirmations from a replica's validated shard chain."""
 import base64
-import json
+import shard_wire
 
 
 def confirmed(api, reply, get):
     seen, committee = set(), None
     while True:
-        block = json.loads(base64.b64decode(reply["data"]))
+        block = shard_wire.view(base64.b64decode(reply["data"]))
         header = block["Header"]
         height = header["Height"]
         if not height:
@@ -27,6 +27,6 @@ def confirmed(api, reply, get):
         if len(seen) >= 2 * count // 3 + 1:
             return height - 1, parent
         reply = get(api + "/v1/blocks/" + parent)
-        previous = json.loads(base64.b64decode(reply["data"]))["Header"]
+        previous = shard_wire.view(base64.b64decode(reply["data"]))["Header"]
         if reply["id"] != parent or previous["Height"] != height - 1 or previous["ChainID"] != header["ChainID"]:
             raise ValueError("broken ancestry while counting signatures")

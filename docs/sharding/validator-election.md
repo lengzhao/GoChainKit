@@ -63,7 +63,7 @@
 
 - 选举协议标识升级为 `+election/v4/…`，进入创世绑定，新旧节点无法组成同一网络；
 - 登记交易新增 `Candidate.Proof` 字段，旧钱包签出的登记交易会被拒绝；
-- 当前使用 [Election 原生合约](system-contracts.md) 的 Call，账户交易 ID 前缀为 tx/v8，账户签名域版本为 8。
+- 当前使用 [Election 原生合约](system-contracts.md) 的 Call，账户交易 ID 前缀为 tx/v9，账户签名域版本为 9。
 - 现有网络需要重新初始化才能启用。
 
 ## 实时排名与候补

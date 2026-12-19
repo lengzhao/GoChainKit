@@ -6,6 +6,7 @@ node, and temporarily partitions node3. Uses only the Python standard library.
 """
 import argparse
 import base64
+import shard_wire
 import json
 import os
 from pathlib import Path
@@ -73,7 +74,7 @@ def main():
         raise RuntimeError(f"Timeout: {label}; last error: {last}")
 
     def envelope(view):
-        return json.loads(base64.b64decode(view["data"]))
+        return shard_wire.view(base64.b64decode(view["data"]))
 
     def head(index, inside=False):
         view = wallet(index, "status") if inside else api(index, "/v1/chain/head")
@@ -209,11 +210,11 @@ def main():
         wait("original coinbase spend remains canonical", lambda: confirmed_on_all(signed["id"]))
 
         transaction = api(0, f"/v1/transactions/{txid}")
-        raw = json.loads(base64.b64decode(transaction["data"]))
-        signature = bytearray(base64.b64decode(raw["Inputs"][0]["Signature"]))
+        raw = shard_wire.loads(base64.b64decode(transaction["data"]))
+        signature = bytearray(raw["Inputs"][0]["Signature"])
         signature[0] ^= 1
-        raw["Inputs"][0]["Signature"] = base64.b64encode(signature).decode()
-        encoded = base64.b64encode(json.dumps(raw, separators=(",", ":")).encode()).decode()
+        raw["Inputs"][0]["Signature"] = bytes(signature)
+        encoded = base64.b64encode(shard_wire.dumps(raw)).decode()
         try:
             api(0, "/v1/transactions", {"data": encoded})
         except urllib.error.HTTPError as exc:

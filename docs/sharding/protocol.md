@@ -4,7 +4,7 @@
 
 分片只接收 v3 区块头。父、左、右三个方向各占 32 字节，无邻片和预热期使用全零值。源片执行结果由回执根绑定。目标片按引用的源块哈希准备消息，复用已解析的 Call，先执行跨片输入，再处理本地交易。没有本地交易的区块仍执行跨片输入。确认进度从普通出块签名推导。
 
-账户模型 v9 对三类交易使用统一回执。源片从回执建立可重建的本地消息索引，目标片仅保存状态、Gas 与输出。交易编码仍为 v8。启用新协议需新创世和新数据目录。
+账户模型 v10 对三类交易使用统一回执。源片从回执建立可重建的本地消息索引，目标片仅保存状态、Gas 与输出。交易编码为 v9。启用新协议需新创世和新数据目录。
 
 - [正常路径设计](2026-12-19-normal-path.md)和[流程图](flows.md)
 - [数据结构与字段推导](data-structures.md)和[跨片执行与查询](cross-shard.md)
@@ -21,7 +21,7 @@
 
 - [跨片执行与查询](cross-shard.md)说明每块如何取数、校验、转发和入账。
 - [代码差距与开发计划](development-plan.md)列出任务依赖、待定决策和验收条件。
-- 当前账户模型 v9 的准备、消费与查询规则见[交易准备和消息状态](data-structures.md#4-交易准备和消息状态)。[早期协议](protocol-v1.md)仅供查阅历史。
+- 当前账户模型 v10 的准备、消费与查询规则见[交易准备和消息状态](data-structures.md#4-交易准备和消息状态)。[早期协议](protocol-v1.md)仅供查阅历史。
 
 **核心约束**：每个槽位恰有一个规范块。从高度 K 开始，每个块引用全部邻片固定高度的规范块，并消费这些块发给自己的全部消息。源片改选时，引用旧块的分支随之失效。用户只提交一次交易，节点无需 Relay 或 Claim。
 
@@ -62,7 +62,7 @@ Header 增加按父、左子、右子固定顺序排列的引用向量，每方�
 
 ### 交易和查询
 
-账户交易 v8 只接受 Transfer、Deploy 和 Call。签名域为 `account/tx` v8，交易 ID 前缀为 `gochainkit/account/tx/v8`。签名绑定执行片创世 ID、交易类型、完整 Payload 和其他公共字段。见[数据结构](data-structures.md)和[原生系统合约](system-contracts.md)。
+账户交易 v9 只接受 Transfer、Deploy 和 Call。签名域为 `account/tx` v9，交易 ID 前缀为 `gochainkit/account/tx/v9`。签名绑定执行片创世 ID、交易类型、完整 Payload 和其他公共字段。见[数据结构](data-structures.md)和[原生系统合约](system-contracts.md)。
 
 分片网络要求 Shard 为正整数，网关按此字段转发。纯单链可省略 Shard 或显式使用 0，两者签名原文不同。Transfer 只在本片入账。跨片转账签名调用 CrossShard.Transfer，Args.DstShard 必须指定当前可用的直接邻片。投票委托的目标片从 Election.Delegate 的 Args.ToShard 读取。执行视图中的 DstShard 根据载荷派生。
 

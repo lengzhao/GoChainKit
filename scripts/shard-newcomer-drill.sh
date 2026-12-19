@@ -24,6 +24,7 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
+export PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}"
 DIR=${DRILL_DIR:-$ROOT/data/newcomer-drill}
 BIN="$DIR/bin"
 NETDIR="$DIR/net"
@@ -129,9 +130,9 @@ for s in m["shards"]:
     for v in s["members"]:
         if v["id"]==sys.argv[2]: print(base64.b64decode(v["key"]["bytes"]).hex())' "$NETDIR/platform.yaml" "$1"; }
 head_of() { # api-base -> "height id"
-	curl -fsS --max-time 2 "$1/v1/chain/head" | python3 -c 'import json,sys,base64; r=json.load(sys.stdin); print(json.loads(base64.b64decode(r["data"]))["Header"]["Height"], r["id"])'
+	curl -fsS --max-time 2 "$1/v1/chain/head" | python3 -c 'import json,sys,base64,shard_wire; r=json.load(sys.stdin); print(shard_wire.view(base64.b64decode(r["data"]))["Header"]["Height"], r["id"])'
 }
-height() { curl -fsS "$GATEWAY/v1/shards/$1/chain/head" | python3 -c 'import json,sys,base64; b=json.loads(base64.b64decode(json.load(sys.stdin)["data"])); print(b["Header"]["Height"])'; }
+height() { curl -fsS "$GATEWAY/v1/shards/$1/chain/head" | python3 -c 'import json,sys,base64,shard_wire; b=shard_wire.view(base64.b64decode(json.load(sys.stdin)["data"])); print(b["Header"]["Height"])'; }
 wait_height() { # shard height
 	for _ in $(seq 900); do [ "$(height "$1" 2>/dev/null || echo 0)" -ge "$2" ] && return; sleep 1; done
 	die "shard $1 did not reach height $2"
@@ -144,13 +145,13 @@ block_at() { curl -fsS "$1/v1/shards/$2/heights/$3" | python3 -c 'import json,sy
 # genesis member s1-v00 (empty blocks print "-").
 producers() {
 	python3 - "http://127.0.0.1:$API" "$1" "$2" <<'EOF2'
-import base64, json, sys, urllib.request
+import base64, json, sys, urllib.request, shard_wire
 api, lo, hi = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
 get = lambda p: json.load(urllib.request.urlopen(api + p))
 members = [f"s1-v{i:02d}" for i in range(4)]
 for h in range(1, hi + 1):
     bid = get(f"/v1/shards/1/heights/{h}")["ids"][0]
-    hdr = json.loads(base64.b64decode(get(f"/v1/shards/1/blocks/{bid}")["raw"]))["Header"]
+    hdr = shard_wire.view(base64.b64decode(get(f"/v1/shards/1/blocks/{bid}")["raw"]))["Header"]
     announcement = base64.b64decode(hdr["Committee"])[34:]
     if announcement:
         members = []
@@ -227,7 +228,7 @@ m1=$(member_ids members <<<"$t1")
 pass term1-lock "locked at height $mid: $m1"
 echo "-- restart the newcomer before its term"
 stop_pid "$NEW/node.pid"
-[ -e "$NEW/sealer-slot.json" ] && die "newcomer signed before its term"
+[ -e "$NEW/sealer-slot.cbor" ] && die "newcomer signed before its term"
 start_node "$NEW"
 wait_synced "http://$NEW_API"
 wait_height 1 $((TERM_SLOTS + 8))
@@ -274,17 +275,17 @@ synced "http://$NEW_API" || die "dropped newcomer stopped following"
 pass term2-drop "newcomer produced $in1 blocks in term 1 and 0 from height $((2 * TERM_SLOTS)); still at the members' head"
 echo "-- restart the dropped newcomer"
 stop_pid "$NEW/node.pid"
-slot_before=$(cat "$NEW/sealer-slot.json")
+slot_before=$(cksum < "$NEW/sealer-slot.cbor")
 start_node "$NEW"
 wait_synced "http://$NEW_API"
 rh=$(height 1)
 wait_height 1 $((rh + 10))
-[ "$(cat "$NEW/sealer-slot.json")" = "$slot_before" ] || die "dropped newcomer signed after restart"
+[ "$(cksum < "$NEW/sealer-slot.cbor")" = "$slot_before" ] || die "dropped newcomer signed after restart"
 synced "http://$NEW_API" || die "dropped newcomer lost the head after restart"
 pass restart-dropped "after restart: no signature (slot record unchanged $slot_before), head follows"
 
 echo "== 4b. impostor never signed"
-[ -e "$IMP/sealer-slot.json" ] && die "impostor signed: $(cat "$IMP/sealer-slot.json")"
+[ -e "$IMP/sealer-slot.cbor" ] && die "impostor signed"
 synced "http://$IMP_API" || die "impostor not following"
 total=$(awk '$2=="newcomer"' "$R/producers-term1-start.txt" "$R/producers-term1-2.txt" | sort -u | wc -l | tr -d ' ')
 pass impostor "same member ID with another key: no slot record, never signed; all $total newcomer blocks were accepted under the registered key"

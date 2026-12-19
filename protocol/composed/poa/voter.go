@@ -57,7 +57,7 @@ type VoterConfig struct {
 	// before each signature. Required for members; a restarted member never
 	// signs a double or surround vote against its own history.
 	LockFile string `json:"lockFile,omitempty"`
-	// EvidenceFile, if set, receives one JSON Evidence per line.
+	// EvidenceFile, if set, receives a CBOR sequence of Evidence records.
 	EvidenceFile string `json:"evidenceFile,omitempty"`
 	// Interval polls the local head (default 100ms); Rebroadcast resends the
 	// latest own vote so peers that missed it, e.g. across a healed

@@ -20,6 +20,7 @@ Per shard, for every member separately:
 the same blocks and receipt blocks.
 """
 import base64
+import shard_wire
 import hashlib
 import json
 from pathlib import Path
@@ -28,7 +29,7 @@ import urllib.request
 
 from shard_confirmation import confirmed
 
-TX_PREFIX = b"gochainkit/account/tx/v8\x00"
+TX_PREFIX = b"gochainkit/account/tx/v9\x00"
 
 
 def get(url):
@@ -37,7 +38,7 @@ def get(url):
 
 
 def env(reply):
-    return json.loads(base64.b64decode(reply["data"]))
+    return shard_wire.view(base64.b64decode(reply["data"]))
 
 
 def chain(api, lo):
