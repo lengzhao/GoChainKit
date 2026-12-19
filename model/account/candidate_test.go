@@ -18,7 +18,7 @@ import (
 // candidateTx is a registration of member for account name at the next
 // nonce, signed by the account only; mutate edits it before the account
 // signature, member signs the proof unless nil.
-func (c *govChain) candidateTx(name, member string, signer ed25519.PrivateKey, mutate func(*system.Invocation)) (core.Transaction, error) {
+func (c *electionChain) candidateTx(name, member string, signer ed25519.PrivateKey, mutate func(*system.Invocation)) (core.Transaction, error) {
 	c.t.Helper()
 	raw := registerTx(member, 1_000)
 	raw.Nonce, raw.Fee = c.nonce[name]+1, u(1)
@@ -87,7 +87,8 @@ func TestCandidateProof(t *testing.T) {
 	reject("account domain", tx, err, "invalid member proof")
 	// Tampering after the member signed, re-signed by the account.
 	for what, m := range map[string]func(*system.Invocation){
-		"member ID": func(r *system.Invocation) { r.Args.(*system.CandidatePayload).Candidate.Member.ID = "node-x" },
+		"destination": func(r *system.Invocation) { r.Args.(*system.CandidatePayload).ToShard = ShardID(4) },
+		"member ID":   func(r *system.Invocation) { r.Args.(*system.CandidatePayload).Candidate.Member.ID = "node-x" },
 		"member key": func(r *system.Invocation) {
 			r.Args.(*system.CandidatePayload).Candidate.Member.Key.Bytes = signerKey("b")[32:]
 		},
@@ -144,7 +145,7 @@ func TestCandidateProof(t *testing.T) {
 	if cs, ok, _ := system.ReadCandidate(context.Background(), c.state, c.addr("alice")); !ok || cs.Member.ID != "node-a" {
 		t.Fatalf("not registered: %+v", cs)
 	}
-	if _, err := c.run(0, tx); err == nil {
+	if _, err := c.run(tx); err == nil {
 		t.Fatal("replayed registration executed")
 	}
 	c.conserved()

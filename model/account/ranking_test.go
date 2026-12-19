@@ -12,7 +12,7 @@ import (
 )
 
 // Compare the bounded contract index against an independent full ranking.
-func (c *govChain) checkRanking() []system.Ranked {
+func (c *electionChain) checkRanking() []system.Ranked {
 	t := c.t
 	t.Helper()
 	ctx := context.Background()

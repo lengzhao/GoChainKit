@@ -365,8 +365,8 @@ func amountDelta(after, before assetcap.Amount) string {
 	return "-" + d.String()
 }
 
-// auditVotes finds every ReceiveStake envelope sent by src and follows it on dst.
-func auditVotes(ctx context.Context, src, dst *auditDB, srcShard uint64, platform [32]byte) ([]voteAudit, error) {
+// auditVotes finds registration and delegation messages on one directed edge.
+func auditVotes(ctx context.Context, src, dst *auditDB, srcShard, dstShard uint64, platform [32]byte) ([]voteAudit, error) {
 	var out []voteAudit
 	for h := 1; h < len(src.ids); h++ {
 		rs, e := src.receipts(uint64(h))
@@ -378,15 +378,15 @@ func auditVotes(ctx context.Context, src, dst *auditDB, srcShard uint64, platfor
 			if e != nil {
 				return nil, e
 			}
-			if len(ms) != 1 {
+			if len(ms) != 1 || ms[0].Dst != dstShard {
 				continue
 			}
 			m := ms[0]
 			method, args, e := system.Receiver(m)
-			if e != nil || method != system.ReceiveStake {
+			if e != nil || (method != system.ReceiveStake && method != system.ReceiveCandidate) {
 				continue
 			}
-			p, e := shardcap.DecodeTransfer(args)
+			p, _, e := system.DecodeStake(method, args)
 			if e != nil {
 				return nil, e
 			}
@@ -413,6 +413,9 @@ func auditVotes(ctx context.Context, src, dst *auditDB, srcShard uint64, platfor
 			res, found, e := system.ReadStakeResult(ctx, head, id)
 			if e != nil || !found {
 				return nil, fmt.Errorf("vote %s not recorded on the target: %v", va.Message[:16], e)
+			}
+			if res.Origin != srcShard || res.Candidate != p.To || res.Voter != p.From || res.Amount != p.Amount {
+				return nil, fmt.Errorf("election deposit %s does not match target result", va.Message[:16])
 			}
 			va.Status, va.Reason = res.Status, res.Reason
 			hc := sort(len(dst.ids), func(i int) bool {
@@ -665,7 +668,7 @@ func runAudit(ctx context.Context, args []string) error {
 				continue
 			}
 			src, dst := longest(dbs[s.ID]), longest(dbs[t.ID])
-			vs, e := auditVotes(ctx, src, dst, s.ID, mf.PlatformID())
+			vs, e := auditVotes(ctx, src, dst, s.ID, t.ID, mf.PlatformID())
 			if e != nil {
 				failures = append(failures, fmt.Sprintf("votes %d->%d: %v", s.ID, t.ID, e))
 			}

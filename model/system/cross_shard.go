@@ -18,9 +18,9 @@ type TransferArgs struct {
 }
 
 const (
-	Receive      = "Receive"
-	ReceiveStake = "ReceiveStake"
-	ApplyMembers = "ApplyMembers"
+	Receive          = "Receive"
+	ReceiveStake     = "ReceiveStake"
+	ReceiveCandidate = "ReceiveCandidate"
 )
 
 func (c SystemContract) Message(method string, args []byte) shard.Call {
@@ -48,10 +48,7 @@ func ReceiverCall(m shard.Envelope, call shard.Call) (string, []byte, error) {
 		if call.Contract != CrossShard.Address() {
 			return "", nil, fmt.Errorf("invalid transfer sender")
 		}
-	case ReceiveStake, ApplyMembers:
-		if string(name) == ApplyMembers && m.Origin != m.Dst>>1 {
-			return "", nil, fmt.Errorf("member change requires parent")
-		}
+	case ReceiveStake, ReceiveCandidate:
 		if call.Contract != Election.Address() {
 			return "", nil, fmt.Errorf("invalid election sender")
 		}
@@ -117,10 +114,8 @@ func (e *Engine) Deliver(ctx context.Context, st execution.Store, b *shard.Block
 		return zero, nil, err
 	}
 	switch method {
-	case ReceiveStake:
-		return e.creditStake(ctx, st, b, m, args)
-	case ApplyMembers:
-		return zero, nil, e.applyMembers(ctx, st, b, m, args)
+	case ReceiveStake, ReceiveCandidate:
+		return e.creditStake(ctx, st, b, m, method, args)
 	case Receive:
 		p, err := shard.DecodeTransfer(args)
 		if err != nil {

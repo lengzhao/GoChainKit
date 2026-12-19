@@ -339,10 +339,6 @@ type Block struct {
 	Layout *Layout
 	Slot   uint64
 	Inputs []PreparedMessage
-	// Faults maps each referenced neighbor onto the fault streak of the
-	// referenced block (NeighborHeader.Faults). Neighbors missing here are
-	// not referenced or their headers are not available to the builder.
-	Faults map[uint64]uint64
 	// Producer is the member ID that signed the block, nil for an empty
 	// block (Empty) and for drafts that are not built yet; View is the
 	// header's view. Elections reward producers and count the slots an

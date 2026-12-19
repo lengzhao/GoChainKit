@@ -72,9 +72,6 @@ type Manifest struct {
 	StateCommitment string    `yaml:"stateCommitment" json:"stateCommitment"`
 	Limits          Limits    `yaml:"limits" json:"limits"`
 	Contracts       Contracts `yaml:"contracts,omitempty" json:"contracts"`
-	// Governance enables stake voting over children and member recovery
-	// (2026-12-16-architecture.md §4); nil keeps static member sets.
-	Governance *Governance `yaml:"governance,omitempty" json:"governance,omitempty"`
 	// Election enables candidate vaults and term elections on every shard
 	// (validator-election.md); nil keeps member sets as they are.
 	Election *Election `yaml:"election,omitempty" json:"election,omitempty"`
@@ -99,18 +96,6 @@ type Management struct {
 	PublicitySlots uint64 `yaml:"publicitySlots,omitempty" json:"publicitySlots"`
 	// Fees is the initial fee table entry of every created shard.
 	Fees Fees `yaml:"fees,omitempty" json:"fees"`
-}
-
-// Governance configures stake voting on every shard. A parent's stakers
-// replace the members of a child whose referenced blocks end a streak of
-// FaultSlots fault empty blocks; the child switches ActivationDelay slots
-// after the deciding vote. RootMinStake is the root shard's stake threshold
-// (at least MinStake); the root's own members are never governed.
-type Governance struct {
-	MinStake        assetcap.Amount `yaml:"minStake" json:"minStake"`
-	RootMinStake    assetcap.Amount `yaml:"rootMinStake" json:"rootMinStake"`
-	FaultSlots      uint64          `yaml:"faultSlots" json:"faultSlots"`
-	ActivationDelay uint64          `yaml:"activationDelay" json:"activationDelay"`
 }
 
 // Election configures candidate vaults and term elections on every shard.
@@ -330,31 +315,9 @@ func (m *Manifest) Validate() error {
 	if n == 0 || n > 1<<16 {
 		return fail("shards need 1..65536 members")
 	}
-	if m.Election != nil && m.Governance != nil {
-		return fail("election and legacy governance are mutually exclusive")
-	}
-	if g := m.Governance; g != nil {
-		k := uint64(m.DelaySeconds / m.SlotSeconds)
-		if g.MinStake.IsZero() || g.RootMinStake.Less(g.MinStake) || g.FaultSlots == 0 || g.ActivationDelay <= k {
-			return fail("governance needs positive minStake and faultSlots, rootMinStake >= minStake and activationDelay above K=%d slots", k)
-		}
-		if n > shardcap.MaxMembers {
-			return fail("governed shards have at most %d members", shardcap.MaxMembers)
-		}
-	}
-	if el := m.Election; el != nil {
-		k := uint64(m.DelaySeconds / m.SlotSeconds)
-		if el.TermSlots/2 <= k || el.Seats == 0 || el.Seats > shardcap.MaxMembers || el.MinSelfStake.IsZero() || el.RootMinSelfStake.Less(el.MinSelfStake) {
-			return fail("election needs termSlots/2 above K=%d, 1..%d seats, positive minSelfStake and rootMinSelfStake >= minSelfStake", k, shardcap.MaxMembers)
-		}
-		if el.AbsencePPM > 1_000_000 {
-			return fail("absencePPM exceeds 1000000")
-		}
-		if _, err := el.RootMinSelfStake.MulUint64(assetcap.InitialShareRate); err != nil {
-			return fail("registration bond exceeds share capacity")
-		}
-		if n > shardcap.MaxMembers {
-			return fail("elected shards have at most %d genesis members", shardcap.MaxMembers)
+	if m.Election != nil {
+		if err := m.Election.Validate(m.Delay(), n); err != nil {
+			return fail("%v", err)
 		}
 	}
 	if m.Quorum <= 2*n/3 || m.Quorum > n {
@@ -618,4 +581,21 @@ func (m *Manifest) Register(s Shard) (*Manifest, error) {
 		return nil, e
 	}
 	return &out, nil
+}
+
+// Validate checks election rules before generating keys or loading a platform.
+func (el Election) Validate(k uint64, n int) error {
+	if el.TermSlots/2 <= k || el.Seats == 0 || el.Seats > shardcap.MaxMembers || el.MinSelfStake.IsZero() || el.RootMinSelfStake.Less(el.MinSelfStake) {
+		return fmt.Errorf("election needs termSlots/2 above K=%d, 1..%d seats, positive minSelfStake and rootMinSelfStake >= minSelfStake", k, shardcap.MaxMembers)
+	}
+	if el.AbsencePPM > 1_000_000 {
+		return fmt.Errorf("absencePPM exceeds 1000000")
+	}
+	if _, err := el.RootMinSelfStake.MulUint64(assetcap.InitialShareRate); err != nil {
+		return fmt.Errorf("registration bond exceeds share capacity")
+	}
+	if n > shardcap.MaxMembers {
+		return fmt.Errorf("elected shards have at most %d genesis members", shardcap.MaxMembers)
+	}
+	return nil
 }

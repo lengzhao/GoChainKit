@@ -143,3 +143,33 @@ func readCandidates(ctx context.Context, st getter) ([]assetcap.Address, error) 
 }
 
 var errVaultTotalOverflow = errors.New("vault total overflow")
+
+func readU64(ctx context.Context, st getter, k string) (uint64, error) {
+	v, ok, err := st.Get(ctx, k)
+	if err != nil || !ok {
+		return 0, err
+	}
+	if len(v) != 8 {
+		return 0, fmt.Errorf("corrupt election value %q", k)
+	}
+	return binary.BigEndian.Uint64(v), nil
+}
+func setU64(ctx context.Context, st store, k string, v uint64) error {
+	return st.Set(ctx, k, binary.BigEndian.AppendUint64(nil, v))
+}
+
+// Stakes are 16-byte amounts; absent means zero.
+func readAmount(ctx context.Context, st getter, k string) (assetcap.Amount, error) {
+	v, ok, err := st.Get(ctx, k)
+	if err != nil || !ok {
+		return assetcap.Amount{}, err
+	}
+	a, err := assetcap.AmountFromBytes(v)
+	if err != nil {
+		return assetcap.Amount{}, fmt.Errorf("corrupt election value %q", k)
+	}
+	return a, nil
+}
+func setAmount(ctx context.Context, st store, k string, v assetcap.Amount) error {
+	return st.Set(ctx, k, v.Bytes())
+}

@@ -172,7 +172,7 @@ func TestAmountCanonicalSigning(t *testing.T) {
 }
 
 // Records of the 64-bit format are corrupt for the 128-bit engine: an
-// account (8+8 bytes), the shard supply (3×8), a stake (8) and an escrow
+// account (8+8 bytes), the shard supply (3×8) and an escrow
 // (32+8). They are never reinterpreted.
 func TestLegacyRecordsRejected(t *testing.T) {
 	ctx := context.Background()
@@ -183,9 +183,6 @@ func TestLegacyRecordsRejected(t *testing.T) {
 	}
 	if _, err := ReadSupply(ctx, modeltest.Reader{supplyKey: make([]byte, 24)}); err == nil {
 		t.Fatal("legacy supply read")
-	}
-	if _, _, err := system.ReadStake(ctx, modeltest.Reader{"shard/gov/stake/" + string(a[:]): make([]byte, 8)}, a); err == nil {
-		t.Fatal("legacy stake read")
 	}
 	e := testEngine(t, "escrow")
 	rec := binary.BigEndian.AppendUint64(append([]byte(nil), a[:]...), 5)

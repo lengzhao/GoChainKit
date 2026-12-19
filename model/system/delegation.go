@@ -2,12 +2,14 @@ package system
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/model/execution"
 )
 
@@ -57,7 +59,7 @@ const (
 	StakeCredited = "credited"
 )
 
-// StakeResult is what a shard keeps for an executed inbound vote.
+// StakeResult is what a shard keeps for an executed inbound election deposit.
 type StakeResult struct {
 	Status    string           `json:"status"`
 	Origin    uint64           `json:"origin"`
@@ -69,11 +71,11 @@ type StakeResult struct {
 	Slot      uint64           `json:"slot"`
 }
 
-// creditStake executes one inbound vote: shares in the candidate's vault, or,
+// creditStake executes one inbound election deposit: shares in the candidate's vault, or,
 // when that fails, the principal to the voter's balance. It returns the
 // amount that entered the shard.
-func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m shardcap.Envelope, args []byte) (assetcap.Amount, []byte, error) {
-	p, err := shardcap.DecodeTransfer(args)
+func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m shardcap.Envelope, method string, args []byte) (assetcap.Amount, []byte, error) {
+	p, member, err := DecodeStake(method, args)
 	if err != nil {
 		return assetcap.Amount{}, nil, err
 	}
@@ -84,9 +86,14 @@ func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m
 	} else {
 		// A failed store write may already have changed the block view.
 		// Abort the block instead of also crediting the principal.
-		minted, err = depositInto(ctx, st, p.To, p.From, p.Amount)
+		if member != nil {
+			minted, err = e.register(ctx, st, p.From, *member, p.Amount, b.Slot)
+		} else {
+			minted, err = depositInto(ctx, st, p.To, p.From, p.Amount)
+		}
 		if err != nil {
-			if _, ok := err.(depositRejected); !ok {
+			var rejected depositRejected
+			if !errors.As(err, &rejected) {
 				return assetcap.Amount{}, nil, err
 			}
 		}
@@ -98,7 +105,7 @@ func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m
 			return assetcap.Amount{}, nil, err
 		}
 		if balance, err = balance.Add(p.Amount); err != nil {
-			return assetcap.Amount{}, nil, fmt.Errorf("inbound vote overflows the voter balance")
+			return assetcap.Amount{}, nil, fmt.Errorf("inbound election deposit overflows the voter balance")
 		}
 		if err := st.Set(ctx, execution.Key(p.From), execution.EncodeAccount(balance, nonce)); err != nil {
 			return assetcap.Amount{}, nil, err
@@ -115,4 +122,25 @@ func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m
 		return assetcap.Amount{}, nil, err
 	}
 	return p.Amount, data, nil
+}
+
+// DecodeStake reads an election deposit. Registration carries exactly one
+// member and always funds the sender's own vault.
+func DecodeStake(method string, args []byte) (shardcap.Transfer, *valcap.Member, error) {
+	if method == ReceiveStake {
+		p, err := shardcap.DecodeTransfer(args)
+		return p, nil, err
+	}
+	if method != ReceiveCandidate || len(args) <= shardcap.TransferSize {
+		return shardcap.Transfer{}, nil, fmt.Errorf("invalid election deposit")
+	}
+	p, err := shardcap.DecodeTransfer(args[:shardcap.TransferSize])
+	if err != nil {
+		return p, nil, err
+	}
+	ms, rest, err := shardcap.ReadMembers(args[shardcap.TransferSize:])
+	if err != nil || len(rest) != 0 || len(ms) != 1 || p.From != p.To {
+		return p, nil, fmt.Errorf("invalid candidate deposit")
+	}
+	return p, &ms[0], nil
 }

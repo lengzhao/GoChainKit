@@ -41,7 +41,7 @@ func TestPreparedNeighborInput(t *testing.T) {
 			t.Fatalf("reads %d want %d: %v", src.reads, want, err)
 		}
 		_, c := b.Inputs[0].Unpack()
-		if err != nil || !bytes.Equal(c.Input, []byte{7}) || b.Faults[1] != 0 || b.View != h.View {
+		if err != nil || !bytes.Equal(c.Input, []byte{7}) || b.View != h.View {
 			t.Fatal("shared mutable input", err)
 		}
 		c.Input[0] = 0
@@ -49,7 +49,7 @@ func TestPreparedNeighborInput(t *testing.T) {
 	}
 	b := read(2)
 	b.Inputs[0] = shard.PreparedMessage{}
-	b.Faults[1] = 10
+
 	h.View++
 	if read(2).Inputs[0].ID() != m.ID() {
 		t.Fatal("payload escaped")

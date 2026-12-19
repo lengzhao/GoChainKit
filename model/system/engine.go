@@ -17,9 +17,6 @@ type ShardConfig struct {
 	// independent of which shards exist (topology is dynamic, see Layout).
 	Platform []byte
 	ID       uint64
-	// Governance enables stake voting over this shard's children and the
-	// execution of member changes from its parent (governance.go).
-	Governance *GovernanceConfig `json:",omitempty"`
 	// Election enables candidate vaults and term elections (vault.go).
 	Election *ElectionConfig `json:",omitempty"`
 	// Management enables the shard management contract; root shard only.
@@ -46,8 +43,6 @@ func seqKey(prefix string, shard uint64) string {
 const supplyKey = "shard/supply"
 
 // Supply is a shard's cumulative cross-shard and fee flow since genesis.
-// Platform-wide: Σ balances + Σ stake + Σ Burned + Σ Out − Σ In = Σ genesis
-// allocations, where Σ stake is each shard's total stake (ReadStake).
 // Each total is a 16-byte amount.
 type Supply struct {
 	Out, In, Burned assetcap.Amount
@@ -80,11 +75,8 @@ func ReadSupply(ctx context.Context, s core.StateReader) (Supply, error) {
 
 func (e *Engine) Binding() string {
 	var version string
-	if g := e.governance(); g != nil {
-		version += "+governance/" + g.Binding()
-	}
 	if c := e.election(); c != nil {
-		version += "+election/v4/" + c.Binding()
+		version += "+election/v5/" + c.Binding()
 	}
 	if e.shard != nil && e.shard.Management != nil {
 		version += "+management/" + e.shard.Management.Binding()

@@ -56,7 +56,7 @@ func TestInboundStakeStoreFailureAborts(t *testing.T) {
 			} else {
 				st.readFail = k
 			}
-			_, data, err := e.creditStake(t.Context(), st, &shard.Block{Slot: 2}, shard.Envelope{Origin: 1}, transfer.Encode())
+			_, data, err := e.creditStake(t.Context(), st, &shard.Block{Slot: 2}, shard.Envelope{Origin: 1}, ReceiveStake, transfer.Encode())
 			if !errors.Is(err, st.fault) || data != nil || st.lockStore[execution.Key(owner)] != nil {
 				t.Errorf("key=%q write=%t: unexpected refund or missing error: %v", strings.Split(k, "\x00")[0], write, err)
 			}
@@ -103,7 +103,7 @@ func TestInboundStakeOverflowCreditsPrincipal(t *testing.T) {
 	e, st := vaultFixture(c)
 	st.lockStore[vaultTotalKey] = asset.MaxAmount.Bytes()
 	transfer := shard.Transfer{From: owner, To: c, Amount: asset.Units(10)}
-	_, data, err := e.creditStake(ctx, st, &shard.Block{Slot: 2}, shard.Envelope{Origin: 1}, transfer.Encode())
+	_, data, err := e.creditStake(ctx, st, &shard.Block{Slot: 2}, shard.Envelope{Origin: 1}, ReceiveStake, transfer.Encode())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,5 +114,26 @@ func TestInboundStakeOverflowCreditsPrincipal(t *testing.T) {
 	balance, _, err := execution.Read(ctx, st, owner)
 	if err != nil || balance != transfer.Amount || st.lockStore[vaultKey(c)] != nil || st.lockStore[holdingKey(c, owner)] != nil {
 		t.Fatalf("balance %v: %v", balance, err)
+	}
+}
+
+func TestInboundRegistrationFailures(t *testing.T) {
+	owner := asset.Address{2}
+	m := validator.Member{ID: "new", Key: signer.PublicKey{Algorithm: "ed25519", Bytes: make([]byte, 32)}}
+	p := shard.Transfer{From: owner, To: owner, Amount: asset.Units(1)}
+	args := shard.AppendMembers(p.Encode(), []validator.Member{m})
+	for _, k := range []string{vaultTotalKey, memberIDKey(m.ID), memberKeyKey(m.Key.Bytes, m.Key.Algorithm), candidateKey(owner), candidatesKey, vaultKey(owner), holdingKey(owner, owner)} {
+		e, st := vaultFixture(asset.Address{1})
+		st.writeFail = k
+		_, data, err := e.creditStake(t.Context(), st, &shard.Block{Slot: 2}, shard.Envelope{Origin: 1}, ReceiveCandidate, args)
+		if !errors.Is(err, st.fault) || data != nil || st.lockStore[execution.Key(owner)] != nil {
+			t.Fatalf("%q: write failure credited: %v", k, err)
+		}
+	}
+	p.To = asset.Address{3}
+	for _, bad := range [][]byte{nil, args[:len(args)-1], append(args, 1), shard.AppendMembers(p.Encode(), []validator.Member{m})} {
+		if _, _, err := DecodeStake(ReceiveCandidate, bad); err == nil {
+			t.Fatal("accepted malformed registration")
+		}
 	}
 }

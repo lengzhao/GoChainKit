@@ -11,7 +11,7 @@
 | 编号 | 合约与位置 | 可写方法或内部入口 | 只读方法 |
 |---|---|---|---|
 | 01 | [ShardManager](../../model/system/management.go)，根片 | CreateShard 校验费用、公示期、父片、成员和容量，写入登记 | GetShard、ListShards、GetCreateFee |
-| 02 | [Election](../../model/system/vault.go)，各片按配置启用 | RegisterCandidate、Delegate、Unbond、Redeem、Resign。另一种成员治理配置提供 Stake、Unstake、Vote | GetElection、GetTopN，限启用选举的链 |
+| 02 | [Election](../../model/system/vault.go)，各片按配置启用 | RegisterCandidate、Delegate、Unbond、Redeem、Resign | GetElection、GetTopN，限启用选举的链 |
 | 03 | [Treasury](../../model/system/native_treasury.go)，各片 | 区块执行自动计入手续费、建片销毁额和出块奖励。 | GetSupply |
 | 04 | [Governance](../../model/system/native_governance.go)，根片 | SetCreateFee 调整平台最低建片费 | GetParameters |
 | 05 | [CrossShard](../../model/system/cross_shard.go)，各片 | Transfer 扣款并发出消息，Receive 只接受验证后的跨片输入 | 按 MessageID 查询到账结果 |
@@ -38,9 +38,9 @@ flowchart TD
     S --> B[Treasury 记录资金变化并结算]
 ```
 
-[交易编解码](../../model/account/wire.go)对两种调用共用 `CallPayload{Contract, Input, GasLimit}`。原生调用的 Input 和其中的 Args 均为确定性 CBOR 字节串。内部只有 Method 和 Args 两个字段，方法名与地址一起确定参数布局。调用者由签名公钥推导。原生方法不经过 WASM，GasLimit 固定为 0，继续按操作收取固定费用，跨片转账和邻片委托使用跨片费率。普通 VM 调用仍按 Gas 计费。
+[交易编解码](../../model/account/wire.go)对两种调用共用 `CallPayload{Contract, Input, GasLimit}`。原生调用的 Input 和其中的 Args 均为确定性 CBOR 字节串。内部只有 Method 和 Args 两个字段，方法名与地址一起确定参数布局。调用者由签名公钥推导。原生方法不经过 WASM，GasLimit 固定为 0，继续按操作收取固定费用，跨片转账、邻片注册和委托使用跨片费率。普通 VM 调用仍按 Gas 计费。
 
-系统模块按地址和方法把 Args 解码成当前调用的参数，交易对象不再保存 Op 或参数副本。签名、交易 ID、网关、钱包和节点均使用同一份 v9 字节。两类合约写入同一份区块状态，有 VM 执行时共享区块日志。原生方法只返回业务输出，账户层统一生成 [Receipt](data-structures.md#receipt)，成功时按顺序附上出站消息。跨片 VM 消息不能替代本地签名调用系统合约，跨片委托由 Election.ReceiveStake 接收。
+系统模块按地址和方法把 Args 解码成当前调用的参数，交易对象不再保存 Op 或参数副本。签名、交易 ID、网关、钱包和节点均使用同一份 v9 字节。两类合约写入同一份区块状态，有 VM 执行时共享区块日志。原生方法只返回业务输出，账户层统一生成 [Receipt](data-structures.md#receipt)，成功时按顺序附上出站消息。跨片 VM 消息不能替代本地签名调用系统合约，跨片注册和委托由 Election 接收。
 
 ## 执行边界
 
@@ -83,14 +83,14 @@ sequenceDiagram
 |---|---|---|
 | CrossShard | CrossShard.Receive | 按源片签名账户、收款人及金额入账 |
 | Election | Election.ReceiveStake | 按投票人、候选人及本金执行委托 |
-| 父片 Election | 子片 Election.ApplyMembers | 按轮次、激活槽和名单更新成员 |
+| 邻片 Election | Election.ReceiveCandidate | 用付款人的本金和已授权出块身份在本片登记候选人 |
 | VM 合约 | 指定的 VM 合约 | 在源片支付的 Gas 预算内执行 |
 
 原生接收方法未注册为交易入口。引擎先验证引用和消息来源，在本片交易前依次消费，按 MessageID 防重并保存执行结果。钱包在签名时即可计算转账 ID，实际到账以目标片执行记录为准。无本地交易的区块仍处理输入。
 
 每笔调用的执行上下文持有一个 [Sender](../../model/execution/send.go)。原生合约和 VM 共用路由、Seq、每笔数量上限、分片对配额和跨片 Gas 预算。发送者身份由本地执行帧提供。Send 暂存消息并返回 ID，交易成功后统一提交配额、消息和源片索引。
 
-目标片通过同一个入口读取已解析 Call，检查消费记录，再按地址分发。原生接收方法包括 Receive、ReceiveStake 和 ApplyMembers。Election 仅返回业务输出，投票查询从 [MessageResult](data-structures.md#messageresult) 解码，无需单独的投票结果表。
+目标片通过同一个入口读取已解析 Call，检查消费记录，再按地址分发。原生接收方法包括 Receive、ReceiveStake 和 ReceiveCandidate。Election 仅返回业务输出，投票查询从 [MessageResult](data-structures.md#messageresult) 解码，无需单独的投票结果表。
 
 ## 例子 · 在根片创建 5 号片
 

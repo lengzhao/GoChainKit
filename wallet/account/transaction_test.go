@@ -18,7 +18,7 @@ func TestQuoteMatchesNativeMinimum(t *testing.T) {
 		args any
 		want uint64
 	}{
-		{"Stake", system.StakeArgs{}, 0}, {"Unstake", system.StakeArgs{}, 0}, {"Vote", system.VoteArgs{Child: &dst}, 0},
+		{"RegisterCandidate", system.CandidatePayload{}, 3}, {"RegisterCandidate", system.CandidatePayload{ToShard: &dst}, 7},
 		{"Delegate", system.DelegatePayload{}, 3}, {"Delegate", system.DelegatePayload{ToShard: &dst}, 7},
 	} {
 		tx := account.Transaction{Kind: account.KindCall, Payload: system.Election.MustCall(tc.name, tc.args)}

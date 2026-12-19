@@ -32,10 +32,10 @@ const MaxCandidateProof = 512
 // verifies on another shard or platform; the purpose keeps it apart from
 // blocks, votes and account transactions signed by the same key.
 func CandidateDomain(chain core.ID) signcap.Domain {
-	return signcap.Domain{Chain: chain, Purpose: "account/candidate", Version: "1"}
+	return signcap.Domain{Chain: chain, Purpose: "account/candidate", Version: "2"}
 }
 
-// CandidatePayload is what the member key signs: the executing shard, the
+// CandidatePayload is what the member key signs: the executing and target shards, the
 // registering account (sha256 of PublicKey), the registration's nonce and
 // the member's ID and key. The nonce is consumed by the registration, so a
 // proof registers once; a later registration of the same pair needs a new one.
@@ -48,7 +48,14 @@ func (t Invocation) CandidatePayload() ([]byte, error) {
 		shard = *t.Shard
 	}
 	sender := t.Sender()
-	out := append([]byte("gochainkit/candidate/v1\x00"), binary.BigEndian.AppendUint64(nil, shard)...)
+	out := append([]byte("gochainkit/candidate/v2\x00"), binary.BigEndian.AppendUint64(nil, shard)...)
+	// A remote authorization is specific to the destination. The signing
+	// domain and nonce still belong to the paying chain.
+	target := shard
+	if dst := t.Destination(); dst != nil {
+		target = *dst
+	}
+	out = binary.BigEndian.AppendUint64(out, target)
 	out = append(out, sender[:]...)
 	out = binary.BigEndian.AppendUint64(out, t.Nonce)
 	return shardcap.AppendMembers(out, []valcap.Member{t.Args.(*CandidatePayload).Candidate.Member}), nil
@@ -104,9 +111,9 @@ type CandidateState struct {
 // register records a candidate and its self-stake. An address registers
 // again, and a member ID or key is registered again, only after the former
 // candidacy fully exited (exited): nothing of the old vault carries over.
-func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t Invocation, slot uint64) (assetcap.Shares, error) {
-	if t.Amount() != e.election().MinSelfStake {
-		return assetcap.Shares{}, fmt.Errorf("self-stake %s must equal the registration bond %s", t.Amount(), e.election().MinSelfStake)
+func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, m valcap.Member, bond assetcap.Amount, slot uint64) (assetcap.Shares, error) {
+	if bond != e.election().MinSelfStake {
+		return assetcap.Shares{}, depositRejected{fmt.Errorf("self-stake %s must equal the registration bond %s", bond, e.election().MinSelfStake)}
 	}
 	old, again, err := readCandidate(ctx, st, c)
 	if err != nil {
@@ -117,13 +124,16 @@ func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t I
 			return assetcap.Shares{}, fmt.Errorf("candidate already registered: %w", err)
 		}
 	}
-	m := t.Args.(*CandidatePayload).Candidate.Member
-	for _, k := range memberKeys(m) {
+	keys := memberKeys(m)
+	for _, k := range keys {
 		v, ok, err := st.Get(ctx, k)
 		if err != nil {
 			return assetcap.Shares{}, err
 		}
 		if ok && !bytes.Equal(v, c[:]) {
+			if len(v) != len(c) {
+				return assetcap.Shares{}, fmt.Errorf("corrupt member index")
+			}
 			holder := assetcap.Address(v)
 			prev, found, err := readCandidate(ctx, st, holder)
 			if err != nil {
@@ -140,6 +150,19 @@ func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t I
 				}
 			}
 		}
+	}
+	// Finish all refundable checks before modifying either member index.
+	shares, err := e.election().bondShares()
+	if err != nil {
+		return assetcap.Shares{}, err
+	}
+	if err := addVaultTotal(ctx, st, bond, assetcap.Amount{}); err != nil {
+		if err == errVaultTotalOverflow {
+			return assetcap.Shares{}, depositRejected{err}
+		}
+		return assetcap.Shares{}, err
+	}
+	for _, k := range keys {
 		if err := st.Set(ctx, k, c[:]); err != nil {
 			return assetcap.Shares{}, err
 		}
@@ -156,7 +179,11 @@ func (e *Engine) register(ctx context.Context, st store, c assetcap.Address, t I
 			return assetcap.Shares{}, err
 		}
 	}
-	return depositInto(ctx, st, c, c, t.Amount())
+	v := Vault{Balance: bond, Total: shares}
+	if err := st.Set(ctx, vaultKey(c), v.encode()); err != nil {
+		return assetcap.Shares{}, err
+	}
+	return shares, setAmount(ctx, st, holdingKey(c, c), shares.Units())
 }
 
 // holds reports whether x and m share the member ID or the key.
@@ -175,24 +202,24 @@ func memberKeys(m valcap.Member) []string {
 // then the address, member ID and key stay bound to the old candidacy.
 func exited(ctx context.Context, st getter, c assetcap.Address, s CandidateState) error {
 	if s.Resigned == 0 {
-		return fmt.Errorf("candidate %x is standing", c[:8])
+		return depositRejected{fmt.Errorf("candidate %x is standing", c[:8])}
 	}
 	g, err := shardcap.ReadGoverned(ctx, st.Get)
 	if err != nil {
 		return err
 	}
 	if inRoster(g, s.Member) {
-		return fmt.Errorf("candidate %x is in the current or locked roster", c[:8])
+		return depositRejected{fmt.Errorf("candidate %x is in the current or locked roster", c[:8])}
 	}
 	v, err := readVault(ctx, st, c)
 	if err != nil {
 		return err
 	}
 	if !v.Pending.IsZero() {
-		return fmt.Errorf("candidate %x vault has %s shares in open withdrawal tickets", c[:8], v.Pending)
+		return depositRejected{fmt.Errorf("candidate %x vault has %s shares in open withdrawal tickets", c[:8], v.Pending)}
 	}
 	if !v.Total.IsZero() || !v.Balance.IsZero() {
-		return fmt.Errorf("candidate %x vault keeps %s active shares and balance %s", c[:8], v.Total, v.Balance)
+		return depositRejected{fmt.Errorf("candidate %x vault keeps %s active shares and balance %s", c[:8], v.Total, v.Balance)}
 	}
 	return nil
 }

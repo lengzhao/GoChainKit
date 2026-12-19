@@ -81,7 +81,6 @@ Go 没有内置的 `uint128`。建议由统一资产类型封装高低两个 `ui
 | 载体 | 旧 | 新 |
 | --- | --- | --- |
 | 账户状态值 | 8 字节余额 + 8 字节 nonce（16 字节） | 16 字节余额 + 8 字节 nonce（24 字节），状态根随之改变 |
-| 质押 `shard/gov/stake/*`、`shard/gov/total` | 8 字节 | 16 字节 |
 | 分片 `shard/supply`（Out、In、Burned） | 3×8 字节，按 2⁶³ 供应上限不检查溢出 | 3×16 字节，累计值逐项检查溢出，溢出时该块执行失败 |
 | 托管记录 | owner[32] ‖ u64 | owner[32] ‖ u128（48 字节） |
 | 交易 JSON `Amount`、`Fee` | JSON 数字 | 带引号的十进制最小单位。数字、前导零、符号、小数和越界值都会被拒绝 |
@@ -90,10 +89,10 @@ Go 没有内置的 `uint128`。建议由统一资产类型封装高低两个 `ui
 | 费表 `transfer`、`crossTransfer`、`gasPrice`，Gas 价格 | `uint64` | `Amount`。费用等于 Gas 数量乘单价，不再次缩放 |
 | 区块费用效果 `asset/fees/v1` | 8 字节 | `asset/fees/v2`，16 字节 |
 | 跨片 Transfer 载荷 | `from ‖ to ‖ u64`（72 字节） | `from ‖ to ‖ u128`（80 字节）。信封、OutRoot 和测试向量随之更新 |
-| 平台清单 | 版本 4，`platform/v4`，金额为整数 | 版本 5，`platform/v5`。`amount`、`createFee`、`fees.*`、`minStake`、`rootMinStake` 均为带引号十进制，YAML 中按文本严格解析。平台总分配上限从 2⁶³ 改为 2¹²⁸−1，协议最大发行量待定 |
+| 平台清单 | 版本 4，`platform/v4`，金额为整数 | 版本 5，`platform/v5`。`amount`、`createFee`、`fees.*`、`minSelfStake`、`rootMinSelfStake` 均为带引号十进制，YAML 中按文本严格解析。平台总分配上限从 2⁶³ 改为 2¹²⁸−1，协议最大发行量待定 |
 | PoW `initialReward` | `uint64` | `Amount`（字符串），减半使用 128 位右移 |
 | HTTP | `balance` 已是字符串 | 余额、转账跟踪 `amount`、费表和 bench `transferFee` 均为十进制字符串 |
-| 钱包与 CLI | `--amount`、`--fee`、`--balance`、`--create-fee` 为 `uint64` | 纯数字仍表示最小单位，所以数值单位不变。带 `coin` 后缀表示整币，例如 `1.25coin`；无后缀的小数直接拒绝。`balance` 输出同时给出 `balanceCoins`。`--governance` 和 `--fee` 中的金额按同一规则解析 |
+| 钱包与 CLI | `--amount`、`--fee`、`--balance`、`--create-fee` 为 `uint64` | 纯数字仍表示最小单位，所以数值单位不变。带 `coin` 后缀表示整币，例如 `1.25coin`；无后缀的小数直接拒绝。`balance` 输出同时给出 `balanceCoins`。`--election` 和 `--fee` 中的金额按同一规则解析 |
 
 保持原样：分片 ID、高度、槽位、届次、nonce 和 Gas 数量仍为 `uint64`。现有默认值不乘 10¹⁸，例如 `DefaultCreateFee` 仍为 1,000,000 个最小单位，测试账户余额仍为 10¹² 个最小单位。
 

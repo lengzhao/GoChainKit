@@ -11,14 +11,14 @@ import (
 )
 
 // at runs txs as the block of local slot h produced by member (nil: empty).
-func (c *govChain) at(h uint64, producer []byte, txs ...core.Transaction) {
+func (c *electionChain) at(h uint64, producer []byte, txs ...core.Transaction) {
 	c.t.Helper()
 	c.env.block.Slot, c.env.height = h, h
 	c.env.block.Producer, c.env.block.Empty = producer, producer == nil
 	c.ok(txs...)
 }
 
-func (c *govChain) term(n uint64) (system.TermSnapshot, bool) {
+func (c *electionChain) term(n uint64) (system.TermSnapshot, bool) {
 	c.t.Helper()
 	s, ok, err := system.ReadTerm(context.Background(), c.state, n)
 	if err != nil {
@@ -27,7 +27,7 @@ func (c *govChain) term(n uint64) (system.TermSnapshot, bool) {
 	return s, ok
 }
 
-func (c *govChain) governed() shardcap.Governed {
+func (c *electionChain) governed() shardcap.Governed {
 	c.t.Helper()
 	g, err := system.ReadGoverned(context.Background(), c.state)
 	if err != nil {
@@ -135,10 +135,6 @@ func TestTermSwitchOnEmptyBlocksWithoutFinality(t *testing.T) {
 	g = c.governed()
 	if g.Epoch != 1 || len(g.Members) != 1 || g.Pending != nil {
 		t.Fatalf("switch failed: %+v", g)
-	}
-	c.env = c.env.with(members(1, 2, 1, shardcap.MemberChange{Epoch: 2, Activation: 18, Members: newSet("parent", 1)}))
-	if _, err := c.run(0); err == nil {
-		t.Fatal("parent roster accepted")
 	}
 }
 

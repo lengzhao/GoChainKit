@@ -11,6 +11,7 @@ import (
 	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
@@ -24,9 +25,9 @@ var testElection = system.ElectionConfig{TermSlots: 100, Seats: 2, MinSelfStake:
 const fund = 1_000_000
 
 // electEngine is shard id with elections; names get fund each.
-func electEngine(t *testing.T, id uint64, cfg *system.ElectionConfig, names ...string) *govChain {
+func electEngine(t *testing.T, id uint64, cfg *system.ElectionConfig, names ...string) *electionChain {
 	t.Helper()
-	c := &govChain{t: t, keys: map[string]ed25519.PrivateKey{}, nonce: map[string]uint64{}}
+	c := &electionChain{t: t, keys: map[string]ed25519.PrivateKey{}, nonce: map[string]uint64{}}
 	var alloc []assetcap.Allocation
 	for _, n := range names {
 		c.keys[n] = staker(n)
@@ -39,12 +40,12 @@ func electEngine(t *testing.T, id uint64, cfg *system.ElectionConfig, names ...s
 	return c
 }
 
-func (c *govChain) addr(name string) assetcap.Address { return addrOf(c.keys[name]) }
+func (c *electionChain) addr(name string) assetcap.Address { return addrOf(c.keys[name]) }
 
 // ok runs txs as one block and fails the test on error.
-func (c *govChain) ok(txs ...core.Transaction) []core.Receipt {
+func (c *electionChain) ok(txs ...core.Transaction) []core.Receipt {
 	c.t.Helper()
-	r, err := c.run(0, txs...)
+	r, err := c.run(txs...)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -52,9 +53,9 @@ func (c *govChain) ok(txs ...core.Transaction) []core.Receipt {
 }
 
 // refused runs tx and expects a rejection mentioning want.
-func (c *govChain) refused(tx core.Transaction, want string) {
+func (c *electionChain) refused(tx core.Transaction, want string) {
 	c.t.Helper()
-	_, err := c.run(0, tx)
+	_, err := c.run(tx)
 	if d, ok := disposition(err); !ok || d != core.TransactionRejected || !strings.Contains(err.Error(), want) {
 		c.t.Fatalf("want rejection %q, got %v", want, err)
 	}
@@ -80,7 +81,7 @@ func redeemTx(to assetcap.Address, n uint64) Transaction {
 	return Transaction{Kind: KindCall, Payload: system.Election.MustCall("Redeem", system.RedeemPayload{Candidate: to, TicketID: n})}
 }
 
-func (c *govChain) vault(name string) system.Vault {
+func (c *electionChain) vault(name string) system.Vault {
 	c.t.Helper()
 	v, err := system.ReadVault(context.Background(), c.state, c.addr(name))
 	if err != nil {
@@ -88,7 +89,7 @@ func (c *govChain) vault(name string) system.Vault {
 	}
 	return v
 }
-func (c *govChain) holding(cand, owner string) system.Holding {
+func (c *electionChain) holding(cand, owner string) system.Holding {
 	c.t.Helper()
 	h, err := system.ReadHolding(context.Background(), c.state, c.addr(cand), c.addr(owner))
 	if err != nil {
@@ -96,11 +97,11 @@ func (c *govChain) holding(cand, owner string) system.Holding {
 	}
 	return h
 }
-func (c *govChain) balance(name string) assetcap.Amount {
+func (c *electionChain) balance(name string) assetcap.Amount {
 	c.t.Helper()
 	return c.balanceOf(c.addr(name))
 }
-func (c *govChain) balanceOf(a assetcap.Address) assetcap.Amount {
+func (c *electionChain) balanceOf(a assetcap.Address) assetcap.Amount {
 	c.t.Helper()
 	b, err := Balance(context.Background(), c.state, a)
 	if err != nil {
@@ -119,7 +120,7 @@ func eq[T interface{ Cmp(T) int }](t *testing.T, what string, got, want T) {
 
 // conserved checks Σ balances + Σ vault B + burned fees + out − in −
 // rewarded + slashed = genesis on one shard.
-func (c *govChain) conserved() {
+func (c *electionChain) conserved() {
 	c.t.Helper()
 	ctx := context.Background()
 	var total assetcap.Amount
@@ -341,7 +342,7 @@ func TestVaultShape(t *testing.T) {
 		}
 	}
 	plain := electEngine(t, 2, nil, "alice")
-	if _, err := plain.run(0, plain.tx("alice", registerTx("alice", 100))); err == nil {
+	if _, err := plain.run(plain.tx("alice", registerTx("alice", 100))); err == nil {
 		t.Fatal("vault transaction accepted without elections")
 	}
 }
@@ -399,13 +400,13 @@ func TestCrossShardVote(t *testing.T) {
 
 	// Replaying a consumed message invalidates the block.
 	dst.env = dst.env.with(ms[0])
-	if _, err := dst.run(0); err == nil || !strings.Contains(err.Error(), "already consumed") {
+	if _, err := dst.run(); err == nil || !strings.Contains(err.Error(), "already consumed") {
 		t.Fatalf("replay: %v", err)
 	}
 
 	// Platform conservation: both shards' balances, vaults, fees and flows.
 	var total assetcap.Amount
-	for _, c := range []*govChain{src, dst} {
+	for _, c := range []*electionChain{src, dst} {
 		s, _ := ReadSupply(ctx, c.state)
 		vt, _ := system.ReadVaultTotal(ctx, c.state)
 		total, _ = assetcap.Sum(total, vt, s.Burned, s.Out)
@@ -423,7 +424,7 @@ func TestCrossShardVoteNeighborsOnly(t *testing.T) {
 	src.refused(src.tx("voter", raw), "not a neighbor")
 }
 
-func (c *govChain) commit(st viewStore) {
+func (c *electionChain) commit(st viewStore) {
 	w, _ := st.View.Changes()
 	next := maps.Clone(c.state)
 	maps.Copy(next, w)
@@ -467,4 +468,56 @@ func TestFixedRegistrationBondAndFreeVotes(t *testing.T) {
 	c.refused(c.tx("a", unbondTx(a, u(1))), "retain registration bond")
 	eq(t, "locked shares", c.holding("a", "a").Active, assetcap.SharesOf(u(10000000)))
 	c.conserved()
+}
+
+// Registration is paid on the source. All outcomes, including rejected
+// deposits, settle on the target without a return message.
+func TestNeighborRegistrationSettlement(t *testing.T) {
+	src := electEngine(t, 4, nil, "alice", "bob")
+	dst := electEngine(t, 2, &testElection, "alice", "bob")
+	send := func(owner, member string, bond uint64) shardcap.Envelope {
+		t.Helper()
+		raw := registerTx(member, bond)
+		editArgs(&raw, func(p *system.CandidatePayload) { p.ToShard = ShardID(2) })
+		receipts := src.ok(src.tx(owner, raw))
+		ms, err := src.e.OutboundEnvelopes(receipts)
+		if err != nil || len(ms) != 1 || ms[0].Dst != 2 || !isReceiver(ms[0], system.ReceiveCandidate) {
+			t.Fatalf("registration messages: %+v, %v", ms, err)
+		}
+		return ms[0]
+	}
+	for _, tc := range []struct {
+		owner, member string
+		bond          uint64
+		status        string
+	}{
+		{"alice", "one", 1000, system.StakeMinted},
+		{"alice", "two", 1000, system.StakeCredited},
+		{"bob", "one", 1000, system.StakeCredited},
+		{"bob", "two", 999, system.StakeCredited},
+		{"bob", "two", 1000, system.StakeMinted},
+	} {
+		m := send(tc.owner, tc.member, tc.bond)
+		dst.env = dst.env.with(m)
+		dst.ok()
+		result, ok, err := system.ReadStakeResult(t.Context(), dst.state, m.ID())
+		if err != nil || !ok || result.Status != tc.status || result.Voter != src.addr(tc.owner) || result.Candidate != result.Voter || result.Amount != u(tc.bond) {
+			t.Fatalf("%+v: %+v %v", tc, result, err)
+		}
+		src.conserved()
+		dst.conserved()
+		if _, err := dst.run(); err == nil || !strings.Contains(err.Error(), "already consumed") {
+			t.Fatalf("replay: %v", err)
+		}
+	}
+	eq(t, "alice principal", dst.balance("alice"), u(fund+1000))
+	eq(t, "bob principal", dst.balance("bob"), u(fund+1999))
+	eq(t, "alice vault", dst.vault("alice").Balance, u(1000))
+	eq(t, "bob vault", dst.vault("bob").Balance, u(1000))
+	if got := len(dst.checkRanking()); got != 2 {
+		t.Fatalf("ranked %d", got)
+	}
+	raw := registerTx("other", 1000)
+	editArgs(&raw, func(p *system.CandidatePayload) { p.ToShard = ShardID(1) })
+	src.refused(src.tx("alice", raw), "not a neighbor")
 }

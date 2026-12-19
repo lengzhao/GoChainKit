@@ -96,6 +96,9 @@ func (w *Wallet) Sign(ctx context.Context, p *query.Platform, shard uint64, t ac
 	}
 	t.Shard = account.ShardID(shard)
 	chain := p.ChainID(shard)
+	if chain == "" {
+		return query.Signed{}, fmt.Errorf("missing signing chain for shard %d", shard)
+	}
 	if e := t.Sign(ctx, w.signer, chain); e != nil {
 		return query.Signed{}, e
 	}
@@ -107,8 +110,8 @@ func (w *Wallet) Sign(ctx context.Context, p *query.Platform, shard uint64, t ac
 	if e != nil {
 		return query.Signed{}, e
 	}
-	if native && call.Method == "Delegate" && dst != nil && !shardcap.Adjacent(shard, *dst) {
-		return query.Signed{}, fmt.Errorf("cross-shard delegation requires a destination adjacent to shard %d", shard)
+	if native && (call.Method == "Delegate" || call.Method == "RegisterCandidate") && dst != nil && !shardcap.Adjacent(shard, *dst) {
+		return query.Signed{}, fmt.Errorf("cross-shard election call requires a destination adjacent to shard %d", shard)
 	}
 	kind := map[uint8]string{account.KindTransfer: "transfer", account.KindDeploy: "deploy", account.KindCall: "call"}[t.Kind]
 	operation := kind
@@ -127,7 +130,7 @@ func (w *Wallet) Sign(ctx context.Context, p *query.Platform, shard uint64, t ac
 		amount = call.Amount()
 	}
 	var messageID string
-	if operation == "xtransfer" || operation == "delegate" && dst != nil {
+	if dst != nil {
 		if platform, err := hex.DecodeString(p.Platform); err == nil && len(platform) == 32 {
 			id := shardcap.MessageID([32]byte(platform), shard, [32]byte([]byte(tx.ID())), 0)
 			messageID = hex.EncodeToString(id[:])

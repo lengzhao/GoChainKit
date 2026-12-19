@@ -20,7 +20,6 @@ func TestMinimumFeeMatchesAdmission(t *testing.T) {
 		{"deploy", Transaction{Kind: KindDeploy, Payload: &DeployPayload{GasLimit: 11}}, 0, 55},
 		{"call", Transaction{Kind: KindCall, Payload: &CallPayload{GasLimit: 11}}, 0, 55},
 		{"override", Transaction{Kind: KindCall, Payload: &CallPayload{GasLimit: 11}}, 2, 22},
-		{"native free", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Stake", system.StakeArgs{})}, 0, 0},
 		{"native local", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Delegate", system.DelegatePayload{})}, 0, 3},
 		{"native routed", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Delegate", system.DelegatePayload{ToShard: &dst})}, 0, 7},
 	} {

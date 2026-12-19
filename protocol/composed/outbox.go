@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sync"
 
@@ -117,7 +116,6 @@ type inboundCache struct {
 func copyInput(b *shardcap.Block, l *shardcap.Layout, h Header) *shardcap.Block {
 	out := *b
 	out.Layout = l
-	out.Faults = maps.Clone(b.Faults)
 	out.Inputs = slices.Clone(b.Inputs)
 	out.Producer = bytes.Clone(h.Producer)
 	out.View = h.View
@@ -154,29 +152,16 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 		return copyInput(prev, l, h), nil
 	}
 	var lists [shardcap.Directions][]shardcap.Envelope
-	faults := map[uint64]uint64{}
 	for d, link := range h.NeighborRefs {
 		edge := l.Edge(slot, d)
 		// Genesis blocks send nothing; validateLinks checked the structure.
 		if edge.State != shardcap.Referencing || edge.Target == l.Start(edge.Neighbor) {
-			if edge.State == shardcap.Referencing {
-				faults[edge.Neighbor] = 0
-			}
 			continue
 		}
 		if p.cfg.References == nil {
 			return nil, fmt.Errorf("shard %d@%d: %w: no reference source", edge.Neighbor, edge.Target, shardcap.ErrUnavailable)
 		}
 		ref := core.ID(string(link[:]))
-		// The fault streak of the referenced block lets the model govern a
-		// child that stopped producing (2026-12-16-architecture.md §4).
-		if hs, ok := p.cfg.References.(shardcap.HeaderSource); ok {
-			nh, e := hs.Header(ctx, edge.Neighbor, ref)
-			if e != nil {
-				return nil, fmt.Errorf("shard %d block %x header: %w", edge.Neighbor, link[:], e)
-			}
-			faults[edge.Neighbor] = nh.Faults
-		}
 		items, e := p.cfg.References.List(ctx, edge.Neighbor, ref)
 		if e != nil {
 			return nil, fmt.Errorf("shard %d block %x list: %w", edge.Neighbor, link[:], e)
@@ -199,7 +184,7 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 		return nil, fmt.Errorf("slot %d: %d messages need forwarding, which this protocol version does not perform", slot, len(in.Forwards))
 	}
 	inputs, err := shardcap.PrepareMessages(in.Credits)
-	b := &shardcap.Block{Layout: l.Clone(), Slot: slot, Inputs: inputs, Faults: faults}
+	b := &shardcap.Block{Layout: l.Clone(), Slot: slot, Inputs: inputs}
 	if err != nil {
 		return nil, err
 	}

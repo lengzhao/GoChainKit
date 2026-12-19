@@ -79,14 +79,12 @@ Input 内的 Method 选择函数，Args 是下表对应的参数对象。合约�
 | 合约方法 | Args 字段与用途 | 推导与校验 |
 |---|---|---|
 | ShardManager.CreateShard | ID 新片编号、Activation 激活槽、Members 初始有序成员、Burn 销毁额 | Parent = ID >> 1，Right = ID & 1。Members 每项含成员 ID 与公钥 Key。Fee 和 Burn 分开计算 |
-| Election.RegisterCandidate | Candidate.Member 出块身份与公钥、Candidate.Proof 出块密钥同意书、Stake 自有质押 | 金库归属签名账户，出块密钥签名独立于账户签名 |
+| Election.RegisterCandidate | Candidate.Member 出块身份与公钥、Candidate.Proof 出块密钥同意书、Stake 自有质押、可选 ToShard 目标邻片 | 金库归属签名账户，出块密钥签名独立于账户签名 |
 | CrossShard.Transfer | DstShard 目标片、To 收款地址、Amount 金额 | 发起人从签名推导，目标片须为直接邻片 |
 | Election.Delegate | ToShard 可选目标片、Candidate 候选人地址、Amount 本金 | 省略目标片时本地入金，指定其他片时发送投票消息。投票人从账户签名推导 |
 | Election.Unbond | Candidate 候选人地址、Shares 撤销份额 | 申请人从签名推导，份额与金额不能互换 |
 | Election.Redeem | Candidate 候选人地址、TicketID 票据编号 | 从票据和赎回时的金库净值计算支付金额 |
 | Election.Resign | 空对象 {} | 候选人由账户签名确定 |
-| Election.Stake、Unstake | Amount 质押或取回的金额 | 账户由签名推导，适用于成员治理模式 |
-| Election.Vote | Child 目标子片、Vote.Epoch 轮次、Vote.Members 名单 | 父片由执行分片确定，票权从质押状态读取 |
 | Governance.SetCreateFee | CreateFee 新最低建片费 | 正数，要求根片治理账户签名。只扣交易费 |
 
 钱包的 kind 只有 transfer、deploy、call。operation 表达细分业务，例如跨片转账为 call / xtransfer，委托投票为 call / delegate。链上没有独立的 operation 字段。
@@ -109,7 +107,7 @@ Input 内的 Method 选择函数，Args 是下表对应的参数对象。合约�
 | 120–128 | Gas | 目标执行预算。系统方法为零，VM 为正数 |
 | 128 起 | Input | VM 的函数和参数，或原生接收方法名、一个零字节及二进制参数 |
 
-消息没有业务 Kind。CrossShard.Receive 和 Election.ReceiveStake 都使用两个 32 字节地址及 16 字节金额。Election.ApplyMembers 使用 MemberChange 编码。各接收方法和来源约束见[系统合约](system-contracts.md#跨片转账与消息分发)。
+消息没有业务 Kind。CrossShard.Receive 和 Election.ReceiveStake 都使用两个 32 字节地址及 16 字节金额。Election.ReceiveCandidate 在相同格式后追加 AppendMembers 编码的单个成员，两个地址必须同为付款人。各接收方法和来源约束见[系统合约](system-contracts.md#跨片转账与消息分发)。
 
 平台 ID 从布局恢复，消息版本由布局 v5 规定。下一跳为 NextHop(本跳发送片, Dst)。源回执使用 Origin 作为发送片，邻片输入使用被引用块所属的直接邻片。MessageID 沿用 gochainkit/shard/msg/v1 域，将平台 ID、Origin、OriginTx 和 Seq 绑定为 32 字节标识。改变下一跳不会改变消息编码或身份。MessageID 不替代内容校验。
 

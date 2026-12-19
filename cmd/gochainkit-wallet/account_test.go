@@ -536,7 +536,7 @@ func TestChainFlagsByPresence(t *testing.T) {
 		if err == nil || out != "" {
 			t.Fatalf("%v: accepted (%q)", args, out)
 		}
-		if !strings.Contains(err.Error(), "invalid value") && !strings.Contains(err.Error(), "positive") && !strings.Contains(err.Error(), "transfers and delegations only") {
+		if !strings.Contains(err.Error(), "invalid value") && !strings.Contains(err.Error(), "positive") && !strings.Contains(err.Error(), "transfers, registrations and delegations only") {
 			t.Fatalf("%v: unexpected error %v", args, err)
 		}
 	}
@@ -828,6 +828,8 @@ func TestStakeCommands(t *testing.T) {
 		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--member-keystore", memberDir, "--amount", "100"}, "candidate", 1,
 			func(m map[string]any) bool { return proved(m) && args(m)["Stake"] == "100" }},
 		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--member-keystore", memberDir, "--signer-key", strings.ToUpper(signer), "--amount", "100"}, "candidate", 1, proved},
+		{[]string{"candidate", "--shard", "1", "--dst-shard", "2", "--member-id", "node-x", "--member-keystore", memberDir, "--amount", "100"}, "candidate", 3,
+			func(m map[string]any) bool { return proved(m) && args(m)["ToShard"] == float64(2) }},
 		{[]string{"delegate", "--shard", "2", "--candidate", cand, "--amount", "7"}, "delegate", 2,
 			func(m map[string]any) bool {
 				return args(m)["ToShard"] == nil && args(m)["Amount"] == "7"
@@ -866,29 +868,33 @@ func TestStakeCommands(t *testing.T) {
 
 func TestWaitForElectionMessage(t *testing.T) {
 	id := strings.Repeat("ab", 32)
-	p := system.Election.MustCall("Delegate", system.DelegatePayload{Candidate: assetcap.Address{8}, ToShard: account.ShardID(2), Amount: assetcap.Units(90)})
-	tx := account.Transaction{Shard: account.ShardID(1), Kind: account.KindCall, PublicKey: bytes.Repeat([]byte{1}, 32), Payload: p}
-	call, ok := tx.Native()
-	if !ok {
-		t.Fatal("expected delegate")
-	}
-	for _, status := range []string{system.StakeMinted, system.StakeCredited} {
-		t.Run(status, func(t *testing.T) {
-			result := system.StakeResult{Origin: 1, Voter: call.Sender(), Candidate: call.Target(), Amount: call.Amount(), Status: status}
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v1/shards/2/messages/"+id {
-					http.NotFound(w, r)
-					return
+	for method, p := range map[string]*account.CallPayload{
+		"Delegate":          system.Election.MustCall("Delegate", system.DelegatePayload{Candidate: assetcap.Address{8}, ToShard: account.ShardID(2), Amount: assetcap.Units(90)}),
+		"RegisterCandidate": system.Election.MustCall("RegisterCandidate", system.CandidatePayload{ToShard: account.ShardID(2), Stake: assetcap.Units(90)}),
+	} {
+		tx := account.Transaction{Shard: account.ShardID(1), Kind: account.KindCall, PublicKey: bytes.Repeat([]byte{1}, 32), Payload: p}
+		call, ok := tx.Native()
+		if !ok {
+			t.Fatalf("expected %s", method)
+		}
+		for _, status := range []string{system.StakeMinted, system.StakeCredited} {
+			t.Run(method+"/"+status, func(t *testing.T) {
+				result := system.StakeResult{Origin: 1, Voter: call.Sender(), Candidate: call.Target(), Amount: call.Amount(), Status: status}
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					if r.URL.Path != "/v1/shards/2/messages/"+id {
+						http.NotFound(w, r)
+						return
+					}
+					raw, _ := wirecodec.Marshal(result)
+					json.NewEncoder(w).Encode(map[string]any{"found": true, "output": raw})
+				}))
+				defer srv.Close()
+				g := gateway.Gateway{BaseURL: srv.URL, HTTP: srv.Client()}
+				got, err := accountclient.WaitVote(context.Background(), &g, id, call)
+				if err != nil || got.Status != status {
+					t.Fatalf("got %v: %v", got, err)
 				}
-				raw, _ := wirecodec.Marshal(result)
-				json.NewEncoder(w).Encode(map[string]any{"found": true, "output": raw})
-			}))
-			defer srv.Close()
-			g := gateway.Gateway{BaseURL: srv.URL, HTTP: srv.Client()}
-			got, err := accountclient.WaitVote(context.Background(), &g, id, call)
-			if err != nil || got.Status != status {
-				t.Fatalf("got %v: %v", got, err)
-			}
-		})
+			})
+		}
 	}
 }

@@ -17,7 +17,7 @@ import (
 // On the local midpoint block the voting contract copies the live
 // ranking from the parent state. Every block, including an empty one, executes
 // this step. The selected roster takes effect at the next term height.
-// Neither certificates nor the parent's votes can change that schedule.
+// The term schedule is independent of finality certificates.
 // Term snapshot outcomes.
 const (
 	TermElected      = "elected"      // Members take over at Start
@@ -228,3 +228,25 @@ func ReadTerm(ctx context.Context, s core.StateReader, n uint64) (TermSnapshot, 
 	}
 	return t, true, nil
 }
+
+// promoteMembers makes a pending change active once the block reaches its
+// height, so later changes start from the new epoch.
+func (e *Engine) promoteMembers(ctx context.Context, st store, height uint64) error {
+	g, err := shardcap.ReadGoverned(ctx, st.Get)
+	if err != nil || g.Pending == nil || height < g.PendingHeight {
+		return err
+	}
+	if err := st.Set(ctx, shardcap.MembersKey, shardcap.EncodeActive(g.PendingEpoch, g.Pending)); err != nil {
+		return err
+	}
+	return st.Set(ctx, shardcap.PendingKey, shardcap.NoPending)
+}
+
+// ReadGoverned returns the shard's governed member state.
+func ReadGoverned(ctx context.Context, s core.StateReader) (shardcap.Governed, error) {
+	return shardcap.ReadGoverned(ctx, view.New(s).Get)
+}
+
+// activation is the global slot at which the executing shard started: the
+// boundary between global slots and local heights of member changes.
+func activation(b *shardcap.Block) uint64 { return b.Layout.Start(b.Layout.Shard) }

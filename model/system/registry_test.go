@@ -67,7 +67,7 @@ func TestSystemQueriesWithoutAccountEngine(t *testing.T) {
 }
 
 func TestNativeReceiverBoundaries(t *testing.T) {
-	for _, method := range []string{Receive, ReceiveStake, ApplyMembers} {
+	for _, method := range []string{Receive, ReceiveStake, ReceiveCandidate} {
 		for contract := ShardManager; contract <= CrossShard; contract++ {
 			if _, err := contract.Call(method, struct{}{}); err == nil {
 				t.Fatalf("public %s", method)
@@ -91,5 +91,17 @@ func TestNativeReceiverBoundaries(t *testing.T) {
 		if _, _, err := Receiver(m); err == nil {
 			t.Fatal("forged receiver accepted")
 		}
+	}
+}
+
+func TestElectionHasNoParentOverride(t *testing.T) {
+	for _, method := range []string{"Stake", "Unstake", "Vote"} {
+		if _, err := Election.Call(method, struct{}{}); err == nil {
+			t.Fatalf("accepted %s", method)
+		}
+	}
+	m := shard.Envelope{Origin: 1, Dst: 2, Payload: Election.Message("ApplyMembers", nil).Encode()}
+	if _, _, err := Receiver(m); err == nil {
+		t.Fatal("accepted a parent roster override")
 	}
 }

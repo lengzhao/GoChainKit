@@ -22,7 +22,11 @@ type PlatformShard struct {
 	Fees    assetcap.FeeRule `json:"fees"`
 }
 
-func (p *Platform) Validate() error {
+func (p *Platform) Validate() error { return p.ValidateForSigning(0) }
+
+// ValidateForSigning checks the complete topology but requires the chain
+// binding only for the payer. Zero requires all bindings for offline export.
+func (p *Platform) ValidateForSigning(payer uint64) error {
 	if p.ShardCount == 0 || int(p.ShardCount) != len(p.Shards) {
 		return fmt.Errorf("platform: shardCount %d with %d shards", p.ShardCount, len(p.Shards))
 	}
@@ -30,8 +34,16 @@ func (p *Platform) Validate() error {
 		if s.ID == 0 || i > 0 && s.ID <= p.Shards[i-1].ID || s.Network == "" {
 			return fmt.Errorf("platform: shard %d incomplete or out of order", s.ID)
 		}
+		if payer != 0 && payer != s.ID {
+			continue
+		}
 		if c, e := hex.DecodeString(s.Chain); e != nil || len(c) == 0 {
 			return fmt.Errorf("platform: shard %d chain unknown (unreachable when saved?)", s.ID)
+		}
+	}
+	if payer != 0 {
+		if _, ok := p.Shard(payer); !ok {
+			return fmt.Errorf("unknown paying shard %d", payer)
 		}
 	}
 	return nil

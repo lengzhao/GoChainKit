@@ -57,9 +57,6 @@ type NeighborHeader struct {
 	Refs map[uint64]core.ID
 	// Empty marks an unsigned deterministic empty block.
 	Empty bool
-	// Faults counts the consecutive empty blocks ending at this block
-	// (0 for a signed block): how long the shard has not produced.
-	Faults uint64
 	// Members is verifier-specific state carried along the header chain:
 	// the encoded member set signing the next block.
 	Members []byte

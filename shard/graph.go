@@ -445,6 +445,5 @@ func PlatformHex(mf *Manifest) string {
 	return hex.EncodeToString(id[:])
 }
 
-// Governed reports whether shard member sets follow chain state: parent
-// recovery votes or term elections.
-func Governed(mf *Manifest) bool { return mf.Governance != nil || mf.Election != nil }
+// Governed reports whether shard member sets follow term elections.
+func Governed(mf *Manifest) bool { return mf.Election != nil }

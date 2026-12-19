@@ -129,7 +129,7 @@ func runSigners(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	if mf.Election != nil || mf.Governance != nil {
+	if mf.Election != nil {
 		return fmt.Errorf("signers requires static validator sets; use audit for election networks")
 	}
 	file, e := os.Open(*config)

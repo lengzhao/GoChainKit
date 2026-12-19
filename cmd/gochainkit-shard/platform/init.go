@@ -125,7 +125,6 @@ func runInit(ctx context.Context, args []string) error {
 	followP2P := f.Int("follow-p2p-port", 29600, "first P2P port of followed shards on full nodes")
 	followAPI := f.Int("follow-api-port", 28600, "first API port of followed shards on full nodes")
 	expandPort := f.Int("expand-port", 40000, fmt.Sprintf("first port for shards registered at run time: full node n serves the k-th registration on P2P base+%d·n+k and API base+%d·n+%d+k (0: none)", 2*workspace.ExpandStride, 2*workspace.ExpandStride, workspace.ExpandStride))
-	gov := f.String("governance", "", "enable stake governance as minStake:rootMinStake:faultSlots:activationDelay (stakes in smallest units or with the \"coin\" suffix; slots; activationDelay > K)")
 	elect := f.String("election", "", "enable candidate vaults and term elections as termSlots:seats:minSelfStake:rootMinSelfStake[:reward] (stakes and reward in smallest units or with the \"coin\" suffix; termSlots/2 > K)")
 	penalty := f.Uint64("absence-ppm", 100, "parts per million of the entire elected vault deducted per missed slot")
 	createFee := amountcli.Flag{Amount: assetcap.Units(shard.DefaultCreateFee)}
@@ -153,17 +152,6 @@ func runInit(ctx context.Context, args []string) error {
 			return fmt.Errorf("--fee for shard %d: platform has %d shards", s, *shards)
 		}
 	}
-	var governance *shard.Governance
-	if *gov != "" {
-		g, e := parseGovernance(*gov)
-		if e != nil {
-			return e
-		}
-		if *slot <= 0 || g.MinStake.IsZero() || g.RootMinStake.Less(g.MinStake) || g.FaultSlots == 0 || g.ActivationDelay <= uint64(*refDelay / *slot) {
-			return fmt.Errorf("--governance needs positive stakes and fault slots, rootMinStake >= minStake and activationDelay above K")
-		}
-		governance = &g
-	}
 	var election *shard.Election
 	if *elect != "" {
 		el, e := parseElection(*elect)
@@ -171,6 +159,12 @@ func runInit(ctx context.Context, args []string) error {
 			return e
 		}
 		el.AbsencePPM = *penalty
+		if *slot <= 0 || *refDelay < 0 {
+			return fmt.Errorf("invalid slot or reference delay")
+		}
+		if err := el.Validate(uint64(*refDelay / *slot), *validators); err != nil {
+			return err
+		}
 		election = &el
 	} else if *penalty != 100 {
 		return fmt.Errorf("--absence-ppm needs --election")
@@ -189,7 +183,6 @@ func runInit(ctx context.Context, args []string) error {
 	if *contracts {
 		mf.Contracts.Runtime = shard.ContractRuntime
 	}
-	mf.Governance = governance
 	mf.Election = election
 	mf.Management.CreateFee, mf.Management.PublicitySlots = createFee.Amount, *publicity
 	layout := workspace.Layout{Manifest: filepath.Join(root, "platform.yaml")}
@@ -603,30 +596,6 @@ const (
 	writeMissing                  // only members without a config (expand)
 	writeAll                      // rewrite every config (expand --rewrite)
 )
-
-// parseGovernance reads minStake:rootMinStake:faultSlots:activationDelay.
-func parseGovernance(v string) (shard.Governance, error) {
-	var g shard.Governance
-	bad := fmt.Errorf("--governance must be minStake:rootMinStake:faultSlots:activationDelay")
-	parts := strings.Split(v, ":")
-	if len(parts) != 4 {
-		return g, bad
-	}
-	var e error
-	if g.MinStake, e = amountcli.ParseQuantity(parts[0]); e != nil {
-		return g, fmt.Errorf("%w: %v", bad, e)
-	}
-	if g.RootMinStake, e = amountcli.ParseQuantity(parts[1]); e != nil {
-		return g, fmt.Errorf("%w: %v", bad, e)
-	}
-	if g.FaultSlots, e = strconv.ParseUint(parts[2], 10, 64); e != nil {
-		return g, bad
-	}
-	if g.ActivationDelay, e = strconv.ParseUint(parts[3], 10, 64); e != nil {
-		return g, bad
-	}
-	return g, nil
-}
 
 // parseElection reads termSlots:seats:minSelfStake:rootMinSelfStake[:reward]
 

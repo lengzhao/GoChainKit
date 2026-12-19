@@ -12,25 +12,8 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
-// Member governance (2026-12-16-architecture.md §4 故障恢复): stakers of a
-// parent shard vote to replace the block producers of a child that has only
-// produced fault empty blocks for a long time. The passing vote emits one
-// ApplyMembers envelope to the child. The child executes it in whatever block
-// references that parent block, empty blocks included, and switches its
-// member set at the announced slot. The old members never approve it.
-
 // MaxMembers bounds a governed member set.
 const MaxMembers = 16
-
-// MemberChange is the ApplyMembers payload: from global slot Activation on,
-// Members sign the child's blocks. Epoch numbers the child's governed sets:
-// the genesis set is epoch 0 and every accepted change is the previous
-// epoch + 1, so a change never applies twice or out of order.
-type MemberChange struct {
-	Epoch      uint64
-	Activation uint64
-	Members    []valcap.Member
-}
 
 // CheckMembers validates an ordered member set: 1..MaxMembers members with
 // unique nonempty IDs and unique nonempty keys.
@@ -120,33 +103,6 @@ func SetID(ms []valcap.Member) core.ID {
 	return core.ID(string(h[:]))
 }
 
-// Encode is u64 epoch ‖ u64 activation ‖ members.
-func (c MemberChange) Encode() []byte {
-	out := binary.BigEndian.AppendUint64(nil, c.Epoch)
-	out = binary.BigEndian.AppendUint64(out, c.Activation)
-	return AppendMembers(out, c.Members)
-}
-
-// DecodeMemberChange inverts Encode.
-func DecodeMemberChange(data []byte) (MemberChange, error) {
-	if len(data) < 16 {
-		return MemberChange{}, fmt.Errorf("member change truncated")
-	}
-	c := MemberChange{Epoch: binary.BigEndian.Uint64(data), Activation: binary.BigEndian.Uint64(data[8:])}
-	ms, rest, e := ReadMembers(data[16:])
-	if e != nil {
-		return MemberChange{}, e
-	}
-	if len(rest) != 0 {
-		return MemberChange{}, fmt.Errorf("member change has trailing bytes")
-	}
-	if c.Epoch == 0 {
-		return MemberChange{}, fmt.Errorf("member change epoch must be positive")
-	}
-	c.Members = ms
-	return c, nil
-}
-
 // Governed member state of a child shard, written by its execution model and
 // read by its consensus rules from the state after a block's parent.
 const (
@@ -232,10 +188,4 @@ var NoPending = []byte{0}
 func EncodePending(epoch, height uint64, ms []valcap.Member) []byte {
 	out := binary.BigEndian.AppendUint64(nil, epoch)
 	return AppendMembers(binary.BigEndian.AppendUint64(out, height), ms)
-}
-
-// HeaderSource is implemented by reference sources that can return the
-// verified header of a neighbor block, which carries its fault streak.
-type HeaderSource interface {
-	Header(ctx context.Context, shard uint64, id core.ID) (NeighborHeader, error)
 }

@@ -26,13 +26,13 @@ import (
 // it shares rewards and penalties until then. Shares are not transferable.
 //
 // A neighbor shard's account votes by sending currency: "Delegate" with a
-// DstShard debits the source and emits a "Stake" envelope. The target mints
+// destination debits the source and emits a ReceiveStake envelope. The target mints
 // shares at the net value when it executes the message (empty blocks
 // included); when that fails (unknown or resigned candidate, zero shares,
 // overflow) the principal is credited to the voter's balance on the target.
 // Either way the result is kept under the message ID.
 //
-// Supply: Σ balances + Σ vault B + Σ legacy stake + Burned + Out − In −
+// Supply: Σ balances + Σ vault B + Burned + Out − In −
 // Rewarded + Slashed = Σ genesis allocations on every shard taken together
 // (ReadElectionFlow; rewards and penalties come with elections).
 
@@ -81,7 +81,7 @@ func (v *Vault) Deposit(x assetcap.Amount) (assetcap.Shares, error) {
 	return m, nil
 }
 
-func (t Invocation) isVault() bool { return t.spec.contract == Election && !t.isGovernance() }
+func (t Invocation) isVault() bool { return t.spec.contract == Election }
 func (t Invocation) checkVaultShape() error {
 	switch p := t.Args.(type) {
 	case *CandidatePayload:
@@ -115,7 +115,7 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t I
 		return nil, assetcap.Amount{}, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
 	}
 	cfg := e.election()
-	if cfg == nil && !(t.Method == "Delegate" && t.Destination() != nil) {
+	if cfg == nil && !t.routed() {
 		return reject(core.TransactionRejected, "elections are not enabled on this chain")
 	}
 	if b == nil {
@@ -140,67 +140,68 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t I
 	if err != nil {
 		return reject(core.TransactionDeferred, "insufficient balance")
 	}
-	// Receipts start with the kind, then the shares minted, the ticket
-	// number or the currency redeemed; a cross-shard vote's carries its
-	// envelope like a cross-shard transfer.
+	// Routed deposits return the outbound message ID.
 	var data []byte
-	switch t.Method {
-	case "RegisterCandidate":
-		m, err := e.register(ctx, st, sender, t, b.Slot)
+	if t.routed() {
+		method := ReceiveStake
+		payload := shardcap.Transfer{From: sender, To: t.Target(), Amount: t.Amount()}.Encode()
+		if p, ok := t.Args.(*CandidatePayload); ok {
+			// The source verified the member proof and account signature.
+			method = ReceiveCandidate
+			payload = shardcap.AppendMembers(payload, []valcap.Member{p.Candidate.Member})
+		}
+		data, err = Election.send(outbound, *t.Destination(), method, payload)
+		if err == execution.ErrQuota {
+			return reject(core.TransactionDeferred, "%v", err)
+		}
 		if err != nil {
 			return reject(core.TransactionRejected, "%v", err)
 		}
-		data = append(data, m.Bytes()...)
-	case "Delegate":
-		if t.Destination() != nil {
-			payload := shardcap.Transfer{From: sender, To: t.Target(), Amount: t.Amount()}.Encode()
-			m, err := Election.send(outbound, *t.Destination(), ReceiveStake, payload)
-			if err == execution.ErrQuota {
-				return reject(core.TransactionDeferred, "%v", err)
-			}
+		moved = t.Amount()
+	} else {
+		switch t.Method {
+		case "RegisterCandidate":
+			m, err := e.register(ctx, st, sender, t.Args.(*CandidatePayload).Candidate.Member, t.Amount(), b.Slot)
 			if err != nil {
 				return reject(core.TransactionRejected, "%v", err)
 			}
-
-			data, moved = m, t.Amount()
-			break
+			data = m.Bytes()
+		case "Delegate":
+			m, err := depositInto(ctx, st, t.Target(), sender, t.Amount())
+			if err != nil {
+				return reject(core.TransactionRejected, "%v", err)
+			}
+			data = m.Bytes()
+		case "Unbond":
+			n, err := unbond(ctx, st, t.Target(), sender, *t.Args.(*UnbondPayload).Shares, b.Slot, cfg)
+			if err != nil {
+				return reject(core.TransactionRejected, "%v", err)
+			}
+			data = binary.BigEndian.AppendUint64(data, n)
+		case "Redeem":
+			y, err := redeem(ctx, st, t.Target(), sender, t.Args.(*RedeemPayload).TicketID, b.Slot)
+			if err != nil {
+				return reject(core.TransactionRejected, "%v", err)
+			}
+			if left, err = left.Add(y); err != nil {
+				return reject(core.TransactionRejected, "balance overflow")
+			}
+			data = y.Bytes()
+		case "Resign":
+			c, ok, err := readCandidate(ctx, st, sender)
+			if err != nil {
+				return nil, assetcap.Amount{}, assetcap.Amount{}, err
+			}
+			if !ok || c.Resigned != 0 {
+				return reject(core.TransactionRejected, "sender is not a standing candidate")
+			}
+			c.Resigned = b.Slot
+			if err := st.Set(ctx, candidateKey(sender), c.encode()); err != nil {
+				return nil, assetcap.Amount{}, assetcap.Amount{}, err
+			}
 		}
-		m, err := depositInto(ctx, st, t.Target(), sender, t.Amount())
-		if err != nil {
-			return reject(core.TransactionRejected, "%v", err)
-		}
-		data = append(data, m.Bytes()...)
-	case "Unbond":
-		n, err := unbond(ctx, st, t.Target(), sender, *t.Args.(*UnbondPayload).Shares, b.Slot, cfg)
-		if err != nil {
-			return reject(core.TransactionRejected, "%v", err)
-		}
-		data = binary.BigEndian.AppendUint64(data, n)
-	case "Redeem":
-		y, err := redeem(ctx, st, t.Target(), sender, t.Args.(*RedeemPayload).TicketID, b.Slot)
-		if err != nil {
-			return reject(core.TransactionRejected, "%v", err)
-		}
-		if left, err = left.Add(y); err != nil {
-			return reject(core.TransactionRejected, "balance overflow")
-		}
-		data = append(data, y.Bytes()...)
-	case "Resign":
-		c, ok, err := readCandidate(ctx, st, sender)
-		if err != nil {
-			return nil, assetcap.Amount{}, assetcap.Amount{}, err
-		}
-		if !ok || c.Resigned != 0 {
-			return reject(core.TransactionRejected, "sender is not a standing candidate")
-		}
-		c.Resigned = b.Slot
-		if err := st.Set(ctx, candidateKey(sender), c.encode()); err != nil {
-			return nil, assetcap.Amount{}, assetcap.Amount{}, err
-		}
-	}
-	if t.Destination() == nil {
 		target := t.Target()
-		if t.Method == "RegisterCandidate" || t.Method == "Resign" {
+		if t.Method == "Resign" {
 			target = sender
 		}
 		if err := e.updateRanking(ctx, st, target); err != nil {

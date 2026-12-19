@@ -421,7 +421,6 @@ func (s *Service) Header(ctx context.Context, shard uint64, id core.ID) (Header,
 }
 
 var _ shardcap.ReferenceSource = (*Service)(nil)
-var _ shardcap.HeaderSource = (*Service)(nil)
 
 // ServerConfig names the shard the node serves.
 type ServerConfig struct {

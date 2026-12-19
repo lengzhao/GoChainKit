@@ -20,10 +20,6 @@ type PlatformPlan struct {
 
 func (m *Manifest) clone() *Manifest {
 	out := *m
-	if m.Governance != nil {
-		g := *m.Governance
-		out.Governance = &g
-	}
 	if m.Election != nil {
 		e := *m.Election
 		out.Election = &e

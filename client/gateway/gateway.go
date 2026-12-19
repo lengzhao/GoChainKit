@@ -27,6 +27,12 @@ func (g *Gateway) do(ctx context.Context, method, path string, in, out any) erro
 	return c.Request(ctx, method, path, in, out)
 }
 func (g *Gateway) Platform(ctx context.Context) (*query.Platform, error) {
+	return g.SigningPlatform(ctx, 0)
+}
+
+// SigningPlatform gets the topology and just the payer's chain and fees.
+// Unreachable neighbors must not prevent a recovery transaction.
+func (g *Gateway) SigningPlatform(ctx context.Context, payer uint64) (*query.Platform, error) {
 	var in struct {
 		Platform   string `json:"platform"`
 		ShardCount uint64 `json:"shardCount"`
@@ -43,6 +49,10 @@ func (g *Gateway) Platform(ctx context.Context) (*query.Platform, error) {
 	}
 	p := &query.Platform{Platform: in.Platform, ShardCount: in.ShardCount}
 	for _, s := range in.Shards {
+		if payer != 0 && s.ID != payer {
+			p.Shards = append(p.Shards, query.PlatformShard{ID: s.ID, Network: s.Network})
+			continue
+		}
 		if !s.Reachable {
 			return nil, fmt.Errorf("shard %d unreachable: %s", s.ID, s.Error)
 		}
@@ -56,7 +66,7 @@ func (g *Gateway) Platform(ctx context.Context) (*query.Platform, error) {
 		fees.Fees.From = fees.From
 		p.Shards = append(p.Shards, query.PlatformShard{ID: s.ID, Network: s.Network, Chain: s.Chain, Fees: fees.Fees})
 	}
-	return p, p.Validate()
+	return p, p.ValidateForSigning(payer)
 }
 
 // AccountState is one chain's GET /v1/accounts/{address}.

@@ -45,7 +45,7 @@ type growFixture struct {
 func newGrowFixture(t *testing.T, governed bool) *growFixture {
 	mf := layoutManifest(3)
 	if governed {
-		mf.Governance = &shard.Governance{MinStake: assetcap.Units(10), RootMinStake: assetcap.Units(100), FaultSlots: 10, ActivationDelay: mf.Delay() + 1}
+		mf.Election = &shard.Election{TermSlots: 2 * (mf.Delay() + 1), Seats: 4, MinSelfStake: assetcap.Units(10), RootMinSelfStake: assetcap.Units(100)}
 	}
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	addr := account.Transaction{PublicKey: key.Public().(ed25519.PublicKey)}.Sender()
@@ -155,8 +155,8 @@ func TestRootCreatesShardWithoutChangingIdentities(t *testing.T) {
 func checkGrowth(t *testing.T, governed bool) {
 	f := newGrowFixture(t, governed)
 	rootCfg := accountpoa.ChainConfig(f.mf, 1)
-	if rootCfg.Management == nil || (rootCfg.Governance != nil) != governed {
-		t.Fatal("root lost management or governance configuration")
+	if rootCfg.Management == nil || (rootCfg.Election != nil) != governed {
+		t.Fatal("root lost management or election configuration")
 	}
 	ctx := context.Background()
 	before, e := shard.Bindings(f.mf)

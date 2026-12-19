@@ -173,19 +173,16 @@ func (v *NeighborVerifier) shard(id uint64) (*neighborShard, error) {
 }
 
 // header maps a checked envelope onto the neutral header, carrying the
-// parent's signed-block count and fault streak forward; set signs env and,
+// parent's signed-block count forward; set signs env and,
 // unless replaced by an announcement, the next block.
 func (n *neighborShard) header(env composed.Envelope, raw []byte, parent shardcap.NeighborHeader, set []valcap.Member) (shardcap.NeighborHeader, error) {
 	empty := composed.IsEmpty(env)
-	signed, faults := parent.Score.Signed, uint64(0)
+	signed := parent.Score.Signed
 	if env.Header.Height > 0 && !empty {
 		signed++
 	}
-	if env.Header.Height > 0 && empty {
-		faults = parent.Faults + 1
-	}
 	h := shardcap.NeighborHeader{
-		Shard: n.layout.Shard, ID: env.ID(), Parent: core.ID(string(env.Header.Parent)), Height: env.Header.Height, Empty: empty, Faults: faults,
+		Shard: n.layout.Shard, ID: env.ID(), Parent: core.ID(string(env.Header.Parent)), Height: env.Header.Height, Empty: empty,
 		Members: shardcap.AppendMembers(nil, set),
 		Score:   shardcap.NeighborScore{View: env.Header.View, Height: env.Header.Height, Signed: signed},
 		Live:    map[uint64]bool{}, Refs: map[uint64]core.ID{}, Raw: bytes.Clone(raw),
@@ -278,7 +275,7 @@ func (v *NeighborVerifier) Verify(ctx context.Context, shard uint64, raw []byte,
 // set returns the members signing h: the set its parent header carries, or
 // the set h announces. Rules.Expected then requires the announcement exactly
 // when the set differs from the parent's. Header-only verification cannot
-// tell whether the neighbor's parent shard voted the change; full nodes
+// tell whether the neighbor elected the announced set; full nodes
 // check it by executing the neighbor (governed.go), and local verification
 // trusts them (2026-12-16-architecture.md §1).
 func (n *neighborShard) set(parent shardcap.NeighborHeader, h composed.Header) ([]valcap.Member, error) {

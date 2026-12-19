@@ -40,6 +40,7 @@ type CreatePayload struct {
 	Burn           assetcap.Amount
 }
 type CandidatePayload struct {
+	ToShard   *uint64 `json:",omitempty"`
 	Candidate *Candidate
 	Stake     assetcap.Amount
 }
@@ -56,46 +57,27 @@ type RedeemPayload struct {
 	Candidate assetcap.Address
 	TicketID  uint64
 }
-type StakeArgs struct{ Amount assetcap.Amount }
-type VoteArgs struct {
-	Child *uint64
-	Vote  *Vote
-}
-
 type NativeInput struct {
 	Method string
 	Args   []byte
 }
 
-type feePolicy uint8
-
-const (
-	localFee feePolicy = iota
-	routedFee
-	noMinimum
-)
-
 type method struct {
-	fee      feePolicy
 	contract SystemContract
-
-	args func() any
+	args     func() any
 }
 
 func argument[T any]() any { return new(T) }
 
 var methods = map[string]method{
-	"Transfer":          {routedFee, CrossShard, argument[TransferArgs]},
-	"CreateShard":       {localFee, ShardManager, argument[CreatePayload]},
-	"SetCreateFee":      {localFee, Governance, argument[SetCreateFeeArgs]},
-	"Stake":             {noMinimum, Election, argument[StakeArgs]},
-	"Unstake":           {noMinimum, Election, argument[StakeArgs]},
-	"Vote":              {noMinimum, Election, argument[VoteArgs]},
-	"RegisterCandidate": {localFee, Election, argument[CandidatePayload]},
-	"Delegate":          {routedFee, Election, argument[DelegatePayload]},
-	"Unbond":            {localFee, Election, argument[UnbondPayload]},
-	"Redeem":            {localFee, Election, argument[RedeemPayload]},
-	"Resign":            {localFee, Election, argument[struct{}]},
+	"Transfer":          {CrossShard, argument[TransferArgs]},
+	"CreateShard":       {ShardManager, argument[CreatePayload]},
+	"SetCreateFee":      {Governance, argument[SetCreateFeeArgs]},
+	"RegisterCandidate": {Election, argument[CandidatePayload]},
+	"Delegate":          {Election, argument[DelegatePayload]},
+	"Unbond":            {Election, argument[UnbondPayload]},
+	"Redeem":            {Election, argument[RedeemPayload]},
+	"Resign":            {Election, argument[struct{}]},
 }
 
 type Invocation struct {
@@ -153,13 +135,13 @@ func (t Invocation) Amount() assetcap.Amount {
 		return p.Amount
 	case *SetCreateFeeArgs:
 		return p.CreateFee
-	case *StakeArgs:
-		return p.Amount
 	}
 	return assetcap.Amount{}
 }
 func (t Invocation) Target() assetcap.Address {
 	switch p := t.Args.(type) {
+	case *CandidatePayload:
+		return t.Sender()
 	case *TransferArgs:
 		return p.To
 	case *DelegatePayload:
@@ -177,27 +159,24 @@ func (t Invocation) Destination() *uint64 {
 		return &p.DstShard
 	case *DelegatePayload:
 		return p.ToShard
-	case *VoteArgs:
-		return p.Child
+	case *CandidatePayload:
+		return p.ToShard
 	}
 	return nil
 }
 
 func (t Invocation) Cost() (assetcap.Amount, error) {
-	if t.Method == "Unstake" || t.Method == "SetCreateFee" {
+	if t.Method == "SetCreateFee" {
 		return t.Fee, nil
 	}
 	return t.Amount().Add(t.Fee)
 }
 func (t Invocation) routed() bool {
-	return t.spec.fee == routedFee && t.Destination() != nil
+	return t.Destination() != nil
 }
 
 // MinimumFee is shared by wallet quotes and on-chain validation.
 func (t Invocation) MinimumFee(rule FeeRule) assetcap.Amount {
-	if t.spec.fee == noMinimum {
-		return assetcap.Amount{}
-	}
 	if t.routed() {
 		return rule.CrossTransfer
 	}
@@ -213,7 +192,7 @@ func (t Invocation) CheckFee(rule FeeRule) error {
 }
 func (t Invocation) MaxBytes() int {
 	switch t.Method {
-	case "CreateShard", "Vote":
+	case "CreateShard":
 		return 64 << 10
 
 	}
@@ -238,14 +217,8 @@ func (t Invocation) Validate() error {
 			return fmt.Errorf("invalid create fee update")
 		}
 	case Election:
-		if t.isGovernance() {
-			if t.Method == "Vote" && (t.Shard == nil || t.Destination() == nil || *t.Destination()>>1 != *t.Shard) {
-				return fmt.Errorf("vote names a child of its executing shard")
-			}
-			return t.checkGovernanceShape()
-		}
 		if t.Destination() != nil && (t.Shard == nil || *t.Destination() == *t.Shard) {
-			return fmt.Errorf("cross-shard delegation needs source")
+			return fmt.Errorf("cross-shard election call needs a distinct source")
 		}
 		return t.checkVaultShape()
 	}
@@ -256,11 +229,8 @@ func (e *Engine) Check(t Invocation) error {
 		return fmt.Errorf("system contracts require a shard")
 	}
 
-	if t.isGovernance() && (e.shard.Governance == nil) {
-		return fmt.Errorf("governance transactions are not enabled on this chain")
-	}
-	// A neighbor's account votes without elections on its own shard.
-	if t.isVault() && (e.shard.Election == nil && !(t.Method == "Delegate" && t.Destination() != nil)) {
+	// The destination alone selects the registration bond and election rules.
+	if t.isVault() && e.shard.Election == nil && !t.routed() {
 		return fmt.Errorf("vault transactions are not enabled on this chain")
 	}
 	if t.Destination() != nil && *t.Destination() == 0 {
@@ -350,11 +320,7 @@ func (e *Engine) execute(ctx context.Context, c *execution.Context, t Invocation
 	case ShardManager:
 		r.Receipt.Output, r.Fee, r.Burn, err = e.createShard(ctx, st, tx, t, rule, b)
 	case Election:
-		if t.isGovernance() {
-			r.Receipt.Output, r.Fee, err = e.govern(ctx, st, tx, t, rule, b, outbound)
-		} else {
-			r.Receipt.Output, r.Fee, r.Out, err = e.vaultOp(ctx, st, tx, t, rule, b, outbound)
-		}
+		r.Receipt.Output, r.Fee, r.Out, err = e.vaultOp(ctx, st, tx, t, rule, b, outbound)
 	}
 	return
 }

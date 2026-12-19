@@ -12,19 +12,36 @@
 
 ### 出块密钥同意书
 
-出块密钥按自己的签名套件（与账户相同的 ed25519/gck-domain-v1）签名，签名域为 `CandidateDomain(chain)`，即 `{Chain: 本片创世绑定, Purpose: "account/candidate", Version: "1"}`。签名内容为：
+出块密钥按自己的签名套件（与账户相同的 ed25519/gck-domain-v1）签名，签名域为 `CandidateDomain(chain)`，即 `{Chain: 付款片创世绑定, Purpose: "account/candidate", Version: "2"}`。签名内容为：
 
 ```
-"gochainkit/candidate/v1\0" ‖ shard(u64 BE) ‖ 账户地址(32 B) ‖ nonce(u64 BE) ‖ AppendMembers([成员 ID, 密钥套件, 公钥])
+"gochainkit/candidate/v2\0" ‖ 付款片(u64 BE) ‖ 目标片(u64 BE) ‖ 账户地址(32 B) ‖ nonce(u64 BE) ‖ AppendMembers([成员 ID, 密钥套件, 公钥])
 ```
 
-- 链和分片：Chain 绑定平台与分片的创世，跨片、跨平台重放不能通过验证；shard 字段再显式绑定一次。
+- 链和分片：Chain 绑定平台与分片的创世，跨片、跨平台重放不能通过验证；本片注册时两个分片编号相同。修改目标片需要重新签名。
 - 账户：别的账户无法冒用同一同意书去绑定这个出块身份。
 - 防重放：nonce 随登记交易一起被消耗，同意书只能使用一次；以后重新登记时必须重新签名。
 - 用途隔离：Purpose 与区块、投票、账户交易的签名域都不同，同一密钥签过的其他内容不能当作同意书使用。
 - 交易进入内存池、解码和区块执行时都会检查同意书（账户签名之后），长度上限为 512 字节，结果进入签名缓存。
 
 钱包：`gochainkit-wallet account candidate --member-id <ID> --member-keystore <节点目录>/keys [--member-key consensus] [--member-password-env 变量名] [--signer-key hex]`。成员公钥从节点密钥库读取；如果给了 `--signer-key`，必须与该公钥一致。
+
+### 从邻片注册与故障恢复
+
+当片 2 的出块人全部离线时，候选人可从相邻的片 1 向片 2 注册。下例假设网关可访问付款片，目标片注册金额为 10 币。出块密钥的持有人还需按下文“新密钥加入”启动跟随片 2 的节点。
+
+```sh
+gochainkit-wallet account candidate --api "$GATEWAY" --keystore "$WALLET" --key alice \
+  --shard 1 --dst-shard 2 --amount 10coin --member-id new-01 \
+  --member-keystore "$NODE/keys" --wait
+```
+
+付款片验证账户签名与出块密钥同意书，扣除本金及跨片手续费。目标片在正常块和空块中都处理来自邻片 Election 合约的 ReceiveCandidate 消息。注册成功时同地址持有自质押份额，其他账户可通过相同方向的 `delegate` 增加候选人权重。目标片 API 离线时，省略 `--wait` 即可从付款片提交，保存返回的消息 ID，待目标片可读后再核对。目标片 API 在线时，请检查 `--wait` 返回的 `vote.status`，也可用目标片的 `election --message` 查询。
+
+- `minted` 表示注册成功并铸造份额。
+- `credited` 表示注册被拒，例如金额不符、身份仍被占用或目标片未启用选举。本金进入付款人在**目标片**的余额，源片手续费已扣除。存储错误会中止区块执行，不能当成业务拒绝。
+
+名单仍由目标片按届中锁定、下届生效的规则决定。锁定当块收到的注册和委托要等到下一次锁定。恢复要求邻片数据可用、目标片有节点继续执行空块、候选人数足够且在线候选人排名能进入名单。人数不足时原名单留任。若连跟随节点也停机，需要先恢复数据同步。父片没有直接改写名单的权限。
 
 ## 份额和退出
 
@@ -61,8 +78,8 @@
 
 本变更不向后兼容，与 GoChainKit 的一贯做法相同：
 
-- 选举协议标识升级为 `+election/v4/…`，进入创世绑定，新旧节点无法组成同一网络；
-- 登记交易新增 `Candidate.Proof` 字段，旧钱包签出的登记交易会被拒绝；
+- 选举协议标识升级为 `+election/v5/…`，进入创世绑定，新旧节点无法组成同一网络；
+- 登记同意书升级到 v2，旧钱包签出的登记交易会被拒绝；
 - 当前使用 [Election 原生合约](system-contracts.md) 的 Call，账户交易 ID 前缀为 tx/v9，账户签名域版本为 9。
 - 现有网络需要重新初始化才能启用。
 
@@ -107,11 +124,11 @@
 
 正常出块向出块人的金库增发固定奖励。空块按该槽应出块人的金库余额扣除 floor(B × absencePPM / 1000000)，扣款从供应中移除。每次独立计算，包含待赎回资金。例如余额 10000 币，默认 100 ppm，首次缺席扣 1 币，下一次连续缺席扣 0.9999 币。
 
-核对全网资产时，账户余额与金库余额求和，加上旧治理质押、销毁额、跨片转出和处罚，减去跨片转入与增发奖励，应等于创世分配总额。份额仅代表对金库的权益，不重复计入资产。
+核对全网资产时，账户余额与金库余额求和，加上销毁额、跨片转出和处罚，减去跨片转入与增发奖励，应等于创世分配总额。份额仅代表对金库的权益，不重复计入资产。
 
 ## 配置与验收
 
-初始化示例为 `--election 60:4:10coin:10coin:1coin --absence-ppm 100`。依次指定每届槽数、席位数、普通片注册金额、根片注册金额和每块奖励。半届须长于 K。旧模式 `--governance` 单独保留，与定期选举互斥。
+初始化示例为 `--election 60:4:10coin:10coin:1coin --absence-ppm 100`。依次指定每届槽数、席位数、普通片注册金额、根片注册金额和每块奖励。半届须长于 K。未配置选举时使用静态 PoA。
 
 运行 `scripts/shard-election-drill.sh` 验证两片全验证网络。短时演练将扣罚率提高到 50000 ppm（5%），方便观察缺席者在下届落选。默认 100 ppm（0.01%）下能否落选取决于票差和缺席次数。
 
@@ -120,7 +137,7 @@
 选举片的出块权限只看链上名单，不看节点配置。新节点不需要出现在初始清单里，其他节点也不需要改配置或重启：
 
 1. `gochainkit-shard keygen --dir <dir>` 生成共识密钥和 p2p 身份。
-2. `gochainkit-shard config --manifest platform.yaml --shard <id> --member <自选 ID> --dir <dir> --seed ... --follow ...` 生成全验证配置。清单里没有这个 ID 时，节点照样装配本片的 signer、sealer 和 voter，其余分片只跟随验证。清单里已有的 ID 仍必须使用清单中的密钥。静态 PoA（没有 `--election` 或 `--governance`）拒绝清单外的 ID。
+2. `gochainkit-shard config --manifest platform.yaml --shard <id> --member <自选 ID> --dir <dir> --seed ... --follow ...` 生成全验证配置。清单里没有这个 ID 时，节点照样装配本片的 signer、sealer 和 voter，其余分片只跟随验证。清单里已有的 ID 仍必须使用清单中的密钥。静态 PoA（没有 `--election`）拒绝清单外的 ID。
 3. 启动后节点先同步并验证所有分片，再由账户和出块密钥共同签名，按固定金额登记候选人（`gochainkit-wallet account candidate --member-id <ID> --member-keystore <dir>/keys [--signer-key <hex>] --amount <固定质押额>`）。
 4. sealer 和 voter 按每个父块状态里的名单，用自己的公钥判断是否轮到自己。当选那一届从起始高度开始出块和投票；落选后从下一届起始高度停止签名，继续同步和验证。重启后同样从链上状态重新计算，不依赖本地记忆。
 

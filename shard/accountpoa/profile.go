@@ -55,12 +55,6 @@ func ChainConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
 		}
 		c.Management = mg
 	}
-	if g := mf.Governance; g != nil {
-		c.Governance = &system.GovernanceConfig{MinStake: g.MinStake, FaultSlots: g.FaultSlots, ActivationDelay: g.ActivationDelay}
-		if id == 1 {
-			c.Governance.MinStake = g.RootMinStake
-		}
-	}
 	if el := mf.Election; el != nil {
 		c.Election = &system.ElectionConfig{TermSlots: el.TermSlots, Seats: el.Seats, MinSelfStake: el.MinSelfStake,
 			Reward: el.Reward, AbsencePPM: el.AbsencePPM}
@@ -73,7 +67,7 @@ func ChainConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
 }
 
 // membersPlugin is the PoA membership a shard node assembles: governed by
-// chain state under manifest governance, else the static genesis set.
+// chain state under term elections, else the static genesis set.
 func membersPlugin(g shard.GraphScope, mf *shard.Manifest, s *shard.Shard) map[string]any {
 	if shard.Governed(mf) {
 		return g.Plugin("protocol/composed/poa/governed-members", map[string]any{"members": s.Validators()}, nil)

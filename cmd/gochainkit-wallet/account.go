@@ -67,7 +67,7 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
              (--origin k --id tx [--wait --until included|arrived|final])
   receipt    receipt of a confirmed transaction (--id --shard)
 
-  candidate  register the key as a block-producer candidate on --shard with a
+  candidate  register locally or on adjacent --dst-shard with a
              self-stake (--member-id --member-keystore dir --amount): the
              member's block-signing key in that keystore (--member-key,
              default "consensus"; password from --member-password-env) signs
@@ -182,7 +182,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	file := f.String("file", "-", "signed transaction file (submit)")
 	id := f.String("id", "", "transaction ID (tx, receipt)")
 	shardFlag := f.Uint64("shard", 0, "executing chain (required for balance, transfer, deploy, call, receipt; never defaults to 0)")
-	dstFlag := f.Uint64("dst-shard", 0, "destination chain of a cross-shard transfer (only when given)")
+	dstFlag := f.Uint64("dst-shard", 0, "adjacent destination of transfer, candidate or delegate")
 	all := f.Bool("all", false, "balance on every chain")
 	candidateFlag := f.String("candidate", "", "candidate address (delegate, unbond, redeem, holding)")
 	memberID := f.String("member-id", "", "block-signing member ID of a candidate (candidate)")
@@ -218,8 +218,8 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	if *observe <= 0 || *timeout <= 0 {
 		return errors.New("--timeout and --observe-timeout must be positive")
 	}
-	if hasDst && command != "transfer" && command != "delegate" {
-		return errors.New("--dst-shard applies to transfers and delegations only")
+	if hasDst && command != "transfer" && command != "delegate" && command != "candidate" {
+		return errors.New("--dst-shard applies to transfers, registrations and delegations only")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), *timeout)
 	defer cancel()
@@ -243,6 +243,9 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		}
 		if *offline {
 			return nil, errors.New("--offline needs --platform (save one with `account platform --out`)")
+		}
+		if hasDst && hasShard && (command == "candidate" || command == "delegate") {
+			return gw.SigningPlatform(ctx, *shardFlag)
 		}
 		return gw.Platform(ctx)
 	}
@@ -413,7 +416,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 				return e
 			}
 			if d == shard {
-				return fmt.Errorf("--dst-shard %d equals --shard: use a plain transfer", d)
+				return fmt.Errorf("--dst-shard %d equals --shard: omit --dst-shard", d)
 			}
 			dst = &d
 		}
@@ -583,7 +586,7 @@ func submit(ctx context.Context, gw *gateway.Gateway, signed query.Signed, wait 
 	}
 	var dst *gateway.DestinationObservation
 	call, native := t.Native()
-	vote := native && call.Method == "Delegate" && call.Destination() != nil
+	vote := native && (call.Method == "Delegate" || call.Method == "RegisterCandidate") && call.Destination() != nil
 	if wait && vote {
 		if id, err := hex.DecodeString(signed.MessageID); err != nil || len(id) != 32 {
 			return fmt.Errorf("invalid vote message ID")
@@ -623,7 +626,7 @@ func submit(ctx context.Context, gw *gateway.Gateway, signed query.Signed, wait 
 		defer cancel()
 		v, err := accountclient.WaitVote(vctx, gw, signed.MessageID, call)
 		if err != nil {
-			return err
+			return fmt.Errorf("source confirmed on shard %d, check message %s on shard %d: %w", signed.Shard, signed.MessageID, *call.Destination(), err)
 		}
 		out["vote"] = v
 	}
@@ -697,7 +700,7 @@ func stakeTransaction(command string, nonce uint64, dst *uint64, amount assetcap
 			return t, errors.New("candidate needs --member-id, --signer-key (hex ed25519 public key) and --amount")
 		}
 		method = "RegisterCandidate"
-		args = system.CandidatePayload{Stake: amount, Candidate: &system.Candidate{Member: valcap.Member{ID: core.ID(memberID), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key}}}}
+		args = system.CandidatePayload{ToShard: dst, Stake: amount, Candidate: &system.Candidate{Member: valcap.Member{ID: core.ID(memberID), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key}}}}
 	case "delegate":
 		if amount.IsZero() {
 			return t, errors.New("--amount required")

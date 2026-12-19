@@ -1,6 +1,4 @@
-// Governed membership (2026-12-16-architecture.md §4 故障恢复): a shard's
-// member set follows the member changes its parent's stakers voted and its
-// own blocks executed, read from the state after a block's parent.
+// Election membership comes from the parent block’s state on this shard.
 package poa
 
 import (

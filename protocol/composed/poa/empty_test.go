@@ -253,14 +253,14 @@ func newTreeNet(t *testing.T, ids []uint64, k, balance uint64, observers int) *t
 	return newTreeNetWith(t, treeSpec{ids: ids, k: k, balance: balance, observers: observers})
 }
 
-// treeSpec configures a treeNet. With governance every shard's members
-// follow its state (Governed) and the model runs stake voting; funded
+// treeSpec configures a treeNet. With election every shard's members
+// follow its state (Governed) and the model runs term elections; funded
 // accounts get balance on every shard besides the user.
 type treeSpec struct {
 	ids        []uint64
 	k, balance uint64
 	observers  int
-	governance *system.GovernanceConfig
+	election   *system.ElectionConfig
 	funded     []assetcap.Allocation
 }
 
@@ -286,13 +286,13 @@ func newTreeNetWith(t *testing.T, spec treeSpec) *treeNet {
 		l := &shardcap.Layout{Platform: n.platform, Shard: id, Delay: k, PairMessages: 8, Chains: shardcap.Table(activation, placeholder)}
 		c := newClusterSpec(t, 4, byte(id))
 		c.emptyBlocks = true
-		c.governed = spec.governance != nil
+		c.governed = spec.election != nil
 		c.network = account.ShardNetwork(n.platform[:], id)
 		alloc := append([]assetcap.Allocation{{Address: n.user.addr, Amount: assetcap.Units(balance)}}, spec.funded...)
 		self := id
 		c.model = func() (cmodel.Engine, error) {
 			return account.New(account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc,
-				Shard: &account.ShardConfig{Platform: n.platform[:], ID: self, Governance: spec.governance}})
+				Shard: &account.ShardConfig{Platform: n.platform[:], ID: self, Election: spec.election}})
 		}
 		c.layout = l
 		engine, e := c.model()
