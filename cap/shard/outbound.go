@@ -480,35 +480,51 @@ func DecodeTransfer(data []byte) (Transfer, error) {
 
 // Registration is the KindCandidate payload: account From becomes a
 // candidate on Dst, signing blocks as Member once elected, with bond Amount
-// taken from From's balance on the origin shard.
+// taken from From's balance on the origin shard. Nonce is the origin
+// transaction's; Proof is the member key's consent, which Dst verifies.
 type Registration struct {
 	From   [32]byte
 	Amount assetcap.Amount
+	Nonce  uint64
 	Member valcap.Member
+	Proof  []byte
 }
 
-// Encode is From ‖ u128 Amount ‖ AppendMembers([Member]).
+// MaxRegistrationProof bounds Proof (account.MaxCandidateProof).
+const MaxRegistrationProof = 512
+
+// Encode is From ‖ u128 Amount ‖ u64 Nonce ‖ AppendMembers([Member]) ‖
+// u16 len ‖ Proof.
 func (r Registration) Encode() []byte {
-	out := r.Amount.Append(append(make([]byte, 0, 32+assetcap.AmountSize+64), r.From[:]...))
-	return AppendMembers(out, []valcap.Member{r.Member})
+	out := r.Amount.Append(append(make([]byte, 0, 32+assetcap.AmountSize+8+64+2+len(r.Proof)), r.From[:]...))
+	out = binary.BigEndian.AppendUint64(out, r.Nonce)
+	out = AppendMembers(out, []valcap.Member{r.Member})
+	out = binary.BigEndian.AppendUint16(out, uint16(len(r.Proof)))
+	return append(out, r.Proof...)
 }
 
 // DecodeRegistration inverts Encode.
 func DecodeRegistration(data []byte) (Registration, error) {
-	if len(data) < 32+assetcap.AmountSize {
+	const head = 32 + assetcap.AmountSize + 8
+	if len(data) < head {
 		return Registration{}, fmt.Errorf("invalid registration payload")
 	}
 	var r Registration
 	copy(r.From[:], data)
 	r.Amount, _ = assetcap.AmountFromBytes(data[32 : 32+assetcap.AmountSize])
-	ms, rest, err := ReadMembers(data[32+assetcap.AmountSize:])
-	if err != nil || len(ms) != 1 || len(rest) != 0 {
+	r.Nonce = binary.BigEndian.Uint64(data[32+assetcap.AmountSize:])
+	ms, rest, err := ReadMembers(data[head:])
+	if err != nil || len(ms) != 1 || len(rest) < 2 {
 		return Registration{}, fmt.Errorf("invalid registration payload")
 	}
-	if r.Amount.IsZero() {
-		return Registration{}, fmt.Errorf("registration bond must be positive")
+	n := int(binary.BigEndian.Uint16(rest))
+	if n == 0 || n > MaxRegistrationProof || len(rest) != 2+n {
+		return Registration{}, fmt.Errorf("registration needs the member key's proof (1..%d bytes)", MaxRegistrationProof)
 	}
-	r.Member = ms[0]
+	if r.Amount.IsZero() || r.Nonce == 0 {
+		return Registration{}, fmt.Errorf("registration needs a positive bond and nonce")
+	}
+	r.Member, r.Proof = ms[0], bytes.Clone(rest[2:])
 	return r, nil
 }
 

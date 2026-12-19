@@ -41,6 +41,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/internal/asset"
 	"github.com/lengzhao/GoChainKit/keystore"
+	secret "github.com/lengzhao/GoChainKit/keystore/secret"
 	signer "github.com/lengzhao/GoChainKit/keystore/signer"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/utxo/wallet"
@@ -65,9 +66,13 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   receipt    receipt of a confirmed transaction (--id --shard)
 
   candidate  register the key as a block-producer candidate on --shard with a
-             self-stake (--member-id --signer-key hex --amount), or on a
-             neighbor with --dst-shard d: the bond moves to d and d registers
-             it in any block, empty blocks included
+             self-stake (--member-id --member-keystore dir --amount): the
+             member's block-signing key in that keystore (--member-key,
+             default "consensus"; password from --member-password-env) signs
+             its consent to this account, shard and nonce; --signer-key hex,
+             when given, must be that key. With --dst-shard d the account
+             registers on neighbor d: the bond moves to d, the consent is
+             signed for d and d registers it in any block, empty ones included
   delegate   stake --amount into --candidate's vault on --shard, or from a
              neighbor with --dst-shard d (the principal moves to d)
   unbond     request withdrawal of --shares from --candidate's vault on --shard;
@@ -620,7 +625,10 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	all := f.Bool("all", false, "balance on every chain")
 	candidateFlag := f.String("candidate", "", "candidate address (delegate, unbond, redeem, holding)")
 	memberID := f.String("member-id", "", "block-signing member ID of a candidate (candidate)")
-	signerKey := f.String("signer-key", "", "hex ed25519 public key that signs the candidate's blocks (candidate)")
+	signerKey := f.String("signer-key", "", "optional hex ed25519 public key expected in --member-keystore (candidate)")
+	memberDir := f.String("member-keystore", "", "encrypted keystore holding the member's block-signing key, e.g. <node dir>/keys (candidate)")
+	memberKeyID := f.String("member-key", "consensus", "key ID of the block-signing key in --member-keystore (candidate)")
+	memberPassword := f.String("member-password-env", "GOCHAINKIT_KEYSTORE_PASSWORD", "environment variable with the --member-keystore password (candidate)")
 	sharesFlag := f.String("shares", "", "share units to unbond (unbond)")
 	ticket := f.Uint64("ticket", 0, "withdrawal ticket number (redeem)")
 	term := f.Uint64("term", 0, "term snapshot to read (election)")
@@ -868,6 +876,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		}
 		var t account.Transaction
 		var deployed assetcap.Address
+		var member signcap.Signer
 		switch command {
 		case "transfer":
 			recipient, e := wallet.ParseAddress(*to)
@@ -903,6 +912,16 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 				return e
 			}
 		default:
+			if command == "candidate" {
+				if member, e = memberSigner(ctx, *memberDir, *memberKeyID, *memberPassword, *signerKey); e != nil {
+					return e
+				}
+				pub, e := member.PublicKey(ctx)
+				if e != nil {
+					return e
+				}
+				*signerKey = hex.EncodeToString(pub.Bytes)
+			}
 			if t, e = stakeTransaction(command, n, dst, amount.Amount, *candidateFlag, *memberID, *signerKey, *sharesFlag, *ticket); e != nil {
 				return e
 			}
@@ -919,6 +938,19 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 				return fmt.Errorf("--fee %s below chain %d's minimum %s for this transaction", fee.Amount, shard, quote)
 			}
 			t.Fee = fee.Amount
+		}
+		if member != nil {
+			// The member's proof binds the final shard, nonce and account;
+			// the account signature then covers it.
+			t.Shard, t.PublicKey = account.ShardID(shard), w.Key
+			// A registration on a neighbor consents to the target chain.
+			at := shard
+			if t.DstShard != nil {
+				at = *t.DstShard
+			}
+			if e := t.SignCandidate(ctx, member, p.chain(at)); e != nil {
+				return e
+			}
 		}
 		signed, e := w.Sign(ctx, p, shard, t)
 		if e != nil {
@@ -1154,6 +1186,37 @@ func (p *Platform) network(s uint64) string {
 		return ps.Network
 	}
 	return ""
+}
+
+// memberSigner opens the candidate member's block-signing key in its own
+// keystore (a node's keys directory), separate from the paying account key.
+func memberSigner(ctx context.Context, dir, keyID, passwordEnv, want string) (signcap.Signer, error) {
+	if dir == "" {
+		return nil, errors.New("candidate needs --member-keystore: the member's block-signing key must sign its registration")
+	}
+	source, e := secret.NewEnvironment(secret.Config{Environment: passwordEnv}, struct{}{})
+	if e != nil {
+		return nil, e
+	}
+	store, e := keystore.NewEncryptedFile(keystore.FileConfig{Directory: dir}, source)
+	if e != nil {
+		return nil, e
+	}
+	s, e := signer.New(signer.Config{KeyID: keycap.ID(keyID)}, signer.Deps{Store: store})
+	if e != nil {
+		return nil, e
+	}
+	pub, e := s.PublicKey(ctx)
+	if e != nil {
+		return nil, fmt.Errorf("member key %s in %s: %w", keyID, dir, e)
+	}
+	if pub.Algorithm != shard.KeyAlgorithm || len(pub.Bytes) != ed25519.PublicKeySize {
+		return nil, fmt.Errorf("member key %s is not a %s key", keyID, shard.KeyAlgorithm)
+	}
+	if want != "" && !strings.EqualFold(want, hex.EncodeToString(pub.Bytes)) {
+		return nil, fmt.Errorf("--signer-key %s is not the key %s in --member-keystore", want, hex.EncodeToString(pub.Bytes))
+	}
+	return s, nil
 }
 
 // stakeTransaction builds a vault transaction (validator-election.md).

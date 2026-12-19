@@ -556,7 +556,7 @@ func (e *Engine) admitRules(t Transaction, next model.ExecutionContext) error {
 	case KindDelegate:
 		kind = shardcap.KindStake
 	case KindCandidate:
-		kind, payload = shardcap.KindCandidate, shardcap.Registration{Amount: t.Amount, Member: t.Candidate.Member}.Encode()
+		kind, payload = shardcap.KindCandidate, shardcap.Registration{Amount: t.Amount, Nonce: t.Nonce, Member: t.Candidate.Member, Proof: t.Candidate.Proof}.Encode()
 	}
 	m, err := b.Layout.Route(b.Slot, kind, [shardcap.HashSize]byte{}, *t.DstShard, payload)
 	if err == nil && m.NextHop != m.Dst {

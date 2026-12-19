@@ -4,7 +4,8 @@
 # 2 s slots, K = 2, terms of TERM slots (default 90), 4 seats, reward 1 coin
 # per normal block, accelerated trial penalty of 5% per missed slot. Through the wallet and gateway:
 #   1. five funded accounts on shard 1 register the five members' signing
-#      keys with equal 10 coin bonds and cast separate votes;
+#      keys with equal 10 coin bonds (each member key signs its consent from
+#      its node keystore) and cast separate votes;
 #   2. a shard-2 account votes for the weakest candidate across the edge
 #      (real principal; the vote lifts it into the elected set) and votes
 #      for an unknown candidate (principal credited on shard 1);
@@ -100,7 +101,7 @@ echo "== 1. candidates on shard 1"
 votes=(30 20 15 10 5)
 pids=()
 for i in 0 1 2 3 4; do
-	wallet candidate --shard 1 --key "account-00$i" --member-id "s1-v0$i" --signer-key "$(signer "s1-v0$i")" --amount 10coin --wait >"$R/candidate-$i.json" &
+	wallet candidate --shard 1 --key "account-00$i" --member-id "s1-v0$i" --member-keystore "$NETDIR/nodes/s1-v0$i/keys" --signer-key "$(signer "s1-v0$i")" --amount 10coin --wait >"$R/candidate-$i.json" &
 	pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p" || die "candidate registration failed"; done
