@@ -1,0 +1,1 @@
+platform e363f76b9803e92c7f1a191ebd43b8e84ac7753e494e9ece0e45a09969477ef3 unchanged; shards [1 2 5 11] (added [11]); running nodes adopted them already, start the new members

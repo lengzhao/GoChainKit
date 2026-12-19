@@ -46,7 +46,7 @@ func (g *Gateway) message(w http.ResponseWriter, r *http.Request) {
 func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 	s.Hops = []api.TransferHop{{Shard: s.Origin, Error: "source unavailable"}}
 	src := &s.Hops[0]
-	r, e := g.do(ctx, g.by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
+	r, e := g.do(ctx, g.view().by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
 	if e != nil {
 		return
 	}
@@ -72,13 +72,13 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 	}
 	m := msgs[s.Seq]
 	call, e := sc.DecodeCall(m.Payload)
-	if e != nil || m.Kind != sc.KindCall || m.Seq != s.Seq || m.Platform != g.mf.PlatformID() || m.Origin != s.Origin || hex.EncodeToString(m.OriginTx[:]) != s.Tx {
+	if e != nil || m.Kind != sc.KindCall || m.Seq != s.Seq || m.Platform != g.view().mf.PlatformID() || m.Origin != s.Origin || hex.EncodeToString(m.OriginTx[:]) != s.Tx {
 		src.Error = "not a contract call message"
 		return
 	}
 	id := m.ID()
 	s.ID, s.Dst, s.Contract = hex.EncodeToString(id[:]), m.Dst, string(account.ContractID(call.Contract))
-	if m.NextHop != m.Dst || !slices.Contains(g.mf.Neighbors(s.Origin), m.Dst) {
+	if m.NextHop != m.Dst || !slices.Contains(g.view().mf.Neighbors(s.Origin), m.Dst) {
 		src.Error = "only adjacent calls are supported"
 		return
 	}
@@ -106,15 +106,15 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 	src.Error, src.Role, src.Verified, src.Found, src.Block = "", "sent", true, true, rec.BlockID
 	// Local height h of a shard is global slot Activation+h; shards
 	// created by the root activate after slot zero.
-	srcShard, e1 := g.mf.Shard(s.Origin)
-	dstShard, e2 := g.mf.Shard(m.Dst)
-	u := g.by[m.Dst]
+	srcShard, e1 := g.view().mf.Shard(s.Origin)
+	dstShard, e2 := g.view().mf.Shard(m.Dst)
+	u := g.view().by[m.Dst]
 	if e1 != nil || e2 != nil || u == nil {
 		return
 	}
 	slot := height + srcShard.Activation
 	src.Slot, src.ActualSlot, src.Height = slot, slot, height
-	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: slot + g.mf.Delay(), Error: "destination unavailable"})
+	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: slot + g.view().mf.Delay(), Error: "destination unavailable"})
 	dst := &s.Hops[1]
 	if dst.Slot < dstShard.Activation {
 		return
@@ -155,7 +155,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus) {
 			dst.Final, dst.Conflict = false, "destination references another source block"
 			return
 		}
-		if err := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, slot, m, g.mf.EdgeLimit(s.Origin, m.Dst)); err != nil {
+		if err := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, slot, m, g.view().mf.EdgeLimit(s.Origin, m.Dst)); err != nil {
 			dst.Error, dst.Final = "source outbox not verified", false
 			continue
 		}

@@ -1,0 +1,18 @@
+[
+  {
+    "address": "dd5a849ab17e905fb0bfa2f71482ef58fa5c52d9bc0b2bd7da15e1f7244668dc",
+    "shard": 1,
+    "balance": "999999999950",
+    "balanceCoins": "0.00000099999999995",
+    "nonce": "1",
+    "at": "1eb458ad1636d20694faf6b0f1c3c7fca2fa89ede46ee56d5433233412863c04"
+  },
+  {
+    "address": "dd5a849ab17e905fb0bfa2f71482ef58fa5c52d9bc0b2bd7da15e1f7244668dc",
+    "shard": 3,
+    "balance": "50",
+    "balanceCoins": "0.00000000000000005",
+    "nonce": "0",
+    "at": "a53ddd33cb44cae0e7e31f6b3bc6f753ba3a0af0d680e1f69ffee52d3b3d686f"
+  }
+]

@@ -87,8 +87,8 @@ func (p *Protocol) admissionContext(head core.Block, history core.ChainStore) (e
 	}
 	out := executionContext{parent: stableParent, candidate: candidate, history: executionHistory{chain: readOnlyHistory{history}, parent: head.ID()}, protocol: p}
 	// Pools see the next block's layout and slot, never its neighbor credits.
-	if l := p.cfg.Shard; l != nil {
-		slot, err := l.Slot(next.Header.Height)
+	if p.cfg.Shard != nil {
+		l, slot, err := p.layoutAt(next.Header.Height)
 		if err != nil {
 			return executionContext{}, err
 		}

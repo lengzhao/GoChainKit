@@ -43,6 +43,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/replication/body"
 	_ "github.com/lengzhao/GoChainKit/replication/materializer"
 	_ "github.com/lengzhao/GoChainKit/replication/neighbor"
+	_ "github.com/lengzhao/GoChainKit/shard"
 	_ "github.com/lengzhao/GoChainKit/storage"
 	_ "github.com/lengzhao/GoChainKit/storage/admin"
 	_ "github.com/lengzhao/GoChainKit/storage/archive"

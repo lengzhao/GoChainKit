@@ -12,6 +12,10 @@ PURE = {"internal/asset", "internal/jsoncodec", "internal/resource", "internal/s
 COMPOSITION = {
     "node/devnet": {"keystore", "model/utxo/wallet", "network/identity", "protocol/composed/pow"},
     "node/devnet/authority": {"keystore", "keystore/ed25519", "keystore/secret"},
+    # Sharded platform composition: node graphs and genesis identities from
+    # the manifest, and the shards a running node adopts from the root.
+    "shard": {"contract", "keystore/ed25519", "model/account", "protocol/composed", "protocol/composed/poa",
+              "replication/neighbor", "storage/journal"},
 }
 # Test fixtures are explicitly named; no general internal/* escape hatch.
 FIXTURES = {"internal/modeltest", "internal/routertest", "internal/testbackend", "internal/testprotocol"}

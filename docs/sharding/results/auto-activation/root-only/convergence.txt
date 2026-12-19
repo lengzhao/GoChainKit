@@ -1,0 +1,3 @@
+shard 1: 12 replicas agree at finalized height 101: 90a1798fa67b8814995fca530d5bcbc03f799e56c5e758690c5af3af6e321a52 (4 common checkpoints verified)
+shard 3: 12 replicas agree at finalized height 60: d83adc0932f5309406a8fcc43620583b2b44cb0661ae9746fbeb60be77c4e816 (4 common checkpoints verified)
+shard 7: 12 replicas agree at finalized height 10: d98ec0d7c4a595e7433e7adb0da72806b32f6bdb92cb53a96410347da781909e (4 common checkpoints verified)
