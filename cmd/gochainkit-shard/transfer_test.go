@@ -193,7 +193,7 @@ func TestOutboxPageLimits(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			got, e := outbox(t.Context(), c, 1, id, 2, 2)
+			got, e := neighbor.ReadOutbox(t.Context(), c, 1, id, 2, neighbor.OutboxLimits{MaxItems: 2})
 			if mode == "valid" {
 				if e != nil || len(got) != 2 {
 					t.Fatal(len(got), e)

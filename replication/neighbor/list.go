@@ -71,37 +71,50 @@ func (s *Sync) List(ctx context.Context, shard uint64, id core.ID) ([][]byte, er
 	return items, err
 }
 
-// fetchList reassembles all pages of one list from p and checks them against
-// root. Pages must agree on block, direction, page count and item count, and
-// arrive at their own index: mixing pages of fork blocks, reordering,
-// duplicating or dropping pages or items fails.
-func (s *Sync) fetchList(ctx context.Context, p Provider, h Header) ([][]byte, error) {
+// OutboxLimits bounds one complete list. MaxItems is inclusive, including
+// zero. MaxPages optionally imposes a tighter bound than one page per item.
+type OutboxLimits struct {
+	MaxItems uint64
+	MaxPages uint32
+}
+
+// ReadOutbox assembles a single provider's pages. It checks framing, not
+// authenticity: callers must verify the messages against their own evidence.
+func ReadOutbox(ctx context.Context, p Provider, shard uint64, id core.ID, nextHop uint64, limits OutboxLimits) ([][]byte, error) {
 	var items [][]byte
-	var first Page
+	var pages, count uint32
 	for i := uint32(0); ; i++ {
-		pg, e := p.Outbox(ctx, h.Shard, h.ID, s.c.Self, i)
-		if e != nil {
-			return nil, e
+		pg, err := p.Outbox(ctx, shard, id, nextHop, i)
+		if err != nil {
+			return nil, err
 		}
 		if i == 0 {
-			first = pg
-			if pg.Pages == 0 || pg.Pages > s.c.MaxPages || pg.Count > s.c.MaxItems {
-				return nil, fmt.Errorf("%w: list of %d pages, %d items exceeds bounds", ErrProvider, pg.Pages, pg.Count)
+			pages, count = pg.Pages, pg.Count
+			if pages == 0 || pages > max(1, count) || (limits.MaxPages != 0 && pages > limits.MaxPages) || uint64(count) > limits.MaxItems {
+				return nil, fmt.Errorf("%w: list of %d pages, %d items exceeds bounds", ErrProvider, pages, count)
 			}
 		}
-		if pg.Block != h.ID || pg.NextHop != s.c.Self || pg.Index != i || pg.Pages != first.Pages || pg.Count != first.Count {
-			return nil, fmt.Errorf("%w: page %d is not page %d of block %x toward %d", ErrProvider, pg.Index, i, h.ID, s.c.Self)
+		if pg.Block != id || pg.NextHop != nextHop || pg.Index != i || pg.Pages != pages || pg.Count != count {
+			return nil, fmt.Errorf("%w: inconsistent page %d of block %x toward %d", ErrProvider, i, id, nextHop)
 		}
-		if uint64(len(items))+uint64(len(pg.Items)) > uint64(first.Count) {
-			return nil, fmt.Errorf("%w: pages hold more than %d items", ErrProvider, first.Count)
+		if (count > 0 && len(pg.Items) == 0) || uint64(len(items))+uint64(len(pg.Items)) > uint64(count) {
+			return nil, fmt.Errorf("%w: invalid item count on page %d", ErrProvider, i)
 		}
 		items = append(items, pg.Items...)
-		if i+1 == first.Pages {
+		if i+1 == pages {
 			break
 		}
 	}
-	if uint32(len(items)) != first.Count {
-		return nil, fmt.Errorf("%w: list holds %d of %d items", ErrProvider, len(items), first.Count)
+	if uint32(len(items)) != count {
+		return nil, fmt.Errorf("%w: list holds %d of %d items", ErrProvider, len(items), count)
+	}
+	return items, nil
+}
+
+func (s *Sync) fetchList(ctx context.Context, p Provider, h Header) ([][]byte, error) {
+	items, err := ReadOutbox(ctx, p, h.Shard, h.ID, s.c.Self, OutboxLimits{MaxItems: uint64(s.c.MaxItems), MaxPages: s.c.MaxPages})
+	if err != nil {
+		return nil, err
 	}
 	e := s.v.ValidateList(h, s.c.Self, items)
 	if e != nil {
