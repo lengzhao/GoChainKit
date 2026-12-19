@@ -3,9 +3,10 @@ package gateway
 import (
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
@@ -126,7 +127,7 @@ func (s Signed) Transaction() (account.Transaction, error) {
 		return account.Transaction{}, fmt.Errorf("signed transaction data: %w", e)
 	}
 	var t account.Transaction
-	if e = json.Unmarshal(data, &t); e != nil {
+	if e = wirecodec.Unmarshal(data, &t); e != nil {
 		return account.Transaction{}, fmt.Errorf("signed transaction data: %w", e)
 	}
 	if s.Shard == 0 || t.Shard == nil || *t.Shard != s.Shard {

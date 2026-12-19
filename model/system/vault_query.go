@@ -2,8 +2,9 @@ package system
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -94,7 +95,7 @@ func ReadStakeResult(ctx context.Context, s core.StateReader, id [shardcap.HashS
 		return StakeResult{}, false, err
 	}
 	var r StakeResult
-	if err := json.Unmarshal(v, &r); err != nil {
+	if err := wirecodec.Unmarshal(v, &r); err != nil {
 		return StakeResult{}, false, fmt.Errorf("corrupt stake result: %w", err)
 	}
 	return r, r.Status == StakeMinted || r.Status == StakeCredited, nil

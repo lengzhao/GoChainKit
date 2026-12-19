@@ -2,8 +2,9 @@ package system
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
@@ -11,7 +12,6 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 )
 
 // SystemContract selects a fixed Go implementation. Addresses are values,
@@ -64,7 +64,7 @@ type VoteArgs struct {
 
 type NativeInput struct {
 	Method string
-	Args   json.RawMessage
+	Args   []byte
 }
 
 type feePolicy uint8
@@ -110,11 +110,11 @@ func (c SystemContract) Call(name string, args any) (execution.CallPayload, erro
 	if !ok || m.contract != c {
 		return execution.CallPayload{}, fmt.Errorf("unknown native method %q", name)
 	}
-	raw, err := json.Marshal(args)
+	raw, err := wirecodec.Marshal(args)
 	if err != nil {
 		return execution.CallPayload{}, err
 	}
-	input, err := json.Marshal(NativeInput{name, raw})
+	input, err := wirecodec.Marshal(NativeInput{name, raw})
 	return execution.CallPayload{Contract: c.Address(), Input: input}, err
 }
 
@@ -124,7 +124,7 @@ func Decode(meta execution.Metadata, p execution.CallPayload) (Invocation, error
 		return t, fmt.Errorf("native calls require zero gas limit")
 	}
 	var in NativeInput
-	if err := jsoncodec.Canonical(p.Input, &in); err != nil {
+	if err := wirecodec.Unmarshal(p.Input, &in); err != nil {
 		return t, err
 	}
 	m, ok := methods[in.Method]
@@ -132,7 +132,7 @@ func Decode(meta execution.Metadata, p execution.CallPayload) (Invocation, error
 		return t, fmt.Errorf("unknown system contract method %q", in.Method)
 	}
 	args := m.args()
-	if err := jsoncodec.Canonical(in.Args, args); err != nil {
+	if err := wirecodec.Unmarshal(in.Args, args); err != nil {
 		return t, err
 	}
 	return Invocation{meta, in.Method, args, m}, nil

@@ -8,12 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
-	query "github.com/lengzhao/GoChainKit/cap/query/bitcoin"
-	stateview "github.com/lengzhao/GoChainKit/model/internal/view"
 	"math"
 	"time"
+
+	query "github.com/lengzhao/GoChainKit/cap/query/bitcoin"
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	stateview "github.com/lengzhao/GoChainKit/model/internal/view"
 
 	"github.com/btcsuite/btcd/blockchain"
 	"github.com/btcsuite/btcd/btcutil/v2"
@@ -76,7 +77,7 @@ func New(c Config) (*Engine, error) {
 		supply += a.Value
 		c.Allocations[i].Script = bytes.Clone(a.Script)
 	}
-	raw, err := json.Marshal(c)
+	raw, err := wirecodec.Marshal(c)
 	if err != nil {
 		return nil, err
 	}
@@ -102,14 +103,14 @@ func (e *Engine) Genesis(ctx context.Context) (map[string][]byte, error) {
 	out := map[string][]byte{}
 	for i, p := range e.GenesisOutpoints() {
 		a := e.config.Allocations[i]
-		raw, _ := json.Marshal(Output{Value: a.Value, Script: a.Script, Height: 0, MedianTime: e.config.GenesisTime})
+		raw, _ := wirecodec.Marshal(Output{Value: a.Value, Script: a.Script, Height: 0, MedianTime: e.config.GenesisTime})
 		out[outputKey(p)] = raw
 	}
 	return out, nil
 }
 func decodeOutput(raw []byte) (Output, error) {
 	var o Output
-	if err := json.Unmarshal(raw, &o); err != nil {
+	if err := wirecodec.Unmarshal(raw, &o); err != nil {
 		return Output{}, fmt.Errorf("bitcoin model corrupt output: %w", err)
 	}
 	if o.Value < 0 || o.Value > btcutil.MaxSatoshi || o.Height < 0 || o.MedianTime < 0 || o.MedianTime > math.MaxInt64-(1<<26) || len(o.Script) > txscript.MaxScriptSize {
@@ -293,11 +294,11 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 			} else if exists {
 				return reject(core.TransactionRejected, fmt.Errorf("bitcoin output collision"))
 			}
-			raw, _ := json.Marshal(Output{Value: coin.Value, Script: coin.PkScript, Height: height, MedianTime: median})
+			raw, _ := wirecodec.Marshal(Output{Value: coin.Value, Script: coin.PkScript, Height: height, MedianTime: median})
 			state.Set(key, raw)
 		}
 		state.Set(marker(tx.ID()), []byte{1})
-		receipt, _ := json.Marshal(struct {
+		receipt, _ := wirecodec.Marshal(struct {
 			Fee int64 `json:"fee,string"`
 		}{fee})
 		out.Receipts = append(out.Receipts, core.Receipt{TransactionID: tx.ID(), Data: receipt})

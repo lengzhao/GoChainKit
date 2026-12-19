@@ -5,13 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
 
-const TransactionVersion = 8
+const TransactionVersion = 9
 
 // Transaction is both the signing and execution envelope. Version is fixed by
 // the codec. Payload is one of three closed types, never a business operation.
@@ -68,6 +70,16 @@ func decodeBody(data []byte) (Transaction, error) {
 		return Transaction{}, fmt.Errorf("invalid account envelope version or payload")
 	}
 	v := Transaction{Kind: w.Kind, Shard: w.Shard, Nonce: w.Nonce, Fee: w.Fee, PublicKey: w.PublicKey, Signature: w.Signature}
+	if err := v.selectPayload(); err != nil {
+		return Transaction{}, err
+	}
+	if err := jsoncodec.Strict(w.Payload, v.Payload); err != nil {
+		return Transaction{}, err
+	}
+	return v, nil
+}
+
+func (v *Transaction) selectPayload() error {
 	switch v.Kind {
 	case KindTransfer:
 		v.Payload = new(TransferPayload)
@@ -76,13 +88,62 @@ func decodeBody(data []byte) (Transaction, error) {
 	case KindCall:
 		v.Payload = new(CallPayload)
 	default:
-		return Transaction{}, fmt.Errorf("unknown transaction kind %d", v.Kind)
+		return fmt.Errorf("unknown transaction kind %d", v.Kind)
 	}
-	if err := jsoncodec.Strict(w.Payload, v.Payload); err != nil {
+
+	return nil
+}
+
+// binaryTransaction keeps the discriminated payload as a bounded CBOR
+// byte string. Only the type selected by Kind is decoded.
+type binaryTransaction struct {
+	Version, Kind        uint8
+	Shard                *uint64 `cbor:",omitempty"`
+	Nonce                uint64
+	Fee                  asset.Amount
+	Payload              []byte
+	PublicKey, Signature []byte
+}
+
+func (t Transaction) MarshalCBOR() ([]byte, error) {
+	payload, err := wirecodec.Marshal(t.Payload)
+	if err != nil {
+		return nil, err
+	}
+	return wirecodec.Marshal(binaryTransaction{TransactionVersion, t.Kind, t.Shard, t.Nonce, t.Fee, payload, t.PublicKey, t.Signature})
+}
+
+func decodeBinaryBody(data []byte) (Transaction, error) {
+	var w binaryTransaction
+	if err := wirecodec.Unmarshal(data, &w); err != nil {
+		return Transaction{}, err
+	}
+	if w.Version != TransactionVersion {
+		return Transaction{}, fmt.Errorf("unsupported account version %d", w.Version)
+	}
+	v := Transaction{Kind: w.Kind, Shard: w.Shard, Nonce: w.Nonce, Fee: w.Fee, PublicKey: w.PublicKey, Signature: w.Signature}
+	if err := v.selectPayload(); err != nil {
+		return Transaction{}, err
+	}
+	if err := wirecodec.Unmarshal(w.Payload, v.Payload); err != nil {
 		return Transaction{}, err
 	}
 	return v, nil
 }
+func (t *Transaction) UnmarshalCBOR(data []byte) error {
+	v, err := decodeBinaryBody(data)
+	if err != nil {
+		return err
+	}
+	if v.nativeAddress() {
+		if _, err = v.decodeNative(); err != nil {
+			return err
+		}
+	}
+	*t = v
+	return nil
+}
+
 func (t Transaction) metadata() execution.Metadata {
 	return execution.Metadata{Shard: t.Shard, Nonce: t.Nonce, Fee: t.Fee, PublicKey: t.PublicKey, Signature: t.Signature}
 }

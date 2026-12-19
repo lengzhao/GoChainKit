@@ -2,8 +2,9 @@ package system
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -109,7 +110,7 @@ func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m
 		}
 	}
 	r.Shares = minted
-	data, err := json.Marshal(r)
+	data, err := wirecodec.Marshal(r)
 	if err != nil {
 		return assetcap.Amount{}, nil, err
 	}

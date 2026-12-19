@@ -35,7 +35,7 @@ def violation(source, target, test=False):
     if not target.startswith(MODULE):
         # Pure helpers cannot acquire third-party implementation dependencies.
         if target == "github.com/fxamacker/cbor/v2":
-            return source != "internal/wirecodec"
+            return source not in ("internal/wirecodec", "internal/wirecodec/wiretest")
         return source in PURE and "." in target.split("/")[0]
     target = target[len(MODULE):]
     domain = source.split("/")[0]

@@ -3,8 +3,9 @@ package account
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/system"
 
@@ -53,7 +54,7 @@ func (t FeeTable) At(height uint64) FeeRule {
 // binding commits the table into the engine's protocol version: fees are
 // consensus rules.
 func (t FeeTable) binding() string {
-	data, _ := json.Marshal(t)
+	data, _ := wirecodec.Marshal(t)
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }

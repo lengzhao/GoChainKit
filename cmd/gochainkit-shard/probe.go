@@ -732,7 +732,7 @@ func (p *probe) load(ctx context.Context, f Faucet, rate float64, st *TxStats) [
 			note(e)
 			return ids
 		}
-		data, _ := json.Marshal(raw)
+		data, _ := wirecodec.Marshal(raw)
 		if e = p.submit(ctx, s, data); e != nil {
 			if ctx.Err() == nil {
 				note(e)

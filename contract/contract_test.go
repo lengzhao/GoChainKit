@@ -9,6 +9,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	"github.com/lengzhao/pluginkit/build"
 
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
@@ -212,7 +214,11 @@ func TestDeployCallCommitAndReopen(t *testing.T) {
 	if got := decode[uint64](t, call(t, rt, h, address, 1_000_000, "Height")); got != 7 {
 		t.Fatalf("Height = %d", got)
 	}
-	if len(h.events) != 1 || h.events[0].Kind != contract.EventKind+"incr" || !bytes.Contains(h.events[0].Data, []byte(`"sender":"alice"`)) {
+	var event struct {
+		Name   string            `json:"name"`
+		Fields map[string]string `json:"fields"`
+	}
+	if len(h.events) != 1 || h.events[0].Kind != contract.EventKind+"incr" || wirecodec.Unmarshal(h.events[0].Data, &event) != nil || event.Fields["sender"] != "alice" {
 		t.Fatalf("events %+v", h.events)
 	}
 

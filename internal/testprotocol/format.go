@@ -7,11 +7,11 @@ import (
 	"context"
 	"crypto/sha512"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
-	"github.com/lengzhao/GoChainKit/core"
-	"io"
 	"sort"
+
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 )
 
 type Tx struct {
@@ -20,7 +20,7 @@ type Tx struct {
 }
 
 func (t Tx) ID() core.ID {
-	data, _ := json.Marshal(t)
+	data, _ := wirecodec.Marshal(t)
 	h := sha512.Sum512(data)
 	return core.ID("tx/" + string(h[:]))
 }
@@ -48,7 +48,7 @@ type wireFrame struct {
 }
 
 func encodeFrame(b Frame) ([]byte, error) {
-	return json.Marshal(wireFrame{Ancestor: []byte(b.Ancestor), Revision: b.Revision, Records: b.Records, Commitment: []byte(b.Commitment), OtherLinks: b.OtherLinks})
+	return wirecodec.Marshal(wireFrame{Ancestor: []byte(b.Ancestor), Revision: b.Revision, Records: b.Records, Commitment: []byte(b.Commitment), OtherLinks: b.OtherLinks})
 }
 
 type Format struct{ Network string }
@@ -57,28 +57,16 @@ func New(network string) *Format { return &Format{network} }
 func (p *Format) Protocol() core.ProtocolDescriptor {
 	return core.ProtocolDescriptor{Name: "test-flex", Version: "7", Network: p.Network}
 }
-func strict(data []byte, v any) error {
-	d := json.NewDecoder(bytes.NewReader(data))
-	d.DisallowUnknownFields()
-	if err := d.Decode(v); err != nil {
-		return err
-	}
-	var extra any
-	if d.Decode(&extra) != io.EOF {
-		return fmt.Errorf("trailing data")
-	}
-	return nil
-}
 func (p *Format) EncodeTransaction(t core.Transaction) ([]byte, error) {
 	v, ok := t.(Tx)
 	if !ok {
 		return nil, fmt.Errorf("not a flex transaction")
 	}
-	return json.Marshal(v)
+	return wirecodec.Marshal(v)
 }
 func (p *Format) DecodeTransaction(data []byte) (core.Transaction, error) {
 	var t Tx
-	err := strict(data, &t)
+	err := wirecodec.Unmarshal(data, &t)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +94,7 @@ func (p *Format) EncodeBlock(b core.Block) ([]byte, error) {
 }
 func (p *Format) DecodeBlock(data []byte) (core.Block, error) {
 	var b wireFrame
-	err := strict(data, &b)
+	err := wirecodec.Unmarshal(data, &b)
 	return Frame{Ancestor: core.ID(string(b.Ancestor)), Revision: b.Revision, Records: b.Records, Commitment: core.Commitment(string(b.Commitment)), OtherLinks: b.OtherLinks}, err
 }
 func (p *Format) Transactions(b core.Block) ([]core.Transaction, error) {

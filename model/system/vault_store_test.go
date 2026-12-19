@@ -2,10 +2,11 @@ package system
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/shard"
@@ -107,7 +108,7 @@ func TestInboundStakeOverflowCreditsPrincipal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var result StakeResult
-	if err := json.Unmarshal(data, &result); err != nil || result.Status != StakeCredited || result.Reason != "vault total overflow" {
+	if err := wirecodec.Unmarshal(data, &result); err != nil || result.Status != StakeCredited || result.Reason != "vault total overflow" {
 		t.Fatalf("unexpected result: %+v %v", result, err)
 	}
 	balance, _, err := execution.Read(ctx, st, owner)

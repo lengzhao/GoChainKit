@@ -9,12 +9,13 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"math/bits"
 	"os"
 	"slices"
 	"strconv"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -427,7 +428,7 @@ func (m *Manifest) Validate() error {
 	return nil
 }
 
-// PlatformID = sha256("gochainkit/shard/platform/v4\0" ‖ canonical JSON of
+// PlatformID = sha256("gochainkit/shard/platform/v4\0" ‖ canonical CBOR of
 // the stable parameters). Every consensus constant (clock, delay, topology,
 // capacity, contracts, management) is included; the shard list is not: each
 // shard's genesis binds its own members, allocations, fees and activation
@@ -435,7 +436,7 @@ func (m *Manifest) Validate() error {
 func (m *Manifest) PlatformID() [32]byte {
 	stable := *m
 	stable.Shards = nil
-	data, e := json.Marshal(stable)
+	data, e := wirecodec.Marshal(stable)
 	if e != nil {
 		panic(e) // only plain fields
 	}

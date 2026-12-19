@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	"github.com/lengzhao/GoChainKit/internal/wirecodec/wiretest"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 func TestWireTransactionPayloads(t *testing.T) {
@@ -15,7 +16,7 @@ func TestWireTransactionPayloads(t *testing.T) {
 		tx   Transaction
 		want string
 	}{
-		{Transaction{Kind: KindTransfer, Shard: ShardID(2), Payload: &TransferPayload{Amount: asset.Units(9)}}, `"Kind":0,"Shard":2,"Nonce":0,"Fee":"0","Payload":{"To":`},
+		{Transaction{Kind: KindDeploy, Shard: ShardID(2), Payload: &DeployPayload{Code: []byte{1}, GasLimit: 1}}, `"Kind":1,"Shard":2`},
 		{Transaction{Kind: KindTransfer, Shard: ShardID(2), Payload: &TransferPayload{Amount: asset.Units(9)}}, `"Kind":0,"Shard":2,"Nonce":0,"Fee":"0","Payload":{"To":`},
 		{Transaction{Kind: KindCall, Shard: ShardID(1), Payload: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: 5, Activation: 100, Burn: asset.Units(11)})}, `"Kind":2,"Shard":1`},
 	} {
@@ -32,7 +33,7 @@ func TestWireTransactionPayloads(t *testing.T) {
 			t.Fatal("unstable payload")
 		}
 		for _, bad := range [][]byte{
-			bytes.Replace(raw, []byte(`"Version":8`), []byte(`"Version":6`), 1),
+			bytes.Replace(raw, []byte(`"Version":9`), []byte(`"Version":6`), 1),
 			bytes.Replace(raw, []byte(`"Payload":{`), []byte(`"Payload":{"Unused":1,`), 1),
 			bytes.Replace(raw, []byte(`"Payload":{`), []byte(`"Code":"AQ==","Payload":{`), 1),
 		} {
@@ -61,7 +62,22 @@ func TestPayloadFieldIsolation(t *testing.T) {
 		if err = json.Unmarshal(raw, &decoded); err != nil {
 			t.Fatal(err)
 		}
+		body, err := wirecodec.Marshal(tt.tx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = wirecodec.Unmarshal(body, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		for _, invalid := range [][]byte{raw, append(bytes.Clone(body), 0), wiretest.Edit(t, body, 8, "Version")} {
+			if _, err = decodeBinaryBody(invalid); err == nil {
+				t.Fatal("accepted JSON, trailing data or old version")
+			}
+		}
 		for _, field := range tt.extra {
+			if _, err = decodeBinaryBody(wiretest.Edit(t, body, 1, "Payload", field)); err == nil {
+				t.Fatalf("binary kind %d accepted %s", tt.tx.Kind, field)
+			}
 			bad := bytes.Replace(raw, []byte(`"Payload":{`), []byte(`"Payload":{"`+field+`":1,`), 1)
 			if json.Unmarshal(bad, &decoded) == nil {
 				t.Fatalf("kind %d accepted %s", tt.tx.Kind, field)
@@ -96,7 +112,7 @@ func TestPreparedOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw[0]++
-	actual, _ := json.Marshal(p.value)
+	actual, _ := wirecodec.Marshal(p.value)
 	if !bytes.Equal(orig, p.encoded) || !bytes.Equal(orig, actual) {
 		t.Fatal("prepared transaction escaped")
 	}

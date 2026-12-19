@@ -92,7 +92,7 @@ func rootHead(ctx context.Context, c client, api string) (uint64, error) {
 
 // postTx submits a signed account transaction to api and returns its ID.
 func postTx(ctx context.Context, c client, api string, raw account.Transaction) (string, error) {
-	data, e := json.Marshal(raw)
+	data, e := wirecodec.Marshal(raw)
 	if e != nil {
 		return "", e
 	}

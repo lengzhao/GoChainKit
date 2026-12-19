@@ -20,12 +20,13 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 
 	"github.com/lengzhao/GoChainKit/model/system"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
-	"github.com/lengzhao/GoChainKit/internal/jsoncodec"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/shard"
 )
@@ -339,7 +340,7 @@ func (g *Gateway) submit(w http.ResponseWriter, r *http.Request) {
 	data, e := base64.StdEncoding.DecodeString(in.Data)
 	var tx account.Transaction
 	if e == nil {
-		e = jsoncodec.Canonical(data, &tx)
+		e = wirecodec.Unmarshal(data, &tx)
 	}
 	if e != nil {
 		gatewayError(w, http.StatusBadRequest, "invalid_input", "data must be a canonical account transaction")

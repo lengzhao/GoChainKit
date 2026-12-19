@@ -1,11 +1,11 @@
 package contract
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	binary "github.com/lengzhao/binary"
 	capprotocol "github.com/lengzhao/vm/cap/protocol"
@@ -37,7 +37,7 @@ func EncodeCall(function string, args ...any) ([]byte, error) {
 	if values == nil {
 		values = []capprotocol.Value{}
 	}
-	out, err := json.Marshal(call{function, values})
+	out, err := wirecodec.Marshal(call{function, values})
 	if err != nil {
 		return nil, err
 	}
@@ -54,16 +54,10 @@ func decodeCall(input []byte) (call, error) {
 	if len(input) == 0 || len(input) > MaxInput {
 		return c, ErrInput
 	}
-	d := json.NewDecoder(bytes.NewReader(input))
-	d.DisallowUnknownFields()
-	if err := d.Decode(&c); err != nil || d.More() {
+	if err := wirecodec.Unmarshal(input, &c); err != nil {
 		return call{}, ErrInput
 	}
 	if c.Function == "" || c.Args == nil || capprotocol.ValidateValues(c.Args) != nil {
-		return call{}, ErrInput
-	}
-	again, err := json.Marshal(c)
-	if err != nil || !bytes.Equal(again, input) {
 		return call{}, ErrInput
 	}
 	return c, nil

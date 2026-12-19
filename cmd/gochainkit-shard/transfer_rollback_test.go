@@ -136,7 +136,7 @@ func (w *simWorld) node(id uint64) http.Handler {
 			if b, ok := c.byHeight[h]; ok && h <= c.head {
 				v.IDs = []core.ID{b.ID()}
 			}
-			enc.Encode(v)
+			writePeer(rw, v)
 		case len(parts) == 5 && parts[3] == "blocks":
 			shard, _ := strconv.ParseUint(parts[2], 10, 64)
 			raw, _ := hex.DecodeString(parts[4])
@@ -146,7 +146,7 @@ func (w *simWorld) node(id uint64) http.Handler {
 				return
 			}
 			enc0, _ := composed.EncodeNeighbor(b)
-			enc.Encode(map[string]any{"shard": shard, "hash": parts[4], "raw": enc0})
+			writePeer(rw, peerBlock{shard, parts[4], enc0})
 		case len(parts) == 7 && parts[5] == "outbox":
 			raw, _ := hex.DecodeString(parts[4])
 			items, ok := w.lists[core.ID(raw)]
@@ -154,7 +154,7 @@ func (w *simWorld) node(id uint64) http.Handler {
 				rw.WriteHeader(404)
 				return
 			}
-			enc.Encode(neighbor.Page{Block: core.ID(raw), NextHop: 2, Pages: 1, Count: uint32(len(items)), Items: items})
+			writePeer(rw, neighbor.Page{Block: core.ID(raw), NextHop: 2, Pages: 1, Count: uint32(len(items)), Items: items})
 		default:
 			rw.WriteHeader(404)
 		}

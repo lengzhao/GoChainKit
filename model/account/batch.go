@@ -2,8 +2,9 @@ package account
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
@@ -162,7 +163,7 @@ func (batch *blockBatch) record(id core.ID, result execution.Result) error {
 		receipt.Status = StatusSuccess
 	}
 	receipt.Fee = result.Fee
-	data, err := json.Marshal(receipt)
+	data, err := wirecodec.Marshal(receipt)
 	if err != nil {
 		return err
 	}

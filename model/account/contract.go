@@ -6,12 +6,13 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"math/bits"
 	"strings"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 
@@ -51,7 +52,7 @@ import (
 //     discarded, while the nonce and fee stay. A failing nested call fails the
 //     whole call tree in the vm, so it rolls back the entire transaction.
 //     Earlier transactions of the block are unaffected.
-//   - Receipt: canonical JSON Receipt. Shared by all transaction kinds.
+//   - Receipt: canonical CBOR Receipt. Shared by all transaction kinds.
 //   - Local faults (storage, cancellation, timeouts) abort block execution and
 //     never become receipts.
 
@@ -136,7 +137,7 @@ func newContracts(c ContractConfig) (*contracts, error) {
 	if g.MaxGas > g.BlockGas {
 		return nil, errors.New("account contracts: maxGas exceeds blockGas")
 	}
-	data, err := json.Marshal(struct {
+	data, err := wirecodec.Marshal(struct {
 		Runtime capcontract.RuntimeID
 		Gas     GasSchedule
 	}{c.Runtime.Identity(), g})

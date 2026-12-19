@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -135,7 +137,7 @@ func TestGatewayRoutesByShard(t *testing.T) {
 	}
 	// Transactions route by their Shard field.
 	for s := range uint64(2) {
-		raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s + 1), Nonce: 1, Payload: &account.TransferPayload{Amount: assetcap.Units(1)}})
+		raw, _ := wirecodec.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s + 1), Nonce: 1, Payload: &account.TransferPayload{Amount: assetcap.Units(1)}})
 		body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 		before := fakes[s].hits.Load()
 		status, _, h := call(t, "POST", gw.URL+"/v1/transactions", body)
@@ -143,7 +145,7 @@ func TestGatewayRoutesByShard(t *testing.T) {
 			t.Fatal("submit routing", s, status)
 		}
 	}
-	raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(6), Nonce: 1, Payload: &account.TransferPayload{Amount: assetcap.Units(1)}})
+	raw, _ := wirecodec.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(6), Nonce: 1, Payload: &account.TransferPayload{Amount: assetcap.Units(1)}})
 	body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 	if status, _, _ = call(t, "POST", gw.URL+"/v1/transactions", body); status != 422 {
 		t.Fatal("shard outside platform", status)
@@ -199,14 +201,14 @@ func TestGatewayNeverReroutes(t *testing.T) {
 	}
 	gw := httptest.NewServer(g.Handler())
 	defer gw.Close()
-	raw, _ := json.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(1), Nonce: 1, Payload: &account.TransferPayload{Amount: assetcap.Units(1)}})
+	raw, _ := wirecodec.Marshal(account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(1), Nonce: 1, Payload: &account.TransferPayload{Amount: assetcap.Units(1)}})
 	body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 	status, _, h := call(t, "POST", gw.URL+"/v1/transactions", body)
 	if status != 421 || h.Get("X-Shard") != "1" || hits[0].Load() != 1 || hits[1].Load() != 0 {
 		t.Fatal(status, h)
 	}
 	// A transaction without Shard is refused, never defaulted to shard 0.
-	raw, _ = json.Marshal(account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{Amount: assetcap.Units(1)}})
+	raw, _ = wirecodec.Marshal(account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{Amount: assetcap.Units(1)}})
 	body, _ = json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 	if status, _, _ = call(t, "POST", gw.URL+"/v1/transactions", body); status != 422 || hits[0].Load() != 1 {
 		t.Fatal("missing shard", status)
@@ -219,7 +221,7 @@ func TestGatewayNeverReroutes(t *testing.T) {
 func TestGatewayCarriesDeployTransactions(t *testing.T) {
 	_, fakes, gw, _ := gatewayFixture(t)
 	deploy := func(code int) []byte {
-		raw, _ := json.Marshal(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(2), Nonce: 1, Fee: assetcap.Units(1), Payload: &account.DeployPayload{Code: bytes.Repeat([]byte{7}, code), GasLimit: 1}})
+		raw, _ := wirecodec.Marshal(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(2), Nonce: 1, Fee: assetcap.Units(1), Payload: &account.DeployPayload{Code: bytes.Repeat([]byte{7}, code), GasLimit: 1}})
 		body, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(raw)})
 		return body
 	}
@@ -241,7 +243,7 @@ func TestGatewayCarriesDeployTransactions(t *testing.T) {
 func TestRejectNonAdjacentBeforeForwarding(t *testing.T) {
 	_, fakes, gw, _ := gatewayFixture(t)
 	for _, dst := range []*uint64{account.ShardID(0), account.ShardID(4)} {
-		raw, _ := json.Marshal(account.Transaction{Kind: account.KindCall, Shard: account.ShardID(2), Nonce: 1, Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: *dst, Amount: assetcap.Units(1)})})
+		raw, _ := wirecodec.Marshal(account.Transaction{Kind: account.KindCall, Shard: account.ShardID(2), Nonce: 1, Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: *dst, Amount: assetcap.Units(1)})})
 		body, _ := json.Marshal(map[string][]byte{"data": raw})
 		status, _, _ := call(t, "POST", gw.URL+"/v1/transactions", body)
 		if status != 422 || fakes[1].hits.Load() != 0 {

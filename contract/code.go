@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -12,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/pluginkit"
 	capartifact "github.com/lengzhao/vm/cap/artifact"
@@ -95,7 +96,7 @@ func (s *codeStore) Get(ctx context.Context, address string) (*vmcontract.Contra
 		return nil, &capprotocol.ExecutionError{Code: capprotocol.CodeInvalidRequest, Message: "contract not deployed", Cause: ErrNotDeployed}
 	}
 	var record capdeployment.DeploymentRecord
-	if err := json.Unmarshal(raw, &record); err != nil {
+	if err := wirecodec.Unmarshal(raw, &record); err != nil {
 		return nil, fmt.Errorf("contract: corrupt deployment record %s: %w", address, err)
 	}
 	a, err := s.artifact(ctx, r, record.ArtifactSHA256)
@@ -140,7 +141,7 @@ func (s *codeStore) materialize(ctx context.Context, pkg []byte) (*capartifact.A
 		return nil, err
 	}
 	var a capartifact.Artifact
-	if err := json.Unmarshal(meta, &a); err != nil {
+	if err := wirecodec.Unmarshal(meta, &a); err != nil {
 		return nil, fmt.Errorf("%w: artifact metadata: %v", ErrRejected, err)
 	}
 	if !validDigest(a.ManifestSHA256) {
@@ -191,12 +192,12 @@ func validDigest(s string) bool {
 }
 
 // encodePackage is the canonical portable artifact: magic, metadata length,
-// metadata JSON (no local path, no compile time) and the Wasm module bytes.
+// metadata CBOR (no local path, no compile time) and the Wasm module bytes.
 func encodePackage(a *capartifact.Artifact, code []byte) ([]byte, error) {
 	portable := *a
 	portable.ExecutablePath = ""
 	portable.CompileTime = time.Time{}
-	meta, err := json.Marshal(&portable)
+	meta, err := wirecodec.Marshal(&portable)
 	if err != nil {
 		return nil, err
 	}
@@ -268,7 +269,7 @@ func (r *Runtime) Deploy(ctx context.Context, j capstate.Journal, pkg []byte) (c
 	} else if found {
 		return "", fmt.Errorf("%w: code address %s already deployed", ErrRejected, address)
 	}
-	encoded, err := json.Marshal(record)
+	encoded, err := wirecodec.Marshal(record)
 	if err != nil {
 		return "", err
 	}
@@ -305,7 +306,7 @@ func Address(pkg []byte) (core.ID, error) {
 		return "", err
 	}
 	var a capartifact.Artifact
-	if err := json.Unmarshal(meta, &a); err != nil || !validDigest(a.ManifestSHA256) {
+	if err := wirecodec.Unmarshal(meta, &a); err != nil || !validDigest(a.ManifestSHA256) {
 		return "", fmt.Errorf("%w: artifact metadata", ErrRejected)
 	}
 	address, err := deployment.DeriveAddress(codeDomain, a.ManifestSHA256)

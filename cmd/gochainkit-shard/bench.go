@@ -97,7 +97,7 @@ type benchKey struct {
 	Key     string `json:"key"` // hex ed25519 private key
 }
 
-// keyCache is the optional plain-text cache of decrypted test keys, bound to
+// keyCache is the optional unencrypted CBOR cache of decrypted test keys, bound to
 // the network it was made for.
 type keyCache struct {
 	Platform string     `json:"platformId"`
@@ -120,7 +120,7 @@ func benchKeys(ctx context.Context, platform string, shardID uint64, f Faucet, c
 		switch {
 		case e == nil:
 			var c keyCache
-			if e = json.Unmarshal(raw, &c); e != nil {
+			if e = wirecodec.Unmarshal(raw, &c); e != nil {
 				return nil, fmt.Errorf("key cache %s: %w", cache, e)
 			}
 			if c.Platform != platform || c.Shard != shardID {
@@ -162,7 +162,7 @@ func benchKeys(ctx context.Context, platform string, shardID uint64, f Faucet, c
 		return nil, e
 	}
 	if cache != "" {
-		raw, _ := json.Marshal(keyCache{Platform: platform, Shard: shardID, Keys: keys})
+		raw, _ := wirecodec.Marshal(keyCache{Platform: platform, Shard: shardID, Keys: keys})
 		if e = os.WriteFile(cache, raw, 0o600); e != nil {
 			return nil, e
 		}
@@ -195,7 +195,7 @@ func runBench(ctx context.Context, args []string) error {
 	duration := f.Duration("duration", 3*time.Minute, "load time")
 	warmup := f.Duration("warmup", 30*time.Second, "excluded from the start of the window")
 	settle := f.Duration("settle", 20*time.Second, "after load, wait for the window's blocks to finalize")
-	cache := f.String("key-cache", "", "optional plain-text cache of the decrypted test keys (0600; default: memory only)")
+	cache := f.String("key-cache", "", "optional unencrypted CBOR cache of the decrypted test keys (0600; default: memory only)")
 	out := f.String("report", "", "write the JSON report here")
 	minTPS := f.Float64("min-tps", 0, "fail when finalized TPS is below this")
 	commit := f.String("commit", "", "source version recorded in the report")
@@ -319,7 +319,7 @@ func runBench(ctx context.Context, args []string) error {
 						note(e)
 						return
 					}
-					pending, _ = json.Marshal(raw)
+					pending, _ = wirecodec.Marshal(raw)
 					pendingID = string(tx.ID())
 				}
 				now := time.Now()
@@ -388,7 +388,7 @@ func runBench(ctx context.Context, args []string) error {
 		b := benchBlock{height: env.Header.Height, id: cur.ID, at: at}
 		for _, d := range env.Transactions {
 			var t account.Transaction
-			if json.Unmarshal(d, &t) != nil {
+			if wirecodec.Unmarshal(d, &t) != nil {
 				b.txs = append(b.txs, "")
 				continue
 			}

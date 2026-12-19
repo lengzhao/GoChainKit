@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -112,16 +114,14 @@ func TestLargeBalances(t *testing.T) {
 	}
 }
 
-// The signed bytes carry amounts as quoted decimal strings; numbers,
-// leading zeros, signs and fractions do not decode, and changing an amount
-// invalidates the signature.
+// Signed CBOR uses exactly 16 bytes for uint128. External JSON still uses canonical decimal strings.
 func TestAmountCanonicalSigning(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	e := testEngine(t, "sig")
 	tx := signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(1), Payload: &TransferPayload{To: assetcap.Address{3}, Amount: two64}})
 	raw, _ := Unwrap(tx)
 	payload, err := raw.SigningPayload()
-	if err != nil || !bytes.Contains(payload, []byte(`"Amount":"18446744073709551616"`)) || !bytes.Contains(payload, []byte(`"Fee":"1"`)) {
+	if err != nil || !bytes.Contains(payload, two64.Bytes()) || !bytes.Contains(payload, assetcap.Units(1).Bytes()) {
 		t.Fatalf("payload %s %v", payload, err)
 	}
 	data, err := e.EncodeTransaction(tx)
@@ -130,6 +130,17 @@ func TestAmountCanonicalSigning(t *testing.T) {
 	}
 	if back, err := e.DecodeTransaction(data); err != nil || back.ID() != tx.ID() {
 		t.Fatal("round trip", err)
+	}
+	for _, size := range []int{15, 17} {
+		b := append([]byte{byte(0x40 + size)}, make([]byte, size)...)
+		var a assetcap.Amount
+		if wirecodec.Unmarshal(b, &a) == nil {
+			t.Fatal("accepted invalid amount width")
+		}
+	}
+	data, err = json.Marshal(raw)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for name, edit := range map[string][2]string{
 		"number":       {`"Amount":"18446744073709551616"`, `"Amount":18446744073709551616`},
@@ -143,7 +154,8 @@ func TestAmountCanonicalSigning(t *testing.T) {
 		if bytes.Equal(bad, data) {
 			t.Fatalf("%s: edit not applied", name)
 		}
-		if _, err := e.DecodeTransaction(bad); err == nil {
+		var altered Transaction
+		if err := json.Unmarshal(bad, &altered); err == nil && decode(e, altered) == nil {
 			t.Fatalf("%s accepted", name)
 		}
 	}

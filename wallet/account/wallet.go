@@ -6,9 +6,10 @@ import (
 	"crypto/ed25519"
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
@@ -105,7 +106,7 @@ func (w *Wallet) Sign(ctx context.Context, p *gateway.Platform, shard uint64, t 
 	if e != nil {
 		return gateway.Signed{}, e
 	}
-	data, e := json.Marshal(t)
+	data, e := wirecodec.Marshal(t)
 	if e != nil {
 		return gateway.Signed{}, e
 	}

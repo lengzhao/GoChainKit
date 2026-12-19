@@ -5,8 +5,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 
@@ -57,7 +58,7 @@ func (g *GovernanceConfig) Validate() error {
 }
 
 func (g *GovernanceConfig) Binding() string {
-	data, _ := json.Marshal(g)
+	data, _ := wirecodec.Marshal(g)
 	h := sha256.Sum256(data)
 	return fmt.Sprintf("%x", h[:8])
 }

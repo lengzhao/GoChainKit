@@ -6,12 +6,13 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"math/bits"
 	"slices"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 
@@ -281,7 +282,7 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 	}
 	topo[id] = c.Activation
 	r := Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Members: c.clone().Members, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
-	data, err := json.Marshal(r)
+	data, err := wirecodec.Marshal(r)
 	if err != nil {
 		return nil, assetcap.Amount{}, assetcap.Amount{}, err
 	}
@@ -399,7 +400,7 @@ func ReadRegistrations(ctx context.Context, s core.StateReader) ([]Registration,
 			return nil, fmt.Errorf("registration of shard %d: %w", id, err)
 		}
 		var r Registration
-		if err := json.Unmarshal(raw, &r); err != nil || r.ID != id || r.Activation != topo[id] {
+		if err := wirecodec.Unmarshal(raw, &r); err != nil || r.ID != id || r.Activation != topo[id] {
 			return nil, fmt.Errorf("corrupt registration of shard %d", id)
 		}
 		out = append(out, r)

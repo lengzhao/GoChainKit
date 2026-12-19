@@ -21,6 +21,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec/wiretest"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+	capartifact "github.com/lengzhao/vm/cap/artifact"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	"github.com/lengzhao/GoChainKit/client/gateway"
@@ -107,21 +112,6 @@ func decodeSigned(t *testing.T, s gateway.Signed) []byte {
 }
 
 // reencode changes one field of a signed transaction without re-signing.
-func reencode(t *testing.T, data []byte, field string, value any) []byte {
-	t.Helper()
-	var raw map[string]any
-	if err := json.Unmarshal(data, &raw); err != nil {
-		t.Fatal(err)
-	}
-	if value == nil {
-		delete(raw, field)
-	} else {
-		raw[field] = value
-	}
-	out, _ := json.Marshal(raw)
-	return out
-}
-
 // TestOneKeySignsEveryChainExplicitly: the same key signs for any chain the
 // user names; only that chain accepts the transaction, and changing either
 // shard number, dropping Shard or signing under another chain's ID fails.
@@ -157,14 +147,14 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 				t.Fatalf("chain %d accepted or misreported chain %d's transaction: %v", k, s, err)
 			}
 			// Re-targeting Shard without re-signing fails everywhere.
-			forged := reencode(t, data, "Shard", k)
+			forged := wiretest.Edit(t, data, k+1, "Shard")
 			for e := range f.engines {
 				if _, err = f.engines[e].DecodeTransaction(forged); err == nil {
 					t.Fatalf("chain %d accepted Shard %d→%d", e, s, k)
 				}
 			}
 		}
-		if _, err = f.engines[s].DecodeTransaction(reencode(t, data, "Shard", nil)); err == nil {
+		if _, err = f.engines[s].DecodeTransaction(wiretest.Edit(t, data, nil, "Shard")); err == nil {
 			t.Fatal("transaction without Shard accepted")
 		}
 	}
@@ -186,7 +176,7 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 		t.Fatal("cross-shard transfer to self rejected:", err)
 	}
 	for _, d := range []any{1, nil} {
-		if _, err = f.engines[0].DecodeTransaction(reencode(t, data, "DstShard", d)); err == nil {
+		if _, err = f.engines[0].DecodeTransaction(wiretest.Edit(t, data, d, "Payload", "Input", "Args", "DstShard")); err == nil {
 			t.Fatalf("DstShard changed to %v accepted", d)
 		}
 	}
@@ -211,7 +201,7 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 // the manifest digest.
 func fakePackage(t *testing.T) []byte {
 	t.Helper()
-	meta, _ := json.Marshal(map[string]string{"ManifestSHA256": strings.Repeat("ab", 32)})
+	meta, _ := wirecodec.Marshal(capartifact.Artifact{ManifestSHA256: strings.Repeat("ab", 32)})
 	pkg := []byte("contract-artifact-v1\x00")
 	pkg = binary.BigEndian.AppendUint32(pkg, uint32(len(meta)))
 	pkg = append(pkg, meta...)
@@ -339,13 +329,14 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"id": id, "status": "confirmed", "blockId": "bb", "index": "0"})
 	case strings.Contains(r.URL.Path, "/receipts/"):
-		json.NewEncoder(w).Encode(map[string]any{"id": r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:], "data": []byte(`{"status":"success"}`), "blockId": "bb", "index": "0"})
+		receipt, _ := wirecodec.Marshal(account.Receipt{Status: account.StatusSuccess})
+		json.NewEncoder(w).Encode(map[string]any{"id": r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:], "data": receipt, "blockId": "bb", "index": "0"})
 	case r.URL.Path == "/v1/transactions" && r.Method == "POST":
 		var in struct{ Data string }
 		_ = json.NewDecoder(r.Body).Decode(&in)
 		data, _ := base64.StdEncoding.DecodeString(in.Data)
 		var tx account.Transaction
-		_ = json.Unmarshal(data, &tx)
+		_ = wirecodec.Unmarshal(data, &tx)
 		if tx.Shard == nil || *tx.Shard == 0 || *tx.Shard > uint64(len(g.f.engines)) {
 			w.WriteHeader(422)
 			io.WriteString(w, `{"error":{"code":"invalid_transaction"}}`)
@@ -561,7 +552,15 @@ func TestChainFlagsByPresence(t *testing.T) {
 func mustTx(t *testing.T, s gateway.Signed) map[string]any {
 	t.Helper()
 	var tx map[string]any
-	if err := json.Unmarshal(decodeSigned(t, s), &tx); err != nil {
+	decoded, err := s.Transaction()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(raw, &tx); err != nil {
 		t.Fatal(err)
 	}
 	return tx
@@ -783,14 +782,19 @@ func TestStakeCommands(t *testing.T) {
 		if json.Unmarshal(raw, &call) != nil || call.Contract != system.Election.Address() || call.GasLimit != 0 {
 			t.Fatal("wrong election call")
 		}
-		var input struct {
-			Method string
-			Args   map[string]any
-		}
-		if json.Unmarshal(call.Input, &input) != nil || input.Method == "" {
+		inv, ok := (account.Transaction{Kind: account.KindCall, Payload: &call}).Native()
+		if !ok {
 			t.Fatal("missing native method")
 		}
-		return input.Args
+		b, err := json.Marshal(inv.Args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var args map[string]any
+		if err = json.Unmarshal(b, &args); err != nil {
+			t.Fatal(err)
+		}
+		return args
 	}
 	proved := func(m map[string]any) bool {
 		data, _ := json.Marshal(m)
@@ -811,7 +815,7 @@ func TestStakeCommands(t *testing.T) {
 			return false
 		}
 		// The executing chain's own decoder checks both signatures.
-		canonical, _ := json.Marshal(tx)
+		canonical, _ := wirecodec.Marshal(tx)
 		_, err = elect.DecodeTransaction(canonical)
 		return err == nil
 	}
@@ -876,7 +880,7 @@ func TestWaitForElectionMessage(t *testing.T) {
 					http.NotFound(w, r)
 					return
 				}
-				raw, _ := json.Marshal(result)
+				raw, _ := wirecodec.Marshal(result)
 				json.NewEncoder(w).Encode(map[string]any{"found": true, "output": raw})
 			}))
 			defer srv.Close()

@@ -3,8 +3,9 @@ package system
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -75,7 +76,7 @@ func (c *ElectionConfig) bondShares() (assetcap.Shares, error) {
 }
 
 func (c *ElectionConfig) Binding() string {
-	data, _ := json.Marshal(c)
+	data, _ := wirecodec.Marshal(c)
 	h := sha256.Sum256(data)
 	return fmt.Sprintf("%x", h[:8])
 }
@@ -171,7 +172,7 @@ func (e *Engine) lock(ctx context.Context, st store, n, h uint64) error {
 			return err
 		}
 	}
-	data, err := json.Marshal(s)
+	data, err := wirecodec.Marshal(s)
 	if err != nil {
 		return err
 	}
@@ -222,7 +223,7 @@ func ReadTerm(ctx context.Context, s core.StateReader, n uint64) (TermSnapshot, 
 		return TermSnapshot{}, false, err
 	}
 	var t TermSnapshot
-	if err := json.Unmarshal(v, &t); err != nil {
+	if err := wirecodec.Unmarshal(v, &t); err != nil {
 		return TermSnapshot{}, false, fmt.Errorf("corrupt term snapshot: %w", err)
 	}
 	return t, true, nil

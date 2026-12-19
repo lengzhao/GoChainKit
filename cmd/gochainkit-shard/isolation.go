@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	"github.com/lengzhao/GoChainKit/core"
@@ -289,7 +291,7 @@ func (d *isolation) transfer(ctx context.Context, s uint64, f *funded, to assetc
 	if e := raw.Sign(ctx, gcked.Key(f.key), f.chain); e != nil {
 		return raw, nil, e
 	}
-	data, e := json.Marshal(raw)
+	data, e := wirecodec.Marshal(raw)
 	if e != nil {
 		return raw, nil, e
 	}
@@ -401,9 +403,9 @@ func (d *isolation) checkMisdirected(ctx context.Context) {
 	// Replay: the same signed bytes with Shard rewritten to b fail on b:
 	// Shard is signed, under a's chain domain.
 	var raw account.Transaction
-	_ = json.Unmarshal(mustData(body), &raw)
+	_ = wirecodec.Unmarshal(mustData(body), &raw)
 	raw.Shard = account.ShardID(b)
-	data, _ := json.Marshal(raw)
+	data, _ := wirecodec.Marshal(raw)
 	replay, _ := json.Marshal(map[string]string{"data": base64.StdEncoding.EncodeToString(data)})
 	status, out, e = d.post(ctx, nodeB+"/v1/transactions", replay)
 	d.check("cross-shard replay", e == nil && status >= 400 && status < 500 && status != 421,

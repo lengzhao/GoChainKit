@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	sc "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -55,7 +57,7 @@ func TestAdjacentMessageQuery(t *testing.T) {
 			if tc.mode == "revert" {
 				rs = account.StatusRevert
 			}
-			receipt, _ := json.Marshal(account.Receipt{Status: rs, Messages: msgs})
+			receipt, _ := wirecodec.Marshal(account.Receipt{Status: rs, Messages: msgs})
 			block := func(height uint64) composed.Envelope {
 				return composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Binding: make([]byte, 32), Height: height, Producer: []byte{0, 0}, Parent: make([]byte, 32), Consensus: append([]byte{0, 1}, make([]byte, 32)...)}}
 			}
@@ -95,7 +97,7 @@ func TestAdjacentMessageQuery(t *testing.T) {
 						}
 						enc.Encode(map[string]any{"id": tx, "blockId": fmt.Sprintf("%x", src.ID()), "data": receipt})
 					case strings.Contains(r.URL.Path, "/outbox/"):
-						enc.Encode(neighbor.Page{Block: src.ID(), NextHop: 2, Pages: 1, Count: uint32(len(msgs)), Items: msgs})
+						writePeer(w, neighbor.Page{Block: src.ID(), NextHop: 2, Pages: 1, Count: uint32(len(msgs)), Items: msgs})
 					case strings.HasPrefix(r.URL.Path, "/v1/messages/"):
 						if r.URL.Path != "/v1/messages/"+hex.EncodeToString(wantID[:]) || r.URL.Query().Get("at") != fmt.Sprintf("%x", b.ID()) {
 							enc.Encode(map[string]any{"found": false})
@@ -136,14 +138,14 @@ func TestAdjacentMessageQuery(t *testing.T) {
 							v.IDs = nil
 							v.HeadHeight = b.Header.Height - 1
 						}
-						enc.Encode(v)
+						writePeer(w, v)
 					default:
 						env := b
 						if strings.HasSuffix(r.URL.Path, fmt.Sprintf("%x", head.ID())) {
 							env = head
 						}
 						raw, _ := composed.EncodeNeighbor(env)
-						enc.Encode(map[string]any{"shard": id, "hash": fmt.Sprintf("%x", env.ID()), "raw": raw})
+						writePeer(w, peerBlock{id, fmt.Sprintf("%x", env.ID()), raw})
 					}
 				}))
 				t.Cleanup(server.Close)

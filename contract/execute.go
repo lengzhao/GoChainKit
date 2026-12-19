@@ -2,9 +2,10 @@ package contract
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	capcall "github.com/lengzhao/vm/cap/call"
 	capexecution "github.com/lengzhao/vm/cap/execution"
@@ -89,7 +90,7 @@ func (r *Runtime) run(ctx context.Context, req capcontract.Request, in call, hos
 	}
 	result.Output = out.Data
 	for _, e := range out.Events {
-		data, err := json.Marshal(struct {
+		data, err := wirecodec.Marshal(struct {
 			Name   string         `json:"name"`
 			Fields map[string]any `json:"fields"`
 		}{e.Name, e.Fields})

@@ -3,8 +3,9 @@ package contract
 import (
 	"context"
 	"encoding/hex"
-	"encoding/json"
 	"fmt"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/pluginkit"
 	capcall "github.com/lengzhao/vm/cap/call"
@@ -221,7 +222,7 @@ func (f *crossFrame) Call(ctx context.Context, req capcall.CrossCallRequest) (*c
 			return nil, crossError("Send needs a function and a positive gas budget")
 		}
 		args := append([]capprotocol.Value{}, req.Args[4:]...)
-		input, err := json.Marshal(call{function, args})
+		input, err := wirecodec.Marshal(call{function, args})
 		if err != nil || len(input) > CrossChainMaxInput {
 			return nil, crossError("Send input exceeds %d bytes", CrossChainMaxInput)
 		}

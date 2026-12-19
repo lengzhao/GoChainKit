@@ -12,6 +12,10 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec/wiretest"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/contract"
@@ -690,7 +694,7 @@ func TestCodecAndBinding(t *testing.T) {
 	// Explicit zero contract fields are non-canonical for transfers.
 	transfer := c.sign(account.Transaction{Kind: account.KindTransfer, Payload: &account.TransferPayload{To: c.sender, Amount: assetcap.Units(1)}})
 	data, _ = c.engine.EncodeTransaction(transfer)
-	padded := bytes.Replace(data, []byte(`"Fee":"0",`), []byte(`"Fee":"0","GasLimit":0,`), 1)
+	padded := wiretest.Edit(t, data, uint64(0), "Payload", "GasLimit")
 	if _, err := c.engine.DecodeTransaction(padded); err == nil {
 		t.Fatal("non-canonical transfer accepted")
 	}
@@ -699,7 +703,7 @@ func TestCodecAndBinding(t *testing.T) {
 	plain, _ := newBoundEngine(account.Config{Network: network})
 	other := newEngine(t, account.GasSchedule{CallGas: 30_000})
 	versions := map[string]bool{plain.Protocol().Version: true, c.engine.Protocol().Version: true, other.Protocol().Version: true}
-	if len(versions) != 3 || plain.Protocol().Version != "9" {
+	if len(versions) != 3 || plain.Protocol().Version != "10" {
 		t.Fatalf("versions %v", versions)
 	}
 }
@@ -768,11 +772,11 @@ func TestShardedContractRouting(t *testing.T) {
 	}
 	in, _ := contract.EncodeCall("Count")
 	call := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(1), Nonce: 3, Fee: assetcap.Units(1000000), Payload: &account.CallPayload{Contract: assetcap.Address{1}, Input: in, GasLimit: 1000}}
-	raw, err := json.Marshal(call)
+	raw, err := wirecodec.Marshal(call)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.DecodeTransaction(bytes.Replace(raw, []byte(`"Payload":{`), []byte(`"Payload":{"DstShard":2,`), 1)); err == nil {
+	if _, err = e.DecodeTransaction(wiretest.Edit(t, raw, 2, "Payload", "DstShard")); err == nil {
 		t.Fatal("accepted DstShard on call")
 	}
 

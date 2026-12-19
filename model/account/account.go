@@ -7,10 +7,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"sync/atomic"
+
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
 
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
@@ -87,7 +88,7 @@ func (e *WrongShardError) WrongShard() uint64 { return e.Expected }
 
 // Domain is the signing domain of account transactions on chain.
 func Domain(chain core.ID) signcap.Domain {
-	return signcap.Domain{Chain: chain, Purpose: "account/tx", Version: "8"}
+	return signcap.Domain{Chain: chain, Purpose: "account/tx", Version: "9"}
 }
 
 func (t *transaction) ID() core.ID { return t.id }
@@ -111,7 +112,7 @@ func (t Transaction) signingBytes() ([]byte, error) {
 		return nil, fmt.Errorf("invalid account transaction")
 	}
 	t.Signature = nil
-	return json.Marshal(t)
+	return wirecodec.Marshal(t)
 }
 
 // Sign sets PublicKey and Signature with s for chain: the shard's genesis
@@ -138,7 +139,7 @@ func (t *Transaction) Sign(ctx context.Context, s signcap.Signer, chain core.ID)
 }
 
 // Wrap checks the structure and derives the chain-bound transaction ID:
-// sha256("gochainkit/account/tx/v8\0" ‖ chain ‖ canonical JSON). It does not
+// sha256("gochainkit/account/tx/v9\0" ‖ chain ‖ canonical CBOR). It does not
 // verify the signature; the engine does on decode and validation.
 func Wrap(t Transaction, chain core.ID) (core.Transaction, error) {
 	if chain == "" {
@@ -172,18 +173,18 @@ func prepare(t Transaction, chain core.ID, raw []byte) (*transaction, error) {
 	if t.Nonce == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("invalid account transaction")
 	}
-	data, err := json.Marshal(t)
+	data, err := wirecodec.Marshal(t)
 	if err != nil {
 		return nil, err
 	}
 	if raw != nil && !bytes.Equal(data, raw) {
-		return nil, fmt.Errorf("noncanonical JSON encoding")
+		return nil, fmt.Errorf("noncanonical CBOR encoding")
 	}
 	p.sender = t.Sender()
 	p.encoded = data
 	p.chain = chain
 	h := sha256.New()
-	h.Write([]byte("gochainkit/account/tx/v8\x00"))
+	h.Write([]byte("gochainkit/account/tx/v9\x00"))
 	h.Write([]byte(chain))
 	h.Write(data)
 	p.id = core.ID(h.Sum(nil))
@@ -310,7 +311,7 @@ func (e *Engine) check(ctx context.Context, p *transaction) error {
 // Protocol binds contract support: the runtime identity and gas schedule are
 // consensus rules, so they enter the version and thereby the genesis binding.
 func (e *Engine) Protocol() core.ProtocolDescriptor {
-	version := "9" // unified message state and signed transactions
+	version := "10" // unified message state and signed transactions
 	if e.contracts != nil {
 		version += "+contract/" + e.contracts.binding
 	}
@@ -376,7 +377,7 @@ func (e *Engine) DecodeTransaction(data []byte) (core.Transaction, error) {
 	if p := e.verified.get(data); p != nil {
 		return p, nil
 	}
-	t, err := decodeBody(data)
+	t, err := decodeBinaryBody(data)
 	if err != nil {
 		return nil, err
 	}

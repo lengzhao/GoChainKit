@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/internal/wirecodec"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -267,7 +269,7 @@ func (g *Gateway) WaitVote(ctx context.Context, id string, call system.Invocatio
 		}
 		if v.Found {
 			var r system.StakeResult
-			if err := json.Unmarshal(v.Output, &r); err != nil {
+			if err := wirecodec.Unmarshal(v.Output, &r); err != nil {
 				return r, err
 			}
 			if r.Origin != *call.Shard || r.Voter != call.Sender() || r.Candidate != call.Target() || r.Amount != call.Amount() || (r.Status != system.StakeMinted && r.Status != system.StakeCredited) {
