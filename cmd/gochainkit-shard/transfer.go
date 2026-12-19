@@ -17,7 +17,7 @@ import (
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 )
 
-func (g *Gateway) transfer(w http.ResponseWriter, r *http.Request) {
+func (g *routes) transfer(w http.ResponseWriter, r *http.Request) {
 	origin, ok := g.shardID(w, r.PathValue("origin"))
 	if !ok {
 		return
@@ -48,7 +48,7 @@ func readHeader(ctx context.Context, c *neighbor.Client, shard uint64, id core.I
 
 // The local height endpoint returns the canonical ID and its snapshot head
 // together. Read finality from that exact head, never a later chain tip.
-func (g *Gateway) canonical(ctx context.Context, c *neighbor.Client, h *api.TransferHop, height uint64) (core.ID, bool) {
+func (g *routes) canonical(ctx context.Context, c *neighbor.Client, h *api.TransferHop, height uint64) (core.ID, bool) {
 	v, e := c.Height(ctx, h.Shard, height)
 	if e != nil || v.Height != height || len(v.Head) != sc.HashSize {
 		return "", false
@@ -83,7 +83,7 @@ func (g *Gateway) canonical(ctx context.Context, c *neighbor.Client, h *api.Tran
 		return "", false
 	}
 
-	cp, err := g.view().by[h.Shard].confirmations.Update(ctx, head, func(id core.ID) (composed.Envelope, error) { return readHeader(ctx, c, h.Shard, id) })
+	cp, err := g.by[h.Shard].confirmations.Update(ctx, head, func(id core.ID) (composed.Envelope, error) { return readHeader(ctx, c, h.Shard, id) })
 	if err != nil {
 		return "", false
 	}
@@ -92,7 +92,7 @@ func (g *Gateway) canonical(ctx context.Context, c *neighbor.Client, h *api.Tran
 	return id, true
 }
 
-func (g *Gateway) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
+func (g *routes) lookupTransfer(ctx context.Context, s *api.TransferStatus) {
 	m := api.MessageStatus{Origin: s.Origin, Tx: s.Tx, Status: api.MessageIncomplete}
 	g.lookupMessage(ctx, &m, s)
 	s.MessageID, s.Dst, s.Hops = m.ID, m.Dst, m.Hops

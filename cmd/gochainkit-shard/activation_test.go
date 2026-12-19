@@ -382,8 +382,17 @@ func TestGatewayRoutesAdoptedShards(t *testing.T) {
 	}))
 	defer child.Close()
 	served := ""
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
 	root := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case "/v1/node":
+			select {
+			case started <- struct{}{}:
+			default:
+			}
+			<-release
+			http.NotFound(w, r)
 		case "/v1/shards/registry":
 			_ = json.NewEncoder(w).Encode(map[string]any{"shards": regs})
 		case "/v1/shards/topology":
@@ -408,8 +417,39 @@ func TestGatewayRoutesAdoptedShards(t *testing.T) {
 		t.Fatalf("route before adoption: %v %v", added, e)
 	}
 	served = "0.0.0.0:" + child.URL[strings.LastIndex(child.URL, ":")+1:]
-	if added, e := g.Refresh(ctx); e != nil || !slices.Equal(added, []uint64{6}) {
+	// Pause a list request on the old snapshot while Refresh publishes shard 6.
+	list := httptest.NewRecorder()
+	done := make(chan struct{})
+	handler := g.Handler()
+	go func() {
+		defer close(done)
+		handler.ServeHTTP(list, httptest.NewRequest("GET", "/v1/shards", nil))
+	}()
+	select {
+	case <-started:
+	case <-done:
+		t.Fatal("list returned before querying nodes")
+	}
+	added, e := g.Refresh(ctx)
+	close(release)
+	<-done
+	var result struct {
+		ShardCount int
+		Shards     []ShardStatus
+	}
+	if err := json.Unmarshal(list.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.ShardCount != 3 || len(result.Shards) != 3 {
+		t.Errorf("mixed snapshot: shardCount=%d len(shards)=%d", result.ShardCount, len(result.Shards))
+	}
+	if e != nil || !slices.Equal(added, []uint64{6}) {
 		t.Fatalf("refresh: %v %v", added, e)
+	}
+	tx := httptest.NewRecorder()
+	handler.ServeHTTP(tx, httptest.NewRequest("GET", "/v1/transactions/"+strings.Repeat("ab", 32), nil))
+	if tx.Code != http.StatusOK || tx.Header().Get("X-Shard") != "6" {
+		t.Errorf("sparse lookup status=%d X-Shard=%q want 6", tx.Code, tx.Header().Get("X-Shard"))
 	}
 	rec := httptest.NewRecorder()
 	g.Handler().ServeHTTP(rec, httptest.NewRequest("GET", "/v1/shards/6/chain/head", nil))

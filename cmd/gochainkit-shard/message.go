@@ -24,7 +24,7 @@ import (
 // and its canonical block, the target block K slots later that must
 // reference it, and the call result in that block's state. No hop is
 // trusted beyond what the shard's canonical chain shows.
-func (g *Gateway) message(w http.ResponseWriter, r *http.Request) {
+func (g *routes) message(w http.ResponseWriter, r *http.Request) {
 	origin, ok := g.shardID(w, r.PathValue("origin"))
 	if !ok {
 		return
@@ -46,10 +46,10 @@ func (g *Gateway) message(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(s)
 }
 
-func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus, transfer *api.TransferStatus) {
+func (g *routes) lookupMessage(ctx context.Context, s *api.MessageStatus, transfer *api.TransferStatus) {
 	s.Hops = []api.TransferHop{{Shard: s.Origin, Error: "source unavailable"}}
 	src := &s.Hops[0]
-	r, e := g.do(ctx, g.view().by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
+	r, e := g.do(ctx, g.by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
 	if e != nil {
 		return
 	}
@@ -65,7 +65,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus, trans
 	if r.status != 200 || json.Unmarshal(r.body, &rec) != nil || rec.ID != s.Tx || len(rec.Data) == 0 {
 		return
 	}
-	msgs, e := account.ReceiptMessages(rec.Data, g.view().mf.PlatformID())
+	msgs, e := account.ReceiptMessages(rec.Data, g.mf.PlatformID())
 	if e != nil {
 		return
 	}
@@ -75,7 +75,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus, trans
 	}
 	m := msgs[s.Seq]
 	call, e := sc.DecodeCall(m.Payload)
-	if e != nil || m.Seq != s.Seq || m.Platform != g.view().mf.PlatformID() || m.Origin != s.Origin || hex.EncodeToString(m.OriginTx[:]) != s.Tx {
+	if e != nil || m.Seq != s.Seq || m.Platform != g.mf.PlatformID() || m.Origin != s.Origin || hex.EncodeToString(m.OriginTx[:]) != s.Tx {
 		src.Error = "not a contract call message"
 		return
 	}
@@ -93,7 +93,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus, trans
 	}
 	id := m.ID()
 	s.ID, s.Dst, s.Contract = hex.EncodeToString(id[:]), m.Dst, string(account.ContractID(call.Contract))
-	if m.NextHop != m.Dst || !slices.Contains(g.view().mf.Neighbors(s.Origin), m.Dst) {
+	if m.NextHop != m.Dst || !slices.Contains(g.mf.Neighbors(s.Origin), m.Dst) {
 		src.Error = "only adjacent calls are supported"
 		return
 	}
@@ -121,15 +121,15 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus, trans
 	src.Error, src.Role, src.Verified, src.Found, src.Block = "", "sent", true, true, rec.BlockID
 	// Local height h of a shard is global slot Activation+h; shards
 	// created by the root activate after slot zero.
-	srcShard, e1 := g.view().mf.Shard(s.Origin)
-	dstShard, e2 := g.view().mf.Shard(m.Dst)
-	u := g.view().by[m.Dst]
+	srcShard, e1 := g.mf.Shard(s.Origin)
+	dstShard, e2 := g.mf.Shard(m.Dst)
+	u := g.by[m.Dst]
 	if e1 != nil || e2 != nil || u == nil {
 		return
 	}
 	slot := height + srcShard.Activation
 	src.Slot, src.ActualSlot, src.Height = slot, slot, height
-	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: slot + g.view().mf.Delay(), Error: "destination unavailable"})
+	s.Hops = append(s.Hops, api.TransferHop{Shard: m.Dst, Slot: slot + g.mf.Delay(), Error: "destination unavailable"})
 	dst := &s.Hops[1]
 	if dst.Slot < slot || dst.Slot < dstShard.Activation {
 		return
@@ -170,7 +170,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus, trans
 			dst.Final, dst.Conflict = false, "destination references another source block"
 			return
 		}
-		if err := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, m, g.view().mf.EdgeLimit(s.Origin, m.Dst)); err != nil {
+		if err := carries(ctx, []*neighbor.Client{d, c}, b, s.Origin, m, g.mf.EdgeLimit(s.Origin, m.Dst)); err != nil {
 			if errors.Is(err, errNotCarried) {
 				dst.Final, dst.Conflict = false, err.Error()
 				return
@@ -210,7 +210,7 @@ func (g *Gateway) lookupMessage(ctx context.Context, s *api.MessageStatus, trans
 }
 
 // get reads path from one node.
-func (g *Gateway) get(ctx context.Context, node, path string) (*reply, error) {
+func (g *routes) get(ctx context.Context, node, path string) (*reply, error) {
 	req, e := http.NewRequestWithContext(ctx, "GET", strings.TrimRight(node, "/")+path, nil)
 	if e != nil {
 		return nil, e
@@ -229,20 +229,19 @@ func (g *Gateway) get(ctx context.Context, node, path string) (*reply, error) {
 
 // A message ID is opaque. Use branch-local records only to locate the
 // receipt, then verify both canonical blocks just as for a tuple lookup.
-func (g *Gateway) messageByID(w http.ResponseWriter, r *http.Request) {
+func (g *routes) messageByID(w http.ResponseWriter, r *http.Request) {
 	id := strings.ToLower(r.PathValue("id"))
 	if raw, err := hex.DecodeString(id); err != nil || len(raw) != sc.HashSize {
 		gatewayError(w, 400, "invalid_message", "expected a 32-byte message ID")
 		return
 	}
-	v := g.view()
-	by := v.by
+	by := g.by
 	if hint := r.URL.Query().Get("shard"); hint != "" {
 		n, ok := g.shardID(w, hint)
 		if !ok {
 			return
 		}
-		by = map[uint64]*upstream{n: v.by[n]}
+		by = map[uint64]*upstream{n: g.by[n]}
 	}
 	s := api.MessageStatus{ID: id, Status: api.MessageUnknown}
 	for shard, node := range by {
@@ -265,11 +264,11 @@ func (g *Gateway) messageByID(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		raw, err := hex.DecodeString(rec.Tx)
-		if err != nil || len(raw) != sc.HashSize || v.by[rec.Origin] == nil || shard != rec.Origin {
+		if err != nil || len(raw) != sc.HashSize || g.by[rec.Origin] == nil || shard != rec.Origin {
 			s.Status = api.MessageIncomplete
 			continue
 		}
-		m := sc.Envelope{Platform: v.mf.PlatformID(), Origin: rec.Origin, OriginTx: [32]byte(raw), Seq: rec.Seq}
+		m := sc.Envelope{Platform: g.mf.PlatformID(), Origin: rec.Origin, OriginTx: [32]byte(raw), Seq: rec.Seq}
 		mid := m.ID()
 		if hex.EncodeToString(mid[:]) != id {
 			s.Status = api.MessageIncomplete
