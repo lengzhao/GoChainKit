@@ -58,9 +58,11 @@ func (c *govChain) refused(tx core.Transaction, want string) {
 	}
 }
 
+// signerKey is the block-signing key of member "node-<name>".
+func signerKey(name string) ed25519.PrivateKey { return staker("signer/" + name) }
 func memberOf(name string) valcap.Member {
-	k := staker("signer/" + name)
-	return valcap.Member{ID: core.ID("node-" + name), Key: signcap.PublicKey{Algorithm: "ed25519", Bytes: k[32:]}}
+	k := signerKey(name)
+	return valcap.Member{ID: core.ID("node-" + name), Key: signcap.PublicKey{Algorithm: KeyAlgorithm, Bytes: k[32:]}}
 }
 func registerTx(name string, amount uint64) Transaction {
 	return Transaction{Kind: KindCandidate, Amount: assetcap.Units(amount), Candidate: &Candidate{Member: memberOf(name)}}
