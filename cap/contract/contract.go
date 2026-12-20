@@ -78,6 +78,10 @@ type Runtime interface {
 	Execute(context.Context, Request, Host) (Result, error)
 }
 
+// DepthLimit optionally declares a shared limit for the entire call tree.
+// A router must preserve it across runtime boundaries.
+type DepthLimit interface{ MaxCallDepth() int }
+
 // ErrRejected marks a deterministic deployment rejection: every node reaches
 // the same verdict from the same state and package.
 var ErrRejected = errors.New("contract: deployment rejected")
@@ -91,7 +95,10 @@ type Deployer interface {
 	Deploy(context.Context, state.Journal, []byte) (core.ID, error)
 }
 
-// Engine is a runtime that also accepts deployments.
+// Engine is a runtime that also accepts deployments. A router implements
+// this same interface. Its identity binds the routing scheme and child
+// identities. Persist any address-to-runtime mapping in the deployment
+// journal so replay, rollback and nested calls see the same routing.
 type Engine interface {
 	Runtime
 	Deployer

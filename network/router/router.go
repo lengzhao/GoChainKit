@@ -22,10 +22,10 @@ type Config struct {
 	Timeout    string `json:"timeout"`
 }
 type Deps struct {
-	Network networkcap.Network `json:"network"`
+	Network networkcap.Transport `json:"network"`
 }
 type Router struct {
-	network         networkcap.Network
+	network         networkcap.Transport
 	max             int
 	perPeer         int
 	inbound         map[string]int

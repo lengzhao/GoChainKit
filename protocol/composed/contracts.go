@@ -43,22 +43,24 @@ type Envelope struct {
 	Proof        []byte
 }
 
-// Rules bind their complete semantic configuration into ID. Draft does not
-// produce a consensus proof. Draft must be deterministic from its parent and
-// next header: no local signer, producer substitution or fresh clock reads may
-// change its output, because execution views reconstruct it during replay.
-// Validate(false) checks a proposal; Validate(true)
-// additionally checks its proof. History only contains already stored ancestors.
-// The builder validates a proposal after Finalize binds execution commitments.
-// A sealing runtime must validate the sealed block again before import; storage
-// performs full validation and must not accept an unsealed proposal. Validation
-// is read-only. Future state-aware capabilities must bind inputs to the execution
-// parent and apply identically to production and replay.
+// Rule validates a finalized proposal (sealed=false) or a sealed block.
+// ID commits to all semantic parameters. Validate must be read-only, check
+// any auxiliary Proof (reject unexpected bytes), and use only stored ancestors.
+// A wrapper may pass a child its own Proof without changing Envelope.ID.
+// Header fields, including Consensus, always contribute to the real block ID.
 type Rule interface {
 	ID() string
+	Validate(ctx context.Context, history core.ChainStore, parent, block Envelope, sealed bool) error
+}
+
+// HeaderRule additionally owns Header.Consensus. Without it the protocol
+// requires an empty field. Draft is replayed to reconstruct the execution
+// view, so it must not read a fresh clock, local identity or mutable proof.
+// The outer rule owns the wire format when multiple checks share one header.
+type HeaderRule interface {
+	Rule
 	Genesis(Header) ([]byte, error)
 	Draft(context.Context, Envelope, Header) ([]byte, error)
-	Validate(context.Context, core.ChainStore, Envelope, Envelope, bool) error
 }
 
 // Choice owns score encoding and comparison. Generic callers must not interpret

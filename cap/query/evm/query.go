@@ -33,8 +33,16 @@ type EVMCallResult struct {
 var ErrEVMCallInput = errors.New("invalid EVM call input")
 var ErrEVMCallExecution = errors.New("EVM call execution failed")
 
-type EVMReader interface {
+type StateReader interface {
 	Account(context.Context, core.StateReader, common.Address) (EVMAccount, error)
 	Storage(context.Context, core.StateReader, common.Address, common.Hash) (common.Hash, error)
+}
+
+type CallReader interface {
 	CallInContext(context.Context, core.StateReader, EVMCallRequest, model.ExecutionContext) (EVMCallResult, error)
+}
+
+type EVMReader interface {
+	StateReader
+	CallReader
 }

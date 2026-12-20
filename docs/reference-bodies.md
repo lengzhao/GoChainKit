@@ -11,7 +11,7 @@ go run ./cmd/gochainkit --config presets/pow-reference.yaml
 
 [完整配置](../presets/pow-reference.yaml) 使用独立的正文归档和账本 Bolt 文件。装配方向为：
 
-- `protocol/composed/pow-protocol`：账户模型、PoW、显式引用体模式。
+- `protocol/composed`：账户模型、PoW、显式引用体模式。
 - `storage/archive`：依赖 protocol 和独立 Backend；不依赖账本、交易池或网络。
 - `replication/materializer/local`：依赖 References、交易 codec 与 sources: [archive]。
 - `storage/kv`：依赖 protocol、账本 Backend、archive、materializer: body-local。

@@ -17,7 +17,8 @@ import (
 
 type SyncProtocol interface {
 	core.TransactionProtocol
-	core.BlockCodec
+	core.BlockEncoder
+	core.BlockDecoder
 	Parent(core.Block) (core.ID, error)
 }
 type SyncConfig struct {
@@ -26,19 +27,26 @@ type SyncConfig struct {
 
 // SyncLedger is a read-only chain/index view; imports go through BlockImporter.
 type SyncLedger interface {
-	core.ChainStore
+	core.BlockReader
+	Head(context.Context) (core.ID, error)
 	core.TransactionStore
 	core.LedgerBound
 }
 
 const SyncRoute = "chain/sync/v1"
 
+// SyncRouter serves and requests pages. Gossip is carried in those pages.
+type SyncRouter interface {
+	messagecap.Registrar
+	messagecap.Requester
+}
+
 type SyncDeps struct {
-	Router   messagecap.MessageRouter     `json:"router"`
+	Router   SyncRouter                   `json:"router"`
 	Rules    SyncProtocol                 `json:"protocol"`
 	Ledger   SyncLedger                   `json:"ledger"`
-	Pool     core.Mempool                 `json:"pool"`
-	Network  networkcap.Network           `json:"network"`
+	Pool     core.PendingPool             `json:"pool"`
+	Network  networkcap.PeerView          `json:"network"`
 	Importer replicationcap.BlockImporter `json:"importer"`
 	// Observer optionally receives the local and best peer-claimed canonical
 	// heights after each sync round.

@@ -3,7 +3,6 @@ package evm
 
 import (
 	"bytes"
-	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -11,9 +10,7 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/lengzhao/GoChainKit/api"
 	transport "github.com/lengzhao/GoChainKit/api/http"
-	"github.com/lengzhao/GoChainKit/cap/capability"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
-	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/evm"
 	"github.com/lengzhao/GoChainKit/core"
 	"io"
@@ -22,51 +19,47 @@ import (
 )
 
 type Config struct{}
-type Deps struct {
-	Protocol model.Provider `json:"protocol"`
-	Query    *api.Service   `json:"query"`
-}
 
-func validate(d Deps) error {
-	if capability.IsNil(d.Protocol) || d.Query == nil {
-		return fmt.Errorf("native API: protocol and query required")
-	}
-	return core.RequireCompatible(d.Query.Protocol(), d.Protocol)
+// Reader views this model in the outer protocol's state namespace.
+type Reader interface {
+	core.ProtocolBound
+	query.StateReader
+}
+type Deps struct {
+	Reader   Reader             `json:"reader,omitempty"`
+	Protocol core.ProtocolBound `json:"protocol"`
+	Query    api.Snapshots      `json:"query"`
 }
 
 type Routes struct {
-	query    *api.Service
-	engine   query.EVMReader
-	contexts model.QueryContextProvider
-	codec    core.BlockCodec
+	query    api.Snapshots
+	engine   query.StateReader
+	contexts api.QueryProtocol
+	blocks   api.BlockSnapshots
+	caller   query.CallReader
 }
 
 func New(_ Config, d Deps) (*Routes, error) {
-	if err := validate(d); err != nil {
-		return nil, err
+	e, err := api.ResolveReader[query.StateReader](d.Query, d.Protocol, d.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("evm API: %w", err)
 	}
-	e, ok := d.Protocol.ExecutionModel().(query.EVMReader)
-	if !ok || capability.IsNil(e) {
-		return nil, fmt.Errorf("native EVM API requires active EVM model")
-	}
-	contexts, ok := d.Protocol.(model.QueryContextProvider)
-	if !ok {
-		return nil, fmt.Errorf("native EVM API requires anchored query context")
-	}
-	codec, ok := d.Protocol.(core.BlockCodec)
-	if !ok {
-		return nil, fmt.Errorf("native EVM API requires block codec")
-	}
-	return &Routes{d.Query, e, contexts, codec}, nil
+	contexts, _ := d.Protocol.(api.QueryProtocol)
+	blocks, _ := d.Query.(api.BlockSnapshots)
+	caller, _ := e.(query.CallReader)
+	return &Routes{query: d.Query, engine: e, contexts: contexts, blocks: blocks, caller: caller}, nil
 }
 func (r *Routes) Protocol() core.ProtocolDescriptor { return r.query.Protocol() }
 func (r *Routes) LedgerID() *core.LedgerIdentity    { return r.query.LedgerID() }
 func (r *Routes) Routes() []httpcap.Route {
-	return []httpcap.Route{
+	routes := []httpcap.Route{
 		{Pattern: "GET /v1/evm/accounts/{address}", Handler: http.HandlerFunc(r.account)},
 		{Pattern: "GET /v1/evm/storage/{address}/{key}", Handler: http.HandlerFunc(r.storage)},
-		{Pattern: "POST /v1/evm/call", Handler: http.HandlerFunc(r.call)},
 	}
+	if r.caller != nil && r.contexts != nil && r.blocks != nil {
+		routes = append(routes, httpcap.Route{Pattern: "POST /v1/evm/call", Handler: http.HandlerFunc(r.call)})
+	}
+	return routes
 }
 func (r *Routes) account(w http.ResponseWriter, req *http.Request) {
 	if !common.IsHexAddress(req.PathValue("address")) {
@@ -159,12 +152,12 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 		transport.WriteError(w, err)
 		return
 	}
-	execution, err := r.contexts.QueryContext(req.Context(), apiHistory{r.query, r.codec, anchor}, anchor)
+	execution, err := r.contexts.QueryContext(req.Context(), api.AnchoredHistory{Query: r.blocks, Decoder: r.contexts, Anchor: anchor}, anchor)
 	if err != nil {
 		transport.WriteError(w, errors.Join(err, s.Close()))
 		return
 	}
-	result, callErr := r.engine.CallInContext(req.Context(), s, query.EVMCallRequest{From: common.HexToAddress(input.From), To: common.HexToAddress(input.To), Data: input.Data, Value: input.Value, Gas: input.Gas}, execution)
+	result, callErr := r.caller.CallInContext(req.Context(), s, query.EVMCallRequest{From: common.HexToAddress(input.From), To: common.HexToAddress(input.To), Data: input.Data, Value: input.Value, Gas: input.Gas}, execution)
 	closeErr := s.Close()
 	err = errors.Join(callErr, closeErr)
 	if closeErr != nil {
@@ -190,22 +183,6 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 		GasUsed  uint64 `json:"gasUsed,string"`
 		Reverted bool   `json:"reverted"`
 	}{transport.Hex(anchor), result.Data, result.GasUsed, result.Reverted})
-}
-
-type apiHistory struct {
-	query  *api.Service
-	codec  core.BlockCodec
-	anchor core.ID
-}
-
-func (h apiHistory) Protocol() core.ProtocolDescriptor         { return h.query.Protocol() }
-func (h apiHistory) Head(ctx context.Context) (core.ID, error) { return h.anchor, ctx.Err() }
-func (h apiHistory) Block(ctx context.Context, id core.ID) (core.Block, error) {
-	view, err := h.query.Block(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return h.codec.DecodeBlock(view.Data)
 }
 
 var _ httpcap.RouteProvider = (*Routes)(nil)

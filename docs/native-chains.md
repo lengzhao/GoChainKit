@@ -51,6 +51,8 @@ UTXO 查询支持 `?at=<框架区块 ID>`；历史快照可以读取后来已花
 
 ## EVM 执行及查询
 
+`api/http/evm` 的基础读取器只需 StateReader。额外的只读调用依赖 CallReader 和锚定历史。内置 EVMReader 同时提供两项能力，见[可选模型查询](api.md#可选模型查询)。
+
 EVM 完整复用 geth StateDB、MPT、交易状态转换和虚拟机，执行真实合约字节码，包括部署、存储、日志、Gas、手续费、nonce 和 REVERT。REVERT 是已执行失败交易：回滚合约变更，同时保留 Gas 收取、nonce 推进和失败回执。
 
 当前执行 profile 固定为 **London**，仅接受 replay-protected Legacy、EIP-2930 和 EIP-1559 交易。chain ID、固定 base fee、固定手续费受益人 coinbase、Gas 上限和创世分配均绑定模型身份。默认 base fee 为 1 wei；base fee 销毁，tip 支付给配置的 coinbase（默认零地址）。这不是 Ethereum PoS 或动态 EIP-1559 base fee 的实现。

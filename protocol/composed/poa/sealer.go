@@ -8,12 +8,19 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
+
+// SlotPolicy determines whether a local signer must reject expired slots.
+type SlotPolicy interface {
+	EmptyBlocks() bool
+	SlotSeconds() int64
+}
 
 type SealingRule interface {
 	Position(context.Context, composed.Envelope, *composed.Header) error
@@ -59,7 +66,7 @@ type Sealer struct {
 }
 
 func NewSealer(c SealerConfig, d SealerDeps) (*Sealer, error) {
-	if d.Rule == nil || d.Signer == nil {
+	if capability.IsNil(d.Rule) || capability.IsNil(d.Signer) {
 		return nil, fmt.Errorf("authority sealer dependencies required")
 	}
 	if c.Clock == nil {
@@ -100,10 +107,7 @@ func (s *Sealer) track(parentHeight uint64, next *slotRecord) {
 // signing it late (e.g. restarting behind the clock) would replace the
 // history built meanwhile. Rules without empty blocks never expire slots.
 func (s *Sealer) expired(ts int64) bool {
-	r, ok := s.deps.Rule.(interface {
-		EmptyBlocks() bool
-		SlotSeconds() int64
-	})
+	r, ok := s.deps.Rule.(SlotPolicy)
 	return ok && r.EmptyBlocks() && s.clock().Unix() >= ts+r.SlotSeconds()
 }
 

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"runtime"
 	"strings"
 	"time"
@@ -47,14 +46,14 @@ type HeightReader interface {
 
 // Deps: Ledger is required; the rest are optional and their metrics are
 // omitted when absent. Height also requires the ledger to read blocks
-// (core.ChainStore). Metrics appends an event registry such as api/metrics.
+// (core.BlockReader). Metrics appends an event registry such as api/metrics.
 // Storage lists backends whose local files (observe.DataFileProvider, e.g.
 // storage/backend/bolt) are reported by size and filesystem free space.
 type Deps struct {
 	Capabilities capability.Reporter        `json:"capabilities,omitempty"`
 	Ledger       HeadReader                 `json:"ledger"`
-	Pool         core.Mempool               `json:"pool,omitempty"`
-	Network      networkcap.Network         `json:"network,omitempty"`
+	Pool         core.CandidateReader       `json:"pool,omitempty"`
+	Network      networkcap.PeerView        `json:"network,omitempty"`
 	Height       HeightReader               `json:"height,omitempty"`
 	Metrics      observe.Exporter           `json:"metrics,omitempty"`
 	Storage      []observe.DataFileProvider `json:"storage,omitempty"`
@@ -63,53 +62,45 @@ type Deps struct {
 type Routes struct {
 	cfg     Config
 	d       Deps
-	blocks  core.ChainStore // set with Height
+	blocks  core.BlockReader // set with Height
 	files   []observe.DataFile
 	timeout time.Duration
 	started time.Time
 }
 
-func isNil(v any) bool {
-	if v == nil {
-		return true
-	}
-	r := reflect.ValueOf(v)
-	return r.Kind() == reflect.Ptr && r.IsNil()
-}
-
 func New(c Config, d Deps) (*Routes, error) {
-	if isNil(d.Ledger) || d.Ledger.LedgerID() == nil {
+	if capability.IsNil(d.Ledger) || d.Ledger.LedgerID() == nil {
 		return nil, fmt.Errorf("ops API requires ledger")
 	}
-	if isNil(d.Pool) {
+	if capability.IsNil(d.Pool) {
 		d.Pool = nil
 	} else if err := core.RequireCompatible(d.Ledger.Protocol(), d.Pool); err != nil {
 		return nil, err
 	}
-	if isNil(d.Network) {
+	if capability.IsNil(d.Network) {
 		d.Network = nil
 	} else if err := core.RequireCompatible(d.Ledger.Protocol(), d.Network); err != nil {
 		return nil, err
 	}
-	var blocks core.ChainStore
-	if isNil(d.Height) {
+	var blocks core.BlockReader
+	if capability.IsNil(d.Height) {
 		d.Height = nil
 	} else {
 		if err := core.RequireCompatible(d.Ledger.Protocol(), d.Height); err != nil {
 			return nil, err
 		}
 		var ok bool
-		if blocks, ok = d.Ledger.(core.ChainStore); !ok {
+		if blocks, ok = d.Ledger.(core.BlockReader); !ok {
 			return nil, fmt.Errorf("ops API height requires a ledger that reads blocks")
 		}
 	}
-	if isNil(d.Metrics) {
+	if capability.IsNil(d.Metrics) {
 		d.Metrics = nil
 	}
 	var files []observe.DataFile
 	names := map[string]bool{}
 	for _, p := range d.Storage {
-		if isNil(p) {
+		if capability.IsNil(p) {
 			return nil, fmt.Errorf("ops API storage entry missing")
 		}
 		for _, f := range p.DataFiles() {

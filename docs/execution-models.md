@@ -10,6 +10,14 @@ Transition 返回 Writes、Deletes、Receipts 与模型自定 Effects。Apply �
 
 可选 Admitter 供交易池按链头状态预检单笔交易，区分永久无效、暂不可执行与可执行（[接口](interfaces.md#状态化准入)）；未实现时 composed 用单笔试执行得到同样的分类。
 
+## 组合边界
+
+组合模型接收多个 `model.Factory`，返回一个同类型工厂。链身份生成后，协议调用外层的 `model.ChainBinder`，外层须把同一身份传给需要绑定的子模型。交易路由、状态命名空间、手续费归属和回执归并由外层定义。详见 [同链共存](architecture.md#账户与-utxo-同链共存)。
+
+`Execute` 和 `ExecuteInContext` 都以整块为单位。空交易批次仍可处理区块级输入。用 `model.Contextual(engine, forced)` 选择入口，普通执行和交易池试执行遵循相同规则。模型声明需要上下文却没有实现 ExecuteInContext 时，协议拒绝装配。分片协议强制向支持上下文的模型传入区块输入。包装器应明确谁消费邻片消息，禁止重复消费。
+
+`Currency` 只要求 Credit，`Escrow` 只要求 Lock 和 Release。需要两种能力的消费者应显式要求两者。启用经济规则时，外层模型必须能唯一确定奖励记入哪个资产模型。
+
 ## 当前参考实现
 
 - model/account 使用账户模型 v13、[账户交易 v10](sharding/data-structures.md) 和统一 CBOR 回执。签名域为 `{Chain: 链创世绑定, Purpose: account/tx, Version: 10}`。交易 ID 也绑定链。系统、Go 扩展和 VM 使用相同的合约地址、方法名与参数结构。

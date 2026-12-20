@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
@@ -18,9 +19,16 @@ type PoWConfig struct {
 	Mining   *bool  `json:"mining,omitempty"`
 	Interval string `json:"interval"`
 }
+
+// MiningProtocol is all the scheduler consumes. Chain choice and block
+// validation belong to the importer, not the mining loop.
+type MiningProtocol interface {
+	core.ProtocolBound
+	consensuscap.BlockSealer
+}
 type PoWDeps struct {
-	Protocol    consensuscap.WorkProtocol    `json:"protocol"`
-	Ledger      core.LedgerReader            `json:"ledger"`
+	Protocol    MiningProtocol               `json:"protocol"`
+	Ledger      ProductionLedger             `json:"ledger"`
 	Builder     core.BlockBuilder            `json:"builder"`
 	Importer    replicationcap.BlockImporter `json:"importer"`
 	Replication replicationcap.Replicator    `json:"replication"`
@@ -39,11 +47,18 @@ func NewPoW(c PoWConfig, d PoWDeps) (core.Consensus, error) {
 	if e != nil || interval <= 0 {
 		return nil, fmt.Errorf("positive mining interval required")
 	}
-	if d.Protocol == nil || d.Ledger == nil || d.Builder == nil || d.Importer == nil || d.Replication == nil {
+	if capability.IsNil(d.Protocol) || capability.IsNil(d.Ledger) || capability.IsNil(d.Builder) || capability.IsNil(d.Importer) || capability.IsNil(d.Replication) {
 		return nil, fmt.Errorf("pow dependencies required")
 	}
 	if e = core.RequireCompatible(d.Protocol.Protocol(), d.Ledger, d.Builder, d.Importer, d.Replication); e != nil {
 		return nil, e
+	}
+	if !capability.IsNil(d.Observer) {
+		if _, ok := d.Protocol.(consensuscap.WorkReader); !ok {
+			return nil, fmt.Errorf("work observer requires protocol work reader")
+		}
+	} else {
+		d.Observer = nil
 	}
 	owner := d.Ledger.LedgerID()
 	if owner == nil || d.Builder.LedgerID() != owner || d.Importer.LedgerID() != owner || d.Replication.LedgerID() != owner {
@@ -172,8 +187,8 @@ func (p *powConsensus) reportWork(ctx context.Context, last *core.ID) {
 	if e != nil {
 		return
 	}
-	w, e := p.Protocol.Work(b)
-	if e != nil || w.Sign() <= 0 { // genesis carries no work
+	w, e := p.Protocol.(consensuscap.WorkReader).Work(b)
+	if e != nil || w == nil || w.Sign() <= 0 { // genesis carries no work
 		return
 	}
 	*last = head

@@ -37,7 +37,8 @@ func TestSyncServesFromLedgerHeightIndex(t *testing.T) {
 	mainBlocks := main.mine(40)
 	importAll(t, ctx, imp, mainBlocks)
 	reads := 0
-	indexed := &chainSync{SyncDeps: SyncDeps{Rules: p.(SyncProtocol), Ledger: readCounter{local, &reads}, Pool: powTestPool{}}}
+	counted := readCounter{local, &reads}
+	indexed := &chainSync{SyncDeps: SyncDeps{Rules: p.(SyncProtocol), Ledger: counted, Pool: powTestPool{}}}
 	page := func(s *chainSync, locator, cursor core.ID) syncMessage {
 		t.Helper()
 		req := syncMessage{Descriptor: p.Protocol(), Locator: [][]byte{[]byte(locator)}}
@@ -81,7 +82,7 @@ func TestSyncServesFromLedgerHeightIndex(t *testing.T) {
 	}
 	// Back references must resolve on the supplied branch, even if the
 	// canonical head has switched since the parent was selected.
-	history := supervisedChain{indexed.Ledger}
+	history := supervisedChain{counted}
 	reads = 0
 	if ancestor, err := history.AncestorAt(ctx, mainBlocks[39].ID(), 30); err != nil || ancestor != mainBlocks[29].ID() || reads != 0 {
 		t.Fatalf("side ancestor %x, %d body reads: %v", ancestor, reads, err)

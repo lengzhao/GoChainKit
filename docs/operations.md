@@ -68,6 +68,8 @@ admin:
 
 ## 管理操作和审计
 
+管理路由在装配时按能力挂载。提供 PeerControl 时注册断开连接路由，同时提供 Ban 和 Unban 时才注册封禁管理路由。
+
 设置 `GOCHAINKIT_ADMIN_TOKEN` 后，使用 `Authorization: Bearer <令牌>` 访问管理监听。`GET /v1/admin/node` 返回协议、监听地址和 peer 列表；公共 `/v1/node` 不包含地址和 peer。`POST /v1/admin/peers/{peerID}/disconnect` 仅断开当前连接，`POST /v1/admin/peers/{peerID}/ban` 持久封禁并断开，`DELETE /v1/admin/peers/{peerID}/ban` 解封。封禁文件应位于私有、持久的目录，重启时加载；损坏或不可读时网络启动失败。封禁按经过认证的 libp2p peer ID 拦截出入站连接。未配置 `banFile` 时封禁操作失败。
 
 审计文件以 JSON 行追加并逐行 fsync，记录时间、方法、目标和结果，不记录令牌。带令牌的请求按方法分两类（GCK-19 起）：

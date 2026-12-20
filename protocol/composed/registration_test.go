@@ -61,7 +61,7 @@ func TestComposedModelsAssembleFromConfig(t *testing.T) {
 verifier: {use: keystore/ed25519/verifier}
 rule: {use: protocol/composed/pow, config: {retargetInterval: 4, targetSpacing: 10, initialReward: "50"}}
 protocol:
-  use: protocol/composed/pow-protocol
+  use: protocol/composed
   config: {network: composition, genesisTime: 1700000000, producer: '0300000000000000000000000000000000000000000000000000000000000000'}
   deps: {model: model, rule: rule, choice: rule}
 backend: {use: storage/backend/bolt, config: {path: %s}}

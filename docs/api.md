@@ -4,7 +4,7 @@ API 分为领域服务、HTTP 传输和可选模型路由。`core` 不增加外�
 
 ## 账户合约只读查询
 
-启用账户路由且协议提供查询上下文时，使用 `POST /v1/contracts/query?at=<区块ID>`。省略 at 时锚定当前链头。请求为 [Call](../cap/query/account/call.go) 的严格 JSON，包含 Contract、Method、Args 与 GasLimit。Args 为 Base64，整个请求最多 256 KiB。接口不需要私钥、签名、Nonce 或授权。
+账户读取器提供 CallReader、查询服务可读区块且协议提供查询上下文和解码时，使用 `POST /v1/contracts/query?at=<区块ID>`。省略 at 时锚定当前链头。请求为 [Call](../cap/query/account/call.go) 的严格 JSON，包含 Contract、Method、Args 与 GasLimit。Args 为 Base64，整个请求最多 256 KiB。接口不需要私钥、签名、Nonce 或授权。
 
 返回 at 和 result，业务结果按回执 Status 判断。查询不收取手续费，写入会导致调用失败。Asset.BalanceOf 的参数为 CBOR 编码的账户地址，输出为 16 字节大端金额。VM 输出使用合约 ABI 解码。签名交易的字段参见[账户交易 v10](sharding/data-structures.md)。
 
@@ -108,7 +108,7 @@ node:
 
 ## 可选模型查询
 
-账户和 UTXO 路由由独立插件贡献，通用 HTTP 服务通过类型化 Deps 接收路由能力列表，不按模型名称分支。模型适配器验证协议实际使用的执行模型，并与查询服务绑定同一账本。
+账户和 UTXO 路由由独立插件贡献，通用 HTTP 服务通过类型化 Deps 接收路由能力列表，不按模型名称分支。模型适配器从显式 reader 或协议当前使用的模型取得读取能力，并与查询服务绑定同一账本。
 
 - `GET /v1/accounts/{address}`：账户余额与序号。
 - `GET /v1/utxos/{transaction}/{index}`：指定输出；不存在或已花费返回 404。
@@ -118,7 +118,19 @@ node:
 
 账户响应为 `{at,address,balance,nonce}`，不存在的地址返回零余额和零序号。UTXO 响应为 `{at,transactionId,index,owner,amount}`；花费前的历史输出仍可通过旧区块锚点读取。金额、序号和输出位置均使用十进制字符串。
 
-`api/http/account` 与 `api/http/utxo` 的 Deps 均为 `protocol`、`query`。`cap/model.Provider` 仅向模型专属适配器暴露实际执行引擎；通用 HTTP 与核心执行接口不要求这项能力。例如在账户配置图中新增：
+`api/http/account`、`api/http/utxo`、`api/http/bitcoin`、`api/http/evm` 均接收 `protocol`、`query` 和可选 `reader`。reader 需实现对应包的 Reader，声明外层协议身份，读取 query 提供的快照。若它持有账本，还要匹配同一 LedgerID。显式绑定错误直接拒绝装配。组合模型可通过 reader 适配子模型的状态前缀，无需转发每种读取接口。
+
+公共 HTTP 服务消费 `api.PublicQuery`，管理服务只要求 `api.Bound`。基础模型查询依赖 `api.Snapshots`。同一插件可以额外暴露以下路由，缺少相应能力时不注册。
+
+| 路由 | 附加依赖 |
+| --- | --- |
+| `GET /v1/messages/{id}/source` | MessageIndexer 和实际可读的 ReceiptHistory。api/query 只在账本支持 BlockReceipts 时提供历史。 |
+| `GET /v1/addresses/{address}/utxos` | CoinReader、BlockSnapshots 和 BlockHeights。单个输出查询只需 OutputReader。 |
+| `POST /v1/contracts/query`、`POST /v1/evm/call` | 对应模型的 CallReader、BlockSnapshots 和 QueryProtocol。 |
+
+[AnchoredHistory](../api/interfaces.go) 固定快照锚点，校验区块视图 ID 和解码后的区块 ID。适配器不得在请求中途切换到新的链头。
+
+未指定 reader 时，`cap/model.Provider` 仅向模型专属适配器暴露实际执行引擎；通用 HTTP 与核心执行接口不要求这项能力。例如在账户配置图中新增：
 
 ```yaml
 api-model:

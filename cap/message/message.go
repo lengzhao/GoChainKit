@@ -22,6 +22,21 @@ type BroadcastResult struct {
 	Delivered, Failed int
 }
 
+// Registrar owns inbound routes. Each returned registration must be closed.
+type Registrar interface {
+	Register(string, Handler) (Registration, error)
+}
+
+// Requester exchanges a single message with an authenticated peer.
+type Requester interface {
+	Request(context.Context, string, string, []byte) ([]byte, error)
+}
+
+// Broadcaster fans out a message without collecting replies.
+type Broadcaster interface {
+	Broadcast(context.Context, string, []byte) (BroadcastResult, error)
+}
+
 // MessageRouter is constructed with one chain-bound Network and is its only
 // Handle owner. Start/stop belong to its containing plugin lifecycle. Route IDs
 // are versioned and bounded; duplicate/unknown routes fail closed. Requests and
@@ -35,7 +50,7 @@ type BroadcastResult struct {
 // the outgoing concurrency limit. Per-peer failures are counted, not returned;
 // the error reports only invalid input, shutdown or cancellation.
 type MessageRouter interface {
-	Register(string, Handler) (Registration, error)
-	Request(context.Context, string, string, []byte) ([]byte, error)
-	Broadcast(context.Context, string, []byte) (BroadcastResult, error)
+	Registrar
+	Requester
+	Broadcaster
 }

@@ -1,6 +1,25 @@
 # 共识规则与账本模型组合
 
-`protocol/composed` 是一种可选的协议封装族，不改变 core 的最小 Block/Transaction 接口。交易与状态规则由 `cap/model.Engine` 提供；`Rule` 决定共识头、提案与证明验证；`Choice` 决定分数、选链和最终性。它们是独立依赖，不按模型名称或共识枚举分支。
+`protocol/composed` 是一种可选的协议封装族，不改变 core 的最小 Block/Transaction 接口。交易与状态规则由 `cap/model.Engine` 提供；`Rule` 验证提案与证明，可选 `HeaderRule` 生成共识头；`Choice` 决定分数、选链和最终性。它们是独立依赖，不按模型名称或共识枚举分支。
+
+## 透明组合的边界
+
+PluginKit 统一使用 `protocol/composed`。给 `rule` 注入单个实现或包装器，协议只看最外层的公开能力。可配置示例见 [pow-account.yaml](../presets/pow-account.yaml)。[组合设计示例](architecture.md#三个组合边界) 中的多规则插件尚未提供。
+
+| 能力 | 消费场景 | 缺失时的行为 |
+| --- | --- | --- |
+| `Rule.ID / Validate` | 绑定规则身份，验证提案及封印 | 不可缺少 |
+| `HeaderRule.Genesis / Draft` | 生成创世、普通块、空块和重放视图的 Consensus | 使用空字段，拒绝额外共识数据 |
+| `CandidateRule` | 执行前的规则检查 | 仍执行公共候选检查和最终验证 |
+| `ViewRule` | 设置时间、视图和超时证书 | 禁止额外视图与超时数据 |
+| `SlotClock` | 从分片高度恢复时间 | 分片协议拒绝装配 |
+| `SealingRule` | 把 Envelope 封印适配为 BlockSealer | 不提供无父块参数的封印能力 |
+| `WorkRule` | 在封印之外提供 Work | 不提供工作量读取，显式配置 WorkObserver 时拒绝装配 |
+| `Economics` | 奖励和手续费入账 | 不启用奖励结算 |
+
+`Validate(..., false)` 校验已经绑定执行结果的提案，`Validate(..., true)` 还要验证完整封印。规则负责拒绝未识别的 Proof。封印预检可能尚未拿到正文，不能依赖本地交易池。外层身份必须覆盖参与验证的子规则及其参数。
+
+`protocol/composed/executor` 依赖公开的 `HistoryExecutor` 和 `core.ChainStore`。装配时校验协议身份，执行时仅传入只读历史。外部协议可以自行实现 ExecuteWithHistory，无需嵌入具体 Protocol。
 
 ## 封装和执行
 
@@ -8,7 +27,7 @@ Header承诺交易、状态、回执及不可变Consensus字节；块ID为该Hea
 
 构块器先执行，再Finalize绑定状态与回执承诺，并通过ProposalValidator检查尚未封印的提案。PoW运行器随后显式Seal、重新绑定ExecutionResult.BlockID，再完整验证和持久化。旧powkv的Seal保持幂等，原组合继续可用。
 
-普通Engine无余额、nonce、高度或手续费要求。可选ContextualEngine通过独立composed.Executor获得Parent、Candidate及只读History，避免协议与账本构造依赖环。具体context另提供StateCommitment能力，便于模型包装器生成正确的中间快照；基础ExecutionContext不增加强制状态布局。执行视图的Candidate由原交易/时间/生产者确定性重建，清空执行承诺及封印后的nonce，确保初次执行与网络重放看到相同ID和头；Parent及History.Block剥离可变证书旁证，History.Head固定执行父块。Rule.Draft必须由父块与传入头确定，不能重新取本地生产者或时间。具体context另提供Height和Timestamp可选能力。模型History只暴露区块查询能力，不暴露canonical Receipt索引；Block查询限于执行父块的祖先，本地额外侧链统一返回NotFound，避免节点间可见性差异影响状态。需要分支回执时应增加独立ReceiptAt能力。
+普通Engine无余额、nonce、高度或手续费要求。可选ContextualEngine通过独立composed.Executor获得Parent、Candidate及只读History，避免协议与账本构造依赖环。具体context另提供StateCommitment能力，便于模型包装器生成正确的中间快照；基础ExecutionContext不增加强制状态布局。执行视图的Candidate由原交易/时间/生产者确定性重建，清空执行承诺及封印后的nonce，确保初次执行与网络重放看到相同ID和头；Parent及History.Block剥离可变证书旁证，History.Head固定执行父块。HeaderRule.Draft 必须由父块与传入头确定，不能重新取本地生产者或时间。具体context另提供Height和Timestamp可选能力。模型History只暴露区块查询能力，不暴露canonical Receipt索引；Block查询限于执行父块的祖先，本地额外侧链统一返回NotFound，避免节点间可见性差异影响状态。需要分支回执时应增加独立ReceiptAt能力。
 
 ## 规则级PoW
 
@@ -38,8 +57,8 @@ InitialReward大于零或currency为true会启用资产适配；currency=true可
 ```text
 model + rule + choice -> protocol -> executor + builder
 protocol + ledger + executor + pool -> replication/importer
-protocol + ledger(read-only) + pool + network + importer -> replication/sync
+protocol + ledger(read-only) + pool + peer view + router + importer -> replication/sync
 protocol + ledger(read-only) + builder + importer + sync -> consensus/pow
 ```
 
-每个子插件通过显式 Deps 装配，账本 owner 必须一致；Network 的 Handler 仅由 replication/sync 持有。同步间隔配置在 `replication.config.interval`，挖矿间隔仍在 `consensus.config.interval`，两者独立。完整示例见三个 PoW preset。
+每个子插件通过显式 Deps 装配，账本 owner 必须一致；`network/router` 独占底层 Handler，`replication/sync` 只注册自己的同步路由。同步间隔配置在 `replication.config.interval`，挖矿间隔仍在 `consensus.config.interval`，两者独立。完整示例见三个 PoW preset。

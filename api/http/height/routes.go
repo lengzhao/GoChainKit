@@ -18,7 +18,7 @@ type BoundIndex interface {
 }
 type Protocol interface {
 	core.ProtocolBound
-	core.BlockCodec
+	core.BlockEncoder
 }
 type Config struct{}
 type Deps struct {

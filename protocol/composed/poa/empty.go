@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -36,16 +37,29 @@ type EmptyConfig struct {
 }
 
 type EmptyLedger interface {
-	core.ChainStore
+	core.BlockReader
+	core.LedgerBound
+	Head(context.Context) (core.ID, error)
 	core.StateStore
 }
 
+type EmptyProtocol interface {
+	core.ProtocolBound
+	Empty(context.Context, core.Block) (core.Block, error)
+	Finalize(context.Context, core.Block, core.ExecutionResult) (core.Block, error)
+}
+
+type SlotSchedule interface {
+	SlotPolicy
+	composed.SlotClock
+}
+
 type EmptyDeps struct {
-	Protocol *composed.Protocol           `json:"protocol"`
+	Protocol EmptyProtocol                `json:"protocol"`
 	Ledger   EmptyLedger                  `json:"ledger"`
 	Executor core.Executor                `json:"executor"`
 	Importer replicationcap.BlockImporter `json:"importer"`
-	Rule     *Rules                       `json:"rule"`
+	Rule     SlotSchedule                 `json:"rule"`
 }
 
 type EmptyWorker struct {
@@ -57,13 +71,22 @@ type EmptyWorker struct {
 }
 
 func NewEmptyWorker(c EmptyConfig, d EmptyDeps) (*EmptyWorker, error) {
-	if d.Protocol == nil || d.Ledger == nil || d.Executor == nil || d.Importer == nil || d.Rule == nil {
+	if capability.IsNil(d.Protocol) || capability.IsNil(d.Ledger) || capability.IsNil(d.Executor) || capability.IsNil(d.Importer) || capability.IsNil(d.Rule) {
 		return nil, fmt.Errorf("empty blocks: protocol, ledger, executor, importer and rule required")
+	}
+	if err := core.RequireCompatible(d.Protocol.Protocol(), d.Ledger, d.Executor, d.Importer); err != nil {
+		return nil, err
+	}
+	if d.Ledger.LedgerID() == nil || d.Importer.LedgerID() != d.Ledger.LedgerID() {
+		return nil, core.ErrLedgerMismatch
 	}
 	if !d.Rule.EmptyBlocks() {
 		return nil, fmt.Errorf("empty blocks: the rule does not enable them")
 	}
 	slot := time.Duration(d.Rule.SlotSeconds()) * time.Second
+	if slot <= 0 {
+		return nil, fmt.Errorf("empty blocks: positive slot duration required")
+	}
 	w := &EmptyWorker{d: d, delay: slot, interval: 100 * time.Millisecond, clock: c.Clock}
 	for _, x := range []struct {
 		s   string

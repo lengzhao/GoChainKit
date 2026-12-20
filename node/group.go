@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -22,7 +23,7 @@ func NewGroup(_ struct{}, d GroupDeps) (core.Node, error) {
 		return nil, fmt.Errorf("node group: nodes required")
 	}
 	for _, n := range d.Nodes {
-		if n == nil || isNil(n) {
+		if capability.IsNil(n) {
 			return nil, fmt.Errorf("node group: nil node")
 		}
 	}

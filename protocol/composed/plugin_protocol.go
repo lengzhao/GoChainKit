@@ -3,7 +3,7 @@ package composed
 import (
 	"encoding/hex"
 	"fmt"
-	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
+
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -29,11 +29,6 @@ type ComposedDeps struct {
 	// registered at run time (root-management.md §3).
 	Topology shardcap.Topology `json:"topology,omitempty"`
 }
-type ComposedPoWDeps struct {
-	Model  model.Factory `json:"model"`
-	Rule   WorkRule      `json:"rule"`
-	Choice Choice        `json:"choice"`
-}
 
 func composedConfig(c ComposedConfig) (Config, error) {
 	producer, e := hex.DecodeString(c.Producer)
@@ -54,16 +49,19 @@ func NewComposed(c ComposedConfig, d ComposedDeps) (core.Protocol, error) {
 		return nil, fmt.Errorf("a dynamic topology needs a shard layout")
 	}
 	cfg.References, cfg.Topology = d.References, d.Topology
-	return New(cfg, engine, d.Rule, d.Choice)
-}
-func NewComposedPoW(c ComposedConfig, d ComposedPoWDeps) (consensuscap.WorkProtocol, error) {
-	cfg, engine, err := prepareModel(c, d.Model)
+	// Preserve the capabilities of the outer rule, including a wrapper.
+	if work, ok := d.Rule.(WorkRule); ok {
+		return NewPoW(cfg, engine, work, d.Choice)
+	}
+	p, err := New(cfg, engine, d.Rule, d.Choice)
 	if err != nil {
 		return nil, err
 	}
-	return NewPoW(cfg, engine, d.Rule, d.Choice)
+	if sealer, ok := d.Rule.(SealingRule); ok {
+		return &SealingProtocol{p, sealer}, nil
+	}
+	return p, nil
 }
-
 func prepareModel(c ComposedConfig, factory model.Factory) (Config, model.Engine, error) {
 	cfg, e := composedConfig(c)
 	if e != nil {

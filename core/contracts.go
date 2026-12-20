@@ -73,9 +73,11 @@ type TransactionCodec interface {
 type TransactionValidator interface {
 	ValidateTransaction(context.Context, Transaction) error
 }
+type BlockEncoder interface{ EncodeBlock(Block) ([]byte, error) }
+type BlockDecoder interface{ DecodeBlock([]byte) (Block, error) }
 type BlockCodec interface {
-	EncodeBlock(Block) ([]byte, error)
-	DecodeBlock([]byte) (Block, error)
+	BlockEncoder
+	BlockDecoder
 	Transactions(Block) ([]Transaction, error)
 }
 
@@ -94,7 +96,12 @@ type TrustedDecoder interface {
 	DecodeTrustedTransaction([]byte) (Transaction, error)
 }
 type BlockFactory interface {
-	Genesis(context.Context) (Block, map[string][]byte, error)
+	GenesisProvider
+	ProposalFactory
+}
+
+// ProposalFactory builds a candidate on an existing parent, without owning genesis.
+type ProposalFactory interface {
 	Draft(context.Context, Block, []Transaction) (Block, error)
 	Finalize(context.Context, Block, ExecutionResult) (Block, error)
 }
@@ -132,8 +139,7 @@ type TransactionProtocol interface {
 }
 type BuilderProtocol interface {
 	TransactionProtocol
-	BlockCodec
-	BlockFactory
+	ProposalFactory
 	BlockValidator
 }
 type ExecutionProtocol interface {
@@ -233,13 +239,35 @@ type Lifecycle interface {
 // normal cancellation is a graceful stop, not an unobserved background failure.
 type Node interface{ Run(context.Context) error }
 
+// PoolRemoval lets committers clean up transactions without admitting new ones.
+type PoolRemoval interface {
+	ProtocolBound
+	Remove(context.Context, []ID) error
+}
+
+// CandidateReader lists pending transactions without modifying the pool.
+type CandidateReader interface {
+	ProtocolBound
+	Candidates(context.Context) ([]Transaction, error)
+}
+
+// PendingPool admits and lists transactions for API and synchronization clients.
+type PendingPool interface {
+	CandidateReader
+	Add(context.Context, Transaction) error
+}
+
+// CandidatePool supplies non-destructive candidates and permits eviction.
+type CandidatePool interface {
+	PoolRemoval
+	CandidateReader
+}
+
 // Mempool owns encoded/decoded copies, is concurrency-safe and non-destructive
 // on Candidates. Selection and byte budgeting belong to TransactionSelector.
 type Mempool interface {
-	ProtocolBound
-	Add(context.Context, Transaction) error
-	Candidates(context.Context) ([]Transaction, error)
-	Remove(context.Context, []ID) error
+	PendingPool
+	PoolRemoval
 }
 
 // MempoolStats is a point-in-time count of pool contents. Deferred counts
@@ -323,12 +351,17 @@ type Committer interface {
 	Commit(context.Context, ID, Block, ExecutionResult) error
 }
 
+// BlockReader loads a known block without exposing the canonical cursor or receipts.
+type BlockReader interface {
+	Block(context.Context, ID) (Block, error)
+}
+
 // Head is this backend's canonical cursor, not a prescribed header field.
 // Multi-head protocols may add capabilities or use scoped store instances.
 type ChainStore interface {
 	ProtocolBound
 	Head(context.Context) (ID, error)
-	Block(context.Context, ID) (Block, error)
+	BlockReader
 	Receipt(context.Context, ID) (Receipt, error)
 }
 type TransactionStore interface {

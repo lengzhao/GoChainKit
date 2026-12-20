@@ -134,7 +134,10 @@ func newContracts(c ContractConfig) (*contracts, error) {
 	var identity capcontract.RuntimeID
 	if c.Runtime != nil {
 		identity = c.Runtime.Identity()
-		if d, ok := c.Runtime.(interface{ MaxCallDepth() int }); ok {
+		if identity == "" {
+			return nil, errors.New("contract runtime identity required")
+		}
+		if d, ok := c.Runtime.(capcontract.DepthLimit); ok {
 			if depth != 0 && depth != d.MaxCallDepth() {
 				return nil, errors.New("inconsistent call depth")
 			}

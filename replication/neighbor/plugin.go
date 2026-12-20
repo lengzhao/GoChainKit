@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	querycap "github.com/lengzhao/GoChainKit/cap/query"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -434,14 +435,42 @@ type Ledger interface {
 	core.LedgerBound
 }
 
+// Archive is the read-only neighbor view needed by the HTTP server.
+type Archive interface {
+	Serving(uint64) (Serving, error)
+	Stats() Stats
+	TrustStats() TrustStats
+	Neighbors() []Peer
+	Head(uint64) (Header, error)
+}
+
+type ArchiveProvider interface {
+	Archive() Archive
+	UsesTrust() bool
+}
+
+func (s *Service) Archive() Archive {
+	if y := s.Sync(); y != nil {
+		return y
+	}
+	return nil
+}
+
+func (s *Service) UsesTrust() bool { return len(s.cfg.Trust.Nodes) != 0 }
+
+type ServingProtocol interface {
+	core.ProtocolBound
+	shardcap.NeighborCodec
+}
+
 // ServerDeps: the protocol (a shardcap.NeighborCodec), the ledger, its
 // height index and, optionally, the neighbor service whose verified archive
 // is served as well.
 type ServerDeps struct {
-	Protocol  core.Protocol        `json:"protocol"`
+	Protocol  ServingProtocol      `json:"protocol"`
 	Ledger    Ledger               `json:"ledger"`
 	Heights   querycap.HeightIndex `json:"heights"`
-	Neighbors *Service             `json:"neighbors,omitempty"`
+	Neighbors ArchiveProvider      `json:"neighbors,omitempty"`
 	// Hub, on a full-verification node, receives this shard's chain for the
 	// neighbor services of the other shards in the process.
 	Hub shardcap.NeighborHub `json:"hub,omitempty"`
@@ -456,17 +485,16 @@ type Server struct {
 }
 
 func NewServer(c ServerConfig, d ServerDeps) (*Server, error) {
-	if d.Protocol == nil || d.Ledger == nil || d.Heights == nil {
+	if capability.IsNil(d.Protocol) || capability.IsNil(d.Ledger) || capability.IsNil(d.Heights) {
 		return nil, fmt.Errorf("neighbor server: protocol, ledger and heights required")
-	}
-	codec, ok := d.Protocol.(shardcap.NeighborCodec)
-	if !ok {
-		return nil, fmt.Errorf("neighbor server: protocol does not serve neighbor data")
 	}
 	if e := core.RequireCompatible(d.Protocol.Protocol(), d.Ledger, d.Heights); e != nil {
 		return nil, e
 	}
-	local, e := NewLocal(d.Ledger, d.Heights, codec)
+	if owner, ok := d.Heights.(core.LedgerBound); ok && (owner.LedgerID() == nil || owner.LedgerID() != d.Ledger.LedgerID()) {
+		return nil, core.ErrLedgerMismatch
+	}
+	local, e := NewLocal(d.Ledger, d.Heights, d.Protocol)
 	if e != nil {
 		return nil, e
 	}
@@ -499,7 +527,7 @@ func (s *Server) source(shard uint64) (Serving, bool) {
 	if s.d.Neighbors == nil {
 		return nil, false
 	}
-	y := s.d.Neighbors.Sync()
+	y := s.d.Neighbors.Archive()
 	if y == nil {
 		return nil, false
 	}
@@ -539,10 +567,10 @@ type Head struct {
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	out := Status{Shard: s.cfg.Shard, Mode: "full", Heads: []Head{}}
 	if s.d.Neighbors != nil {
-		if len(s.d.Neighbors.cfg.Trust.Nodes) > 0 {
+		if s.d.Neighbors.UsesTrust() {
 			out.Mode = "local"
 		}
-		if y := s.d.Neighbors.Sync(); y != nil {
+		if y := s.d.Neighbors.Archive(); y != nil {
 			st, tr := y.Stats(), y.TrustStats()
 			out.Sync, out.Trust = &st, &tr
 			for _, p := range y.Neighbors() {

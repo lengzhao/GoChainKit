@@ -1,23 +1,16 @@
 package account
 
 import (
-	"context"
 	"errors"
 	"io"
 	"net/http"
 
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
-	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	"github.com/lengzhao/GoChainKit/common/jsoncodec"
 	"github.com/lengzhao/GoChainKit/core"
 )
-
-type queryProtocol interface {
-	model.QueryContextProvider
-	core.BlockCodec
-}
 
 func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, req.Body, 256<<10))
@@ -37,7 +30,7 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, err)
 		return
 	}
-	env, err := r.calls.QueryContext(ctx, apiHistory{r.query, r.calls, anchor}, anchor)
+	env, err := r.calls.QueryContext(ctx, api.AnchoredHistory{Query: r.blocks, Decoder: r.calls, Anchor: anchor}, anchor)
 	var result query.Receipt
 	if err == nil {
 		result, err = r.engine.(query.CallReader).QueryCall(ctx, s, env, call)
@@ -53,20 +46,4 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 		At     string        `json:"at"`
 		Result query.Receipt `json:"result"`
 	}{wire.Hex(anchor), result})
-}
-
-type apiHistory struct {
-	query  *api.Service
-	codec  core.BlockCodec
-	anchor core.ID
-}
-
-func (h apiHistory) Protocol() core.ProtocolDescriptor         { return h.query.Protocol() }
-func (h apiHistory) Head(ctx context.Context) (core.ID, error) { return h.anchor, ctx.Err() }
-func (h apiHistory) Block(ctx context.Context, id core.ID) (core.Block, error) {
-	view, err := h.query.Block(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	return h.codec.DecodeBlock(view.Data)
 }

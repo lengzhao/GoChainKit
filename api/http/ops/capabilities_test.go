@@ -42,7 +42,7 @@ func TestCapabilityRouteReadOnly(t *testing.T) {
 	}
 }
 
-type plainOpsPool struct{ core.Mempool }
+type plainOpsPool struct{ core.CandidateReader }
 
 func TestInspectorFallbackReport(t *testing.T) {
 	r, err := routes(t, false, Config{})

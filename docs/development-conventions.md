@@ -1,5 +1,7 @@
 # GoChainKit 编程与模块接口规范
 
+当前插件与接口约束见 [架构与组合原则](architecture.md) 和 [AGENTS.md](../AGENTS.md)。优先验证外部包能否只用公开接口接入和再次组合。
+
 状态：2026 年 10 月 17 日已通过用户评审，作为首批实现约束。本文中的示例是约定草图，尚非已发布 API。
 
 ## 适用范围与依据
@@ -16,7 +18,7 @@
 - `protocol/<name>`：具体链的格式、编解码与规则；默认 KV 类型位于 `protocol/kv`。
 - `core`：稳定的格式无关基础接口与错误契约，不依赖扩展或插件实现。
 - `cap/<capability>`：可演进的扩展能力契约，只依赖 core 和必要 cap；模型执行契约以 cap/model 为准。
-- 共享实现就近放在领域目录：例如 `api/transport`、`node/resource`；不另设通用 runtime 目录。
+- 共享实现就近放在领域目录：例如 `api/transport`、`api/http/ops/resource`；不另设通用 runtime 目录。
 - 具体能力包：配置、Deps、构造、实现与 `init(){ pluginkit.Register(...) }` 同包，不再另建只做转调的注册包。实现直接放在领域目录，仓库不再有 `plugins/`。
 - `node`：链运行协调、生命周期及对应的 PluginKit 注册。协调代码依赖接口。
 - `assembly`：严格解析以 `main` 为入口的平铺 PluginKit 实例图，并调用 PluginKit 构建依赖图，不导入插件实现。不再接受旧 `root/plugins` 配置信封。

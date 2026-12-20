@@ -57,7 +57,7 @@ type Config struct {
 // Protocol is the minimal codec and admission validation dependency.
 type Protocol interface {
 	core.TransactionProtocol
-	core.BlockCodec
+	core.BlockEncoder
 }
 
 // Ledger is one read-only owner, not separately wired canonical indices. This
@@ -66,18 +66,18 @@ type Ledger interface {
 	core.StateStore
 	query.ConfirmationReader
 	Head(context.Context) (core.ID, error)
-	Block(context.Context, core.ID) (core.Block, error)
+	core.BlockReader
 }
 type Deps struct {
-	Protocol Protocol     `json:"protocol"`
-	Ledger   Ledger       `json:"ledger"`
-	Pool     core.Mempool `json:"pool"`
+	Protocol Protocol         `json:"protocol"`
+	Ledger   Ledger           `json:"ledger"`
+	Pool     core.PendingPool `json:"pool"`
 }
 type Service struct {
 	cfg    Config
 	p      Protocol
 	ledger Ledger
-	pool   core.Mempool
+	pool   core.PendingPool
 }
 
 func New(c Config, d Deps) (*Service, error) {
@@ -297,11 +297,18 @@ func (s *Service) Snapshot(ctx context.Context, at core.ID) (core.ID, core.State
 
 var _ query.Submitter = (*Service)(nil)
 
-func (s *Service) HeadID(ctx context.Context) (core.ID, error) { return s.ledger.Head(ctx) }
-func (s *Service) ReceiptBlock(ctx context.Context, id core.ID) (core.ID, []core.Receipt, error) {
+// ReceiptHistory exposes the actual ledger capability only when available.
+func (s *Service) ReceiptHistory() ReceiptHistory {
 	reader, ok := s.ledger.(query.BlockReceipts)
 	if !ok {
-		return "", nil, fmt.Errorf("block receipts unavailable")
+		return nil
 	}
-	return reader.ReceiptBlock(ctx, id)
+	return receiptHistory{s.ledger, reader}
 }
+
+type receiptHistory struct {
+	ledger Ledger
+	query.BlockReceipts
+}
+
+func (h receiptHistory) HeadID(ctx context.Context) (core.ID, error) { return h.ledger.Head(ctx) }

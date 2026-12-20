@@ -6,7 +6,7 @@ import (
 
 type ExecutorConfig struct{}
 type ExecutorDeps struct {
-	Protocol core.Protocol   `json:"protocol"`
+	Protocol HistoryExecutor `json:"protocol"`
 	History  core.ChainStore `json:"history"`
 }
 

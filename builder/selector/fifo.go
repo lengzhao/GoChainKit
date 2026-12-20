@@ -9,10 +9,17 @@ import (
 )
 
 type FIFOConfig struct{}
-type Deps struct {
-	Protocol core.TransactionProtocol `json:"protocol"`
+
+// Codec measures and freezes transactions. The builder validates them.
+type Codec interface {
+	core.ProtocolBound
+	core.TransactionCodec
 }
-type fifo struct{ protocol core.TransactionProtocol }
+
+type Deps struct {
+	Protocol Codec `json:"protocol"`
+}
+type fifo struct{ protocol Codec }
 
 func init() { pluginkit.Register("builder/selector/fifo", NewFIFO) }
 func NewFIFO(_ FIFOConfig, d Deps) (core.TransactionSelector, error) {

@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	messagecap "github.com/lengzhao/GoChainKit/cap/message"
 	"github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
@@ -66,16 +67,37 @@ type VoterConfig struct {
 	// Clock drives timeout votes only (consensus.md §3.2); never validation.
 	Clock func() time.Time `json:"-"`
 }
+
+// VoteChoice validates votes against the same membership and verifier
+// used by the choice when it checks an aggregated certificate.
+type VoteChoice interface {
+	VoteMembers(context.Context, core.ID) ([]valcap.Member, error)
+	VerifyVote(context.Context, signer.PublicKey, signer.Domain, []byte, []byte) error
+	AddCertificate(Certificate, uint64)
+}
+
+type TimeoutSchedule interface {
+	SlotSchedule
+	Timeout(uint64) (TimeoutCertificate, bool)
+	AddTimeout(TimeoutCertificate, uint64) bool
+}
+
+// VoteRouter receives and relays votes without issuing point-to-point requests.
+type VoteRouter interface {
+	messagecap.Registrar
+	messagecap.Broadcaster
+}
+
 type VoterDeps struct {
-	Choice *Choice                  `json:"choice"`
-	Ledger core.ChainStore          `json:"ledger"`
-	Router messagecap.MessageRouter `json:"router"`
+	Choice VoteChoice      `json:"choice"`
+	Ledger core.ChainStore `json:"ledger"`
+	Router VoteRouter      `json:"router"`
 	// Signer is optional: without it the node only verifies, aggregates and
 	// relays votes (for example a non-member or a relay-only node).
 	Signer signer.Signer `json:"signer,omitempty"`
 	// Rules receives timeout certificates aggregated from timeout votes and
 	// schedules this member's own timeout votes.
-	Rules *Rules `json:"rules"`
+	Rules TimeoutSchedule `json:"rules"`
 	// Inputs, if set, gates timeout votes on holding every input of the next
 	// block (neighbor references); without them a member waits instead.
 	Inputs Inputs `json:"inputs,omitempty"`
@@ -114,8 +136,13 @@ type Voter struct {
 }
 
 func NewVoter(c VoterConfig, d VoterDeps) (*Voter, error) {
-	if d.Choice == nil || d.Ledger == nil || d.Router == nil || d.Rules == nil {
+	if capability.IsNil(d.Choice) || capability.IsNil(d.Ledger) || capability.IsNil(d.Router) || capability.IsNil(d.Rules) {
 		return nil, fmt.Errorf("PoA voter: choice, rules, ledger and router required")
+	}
+	if bound, ok := d.Router.(core.ProtocolBound); ok {
+		if err := core.RequireCompatible(d.Ledger.Protocol(), bound); err != nil {
+			return nil, err
+		}
 	}
 	if d.Signer != nil && c.LockFile == "" {
 		return nil, fmt.Errorf("PoA voter: signing member requires lockFile")
@@ -304,7 +331,7 @@ func (v *Voter) memberSet(ctx context.Context, anchor core.ID) ([]valcap.Member,
 	if ok {
 		return ms, nil
 	}
-	ms, e := v.deps.Choice.members(ctx, anchor)
+	ms, e := v.deps.Choice.VoteMembers(ctx, anchor)
 	if e != nil {
 		return nil, e
 	}
@@ -366,7 +393,7 @@ func (v *Voter) Receive(ctx context.Context, sv SignedVote) (bool, error) {
 	if e != nil {
 		return false, e
 	}
-	if e = v.deps.Choice.deps.Verifier.Verify(ctx, ms[idx].Key, domain, payload, sv.Signature); e != nil {
+	if e = v.deps.Choice.VerifyVote(ctx, ms[idx].Key, domain, payload, sv.Signature); e != nil {
 		return false, fmt.Errorf("vote: %w", e)
 	}
 	v.mu.Lock()

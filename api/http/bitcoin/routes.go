@@ -8,9 +8,7 @@ import (
 	"github.com/btcsuite/btcd/wire/v2"
 	"github.com/lengzhao/GoChainKit/api"
 	transport "github.com/lengzhao/GoChainKit/api/http"
-	"github.com/lengzhao/GoChainKit/cap/capability"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
-	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/bitcoin"
 	"github.com/lengzhao/GoChainKit/core"
 	"net/http"
@@ -18,30 +16,27 @@ import (
 )
 
 type Config struct{}
-type Deps struct {
-	Protocol model.Provider `json:"protocol"`
-	Query    *api.Service   `json:"query"`
-}
 
-func validate(d Deps) error {
-	if capability.IsNil(d.Protocol) || d.Query == nil {
-		return fmt.Errorf("native API: protocol and query required")
-	}
-	return core.RequireCompatible(d.Query.Protocol(), d.Protocol)
+// Reader views this model in the outer protocol's state namespace.
+type Reader interface {
+	core.ProtocolBound
+	query.BitcoinReader
+}
+type Deps struct {
+	Reader   Reader             `json:"reader,omitempty"`
+	Protocol core.ProtocolBound `json:"protocol"`
+	Query    api.Snapshots      `json:"query"`
 }
 
 type Routes struct {
-	query  *api.Service
+	query  api.Snapshots
 	engine query.BitcoinReader
 }
 
 func New(_ Config, d Deps) (*Routes, error) {
-	if err := validate(d); err != nil {
-		return nil, err
-	}
-	e, ok := d.Protocol.ExecutionModel().(query.BitcoinReader)
-	if !ok || capability.IsNil(e) {
-		return nil, fmt.Errorf("native bitcoin API requires active bitcoin model")
+	e, err := api.ResolveReader[query.BitcoinReader](d.Query, d.Protocol, d.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("bitcoin API: %w", err)
 	}
 	return &Routes{d.Query, e}, nil
 }
