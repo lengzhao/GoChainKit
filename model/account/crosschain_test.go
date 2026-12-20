@@ -497,7 +497,12 @@ func TestTypedNativeCalls(t *testing.T) {
 			if err != nil {
 				return 0, err
 			}
-			_, err = account.CallAs[[]byte](g, system.CrossShard.Address(), "Transfer", system.TransferArgs{Amount: assetcap.Units(n), To: b.Address(), DstShard: 4})
+			for _, part := range []uint64{1, n - 1} {
+				_, err = account.CallAs[[]byte](g, system.CrossShard.Address(), "Transfer", system.TransferArgs{Amount: assetcap.Units(part), To: b.Address(), DstShard: 4})
+				if err != nil {
+					return 0, err
+				}
+			}
 			if n == 2 {
 				return 0, errors.New("rollback after sending")
 			}
@@ -544,7 +549,7 @@ func Supply()([]byte,error){return contractapi.CallAs[[]byte]("go:3","GetSupply"
 	}
 	out, rs := src.run(nil, forward(2), forward(3))
 	ms := sent(t, src.engine, out)
-	if rs[0].Status != account.StatusRevert || len(rs[0].Messages) != 0 || rs[1].Status != account.StatusSuccess || len(ms) != 1 {
+	if rs[0].Status != account.StatusRevert || len(rs[0].Messages) != 0 || rs[1].Status != account.StatusSuccess || len(ms) != 2 || ms[0].Seq != 0 || ms[1].Seq != 1 || ms[0].ID() == ms[1].ID() {
 		t.Fatal(rs[0], rs[1], len(ms))
 	}
 	dst := newShard(t, 4, account.GasSchedule{})

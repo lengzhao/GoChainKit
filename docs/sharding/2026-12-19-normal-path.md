@@ -1,6 +1,6 @@
 # 多分片正常路径设计
 
-当前实现采用[账户交易 v8](data-structures.md)。Go 原生合约与 VM 的调用入口、上下文字段和权限边界见[系统合约设计](system-contracts.md#执行边界)。
+当前实现采用[账户交易 v10](data-structures.md)。Go 原生合约与 VM 的调用入口、上下文字段和权限边界见[系统合约设计](system-contracts.md#执行边界)。
 
 2026-12-19 · [系统合约](system-contracts.md) · [七张流程图](flows.md) · [PDF](flows.pdf)
 

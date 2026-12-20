@@ -4,7 +4,7 @@
 
 > 本文记录已有实现和测试，未覆盖新协议的连续槽位和邻片依赖。目标行为见[分片协议](protocol.md)。
 
-日期：2026-12-13。依据 [protocol.md](protocol-v1.md) 的 D13/D14 与 §11 故障假设。实现位于 `protocol/composed/poa`（`choice.go`、`voter.go`、`sealer.go`、`durable.go`）。
+日期：2026-12-13。依据 [protocol.md](../archive/protocol-v1.md) 的 D13/D14 与 §11 故障假设。实现位于 `protocol/composed/poa`（`choice.go`、`voter.go`、`sealer.go`、`durable.go`）。
 
 ## 1. 确认凭据
 

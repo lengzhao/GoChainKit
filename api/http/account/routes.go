@@ -66,7 +66,7 @@ func (r *Routes) Routes() []httpcap.Route {
 	if _, ok := r.engine.(systemReader); ok {
 		routes = append(routes, httpcap.Route{Pattern: "GET /v1/system/{contract}/{method}", Handler: http.HandlerFunc(r.system)})
 	}
-	if _, ok := r.engine.(callReader); ok && r.calls != nil {
+	if _, ok := r.engine.(query.CallReader); ok && r.calls != nil {
 		routes = append(routes, httpcap.Route{Pattern: "POST /v1/contracts/query", Handler: http.HandlerFunc(r.call)})
 	}
 	return routes

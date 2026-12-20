@@ -7,9 +7,9 @@ import (
 
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
+	codec "github.com/lengzhao/GoChainKit/common/contractabi"
 	"github.com/lengzhao/GoChainKit/common/jsoncodec"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/GoChainKit/contract/codec"
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
@@ -86,6 +86,18 @@ func DeployCall(code []byte, gas uint64) Call {
 func (t Transaction) IsDeploy() bool { return t.Contract == system.ContractManager.Address() }
 func (t Transaction) IsTransfer() bool {
 	return t.Contract == system.Asset.Address() && t.Method == "Transfer"
+}
+
+// TransferAmount reads the fixed local Asset.Transfer payload using its registered decoder.
+func (t Transaction) TransferAmount() (asset.Amount, error) {
+	if !t.IsTransfer() {
+		return asset.Amount{}, fmt.Errorf("not a local transfer")
+	}
+	v, err := t.decodeNative()
+	if err != nil {
+		return asset.Amount{}, err
+	}
+	return v.DirectSpend(), nil
 }
 func (t Transaction) metadata() execution.Metadata {
 	return execution.Metadata{Shard: t.Shard, Nonce: t.Nonce, Allowance: t.Allowance, PublicKey: t.PublicKey, Signature: t.Signature}

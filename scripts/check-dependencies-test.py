@@ -8,6 +8,16 @@ guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 
 class Boundaries(unittest.TestCase):
+    def test_account_abi(self):
+        for source in ("contract", "model/account", "wallet/account", "client/account"):
+            self.assertFalse(guard.violation(source, guard.MODULE + "common/contractabi"))
+        for target in ("github.com/tetratelabs/wazero", "github.com/lengzhao/vm/plugins/compiler",
+                       guard.MODULE + "contract", guard.MODULE + "model/account"):
+            self.assertTrue(guard.violation("common/contractabi", target))
+        for source in ("api/http/account", "wallet/account"):
+            self.assertTrue(guard.violation(source, guard.MODULE + "model/execution"))
+        self.assertTrue(guard.violation("model/account", guard.MODULE + "contract/codec"))
+
     def test_system_execution_direction(self):
         for source in ("model/account", "model/system"):
             self.assertFalse(guard.violation(source, guard.MODULE + "model/execution"))
@@ -21,7 +31,7 @@ class Boundaries(unittest.TestCase):
         self.assertTrue(guard.violation("wallet/account", guard.MODULE + "client/gateway"))
         self.assertFalse(guard.violation("client/account", guard.MODULE + "client/gateway"))
         for source in ("client/gateway", "client/utxo", "client/httpapi"):
-            for target in ("client/account", "contract/codec", "model/account", "model/utxo"):
+            for target in ("client/account", "common/contractabi", "model/account", "model/utxo"):
                 self.assertTrue(guard.violation(source, guard.MODULE + target))
         for target in ("wallet/account", "keystore/signer", "wallet/utxo", "storage"):
             self.assertTrue(guard.violation("client/gateway", guard.MODULE + target))

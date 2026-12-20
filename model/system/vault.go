@@ -163,9 +163,6 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t I
 			if err != nil {
 				return reject(core.TransactionRejected, "%v", err)
 			}
-			if err := releaseVault(ctx, st, sender, y); err != nil {
-				return nil, assetcap.Amount{}, err
-			}
 			data = y.Bytes()
 		case "Resign":
 			c, ok, err := readCandidate(ctx, st, sender)
@@ -191,7 +188,15 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t I
 	return data, moved, nil
 }
 
-var electionMethods = map[string]definition{"GetElection": define[noArgs](4, runRead), "GetTopN": define[noArgs](2, runRead), "Register": define[CandidatePayload](4, runElection), "Delegate": define[DelegatePayload](2, runElection), "Unbond": define[UnbondPayload](2, runElection), "Redeem": define[RedeemPayload](2, runElection), "Resign": define[struct{}](2, runElection)}
+var electionMethods = map[string]definition{
+	"GetElection": define[noArgs](4, runRead, View|Traversal),
+	"GetTopN":     define[noArgs](2, runRead, View|Traversal),
+	"Register":    define[CandidatePayload](4, runElection, SignedOnly|CandidateProof),
+	"Delegate":    define[DelegatePayload](2, runElection),
+	"Unbond":      define[UnbondPayload](2, runElection),
+	"Redeem":      define[RedeemPayload](2, runElection, VaultPayout),
+	"Resign":      define[struct{}](2, runElection),
+}
 
 func runElection(ctx context.Context, e *Engine, c *execution.Context, t Invocation, r execution.Result) (execution.Result, error) {
 	st := c.Store

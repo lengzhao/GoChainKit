@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/binary"
 	"fmt"
+	query "github.com/lengzhao/GoChainKit/cap/query/account"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
@@ -47,12 +48,7 @@ func Read(ctx context.Context, state Getter, address assetcap.Address) (assetcap
 	return DecodeAccount(data)
 }
 
-type Call struct {
-	Contract assetcap.Address
-	Method   string
-	Args     []byte
-	GasLimit uint64
-}
+type Call = query.Call
 
 // Metadata is derived from a signed transaction, never from contract input.
 type Metadata struct {
@@ -125,11 +121,7 @@ func (c *Context) Height() uint64 {
 	return 0
 }
 
-// Event is buffered per invocation and only included in a successful receipt.
-type Event struct {
-	Kind string `json:"kind"`
-	Data []byte `json:"data"`
-}
+type Event = query.Event
 
 func (c *Context) Emit(ctx context.Context, event capcontract.Event) error {
 	if err := ctx.Err(); err != nil {
@@ -140,19 +132,7 @@ func (c *Context) Emit(ctx context.Context, event capcontract.Event) error {
 }
 func (c *Context) Events() []Event { return c.events }
 
-// Receipt is the canonical receipt of every account transaction.
-type Receipt struct {
-	Status   string          `json:"status"`
-	GasUsed  uint64          `json:"gasUsed"`
-	Fee      assetcap.Amount `json:"fee"`
-	Refund   assetcap.Amount `json:"refund"`
-	Contract string          `json:"contract,omitempty"`
-	Output   []byte          `json:"output,omitempty"`
-	Events   []Event         `json:"events,omitempty"`
-	// Messages are the encoded envelopes a successful call sends, in Seq
-	// order.
-	Messages [][]byte `json:"messages,omitempty"`
-}
+type Receipt = query.Receipt
 
 func DecodeReceipt(data []byte) (Receipt, error) {
 	var r Receipt

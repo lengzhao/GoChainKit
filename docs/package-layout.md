@@ -71,3 +71,9 @@ protocol:
 | `signer/ed25519-keystore` | `keystore/signer` |
 
 `model/*`、`storage/{memory,kv,admin}`、`network/libp2p`、`builder/basic`、`mempool/memory`、`consensus/*`、`node/{default,coordinator}`、`api/{query,http}`、`keystore/*` 和 protocol 自身的 kind 按所属包保持。HTTP URL 路由与存储事务语义保持。
+
+## 账户合约的公共边界
+
+- [cap/query/account](../cap/query/account/call.go) 定义 Call、Receipt、Event 和 CallReader，HTTP 路由仅读取这一能力。执行上下文和授权留在模型层。
+- [common/contractabi](../common/contractabi/input.go) 供账户模型、合约运行时、账户客户端和钱包共用。外部依赖限于类型协议和二进制编解码，不加载 VM 运行时或编译器。原 contract/codec 路径已移除。
+- [依赖检查](../scripts/check-dependencies.py) 校验包的导入方向。[文档检查](../model/account/documentation_test.go) 随账户包测试核对版本、方法表和文件链接。

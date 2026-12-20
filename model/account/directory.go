@@ -3,7 +3,6 @@ package account
 import (
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
@@ -19,55 +18,71 @@ type goDirectory struct {
 	system  *system.Engine
 }
 
-func (d *goDirectory) prepared(ctx context.Context, c *execution.Context, t *system.Invocation) (execution.Result, error) {
-	var r execution.Result
-	_, err := d.invoke(ctx, c.Contract, c.Method, nil, nil, &rootCall{c, t, &r})
-	return r, err
-}
-
-type rootCall struct {
-	context  *execution.Context
-	prepared *system.Invocation
-	result   *execution.Result
-}
-
-func (d *goDirectory) invoke(ctx context.Context, to asset.Address, method string, g *GoContext, args capcontract.Arguments, root *rootCall) (any, error) {
-	m, ok := d.methods[to][method]
-	if !ok {
-		return nil, capcontract.ErrRejected
-	}
-	if root != nil {
-		if !m.builtin {
-			return nil, fmt.Errorf("invalid prepared call")
-		}
-		var err error
-		*root.result, err = d.system.ExecutePrepared(ctx, root.context, root.prepared)
-		return nil, err
-	}
-	if err := g.Charge(m.Gas); err != nil {
-		return nil, err
-	}
-	if m.builtin {
-		if to == system.Asset.Address() {
-			v, err := g.host.assetCall(ctx, g.caller, method, args)
-			if err != nil && err != capcontract.ErrRejected {
+// Bind adapters once when constructing the directory. Every registered
+// child, including an extension, uses the same metered invocation.
+func builtinMethod(name string, gas uint64, p system.Policy) GoMethod {
+	m := GoMethod{Gas: gas, builtin: true, policy: p}
+	switch {
+	case p.Has(system.SignedOnly):
+		m.typed = func(*GoContext, capcontract.Arguments) (any, error) { return nil, capcontract.ErrRejected }
+	case p.Has(system.Ledger):
+		m.typed = func(g *GoContext, args capcontract.Arguments) (any, error) {
+			v, err := g.host.assetCall(g.ctx, g.caller, name, args)
+			if err != nil && !errors.Is(err, capcontract.ErrRejected) {
 				g.host.fault = err
 			}
 			return v, err
 		}
-		if !m.read {
-			return g.writeSystem(method, args)
+	case p.Has(system.View):
+		m.typed = func(g *GoContext, args capcontract.Arguments) (any, error) {
+			return g.readSystem(name, args, p.Has(system.Indexed))
 		}
-		return g.readSystem(method, args)
+	default:
+		m.typed = func(g *GoContext, args capcontract.Arguments) (any, error) { return g.writeSystem(name, args) }
 	}
-	if m.typed != nil {
-		return m.typed(g, args)
+	return m
+}
+
+func (d *goDirectory) invoke(g *GoContext, method string, args capcontract.Arguments) (any, error) {
+	m, ok := d.methods[g.address][method]
+	if !ok {
+		return nil, capcontract.ErrRejected
 	}
-	values, err := stringArgs(args)
-	if err != nil {
+	if err := g.Charge(m.Gas); err != nil {
 		return nil, err
 	}
-	return m.Run(g, values)
+	return m.typed(g, args)
+}
+
+func stringMethod(run func(*GoContext, []string) (string, error)) func(*GoContext, capcontract.Arguments) (any, error) {
+	return func(g *GoContext, args capcontract.Arguments) (any, error) {
+		v, err := stringArgs(args)
+		if err != nil {
+			return nil, err
+		}
+		return run(g, v)
+	}
+}
+
+// VM bytecode is the only target outside the native address range.
+func (d *goDirectory) resolve(to asset.Address, name string) (GoMethod, bool) {
+	if !system.Reserved(to) {
+		return GoMethod{entry: vmEntry}, true
+	}
+	m, ok := d.methods[to][name]
+	return m, ok
+}
+
+type entry func(context.Context, *host, []byte, *Receipt) error
+
+func vmEntry(ctx context.Context, h *host, input []byte, r *Receipt) error {
+	return h.contracts.call(ctx, h, h.invocation, input, r)
+}
+func deployEntry(ctx context.Context, h *host, input []byte, r *Receipt) error {
+	return h.contracts.deploy(ctx, h.state, h.invocation, input, r)
+}
+func goEntry(ctx context.Context, h *host, input []byte, r *Receipt) error {
+	return h.runGo(ctx, input, r)
 }
 
 // A synchronous write spends only the calling contract's own funds. Effects
@@ -84,7 +99,7 @@ func (g *GoContext) writeSystem(method string, args capcontract.Arguments) (any,
 	if err != nil {
 		return nil, err
 	}
-	if t.Destination() != nil && (parent.Outbound == nil || len(parent.Outbound.Messages) != 0) {
+	if t.Destination() != nil && parent.Outbound == nil {
 		return nil, capcontract.ErrRejected
 	}
 	meta.Allowance = t.Principal()

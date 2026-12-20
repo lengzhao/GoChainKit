@@ -10,7 +10,6 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
-	"github.com/lengzhao/GoChainKit/model/execution"
 )
 
 // depositRejected is a deterministic rejection before any store write.
@@ -75,6 +74,8 @@ type StakeResult struct {
 // when that fails, the principal to the voter's balance. It returns the
 // amount that entered the shard.
 func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m shardcap.Envelope, method string, args []byte) (assetcap.Amount, []byte, error) {
+	ledger := st
+	st = e.scope(st, Election)
 	p, member, err := DecodeStake(method, args)
 	if err != nil {
 		return assetcap.Amount{}, nil, err
@@ -100,14 +101,7 @@ func (e *Engine) creditStake(ctx context.Context, st store, b *shardcap.Block, m
 	}
 	if err != nil {
 		r.Status, r.Reason = StakeCredited, err.Error()
-		balance, nonce, err := execution.Read(ctx, st, p.From)
-		if err != nil {
-			return assetcap.Amount{}, nil, err
-		}
-		if balance, err = balance.Add(p.Amount); err != nil {
-			return assetcap.Amount{}, nil, fmt.Errorf("inbound election deposit overflows the voter balance")
-		}
-		if err := st.Set(ctx, execution.Key(p.From), execution.EncodeAccount(balance, nonce)); err != nil {
+		if err := CreditBalance(ctx, ledger, p.From, p.Amount); err != nil {
 			return assetcap.Amount{}, nil, err
 		}
 	}

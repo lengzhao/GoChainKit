@@ -1,6 +1,6 @@
 # GoChainKit 架构评估
 
-> GCK-22 更新：下文为历史评审，旧路径/建议不代表现状。当前取消 plugins/，按领域归并，注册与实现同包，kind 使用所属包路径；详见 [领域布局](package-layout.md)。
+> GCK-22 更新：下文为历史评审，旧路径/建议不代表现状。当前取消 plugins/，按领域归并，注册与实现同包，kind 使用所属包路径；详见 [领域布局](../package-layout.md)。
 
 日期：2026 年 10 月 17 日。评估基于目录简化后的代码，覆盖 core、node、plugins、默认协议、共享存储及集成装配。本文给出后续建议，不表示建议已经实现。
 
@@ -25,7 +25,7 @@
 
 ### 1 同一账本的原子边界
 
-证据：[CoordinatorDeps](../node/coordinator.go) 独立注入 Chain、States、Committer，构造时仅核对协议身份。[ledger.Prepare](../runtime/ledger/ledger.go) 接收 ChainStore 后又运行时断言它实现 StateStore。
+证据：[CoordinatorDeps](../../node/coordinator.go) 独立注入 Chain、States、Committer，构造时仅核对协议身份。[ledger.Prepare]（历史路径 `../runtime/ledger/ledger.go`） 接收 ChainStore 后又运行时断言它实现 StateStore。
 
 协议相同只能说明规则相容，不能证明这些依赖连接同一份数据。
 
@@ -35,7 +35,7 @@
 
 ### 2 错误与交易处置语义
 
-证据：[交易池](../mempool/memory.go) 做无状态验证，[KV 执行器](../plugins/protocol/kv/executor.go) 校验连续序号；[构块器](../builder/basic.go) 将执行错误返回给 [单节点共识](../consensus/single.go)，后者遇到任何宿主错误都会退出。
+证据：[交易池](../../mempool/memory.go) 做无状态验证，[KV 执行器]（历史路径 `../plugins/protocol/kv/executor.go`） 校验连续序号；[构块器](../../builder/basic.go) 将执行错误返回给 [单节点共识](../../consensus/single.go)，后者遇到任何宿主错误都会退出。
 
 至少区分：
 
@@ -50,7 +50,7 @@
 
 ### 3 节点运行与资源 owner
 
-证据：[node 插件](../plugins/node/coordinator.go) 返回 ConsensusHost，尚不是可运行的 core.Node。集成测试手动启动和关闭数据库；当前没有独立节点命令或配置文件启动入口。
+证据：[node 插件]（历史路径 `../plugins/node/coordinator.go`） 返回 ConsensusHost，尚不是可运行的 core.Node。集成测试手动启动和关闭数据库；当前没有独立节点命令或配置文件启动入口。
 
 建议增加一个根 Node/Runner，使用现有 PluginKit 构造依赖图。推荐先以 Run(ctx) 返回终止原因，由它负责：
 

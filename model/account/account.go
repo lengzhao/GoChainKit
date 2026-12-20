@@ -307,7 +307,7 @@ func (e *Engine) check(ctx context.Context, p *transaction) error {
 // Protocol binds contract support: the runtime identity and gas schedule are
 // consensus rules, so they enter the version and thereby the genesis binding.
 func (e *Engine) Protocol() core.ProtocolDescriptor {
-	version := "12" // unified message state and signed transactions
+	version := "13" // unified message state and signed transactions
 	if e.contracts != nil {
 		version += "+contract/" + e.contracts.binding
 	}

@@ -79,6 +79,14 @@ func TestNativeReceiverBoundaries(t *testing.T) {
 	if name, _, err := Receiver(m); err != nil || name != Receive {
 		t.Fatalf("receiver %s %v", name, err)
 	}
+	m.Seq = shard.MaxCallsPerTransaction
+	if _, _, err := Receiver(m); err == nil {
+		t.Fatal("out of range sequence")
+	}
+	m.Seq--
+	if _, _, err := Receiver(m); err != nil {
+		t.Fatal(err)
+	}
 	for _, change := range []func(*shard.Call){
 		func(c *shard.Call) { c.From = Election.Address() },
 		func(c *shard.Call) { c.From = [32]byte{1} },
@@ -123,6 +131,27 @@ func TestScopedReadBoundaries(t *testing.T) {
 			if _, _, err := f.Get(t.Context(), supplyKey); err != errScope {
 				t.Fatal(owner, err)
 			}
+		}
+	}
+}
+
+func TestScopedWriteBoundaries(t *testing.T) {
+	e := &Engine{}
+	for _, owner := range []SystemContract{Election, ShardManager, Governance, CrossShard, Treasury} {
+		st := e.scope(nil, owner)
+		for _, k := range []string{execution.Key(asset.Address{}), "contract/go/x", "contract/code/x", supplyKey, topologyKey, createFeeKey, candidatesKey} {
+			if owns(owner, k) {
+				continue
+			}
+			if _, _, err := st.Get(t.Context(), k); err != errScope {
+				t.Fatal(owner, k, err)
+			}
+			if st.Set(t.Context(), k, nil) != errScope || st.Delete(t.Context(), k) != errScope {
+				t.Fatal(owner, k)
+			}
+		}
+		if (st.roster != nil) != (owner == Election) || (st.fee != nil) != (owner == ShardManager) {
+			t.Fatal(owner)
 		}
 	}
 }

@@ -9,7 +9,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
-	"github.com/lengzhao/GoChainKit/contract/codec"
+	codec "github.com/lengzhao/GoChainKit/common/contractabi"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
@@ -27,7 +27,8 @@ type GoMethod struct {
 	typed     func(*GoContext, capcontract.Arguments) (any, error)
 	signature string
 	builtin   bool
-	read      bool
+	policy    system.Policy
+	entry     entry
 }
 type goSpec struct {
 	Version string
@@ -40,12 +41,14 @@ func registerGo(list []GoContract) (map[asset.Address]map[string]GoMethod, map[u
 	specs := make(map[uint8]goSpec)
 	// Bind built-in and user-supplied methods through one immutable directory.
 	builtins := make(map[system.SystemContract]GoContract)
-	system.VisitMethods(func(id system.SystemContract, name string, gas uint64, read bool) {
+	system.VisitMethods(func(id system.SystemContract, name string, gas uint64, policy system.Policy) {
 		d := builtins[id]
 		if d.Methods == nil {
-			d = GoContract{ID: id, Version: "2", Methods: map[string]GoMethod{}}
+			d = GoContract{ID: id, Version: "3", Methods: map[string]GoMethod{}}
 		}
-		d.Methods[name] = GoMethod{Gas: gas, builtin: true, read: read}
+		m := builtinMethod(name, gas, policy)
+		m.signature = fmt.Sprintf("system/%d", policy)
+		d.Methods[name] = m
 		builtins[id] = d
 	})
 	all := make([]GoContract, 0, len(list)+len(builtins))
@@ -69,6 +72,15 @@ func registerGo(list []GoContract) (map[asset.Address]map[string]GoMethod, map[u
 		for name, m := range d.Methods {
 			if m.Gas == 0 || !m.builtin && (m.Run == nil) == (m.typed == nil) {
 				return nil, nil, fmt.Errorf("invalid native method %q", name)
+			}
+			if m.Run != nil {
+				m.typed = stringMethod(m.Run)
+			}
+			switch {
+			case m.policy.Has(system.Deployment):
+				m.entry = deployEntry
+			case !m.builtin:
+				m.entry = goEntry
 			}
 			names = append(names, name)
 			table[addr][name] = m
@@ -134,10 +146,8 @@ func (g *GoContext) Call(to asset.Address, method string, args ...string) (value
 
 func (h *host) enter(a asset.Address) bool {
 	maxDepth := 8
-	if h.contracts != nil {
-		if d, ok := h.contracts.runtime.(interface{ MaxCallDepth() int }); ok {
-			maxDepth = d.MaxCallDepth()
-		}
+	if h.contracts != nil && h.contracts.depth > 0 {
+		maxDepth = h.contracts.depth
 	}
 	if len(h.stack) >= maxDepth || slices.Contains(h.stack, a) {
 		h.failed = true
@@ -170,7 +180,7 @@ func (h *host) goCall(ctx context.Context, from, to asset.Address, method string
 		}
 	}()
 	g := &GoContext{ctx: ctx, host: h, caller: from, address: to, gas: budget}
-	value, err = h.contracts.directory.invoke(ctx, to, method, g, args, nil)
+	value, err = h.contracts.directory.invoke(g, method, args)
 	if err != nil || h.failed {
 		return nil, g.used, capcontract.ErrRejected
 	}

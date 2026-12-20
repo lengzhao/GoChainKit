@@ -13,14 +13,21 @@ import (
 )
 
 func (e *Engine) invoke(ctx context.Context, c *execution.Context, input []byte, t *system.Invocation, bc *blockCross) (execution.Result, error) {
-	if t != nil {
-		return e.directory.prepared(ctx, c, t)
+	method, ok := e.directory.resolve(c.Contract, c.Method)
+	if !ok {
+		return execution.Result{Receipt: Receipt{Status: StatusRevert}}, nil
+	}
+	if method.entry == nil {
+		if t == nil || method.policy.Has(system.NestedOnly) {
+			return execution.Result{}, fmt.Errorf("invalid prepared target")
+		}
+		return e.directory.system.ExecutePrepared(ctx, c, t)
 	}
 	j, ok := c.Store.(capstate.Journal)
 	if !ok || e.contracts == nil {
 		return execution.Result{}, fmt.Errorf("contract journal unavailable")
 	}
-	return e.contracts.execute(ctx, j, c, input, bc)
+	return e.contracts.execute(ctx, j, c, input, bc, method.entry)
 }
 
 func (e *Engine) ElectionEnabled() bool { return e.native.ElectionEnabled() }

@@ -67,7 +67,7 @@ ProtocolDescriptor 用于拒绝显然不匹配的依赖组合，不替代协议�
 | 实现 | 预检 | Sender |
 | --- | --- | --- |
 | protocol/kv、protocol/powkv | nonce 已消耗拒绝；下一 nonce 可执行；更大 nonce 为 Deferred，Gap=缺口 | 发送方地址 |
-| model/account | 同上，另：下一 nonce 余额不足 amount+fee 时 Deferred | 发送方地址 |
+| model/account | 已消费的 Nonce、无效签名和报价不足会被拒绝。Nonce 有空洞，或余额不足以预扣 GasLimit × GasPrice 加本片 Asset.Transfer 本金时暂缓。Allowance 不预冻结。分片系统方法还会执行对应的状态预检。 | 发送方地址 |
 | model/evm | 只读发送方账户：gasLimit 低于固有 gas（与执行同用 geth `IntrinsicGas` 与链规则）、nonce 过低或发送方有代码拒绝；nonce 超前 Deferred；余额不足 gas×feeCap+value 时 Deferred；不运行 EVM | 发送方地址 |
 | model/utxo | 按执行规则单笔试执行：输入不可用、coinbase 未成熟为 Deferred | 首个输入的所有者 |
 | model/bitcoin | composed 单笔试执行：已知交易的输出被花费拒绝；未知输入、时间锁/序列锁 Deferred；脚本失败拒绝 | 无 |

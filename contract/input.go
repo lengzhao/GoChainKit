@@ -1,8 +1,8 @@
 package contract
 
 import (
+	codec "github.com/lengzhao/GoChainKit/common/contractabi"
 	"github.com/lengzhao/GoChainKit/contract/artifact"
-	"github.com/lengzhao/GoChainKit/contract/codec"
 	"github.com/lengzhao/GoChainKit/core"
 )
 

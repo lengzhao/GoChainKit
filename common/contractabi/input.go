@@ -1,4 +1,5 @@
-package codec
+// Package contractabi encodes typed calls without loading the VM runtime.
+package contractabi
 
 import (
 	"errors"

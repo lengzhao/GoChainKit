@@ -63,15 +63,43 @@ type RedeemPayload struct {
 	Candidate assetcap.Address
 	TicketID  uint64
 }
+
+// Policy is part of the consensus binding. No permission is inferred from
+// a method name or the shape of its arguments.
+type Policy uint16
+
+const (
+	View Policy = 1 << iota
+	Traversal
+	SignedOnly
+	NestedOnly
+	Ledger
+	Deployment
+	Indexed
+	CandidateProof
+	CreationCheck
+	GovernorOnly
+	VaultPayout
+)
+
+func (p Policy) Has(flag Policy) bool { return p&flag != 0 }
+
 type definition struct {
 	newArgs func() any
 	gas     uint64
 	run     handler
+	policy  Policy
+	extra   func(any) uint64
 }
 
-func define[T any](gas uint64, run handler) definition {
-	return definition{func() any { return new(T) }, gas, run}
+func define[T any](gas uint64, run handler, flags ...Policy) definition {
+	d := definition{newArgs: func() any { return new(T) }, gas: gas, run: run}
+	for _, p := range flags {
+		d.policy |= p
+	}
+	return d
 }
+func (d definition) variable(cost func(any) uint64) definition { d.extra = cost; return d }
 
 type method struct {
 	contract SystemContract
@@ -79,10 +107,10 @@ type method struct {
 }
 
 // VisitMethods supplies the built-ins to the same registry as node extensions.
-func VisitMethods(visit func(SystemContract, string, uint64, bool)) {
+func VisitMethods(visit func(SystemContract, string, uint64, Policy)) {
 	for id, table := range methods {
 		for name, d := range table {
-			visit(id, name, d.gas, (Invocation{Args: d.newArgs()}).readMethod())
+			visit(id, name, d.gas, d.policy)
 		}
 	}
 }
@@ -90,20 +118,13 @@ func VisitMethods(visit func(SystemContract, string, uint64, bool)) {
 const QueryBudget uint64 = 65536
 
 func (d definition) limit(args any) uint64 {
-	switch a := args.(type) {
-	case *CreatePayload:
-		if a != nil {
-			return d.gas + uint64(len(a.Members))
-		}
-	case CreatePayload:
-		return d.gas + uint64(len(a.Members))
+	if d.extra != nil {
+		return d.gas + d.extra(args)
 	}
 	return d.gas
 }
-func (t Invocation) Readable() bool {
-	return t.readMethod() || t.spec.contract == Asset && t.Method == "BalanceOf"
-}
-func (t Invocation) Gas() uint64 { return t.spec.limit(t.Args) }
+func (t Invocation) Readable() bool { return t.spec.policy.Has(View) }
+func (t Invocation) Gas() uint64    { return t.spec.limit(t.Args) }
 
 type Transfer struct {
 	To     assetcap.Address
@@ -112,14 +133,6 @@ type Transfer struct {
 
 // noArgs methods use the empty byte string, not a nested argument wrapper.
 type noArgs struct{}
-
-func (t Invocation) readMethod() bool {
-	switch t.Args.(type) {
-	case *noArgs, *uint64:
-		return true
-	}
-	return false
-}
 
 var methods map[SystemContract]map[string]definition
 
@@ -136,7 +149,7 @@ func (c SystemContract) Call(name string, args any) (execution.Call, error) {
 		return execution.Call{}, fmt.Errorf("unknown native method %q", name)
 	}
 	limit := d.limit(args)
-	if name == "ListShards" || name == "GetShard" || name == "GetElection" || name == "GetTopN" {
+	if d.policy.Has(Traversal) {
 		limit = QueryBudget
 	}
 	if _, ok := d.newArgs().(*noArgs); ok {
@@ -147,10 +160,10 @@ func (c SystemContract) Call(name string, args any) (execution.Call, error) {
 		}
 		return execution.Call{Contract: c.Address(), Method: name, GasLimit: limit}, nil
 	}
-	if c == ContractManager {
+	if d.policy.Has(Deployment) {
 		return execution.Call{}, fmt.Errorf("use account.DeployCall with an explicit gas limit")
 	}
-	if c == Asset && name == "Transfer" {
+	if _, fixed := d.newArgs().(*Transfer); fixed {
 		v, ok := args.(Transfer)
 		if ptr, isPtr := args.(*Transfer); isPtr && ptr != nil {
 			v, ok = *ptr, true
@@ -251,10 +264,8 @@ func (t Invocation) routed() bool {
 }
 
 func (t Invocation) MaxBytes() int {
-	switch t.Method {
-	case "CreateShard":
+	if t.spec.policy.Has(CreationCheck) {
 		return 64 << 10
-
 	}
 	return 4096
 }
@@ -265,12 +276,15 @@ func (t Invocation) DirectSpend() assetcap.Amount {
 	return assetcap.Amount{}
 }
 func (t Invocation) Validate() error {
-	if t.readMethod() {
+	if t.spec.policy.Has(NestedOnly) {
+		return fmt.Errorf("nested method only")
+	}
+	if t.Readable() {
 		return nil
 	}
 	switch t.spec.contract {
 	case Asset:
-		if t.Method == "Collect" || t.Method == "Transfer" && t.DirectSpend().IsZero() {
+		if t.DirectSpend().IsZero() {
 			return fmt.Errorf("invalid top-level asset method or amount")
 		}
 
@@ -316,7 +330,7 @@ func (e *Engine) Check(t Invocation) error {
 	return nil
 }
 func (e *Engine) Verify(ctx context.Context, t Invocation, chain core.ID) error {
-	if t.Method == "Register" {
+	if t.spec.policy.Has(CandidateProof) {
 		return e.verifyCandidate(ctx, t, chain)
 	}
 	return nil
@@ -329,8 +343,8 @@ func (v dryStore) Delete(_ context.Context, k string) error { v.View.Delete(k); 
 func (v dryStore) Set(_ context.Context, k string, b []byte) error { v.View.Set(k, b); return nil }
 func (e *Engine) Preflight(ctx context.Context, s core.StateReader, tx core.Transaction, t Invocation, b *shardcap.Block, next bool) error {
 	st := dryStore{view.New(s)}
-	if t.Method == "CreateShard" {
-		if err := e.checkCreate(ctx, scope(st, ShardManager), t.Amount(), t.Creation(), b.Slot); err != nil {
+	if t.spec.policy.Has(CreationCheck) {
+		if err := e.checkCreate(ctx, e.scope(st, ShardManager), t.Amount(), t.Creation(), b.Slot); err != nil {
 			return &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 		}
 	}
@@ -344,8 +358,8 @@ func (e *Engine) Preflight(ctx context.Context, s core.StateReader, tx core.Tran
 			return &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 		}
 	}
-	if t.isVault() && next && !t.readMethod() {
-		_, _, err := e.vaultOp(ctx, scope(st, Election), tx, t, b, &execution.Sender{Block: b, Tx: tx, Quota: b.Layout.Quota()})
+	if t.isVault() && next && !t.Readable() {
+		_, _, err := e.vaultOp(ctx, e.scope(st, Election), tx, t, b, &execution.Sender{Block: b, Tx: tx, Quota: b.Layout.Quota()})
 		if d, ok := err.(*core.TransactionError); ok && d.Disposition == core.TransactionRejected {
 			return err
 		}
@@ -396,7 +410,7 @@ func (e *Engine) execute(ctx context.Context, c *execution.Context, t Invocation
 
 	if amount := t.Principal(); !amount.IsZero() {
 		// Principal is locked, burned or sent in this same invocation.
-		if err = CollectPrincipal(ctx, c.Store, c.Caller(), c.Allowance, amount); err != nil {
+		if err = collectInto(ctx, c.Store, c.Caller(), c.Allowance, amount, nil); err != nil {
 			if errors.Is(err, ErrFunds) {
 				r.Receipt.Status = "revert"
 				r.Receipt.Contract = ""
@@ -405,14 +419,22 @@ func (e *Engine) execute(ctx context.Context, c *execution.Context, t Invocation
 			return r, err
 		}
 	}
-	if t.readMethod() {
+	if t.Readable() && !t.spec.policy.Has(Ledger) {
 		return t.spec.run(ctx, e, c, t, r)
 	}
 	// Asset owns the ledger. No other business handler receives the raw store.
 	if t.spec.contract != Asset {
 		scoped := *c
-		scoped.Store = scope(c.Store, t.spec.contract)
-		return t.spec.run(ctx, e, &scoped, t, r)
+		scoped.Store = e.scope(c.Store, t.spec.contract)
+		result, err := t.spec.run(ctx, e, &scoped, t, r)
+		if err == nil && t.spec.policy.Has(VaultPayout) {
+			amount, decodeErr := assetcap.AmountFromBytes(result.Receipt.Output)
+			if decodeErr != nil {
+				return r, decodeErr
+			}
+			err = CreditBalance(ctx, c.Store, c.Caller(), amount)
+		}
+		return result, err
 	}
 	return t.spec.run(ctx, e, c, t, r)
 }
@@ -424,7 +446,7 @@ var receiptAddresses [ContractManager + 1]string
 func init() {
 	methods = map[SystemContract]map[string]definition{
 		Asset: assetMethods, Treasury: treasuryMethods,
-		ContractManager: {"Deploy": define[[]byte](1, nil)},
+		ContractManager: {"Deploy": define[[]byte](1, nil, Deployment|SignedOnly)},
 		CrossShard:      crossMethods,
 		ShardManager:    managerMethods,
 		Governance:      governanceMethods,
@@ -435,7 +457,13 @@ func init() {
 		receiptAddresses[id] = fmt.Sprintf("contract_%x", id.Address())
 		names := make([]string, 0, len(table))
 		for name, def := range table {
-			if def.gas == 0 || def.newArgs == nil || id != ContractManager && def.run == nil {
+			p := def.policy
+			if def.gas == 0 || def.newArgs == nil ||
+				(def.run == nil) != p.Has(Deployment) ||
+				p.Has(Traversal|Indexed) && !p.Has(View) ||
+				p.Has(NestedOnly) && p.Has(SignedOnly) ||
+				p.Has(VaultPayout) && id != Election ||
+				p.Has(Ledger) != (id == Asset) {
 				panic("incomplete native method")
 			}
 			names = append(names, name)
@@ -466,7 +494,7 @@ func (t Invocation) Encode() (execution.Call, error) {
 func (e *Engine) Child(meta execution.Metadata, to assetcap.Address, name string, args capcontract.Arguments) (Invocation, error) {
 	id := SystemContract(to[31])
 	d, ok := methods[id][name]
-	if !ok || id.Address() != to || id == Asset || id == ContractManager || name == "Register" || args.Len() != 1 {
+	if !ok || id.Address() != to || d.policy.Has(Ledger|SignedOnly|View) || args.Len() != 1 {
 		return Invocation{}, capcontract.ErrRejected
 	}
 	t := Invocation{meta, name, d.newArgs(), method{id, d}}
@@ -481,7 +509,7 @@ func (e *Engine) Child(meta execution.Metadata, to assetcap.Address, name string
 		}
 		t = decoded
 	}
-	if t.readMethod() || t.Validate() != nil || e.Check(t) != nil {
+	if t.Validate() != nil || e.Check(t) != nil {
 		return Invocation{}, capcontract.ErrRejected
 	}
 	return t, nil

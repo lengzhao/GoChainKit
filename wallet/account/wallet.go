@@ -15,11 +15,10 @@ import (
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	"github.com/lengzhao/GoChainKit/common/asset"
+	codec "github.com/lengzhao/GoChainKit/common/contractabi"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/contract/artifact"
-	"github.com/lengzhao/GoChainKit/contract/codec"
 	"github.com/lengzhao/GoChainKit/model/account"
-	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
 
@@ -124,11 +123,10 @@ func (w *Wallet) Sign(ctx context.Context, p *query.Platform, shard uint64, t ac
 	operation := kind
 	var amount assetcap.Amount
 	if t.IsTransfer() {
-		transfer, err := system.Decode(execution.Metadata{}, t.Call)
-		if err != nil {
-			return query.Signed{}, err
+		amount, e = t.TransferAmount()
+		if e != nil {
+			return query.Signed{}, e
 		}
-		amount = transfer.Amount()
 	}
 	if native {
 		operation = strings.ToLower(call.Method[:1]) + call.Method[1:]

@@ -7,8 +7,8 @@ import (
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
+	codec "github.com/lengzhao/GoChainKit/common/contractabi"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/GoChainKit/contract/codec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
@@ -103,6 +103,9 @@ func CallAs[R any](g *GoContext, to asset.Address, method string, args ...any) (
 		}
 		return ret, nil
 	}
+	if h.contracts.runtime == nil {
+		return value, capcontract.ErrRejected
+	}
 	data, err := codec.EncodeArgs(args...)
 	if err != nil {
 		return value, err
@@ -135,9 +138,9 @@ func stringArgs(args capcontract.Arguments) ([]string, error) {
 	return v, nil
 }
 
-func (g *GoContext) readSystem(method string, args capcontract.Arguments) (any, error) {
+func (g *GoContext) readSystem(method string, args capcontract.Arguments, indexed bool) (any, error) {
 	var id uint64
-	if method == "GetShard" {
+	if indexed {
 		if args.Len() != 1 || args.Decode(0, &id) != nil {
 			return nil, capcontract.ErrRejected
 		}

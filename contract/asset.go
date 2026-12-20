@@ -4,7 +4,7 @@ import (
 	"context"
 
 	"github.com/lengzhao/GoChainKit/cap/contract"
-	"github.com/lengzhao/GoChainKit/contract/codec"
+	codec "github.com/lengzhao/GoChainKit/common/contractabi"
 	capcall "github.com/lengzhao/vm/cap/call"
 	capprotocol "github.com/lengzhao/vm/cap/protocol"
 	caprunner "github.com/lengzhao/vm/cap/runner"

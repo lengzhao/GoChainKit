@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/client/gateway"
+	codec "github.com/lengzhao/GoChainKit/common/contractabi"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/GoChainKit/contract/codec"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
 )

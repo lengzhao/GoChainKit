@@ -703,7 +703,7 @@ func TestCodecAndBinding(t *testing.T) {
 	plain, _ := newBoundEngine(account.Config{Network: network})
 	other := newEngine(t, account.GasSchedule{CallGas: 30_000})
 	versions := map[string]bool{plain.Protocol().Version: true, c.engine.Protocol().Version: true, other.Protocol().Version: true}
-	if len(versions) != 3 || plain.Protocol().Version != "12" {
+	if len(versions) != 3 || plain.Protocol().Version != "13" {
 		t.Fatalf("versions %v", versions)
 	}
 }
@@ -967,5 +967,67 @@ func TestGoDepthAndGrant(t *testing.T) {
 	b, err := account.Balance(t.Context(), core.NewMapState(c.state, ""), system.SystemContract(9).Address())
 	if err != nil || b != assetcap.Units(1) {
 		t.Fatal(b, err)
+	}
+}
+
+func TestNativeWithoutVM(t *testing.T) {
+	j, err := journal.New(journal.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
+	owner := asset.AddressOf(key.Public().(ed25519.PublicKey))
+	id := system.SystemContract(8)
+	cfg := account.Config{Network: network, Allocations: []assetcap.Allocation{{Address: owner, Amount: assetcap.Units(funds)}}, Contracts: &account.ContractConfig{Journals: j, Native: []account.GoContract{{ID: id, Version: "1", Methods: map[string]account.GoMethod{
+		"Echo": account.TypedMethod(2, func(g *account.GoContext, n uint64) (uint64, error) { return n, nil }),
+		"Missing": account.TypedMethod(1, func(g *account.GoContext, n uint64) (uint64, error) {
+			_, _ = account.CallAs[uint64](g, owner, "Echo", n)
+			return n, nil
+		}),
+		"Read": account.TypedMethod(1, func(g *account.GoContext, n uint64) (uint64, error) {
+			_, err := account.CallAs[assetcap.Amount](g, system.Asset.Address(), "BalanceOf", owner)
+			return n, err
+		}),
+	}}}}}
+	makeChain := func(depth int) *chain {
+		cfg.Contracts.MaxCallDepth = depth
+		e, err := newBoundEngine(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st, err := e.Genesis(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return &chain{t: t, engine: e, state: st, key: key, sender: owner}
+	}
+	c := makeChain(2)
+	addr := account.ContractID(id.Address())
+	rs, _ := c.block(c.call(addr, 5, "Echo", uint64(7)), c.call(addr, 5, "Missing", uint64(7)), c.call(addr, 5, "Read", uint64(7)))
+	var n uint64
+	if rs[0].GasUsed != 2 || contract.DecodeOutput(rs[0].Output, &n) != nil || n != 7 || rs[1].Status != account.StatusRevert || rs[2].Status != account.StatusSuccess {
+		t.Fatal(rs)
+	}
+	if err := c.engine.ValidateTransaction(t.Context(), c.call(account.ContractID(owner), 50000, "Echo", uint64(1))); err == nil {
+		t.Fatal("VM target accepted")
+	}
+	if err := c.engine.ValidateTransaction(t.Context(), c.deployPackage([]byte("code"), 500000)); err == nil {
+		t.Fatal("deployment accepted without VM")
+	}
+	input, err := contract.EncodeCall("Echo", uint64(42))
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := c.engine.QueryCall(t.Context(), core.NewMapState(c.state, ""), nil, account.EncodedCall(id.Address(), input, 5))
+	if err != nil || q.Status != account.StatusSuccess || contract.DecodeOutput(q.Output, &n) != nil || n != 42 {
+		t.Fatal(q, err)
+	}
+	shallow := makeChain(1)
+	if shallow.engine.Protocol().Version == c.engine.Protocol().Version {
+		t.Fatal("unbound depth")
+	}
+	rs, _ = shallow.block(shallow.call(addr, 5, "Read", uint64(1)))
+	if rs[0].Status != account.StatusRevert {
+		t.Fatal(rs[0])
 	}
 }

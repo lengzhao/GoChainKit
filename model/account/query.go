@@ -28,7 +28,11 @@ func (e *Engine) QueryCall(ctx context.Context, s core.StateReader, env model.Ex
 	if call.GasLimit == 0 || call.GasLimit > e.schedule().MaxGas || !capcontract.ValidMethod(call.Method) || len(call.Args) > MaxInputBytes || call.Contract == (asset.Address{}) {
 		return bad, fmt.Errorf("%w: invalid query", core.ErrInvalidTransaction)
 	}
-	if system.IsSystemAddress(call.Contract) {
+	method, ok := e.directory.resolve(call.Contract, call.Method)
+	if !ok || method.policy.Has(system.SignedOnly|system.NestedOnly) {
+		return bad, nil
+	}
+	if method.entry == nil {
 		t, err := system.Decode(execution.Metadata{}, call)
 		if err != nil || !t.Readable() {
 			return bad, nil
@@ -41,7 +45,7 @@ func (e *Engine) QueryCall(ctx context.Context, s core.StateReader, env model.Ex
 		}
 		return r, err
 	}
-	if e.contracts == nil {
+	if e.contracts == nil || e.contracts.runtime == nil && !system.Reserved(call.Contract) {
 		return bad, nil
 	}
 	j, err := e.contracts.journals.New(ctx, stateReader{s})

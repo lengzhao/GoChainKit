@@ -9,14 +9,11 @@ import (
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
 	"github.com/lengzhao/GoChainKit/cap/model"
+	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	"github.com/lengzhao/GoChainKit/common/jsoncodec"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/model/execution"
 )
 
-type callReader interface {
-	QueryCall(context.Context, core.StateReader, model.ExecutionContext, execution.Call) (execution.Receipt, error)
-}
 type queryProtocol interface {
 	model.QueryContextProvider
 	core.BlockCodec
@@ -24,7 +21,7 @@ type queryProtocol interface {
 
 func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, req.Body, 256<<10))
-	var call execution.Call
+	var call query.Call
 	if err != nil || jsoncodec.Strict(raw, &call) != nil {
 		wire.WriteError(w, api.ErrInvalidInput)
 		return
@@ -41,9 +38,9 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	env, err := r.calls.QueryContext(ctx, apiHistory{r.query, r.calls, anchor}, anchor)
-	var result execution.Receipt
+	var result query.Receipt
 	if err == nil {
-		result, err = r.engine.(callReader).QueryCall(ctx, s, env, call)
+		result, err = r.engine.(query.CallReader).QueryCall(ctx, s, env, call)
 	}
 	if errors.Is(err, core.ErrInvalidTransaction) {
 		err = api.ErrInvalidInput
@@ -53,8 +50,8 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	wire.WriteJSON(w, http.StatusOK, struct {
-		At     string            `json:"at"`
-		Result execution.Receipt `json:"result"`
+		At     string        `json:"at"`
+		Result query.Receipt `json:"result"`
 	}{wire.Hex(anchor), result})
 }
 

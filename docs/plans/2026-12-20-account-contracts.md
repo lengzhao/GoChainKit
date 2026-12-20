@@ -5,8 +5,8 @@
 ## 实施记录
 
 - R1 使用[统一编码](../../model/account/wire.go)和[方法名校验](../../cap/contract/method.go)。签名域和交易 ID 均为 v10。旧交易、费表和创世配置需要重新生成。
-- R2 [账户批执行](../../model/account/batch.go)负责预扣、Nonce 与结算。账户模型 v12 按[方法和遍历工作量](../sharding/system-contracts.md#gas-计量)计费。建片、质押和跨片转出在一次调用内直接将本金记入对应去向，不产生可支配的中间余额。
-- R3 [Go 扩展](../../model/account/go_contract.go)通过 ContractConfig.Native 注册编号 8～255、版本、方法和基础 Gas。节点装配运行时和日志工厂，按版本、方法表及费用绑定共识。变更 Go 行为必须更新版本。[统一注册表](../../model/account/directory.go)支持字符串接口及 [TypedMethod 和 CallAs](../../model/account/typed.go) 的值类型接口。Go 之间直接传参，VM 使用 `CallAs[string]("go:9", "Echo", value)`。内置业务入口仍使用各自的类型化参数，合约可通过 [Asset](../../contract/asset/asset.go) 操作余额。
+- R2 [账户批执行](../../model/account/batch.go)负责预扣、Nonce 与结算。账户模型 v13 按[方法和遍历工作量](../sharding/system-contracts.md#gas-计量)计费。建片、质押和跨片转出在一次调用内直接将本金记入对应去向，不产生可支配的中间余额。
+- R3 [Go 扩展](../../model/account/go_contract.go)通过 ContractConfig.Native 注册编号 8～255、版本、方法和基础 Gas。节点装配日志工厂，按需启用 VM，按版本、方法表及费用绑定共识。变更 Go 行为必须更新版本。[统一注册表](../../model/account/directory.go)支持字符串接口及 [TypedMethod 和 CallAs](../../model/account/typed.go) 的值类型接口。Go 之间直接传参，VM 使用 `CallAs[string]("go:9", "Echo", value)`。内置业务入口仍使用各自的类型化参数，合约可通过 [Asset](../../contract/asset/asset.go) 操作余额。
 - R4 [钱包](../sharding/wallet.md)、[节点接口](../api.md)、[协议字段](../sharding/data-structures.md)与[性能记录](../performance.md)同步更新。
 
 ### 复查后的执行规则
@@ -14,6 +14,16 @@
 签名交易和只读查询共用账户调用入口。分片查询根据锚定块高度取得布局和时隙，不处理跨片投递。跨片入站与本地合约调用共用失败检查。任一子调用失败均回滚整棵调用树的业务变更，已用 Gas 仍计入父帧。耗尽预算按上限计费，底层存储故障中止执行。
 
 普通转账合并发送方余额、Nonce 和费用写入。批内可复用无事件、无输出且结算字段相同的回执编码，交给调用者的字节分别持有独立副本。
+
+### R5～R9 实施记录
+
+- R5 把调用权限、查询预算、计费和处理器放入方法注册。部署只允许顶层交易，Collect 只允许子调用。
+- R6 将 Store 绑定到合约自己的键空间，通过已注册视图读取治理参数和供给量。共识成员表只开放只读接口。资金统一经 Asset 结算，详见[执行规则](../sharding/system-contracts.md#调用与结算)。
+- R7 支持纯 Go 扩展配置，跨片系统消息与 VM 消息共用序号及配额。
+- R8 将历史演练和早期协议移到归档，更新模型、回执、跨片索引和 Gas 说明。
+- R9 通过[文档一致性测试](../../model/account/documentation_test.go)核对版本、注册方法和计费，执行结果见[性能记录](../performance.md)。
+
+账户模型 v13 与旧模型的创世绑定不同。交易签名域仍为 v10，启用新版本须重建网络和数据目录。
 
 ## 已确认的设计
 
@@ -54,7 +64,7 @@ Go → Go、Go → VM、VM → Go、VM → VM 共享调用规则。Go → Go 走
 
 Allowance 只授予交易直接指定的合约，不传给子合约，不持久化，不预冻结。Asset 根据真实调用者检查授权，按本次交易累计扣款，实际扣款时再检查可用余额。合约支配自己的余额与代用户扣款是两种不同操作。
 
-例如，用户向 Election.Delegate 授权 100。Election 调用 Asset 从用户扣取 60 后，剩余额度为 40。Election 调用的其他合约不能使用这 40。若 Election 再扣 50，整笔业务回滚，第一次扣取的 60 也撤销。交易结束后授权失效。
+例如用户给直接调用的合约授权 100。该合约通过 Asset.Collect 收取 60 后还可收取 40。子合约不能使用该授权。原合约再收取 50 会使整棵调用树回滚。系统方法的固定本金按本次请求一次结算。
 
 ### 4. Gas、费用与回滚
 
@@ -133,5 +143,5 @@ Go、VM 和混合同步调用链按合约地址统一检查。目标地址仍在
 | [交易编码](../../model/account/wire.go)、[钱包](../../wallet/account/wallet.go) | 统一签名、解码、报价和构造路径，更新 SDK、CLI 与 API |
 | [注册表](../../model/system/registry.go)、[执行上下文](../../model/execution/context.go) | 替换全局方法表，按地址绑定 Store，迁移本地转账与部署 |
 | [批执行](../../model/account/batch.go)、[计费](../../model/account/fees.go)、[VM 结算](../../model/account/contract.go) | 收拢 Nonce、预扣、退款、回滚和区块计量，避免重复扣款 |
-| [VM 参数](../../contract/codec/input.go)、[执行适配](../../contract/execute.go)、[Host 桥接](../../contract/crosschain.go) | 复用 VM 跨合约调用机制，扩展现有保留地址桥接，覆盖混合调用链 |
+| [VM 参数](../../common/contractabi/input.go)、[执行适配](../../contract/execute.go)、[Host 桥接](../../contract/crosschain.go) | 复用 VM 跨合约调用机制，扩展现有保留地址桥接，覆盖混合调用链 |
 | [合约测试](../../contract/contract_test.go)、[性能基线](../performance.md) | 验证状态隔离、只读传播、授权不可转授、失败回滚、Gas 守恒、区块重放及转账性能 |

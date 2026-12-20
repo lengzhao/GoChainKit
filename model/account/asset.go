@@ -17,6 +17,13 @@ func (h *host) assetCall(ctx context.Context, caller asset.Address, method strin
 	var to asset.Address
 	var amount asset.Amount
 	var err error
+	want := 1
+	if method == "Transfer" {
+		want = 2
+	}
+	if args.Len() != want {
+		return nil, capcontract.ErrRejected
+	}
 	typed := false
 	if direct, ok := args.(directArgs); ok && len(direct) > 0 {
 		switch direct[0].(type) {
@@ -50,28 +57,10 @@ func (h *host) assetCall(ctx context.Context, caller asset.Address, method strin
 			return nil, capcontract.ErrRejected
 		}
 	}
-	switch {
-	case method == "BalanceOf" && args.Len() == 1:
-		amount, _, err = read(ctx, h.state, to)
-	case method == "Collect" && args.Len() == 1:
-		c := h.invocation
-		if caller != c.Contract || c.Tx == nil {
-			return nil, capcontract.ErrRejected
-		}
-		used, e := h.collected.Add(amount)
-		if e != nil || c.Allowance.Less(used) {
-			return nil, capcontract.ErrRejected
-		}
-		h.collected = used
-		err = system.MoveBalance(ctx, h.state, c.Caller(), caller, amount)
-	case method == "Transfer" && args.Len() == 2:
-		if h.invocation.Tx == nil && (h.x == nil || h.x.inbound == nil) {
-			return nil, capcontract.ErrRejected
-		}
-		err = system.MoveBalance(ctx, h.state, caller, to, amount)
-	default:
+	if method == "Transfer" && h.invocation.Tx == nil && (h.x == nil || h.x.inbound == nil) {
 		return nil, capcontract.ErrRejected
 	}
+	amount, err = system.AssetCall(ctx, h.state, caller, h.invocation, &h.collected, method, to, amount)
 	if errors.Is(err, system.ErrFunds) {
 		return nil, capcontract.ErrRejected
 	}

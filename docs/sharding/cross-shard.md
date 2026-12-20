@@ -40,7 +40,7 @@ return tx.Sign(ctx, signer, sourceChainID)
 
 - [源片费率与目标片执行顺序](../../model/account/neighbor_test.go)
 - [接收方法授权与地址校验](../../model/system/registry_test.go)
-- [跨片投票](../../model/account/vault_test.go)与[成员变更](../../model/account/govcall_test.go)
+- [跨片投票](../../model/account/vault_test.go)与[成员变更](../../model/account/election_test.go)
 - [异步调用与不同地址的合约](../../model/account/crosschain_test.go)
 
 ---

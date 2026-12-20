@@ -1,6 +1,6 @@
 # Go 合约运行时（contract/vm）
 
-> 下文的地址归属、账户 v2 与选片限制记录已有实现。[新协议 D4–D8](sharding/protocol.md) 允许同地址在各链独立持有账户，交易显式指定执行片，跨片另指定目的片，各链独立计费。
+[账户模型 v13](sharding/data-structures.md) 允许同一代码地址在各片独立持有状态。账户交易 v10 通过签名指定执行片，各片独立计费。
 
 `contract` 包把 [github.com/lengzhao/vm](https://github.com/lengzhao/vm) 的 Go 合约虚拟机接成 `cap/contract.Runtime`。合约代码、部署记录和合约状态都写在调用方传入的 `cap/state.Journal` 里，是否提交、何时回滚只由链决定。
 
@@ -38,8 +38,8 @@ contracts:
 
 | key | 值 |
 | --- | --- |
-| `contract/code/<manifest sha256>` | 规范产物包：`contract-artifact-v1\0`、4 字节元数据长度、元数据 JSON（不含本地路径和编译时间）、Wasm 字节 |
-| `contract/deploy/<address>` | vm deployment v1 部署记录 JSON |
+| `contract/code/<manifest sha256>` | 规范产物包，由魔数、4 字节元数据长度、CBOR 元数据和 Wasm 模块组成，见[编码器](../contract/artifact/package.go) |
+| `contract/deploy/<address>` | VM 部署记录，使用确定性 CBOR |
 | `contract/state/<address>/<key>` | 合约对象状态 |
 
 地址只由代码决定：vm 的 `DeriveAddress` 使用固定输入 `{ChainID: "gochainkit/contract-code/v1", Sender: "code", Nonce: 0, Salt: 0}`，因此只哈希产物 manifest 摘要（覆盖 Wasm、ABI 与 gas profile）。链、分片、部署者、nonce 与初始状态都不参与。`Deploy(ctx, journal, pkg)` 与离线的 `contract.Address(pkg)` 得到同一地址。同一链上同一代码只能部署一次，无升级或替换。分片规则见 [sharding/contracts.md](sharding/contracts.md)。
@@ -49,7 +49,7 @@ contracts:
 ## 调用语义
 
 - `Request.Contract`：vm 地址。`Request.Caller`：已认证的发送方。`Request.Code`（可选）：期望的产物摘要，不匹配返回 Revert。
-- `Request.Input`：`EncodeCall(function, args...)` 生成的规范 JSON（函数名加 binary 类型化参数）。不是规范编码的输入返回 Revert，保证一笔调用只对应一种字节。
+- 签名交易使用 `Request.Method` 和 `codec.EncodeArgs(args...)`。跨片 VM 输入使用 `codec.EncodeCall(function, args...)`，此时 Request.Method 为空。两者都使用确定性 CBOR 包装带类型的二进制值，见[执行入口](../contract/execute.go)。
 - `Request.Budget`：Gas 上限，实际取 `min(Budget, maxGas)`；`Used` 不会超过 Budget。
 - 高度和时间从 `Host.Context()` 的 `model.HeightContext` / `model.TimestampContext` 读取。
 - 每次 Execute 在 Journal 上开一个 checkpoint：
@@ -76,7 +76,7 @@ contracts:
 
 ## 合约交易（model/account）
 
-`model/account` 通过可选依赖启用合约交易。没有配置 `contracts` 时，合约交易在校验阶段即被拒绝（`ErrInvalidTransaction`），普通转账的行为不变。
+内置系统方法随账户模型装配，具体可用性取决于分片配置。通过 Go API 配置 `ContractConfig{Native: methods, Journals: factory}` 即可运行 Go 扩展。仅 VM 部署及 VM 字节码调用需要 Runtime。纯 Go 模式默认深度 8，可用 MaxCallDepth 设置。混合模式与运行时使用相同深度，配置冲突会拒绝启动。
 
 ```yaml
 contracts: {use: contract/vm, config: {cacheDir: data/contract-cache}}
@@ -99,17 +99,17 @@ api:       {config: {maxRequestBytes: 5242880}}
 
 ### 执行与结算
 
-每笔合约交易依次执行：
+每笔 VM 交易依次执行以下步骤。Go 方法按[注册费率](sharding/system-contracts.md#gas-计量)计费。
 
 1. nonce 校验同转账：已用过的拒绝，有空洞的延后。
-2. 余额不足 `GasLimit × GasPrice`，或本块合约交易的 `GasLimit` 之和将超过 `blockGas`，都延后（`TransactionDeferred`，构块时移出本块、留在交易池），不扣任何费用。
+2. 余额不足以预扣 `GasLimit × GasPrice`，或加入该交易后全块账户交易声明的 GasLimit 总和超过 blockGas 时暂缓，不收费。
 3. 预扣 `GasLimit × GasPrice`、nonce 加 1。这一步在 checkpoint 之外，失败也保留。
 4. 开 checkpoint，计固有 Gas，再执行：
    - 调用：`callGas + byteGas × (len(Method) + len(Args))`，剩余的 Gas 作为 Runtime 预算。
    - 部署：先计 `deployGas + byteGas × len(Code)`；解压后再加 `storeByteGas × len(产物包)`；然后调用 `Deploy`，地址 = 代码地址（只由产物摘要决定）。
    - 固有 Gas 超过 `GasLimit`：OutOfGas。解压失败、产物被拒绝（`ErrRejected`）：Revert。
 5. Success 时保留状态并收下事件；Revert / OutOfGas 时回滚 checkpoint，状态与事件一起丢弃。
-6. 结算：收费 = `gasUsed × gasPrice`，计入区块手续费 Effect（有 Economics 时记给出块者，PoA 下按现状不记账，即销毁，对应待定 P4），退款 = `预扣额 − 收费` 退回发送方。OutOfGas 时 `gasUsed = GasLimit`。
+6. 收取 `GasUsed × GasPrice`，退还剩余预扣款。OutOfGas 收取完整预扣款。分片链通过 [Treasury](../model/system/native_treasury.go) 累计手续费和建片销毁额。
 
 本地故障（存储、取消、超时、Journal 限额等）直接让整块执行返回 error，不产生回执，也不会部分提交。
 
@@ -119,28 +119,27 @@ api:       {config: {maxRequestBytes: 5242880}}
 
 ### 回执
 
-转账回执仍是单字节 `1`（`TransferReceipt`）。合约交易回执是 JSON，用 `DecodeReceipt` 解析：
+所有本片交易共用[统一回执](sharding/data-structures.md#receipt)。链内 Data 使用确定性 CBOR，由 `account.DecodeReceipt` 解码。通用 HTTP API 将原始字节表示为 Base64，钱包展示解码后的 JSON。下例是一笔成功转账的部分字段。
 
 ```json
-{"status":"success|revert|outOfGas","gasUsed":123,"fee":123,"refund":877,
- "contract":"contract_<hex64>","output":"<binary>","events":[{"kind":"vm/incr","data":"<json>"}]}
+{"status":"success","gasUsed":1,"fee":"1","refund":"0"}
 ```
 
-`contract` 只在部署成功时出现，`output` 只在调用成功时出现（用 `contract.DecodeOutput` 解码），`events` 只在成功时出现。
+contract 为可选地址，系统方法、Go 扩展和部署成功时都可能返回。output 的格式由方法决定，VM 的类型化结果用 `contract.DecodeOutput` 解码。失败时不发布事件及出站消息。
 
 ### Gas 参数（共识规则）
 
 | 参数 | 默认 | 说明 |
 | --- | --- | --- |
 | `maxGas` | 20,000,000 | 单笔 `GasLimit` 上限 |
-| `blockGas` | 30,000,000 | 每块合约交易 `GasLimit` 之和上限；同时限制单块 Journal 规模 |
-| `gasPrice` | 1 | 固定单价，不能为 0 |
+| `blockGas` | 30,000,000 | 每块所有账户交易声明的 GasLimit 总和上限 |
+| `gasPrice` | 1 | 费表未指定时的默认单价。分片可按高度调整价格 |
 | `callGas` | 21,000 | 调用固有 Gas |
 | `deployGas` | 100,000 | 部署固有 Gas |
-| `byteGas` | 4 | 每字节 `Input` / 压缩后 `Code` |
+| `byteGas` | 4 | VM 调用的方法名和参数，或部署时的压缩代码，每字节计价 |
 | `storeByteGas` | 1 | 每字节解压后的产物包（写入链状态） |
 
-参考合约（4.8 MB）部署约 10.2M Gas。`RuntimeID` 和完整 Gas 表的哈希写进模型描述符版本（`1+contract/<sha256>`），从而进入创世 binding：参数不同的节点无法互连。调用的执行 Gas 另受 `contract/vm` 的 `maxGas`（默认 10M）限制，超出按 OutOfGas 处理、收取整个 `GasLimit`。
+参考合约（4.8 MB）部署约 10.2M Gas。`RuntimeID` 和Go 方法表、深度和完整 Gas 表的哈希写进模型描述符版本（`13+contract/<sha256>`），从而进入创世 binding：参数不同的节点无法互连。调用的执行 Gas 另受 `contract/vm` 的 `maxGas`（默认 10M）限制，超出按 OutOfGas 处理、收取整个 `GasLimit`。
 
 ### 测试
 
@@ -151,7 +150,7 @@ api:       {config: {maxRequestBytes: 5242880}}
 - 产物损坏、非 DEFLATE、Gas 不足的部署：不写 `contract/` 任何 key
 - 余额不足、nonce 空洞、超出 blockGas 延后；nonce 已用拒绝；交易池准入同样按预留判断；格式错误和未启用合约时拒绝
 - 代码地址与部署者、nonce、链无关；同链重复部署回滚；地址双向映射
-- 分片链：部署地址不在本分片时拒绝，在本分片时成功；调用外片合约被拒绝；合约手续费计入 supply burned
+- 分片链：同一份代码可在各片同地址部署，状态独立；未在本片部署时本地调用回滚；合约手续费计入 supply burned
 - 从创世用新运行时（空缓存）重放三块，结果、回执、状态逐字一致；在第一块后换新运行时继续，结果一致
 - 转账编码和执行结果与未启用合约时完全相同；Gas 参数不同则模型版本不同
 

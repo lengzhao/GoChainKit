@@ -8,8 +8,8 @@ import (
 	"strings"
 
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
+	codec "github.com/lengzhao/GoChainKit/common/contractabi"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/GoChainKit/contract/codec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"
 	capartifact "github.com/lengzhao/vm/cap/artifact"

@@ -29,12 +29,12 @@ import (
 //     on every chain and shard; chain, shard, deployer, nonce and initial state
 //     never enter it. A package deploys once per chain, without upgrade or
 //     replacement; a second deployment reverts. The signed Shard alone
-//     selects the chain (protocol.md D4–D8), and each chain keeps its own
+//     selects the chain, and each chain keeps its own
 //     state for the address.
 //   - Reservation: GasLimit*GasPrice, bounded by MaxFee, is debited and
 //     the nonce advanced before execution. Too little balance, a nonce gap or
 //     a full block gas budget defers the transaction; nothing is charged.
-//   - Intrinsic gas: CallGas + ByteGas*len(Input) for calls; DeployGas +
+//   - VM gas: CallGas + ByteGas*(len(Method)+len(Args)) for calls; DeployGas +
 //     ByteGas*len(Code) + StoreByteGas*len(package) for deployments. Intrinsic
 //     gas above GasLimit is OutOfGas.
 //   - Settlement: the charge is GasUsed*GasPrice, where GasPrice is the
@@ -75,11 +75,10 @@ const (
 // GasSchedule holds consensus gas rules. Zero fields take the defaults.
 type GasSchedule struct {
 	// MaxGas bounds GasLimit of one transaction; BlockGas bounds the sum of
-	// GasLimit over a block's contract transactions (MaxGas <= BlockGas).
+	// GasLimit over all account transactions in a block (MaxGas <= BlockGas).
 	MaxGas   uint64 `json:"maxGas"`
 	BlockGas uint64 `json:"blockGas"`
-	// GasPrice is the fixed price of one gas unit; it is never zero, so
-	// failing transactions always cost their sender.
+	// GasPrice is the fallback when the fee table does not set a price.
 	GasPrice     assetcap.Amount `json:"gasPrice"`
 	CallGas      uint64          `json:"callGas"`
 	DeployGas    uint64          `json:"deployGas"`
@@ -91,7 +90,7 @@ type GasSchedule struct {
 }
 
 // DefaultGasSchedule fits the reference 4.8 MB Go contract (about 10.2M gas to
-// deploy) and three such deployments per block within default journal limits.
+// deploy) within the default journal limits.
 var DefaultGasSchedule = GasSchedule{MaxGas: 20_000_000, BlockGas: 30_000_000, GasPrice: assetcap.Units(1), CallGas: 21_000, DeployGas: 100_000, ByteGas: 4, StoreByteGas: 1, CrossGas: 10_000_000}
 
 func (g GasSchedule) withDefaults() GasSchedule {
@@ -107,17 +106,19 @@ func (g GasSchedule) withDefaults() GasSchedule {
 	return g
 }
 
-// ContractConfig enables contract transactions. Runtime executes and deploys;
+// ContractConfig enables Go extensions independently of the optional VM.
 // Journals provides per-block rollback journals (normally storage/journal,
 // whose limits must be identical on every node).
 type ContractConfig struct {
-	Native   []GoContract
-	Runtime  capcontract.Engine
-	Journals capstate.Factory
-	Gas      GasSchedule
+	MaxCallDepth int
+	Native       []GoContract
+	Runtime      capcontract.Engine
+	Journals     capstate.Factory
+	Gas          GasSchedule
 }
 
 type contracts struct {
+	depth     int
 	directory *goDirectory
 	runtime   capcontract.Engine
 	journals  capstate.Factory
@@ -126,8 +127,25 @@ type contracts struct {
 }
 
 func newContracts(c ContractConfig) (*contracts, error) {
-	if c.Runtime == nil || c.Journals == nil {
-		return nil, errors.New("account contracts require a runtime and a journal factory")
+	if c.Journals == nil || c.Runtime == nil && len(c.Native) == 0 {
+		return nil, errors.New("contracts require journals and a VM or native methods")
+	}
+	depth := c.MaxCallDepth
+	var identity capcontract.RuntimeID
+	if c.Runtime != nil {
+		identity = c.Runtime.Identity()
+		if d, ok := c.Runtime.(interface{ MaxCallDepth() int }); ok {
+			if depth != 0 && depth != d.MaxCallDepth() {
+				return nil, errors.New("inconsistent call depth")
+			}
+			depth = d.MaxCallDepth()
+		}
+	}
+	if depth == 0 {
+		depth = 8
+	}
+	if depth < 1 {
+		return nil, errors.New("invalid call depth")
 	}
 	g := c.Gas.withDefaults()
 	if g.MaxGas > g.BlockGas {
@@ -138,20 +156,24 @@ func newContracts(c ContractConfig) (*contracts, error) {
 		return nil, err
 	}
 	data, err := wirecodec.Marshal(struct {
+		Depth   int
 		Native  map[uint8]goSpec
 		Runtime capcontract.RuntimeID
 		Gas     GasSchedule
-	}{specs, c.Runtime.Identity(), g})
+	}{depth, specs, identity, g})
 	if err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(data)
-	return &contracts{directory: &goDirectory{methods: native}, runtime: c.Runtime, journals: c.Journals, gas: g, binding: hex.EncodeToString(sum[:])}, nil
+	return &contracts{depth: depth, directory: &goDirectory{methods: native}, runtime: c.Runtime, journals: c.Journals, gas: g, binding: hex.EncodeToString(sum[:])}, nil
 }
 
 // validate applies the stateless contract rules; price is the gas price when
 // it does not depend on the height, else 0 and execution checks the fee.
 func (c *contracts) validate(t Transaction, price assetcap.Amount) error {
+	if c.runtime == nil && (t.IsDeploy() || !system.Reserved(t.Contract)) {
+		return fmt.Errorf("VM disabled")
+	}
 	if system.Reserved(t.Contract) && !t.IsDeploy() && c.directory.methods[t.Contract][t.Method].Gas == 0 {
 		return fmt.Errorf("unknown native method")
 	}
@@ -244,12 +266,12 @@ func DecodeReceipt(data []byte) (Receipt, error) { return execution.DecodeReceip
 func SenderID(address assetcap.Address) core.ID { return core.ID(hex.EncodeToString(address[:])) }
 
 // The caller has reserved gas and consumed the nonce outside this checkpoint.
-func (c *contracts) execute(ctx context.Context, j capstate.Journal, call *execution.Context, input []byte, bc *blockCross) (execution.Result, error) {
+func (c *contracts) execute(ctx context.Context, j capstate.Journal, call *execution.Context, input []byte, bc *blockCross, run entry) (execution.Result, error) {
 	h := &host{contracts: c, invocation: call, state: j}
 	if bc != nil {
 		h.x = &xchain{bc: bc, sender: call.Outbound}
 	}
-	r, err := h.execute(ctx, input)
+	r, err := h.execute(ctx, input, run)
 	result := execution.Result{Receipt: r}
 	if err == nil && r.Status == StatusSuccess {
 		result.Out = h.out
@@ -260,7 +282,7 @@ func (c *contracts) execute(ctx context.Context, j capstate.Journal, call *execu
 
 // All journal-backed invocations, including inbound messages, settle their
 // host flags before releasing the outer checkpoint.
-func (h *host) execute(ctx context.Context, input []byte) (Receipt, error) {
+func (h *host) execute(ctx context.Context, input []byte, run entry) (Receipt, error) {
 	c, call, j := h.contracts, h.invocation, h.state
 	cp, err := j.Checkpoint(ctx)
 	if err != nil {
@@ -273,12 +295,8 @@ func (h *host) execute(ctx context.Context, input []byte) (Receipt, error) {
 		} else {
 			err = c.invokeVM(ctx, h, capcontract.Request{Caller: capcontract.CrossChainCaller(h.x.inbound.Origin), Contract: ContractID(call.Contract), Input: input, Budget: call.GasLimit}, &r)
 		}
-	} else if call.Contract == system.ContractManager.Address() {
-		err = c.deploy(ctx, j, call, input, &r)
-	} else if system.Reserved(call.Contract) {
-		err = h.runGo(ctx, input, &r)
 	} else {
-		err = c.call(ctx, h, call, input, &r)
+		err = run(ctx, h, input, &r)
 	}
 	if h.fault != nil {
 		err = h.fault

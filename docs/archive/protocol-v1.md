@@ -1,6 +1,6 @@
 # 分片协议与组件装配边界（分片 01）
 
-> 历史设计与实现记录。原任务安排已由[开发计划](development-plan.md)替代。目标行为见[分片协议](protocol.md)。
+> 历史设计与实现记录。原任务安排已由[开发计划](../sharding/development-plan.md)替代。目标行为见[分片协议](../sharding/protocol.md)。
 
 日期：2026-12-13。基线：GoChainKit `c24e50c`（main）、lengzhao/vm `e3a5767`。
 
@@ -159,7 +159,7 @@ HTTP 提交接口对错片返回 `421 Misdirected Request`，响应体为 `{"cod
 
 ## 6. 跨片转账与消息
 
-该历史路径已移除。现行规则见[跨片消息](cross-shard.md)。
+该历史路径已移除。现行规则见[跨片消息](../sharding/cross-shard.md)。
 
 ## 7. 确认语义与最终性（决策）
 
@@ -189,7 +189,7 @@ HTTP 提交接口对错片返回 `421 Misdirected Request`，响应体为 `{"cod
 - **预期延迟**：块 h 在 t 时刻出块，h+1 在 t+2s 出块并收集到票后，h 终局。正常情况约 3–5 s；出块者缺席时每缺一个 slot 再加 2 s。
 - **出块防双签**：`poa/sealer` 的“每个 slot 只签一次”记录改为落盘，在签名之前写入。
 
-> **实现说明（分片 03，见 [finality.md](finality.md)）**：证书由出块者写入子块的 `Header.Finality`，只能以父块为 Target，且 Source 必须等于父块头记录的证成块。因此投票的 Source 取“Target 区块头记录的证成块”，而不是投票者本地所知的最高证成块。证成、终局与选链都是区块头的纯函数。正常情况下，h 块导入时 h-2 已终局（约 4 s）。
+> **实现说明（分片 03，见 [finality.md](../sharding/finality.md)）**：证书由出块者写入子块的 `Header.Finality`，只能以父块为 Target，且 Source 必须等于父块头记录的证成块。因此投票的 Source 取“Target 区块头记录的证成块”，而不是投票者本地所知的最高证成块。证成、终局与选链都是区块头的纯函数。正常情况下，h 块导入时 h-2 已终局（约 4 s）。
 
 ---
 

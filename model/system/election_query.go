@@ -41,7 +41,7 @@ func (e *Engine) ElectionEnabled() bool { return e.election() != nil }
 
 // Election returns the shard's election state.
 func (e *Engine) Election(ctx context.Context, s core.StateReader) (any, error) {
-	return e.electionView(ctx, readFrame{view.New(s), Election, &readMeter{limit: QueryBudget}})
+	return e.electionView(ctx, e.frame(view.New(s), Election, &readMeter{limit: QueryBudget}))
 }
 func (e *Engine) electionView(ctx context.Context, st readFrame) (any, error) {
 	out := ElectionView{Config: *e.election()}

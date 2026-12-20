@@ -40,7 +40,7 @@ func Receiver(m shard.Envelope) (string, []byte, error) {
 // ReceiverCall checks the native receiver using an already decoded call.
 func ReceiverCall(m shard.Envelope, call shard.Call) (string, []byte, error) {
 	name, args, ok := bytes.Cut(call.Input, []byte{0})
-	if !ok || call.Gas != 0 || call.From != call.Contract || m.Seq != 0 {
+	if !ok || call.Gas != 0 || call.From != call.Contract || m.Seq >= shard.MaxCallsPerTransaction {
 		return "", nil, fmt.Errorf("invalid native origin")
 	}
 	switch string(name) {
@@ -100,20 +100,14 @@ func (e *Engine) Deliver(ctx context.Context, st execution.Store, b *shard.Block
 		if err != nil {
 			return zero, nil, err
 		}
-		balance, nonce, err := execution.Read(ctx, st, p.To)
-		if err != nil {
-			return zero, nil, err
-		}
-		balance, err = balance.Add(p.Amount)
-		if err != nil {
-			return zero, nil, err
-		}
-		return p.Amount, nil, st.Set(ctx, execution.Key(p.To), execution.EncodeAccount(balance, nonce))
+		return p.Amount, nil, CreditBalance(ctx, st, p.To, p.Amount)
 	}
 	return zero, nil, fmt.Errorf("unsupported receiver")
 }
 
-var crossMethods = map[string]definition{"Transfer": define[TransferArgs](1, runCross)}
+var crossMethods = map[string]definition{
+	"Transfer": define[TransferArgs](1, runCross),
+}
 
 func runCross(ctx context.Context, e *Engine, c *execution.Context, t Invocation, r execution.Result) (execution.Result, error) {
 	result, err := e.transfer(ctx, c, t)

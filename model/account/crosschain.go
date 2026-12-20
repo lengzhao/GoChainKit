@@ -202,9 +202,9 @@ func (e *Engine) consume(ctx context.Context, st store, j capstate.Journal, env 
 			r.Status = CallSuccess
 		} else if c.Gas == 0 || system.IsSystemAddress(c.From) {
 			return total, fmt.Errorf("invalid VM call source or budget")
-		} else if e.contracts != nil && j != nil {
+		} else if e.contracts != nil && e.contracts.runtime != nil && j != nil {
 			h := &host{contracts: e.contracts, state: j, invocation: &execution.Context{Store: j, Env: env, Contract: c.Contract, Block: bc.b, GasLimit: c.Gas}, x: &xchain{bc: bc, source: ContractID(c.From), inbound: &m}}
-			receipt, err := h.execute(ctx, c.Input)
+			receipt, err := h.execute(ctx, c.Input, nil)
 			if err != nil {
 				return total, err
 			}

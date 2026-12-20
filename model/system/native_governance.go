@@ -65,21 +65,19 @@ func (e *Engine) ReadMethod(ctx context.Context, source getter, address asset.Ad
 	if !ok || !IsSystemAddress(address) {
 		return nil, 0, core.ErrNotFound
 	}
-	switch d.newArgs().(type) {
-	case *noArgs, *uint64:
-	default:
+	if !d.policy.Has(View) || d.policy.Has(Ledger) || id != 0 && !d.policy.Has(Indexed) {
 		return nil, 0, core.ErrNotFound
 	}
 	meter := &readMeter{limit: limit}
 	if err := meter.charge(d.gas); err != nil {
 		return nil, limit, err
 	}
-	v, err := e.readSystem(ctx, readFrame{source, owner, meter}, address, name, id)
+	v, err := e.readSystem(ctx, e.frame(source, owner, meter), address, name, id)
 	return v, meter.used, err
 }
 func IsReadGas(err error) bool { return errors.Is(err, errReadGas) }
 func (e *Engine) readSystem(ctx context.Context, g readFrame, address asset.Address, method string, id uint64) (any, error) {
-	if e.shard == nil || !IsSystemAddress(address) || (method != "GetShard" && id != 0) {
+	if e.shard == nil || !IsSystemAddress(address) {
 		return nil, core.ErrNotFound
 	}
 	switch address {
@@ -105,11 +103,11 @@ func (e *Engine) readSystem(ctx context.Context, g readFrame, address asset.Addr
 			if method != "GetParameters" {
 				return nil, core.ErrNotFound
 			}
-			fee, err := g.fee(ctx, m)
+			fee, err := m.createFee(ctx, g)
 			return GovernanceParameters{fee, m.PublicitySlots, m.Governor, 1}, err
 		}
 		if method == "GetCreateFee" {
-			return g.fee(ctx, m)
+			return g.fee(ctx)
 		}
 		if method != "GetShard" && method != "ListShards" {
 			return nil, core.ErrNotFound
@@ -145,7 +143,10 @@ func (e *Engine) readSystem(ctx context.Context, g readFrame, address asset.Addr
 	return nil, core.ErrNotFound
 }
 
-var governanceMethods = map[string]definition{"GetParameters": define[noArgs](2, runRead), "SetCreateFee": define[SetCreateFeeArgs](2, runGovernance)}
+var governanceMethods = map[string]definition{
+	"GetParameters": define[noArgs](2, runRead, View),
+	"SetCreateFee":  define[SetCreateFeeArgs](2, runGovernance, GovernorOnly),
+}
 
 func runGovernance(ctx context.Context, e *Engine, c *execution.Context, t Invocation, r execution.Result) (execution.Result, error) {
 	var err error

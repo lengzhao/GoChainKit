@@ -202,7 +202,7 @@ func encodeTopology(t map[uint64]uint64) []byte {
 // checkManagementKind applies the stateless authority rule: only the root
 // shard's management contract creates shards.
 func (e *Engine) checkManagementKind(t Invocation) error {
-	if t.Method != "CreateShard" && t.Method != "SetCreateFee" {
+	if !t.spec.policy.Has(CreationCheck | GovernorOnly) {
 		return nil
 	}
 	if e.shard == nil {
@@ -214,7 +214,7 @@ func (e *Engine) checkManagementKind(t Invocation) error {
 	if e.shard.ID == RootShard && e.shard.Management == nil {
 		return fmt.Errorf("root shard has no management contract")
 	}
-	if t.Method == "SetCreateFee" && e.shard.ID == RootShard {
+	if t.spec.policy.Has(GovernorOnly) && e.shard.ID == RootShard {
 		a := e.shard.Management.Governor
 		if a == (assetcap.Address{}) || a != t.Sender() {
 			return fmt.Errorf("unauthorized root governance call")
@@ -269,7 +269,11 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 	if c == nil {
 		return fmt.Errorf("shard creation payload required")
 	}
-	fee, err := governanceFee(ctx, m, g)
+	frame, ok := g.(scopedStore)
+	if !ok || frame.fee == nil {
+		return errScope
+	}
+	fee, err := frame.fee(ctx)
 	if err != nil {
 		return err
 	}
@@ -391,10 +395,27 @@ func (e *Engine) ShardRegistry(ctx context.Context, s core.StateReader) ([]shard
 	return r, err
 }
 
-var managerMethods = map[string]definition{"CreateShard": define[CreatePayload](4, runManager), "GetCreateFee": define[noArgs](1, runRead), "GetShard": define[uint64](2, runRead), "ListShards": define[noArgs](3, runRead)}
+var managerMethods = map[string]definition{
+	"CreateShard":  define[CreatePayload](4, runManager, CreationCheck).variable(memberGas),
+	"GetCreateFee": define[noArgs](1, runRead, View),
+	"GetShard":     define[uint64](2, runRead, View|Traversal|Indexed),
+	"ListShards":   define[noArgs](3, runRead, View|Traversal),
+}
 
 func runManager(ctx context.Context, e *Engine, c *execution.Context, t Invocation, r execution.Result) (execution.Result, error) {
 	var err error
 	r.Receipt.Output, r.Burn, err = e.createShard(ctx, c.Store, c.Tx, t, c.Block)
 	return r, err
+}
+
+func memberGas(args any) uint64 {
+	switch a := args.(type) {
+	case *CreatePayload:
+		if a != nil {
+			return uint64(len(a.Members))
+		}
+	case CreatePayload:
+		return uint64(len(a.Members))
+	}
+	return 0
 }

@@ -8,8 +8,8 @@ import (
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
+	codec "github.com/lengzhao/GoChainKit/common/contractabi"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/GoChainKit/contract/codec"
 	capcall "github.com/lengzhao/vm/cap/call"
 	capexecution "github.com/lengzhao/vm/cap/execution"
 	caphost "github.com/lengzhao/vm/cap/host"
@@ -24,7 +24,8 @@ const EventKind = "vm/"
 
 // Execute runs one top-level call. Request.Contract is the vm address,
 // Request.Caller the authenticated sender, Request.Code (optional) the expected
-// artifact digest, Request.Input an EncodeCall value and Request.Budget the gas
+// artifact digest. Input is EncodeArgs with an explicit Method, or EncodeCall
+// for a self-contained cross-shard request. Request.Budget is the gas
 // limit. Contract failures return Revert/OutOfGas with this invocation's state
 // and events discarded; local faults (timeouts, cancellation, storage, runner
 // infrastructure) return an error and also leave the journal unchanged.

@@ -23,8 +23,8 @@ CLIENT_IMPORTS = {
     "client/httpapi": set(),
     "client/gateway": {"client/httpapi"},
     "client/utxo": {"client/httpapi"},
-    "client/account": {"client/gateway", "contract/codec", "model/account", "model/system"},
-    "wallet/account": {"contract/codec", "contract/artifact", "model/account", "model/system"},
+    "client/account": {"client/gateway", "common/contractabi", "model/account", "model/system"},
+    "wallet/account": {"common/contractabi", "contract/artifact", "model/account", "model/system"},
     "wallet/utxo": {"model/utxo"},
 }
 # Test fixtures are explicitly named; no general tests/* escape hatch.
@@ -36,6 +36,9 @@ FIXTURE_IMPORTS = {
 
 
 def violation(source, target, test=False):
+    if source == "common/contractabi" and not target.startswith(MODULE):
+        # Only the value schema and binary codec belong on the ABI boundary.
+        return "." in target.split("/")[0] and target not in {"github.com/lengzhao/binary", "github.com/lengzhao/vm/cap/protocol"}
     if not target.startswith(MODULE):
         # Pure helpers cannot acquire third-party implementation dependencies.
         if target == "github.com/fxamacker/cbor/v2":
@@ -44,6 +47,10 @@ def violation(source, target, test=False):
     target = target[len(MODULE):]
     domain = source.split("/")[0]
     target_domain = target.split("/")[0]
+    if source == "common/contractabi":
+        return target != "common/wirecodec"
+    if not test and target == "common/contractabi":
+        return source not in {"model/account", "contract", "wallet/account", "client/account"}
     if domain == "core":
         return True
     if domain == "cap":

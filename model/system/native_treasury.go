@@ -42,7 +42,9 @@ func SettleTreasury(ctx context.Context, state store, f Flow, fees, creationBurn
 	return state.Set(ctx, supplyKey, s.Burned.Append(s.In.Append(s.Out.Bytes())))
 }
 
-var treasuryMethods = map[string]definition{"GetSupply": define[noArgs](1, runRead)}
+var treasuryMethods = map[string]definition{
+	"GetSupply": define[noArgs](1, runRead, View),
+}
 
 func supplyFrom(ctx context.Context, g getter) (Supply, error) {
 	data, ok, err := g.Get(ctx, supplyKey)

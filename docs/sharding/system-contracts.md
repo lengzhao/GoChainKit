@@ -24,18 +24,41 @@ Go 扩展由节点信任，使用按地址隔离的 Store。VM 通过宿主访�
 
 系统合约读写均按合约划分可访问的键。其他合约的成员表、供给量和治理费用通过限定用途的接口读取。同步写操作以直接调用者的账户支付本金，不能继承外层用户授权。Election.Register 依赖签名账户密钥和 Nonce，ContractManager.Deploy 需要顶层交易。跨片接收入口由协议调用。
 
+### 调用与结算
+
+[方法目录](../../model/account/directory.go)在启动时绑定已注册的方法及其调用适配器。签名系统调用复用预解析参数。Go 扩展既可以独立运行，也可以和 VM 互调。业务方法拿到的 Store 只允许访问本合约的键。Election 通过只读共识接口读取成员表，通过 Treasury.GetSupply 获取供给。ShardManager 通过 Governance.GetParameters 获取建片费。
+
+Asset 统一执行余额操作。系统方法消费本金时，由调度器按本帧授权把本金直接结算到金库、销毁额或出站消息。赎回只付给直接调用者。入站收款与质押失败退款由接收流程结算。固定结算和内部查询成本包含在所属方法报价中。显式调用 Asset.Collect 时只能收到受权合约自身账户，后续支付通过 Asset.Transfer 单独计费。
+
+同一笔交易内，Go 与 VM 的出站消息按成功入队顺序分配 0～15 的 Seq。接收端校验发送合约、目标、Gas 和序号范围，再按 MessageID 防重。任一同步调用失败都会撤销本笔尚未发布的消息。
+
 ## Gas 计量
 
-| 方法 | 基础 Gas | 追加 Gas |
-|---|---:|---|
-| 两种 Transfer、BalanceOf、Collect、GetSupply、GetCreateFee | 1 | 无 |
-| SetCreateFee、GetParameters、Delegate、Unbond、Redeem、Resign | 2 | 无 |
-| Register | 4 | 无 |
-| CreateShard | 4 | 每名成员 1 |
-| GetShard、ListShards | 分别为 2、3 | 每个遍历的分片登记 1，含初始登记 |
-| GetElection、GetTopN | 分别为 4、2 | 每个遍历的候选人 4，排名数据按每 64 字节 1 向上取整 |
+| 合约编号 | 方法 | 调用范围 | Gas |
+|---|---|---|---|
+| 01 | CreateShard | 交易、子调用 | 4 + 成员数 |
+| 01 | GetCreateFee | 交易、子调用、查询 | 1 |
+| 01 | GetShard | 交易、子调用、查询 | 2 + 遍历 |
+| 01 | ListShards | 交易、子调用、查询 | 3 + 遍历 |
+| 02 | Delegate | 交易、子调用 | 2 |
+| 02 | GetElection | 交易、子调用、查询 | 4 + 遍历 |
+| 02 | GetTopN | 交易、子调用、查询 | 2 + 遍历 |
+| 02 | Redeem | 交易、子调用 | 2 |
+| 02 | Register | 仅交易 | 4 |
+| 02 | Resign | 交易、子调用 | 2 |
+| 02 | Unbond | 交易、子调用 | 2 |
+| 03 | GetSupply | 交易、子调用、查询 | 1 |
+| 04 | GetParameters | 交易、子调用、查询 | 2 |
+| 04 | SetCreateFee | 交易、子调用 | 2 |
+| 05 | Transfer | 交易、子调用 | 1 |
+| 06 | BalanceOf | 交易、子调用、查询 | 1 |
+| 06 | Collect | 仅子调用 | 1 |
+| 06 | Transfer | 交易、子调用 | 1 |
+| 07 | Deploy | 仅交易 | 部署费表 |
 
-最后两行的调用构造器默认给出 65,536 Gas 预算，可按需调整。实际计费取决于遍历量。部署和 VM 调用参见[运行时计费](../contract-vm.md)。
+<!-- /methods -->
+
+遍历查询默认预算为 65,536，可由调用者调整。GetShard 和 ListShards 每遍历一条分片登记加 1，含初始登记。GetElection 和 GetTopN 按实际访问的候选人每人加 4，排名数据每 64 字节加 1，不足 64 字节按 64 计算。部署使用[运行时费表](../contract-vm.md#gas-参数共识规则)。
 
 ## 跨片转账与消息分发
 
@@ -57,11 +80,11 @@ sequenceDiagram
     R-->>B: 入账并记录执行结果
 ```
 
-[发送入口](../../model/execution/send.go)绑定源合约、源交易和区块。Send(dst, contract, input) 在入队时返回 32 字节 ID。VM 的 [SDK](../../contract/crosschain/crosschain.go) 另接收 gas、函数名和参数，返回十六进制 ID。目标地址为 contract_ 加 64 位小写十六进制，空字符串表示同地址。目标 VM 可用 SourceShard、SourceContract 和 MessageID 读取来源。
+[发送入口](../../model/execution/send.go)绑定源合约、源交易和区块。Send(from, dst, contract, gas, input) 在入队时返回 32 字节 ID。VM 的 [SDK](../../contract/crosschain/crosschain.go) 另接收 gas、函数名和参数，返回十六进制 ID。目标地址为 contract_ 加 64 位小写十六进制，空字符串表示同地址。目标 VM 可用 SourceShard、SourceContract 和 MessageID 读取来源。
 
 | 源合约 | 允许的目标入口 | 业务效果 |
 |---|---|---|
-| CrossShard | CrossShard.Receive | 按源片签名账户、收款人及金额入账 |
+| CrossShard | CrossShard.Receive | 按源片直接付款人、收款人及金额入账 |
 | Election | Election.ReceiveStake | 按投票人、候选人及本金执行委托 |
 | 邻片 Election | Election.ReceiveCandidate | 用付款人的本金和已授权出块身份在本片登记候选人 |
 | VM 合约 | 指定的 VM 合约 | 在源片支付的 Gas 预算内执行 |
