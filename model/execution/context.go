@@ -30,7 +30,7 @@ func Key(address assetcap.Address) string { return "model/account/address/" + st
 const AccountSize = assetcap.AmountSize + 8
 
 func EncodeAccount(balance assetcap.Amount, nonce uint64) []byte {
-	return binary.BigEndian.AppendUint64(balance.Bytes(), nonce)
+	return binary.BigEndian.AppendUint64(balance.Append(make([]byte, 0, AccountSize)), nonce)
 }
 func DecodeAccount(data []byte) (assetcap.Amount, uint64, error) {
 	if len(data) != AccountSize {
@@ -47,53 +47,63 @@ func Read(ctx context.Context, state Getter, address assetcap.Address) (assetcap
 	return DecodeAccount(data)
 }
 
-type TransferPayload struct {
-	To     assetcap.Address
-	Amount assetcap.Amount
-}
-type DeployPayload struct {
-	Code     []byte
-	GasLimit uint64
-}
-type CallPayload struct {
+type Call struct {
 	Contract assetcap.Address
-	Input    []byte
+	Method   string
+	Args     []byte
 	GasLimit uint64
 }
-
-type Payload interface{ payload() }
-
-func (*TransferPayload) payload() {}
-func (*DeployPayload) payload()   {}
-func (*CallPayload) payload()     {}
 
 // Metadata is derived from a signed transaction, never from contract input.
 type Metadata struct {
+	caller               *assetcap.Address
 	Shard                *uint64
 	Nonce                uint64
-	Fee                  assetcap.Amount
+	Allowance            assetcap.Amount
 	PublicKey, Signature []byte
 }
 
-func (m Metadata) Sender() assetcap.Address { return asset.AddressOf(m.PublicKey) }
+func (m Metadata) Sender() assetcap.Address {
+	if m.caller != nil {
+		return *m.caller
+	}
+	return asset.AddressOf(m.PublicKey)
+}
+
+// ChildMetadata deliberately drops the root signature, key, and spending grant.
+func ChildMetadata(shard *uint64, caller assetcap.Address) Metadata {
+	return Metadata{Shard: shard, caller: &caller}
+}
 
 // Context belongs to one invocation. Store is the current block view, not
 // the parent snapshot. The VM adapter only exposes its sandboxed host API.
 type Context struct {
+	// Prepaid is a direct debit already included in this frame’s nonce write.
+	Prepaid assetcap.Amount
 	Metadata
 	Store
 	Env      model.ExecutionContext
 	Tx       core.Transaction
 	Contract assetcap.Address
-	Deploy   bool
+	Method   string
 	GasLimit uint64
 	events   []Event
 	Block    *shardcap.Block
 	Outbound *Sender
-	Rule     assetcap.FeeRule
 }
 
-func (c *Context) Caller() assetcap.Address  { return c.Sender() }
+func (c *Context) Caller() assetcap.Address {
+	if c.caller != nil {
+		return *c.caller
+	}
+	if sender, ok := c.Tx.(interface{ Sender() assetcap.Address }); ok {
+		return sender.Sender()
+	}
+	if c.Tx == nil && len(c.PublicKey) == 0 {
+		return assetcap.Address{}
+	}
+	return c.Sender()
+}
 func (c *Context) Address() assetcap.Address { return c.Contract }
 func (c *Context) ShardID() uint64 {
 	if c.Shard == nil {

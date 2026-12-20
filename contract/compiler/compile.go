@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
+	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/contract/artifact"
 	"github.com/lengzhao/vm/assembly"
 	capcompiler "github.com/lengzhao/vm/cap/compiler"
@@ -25,6 +27,11 @@ import (
 // Consensus execution never compiles; nodes only verify and run packages.
 // workDir holds intermediate build output and may be removed afterwards.
 func Compile(ctx context.Context, source, workDir string) ([]byte, error) {
+	return CompileWithWarnings(ctx, source, workDir, nil)
+}
+
+// CompileWithWarnings reports visual ambiguities without making them consensus rules.
+func CompileWithWarnings(ctx context.Context, source, workDir string, warn func(string)) ([]byte, error) {
 	if workDir == "" {
 		return nil, errors.New("contract: workDir required")
 	}
@@ -57,9 +64,35 @@ func Compile(ctx context.Context, source, workDir string) ([]byte, error) {
 	if err := integrity.Validate(ctx, a); err != nil {
 		return nil, err
 	}
+	if a.ABI == nil {
+		return nil, errors.New("contract: missing ABI")
+	}
+	names := make([]string, 0, len(a.ABI.Functions))
+	for _, fn := range a.ABI.Functions {
+		names = append(names, fn.Name)
+	}
+	if err := capcontract.CheckMethods(names); err != nil {
+		return nil, err
+	}
+	if warn != nil {
+		warnSimilar(names, warn)
+	}
 	code, err := os.ReadFile(a.ExecutablePath)
 	if err != nil {
 		return nil, err
 	}
 	return artifact.Encode(a, code)
+}
+
+func warnSimilar(names []string, warn func(string)) {
+	fold := strings.NewReplacer("I", "l", "rn", "m", "vv", "w")
+	seen := map[string]string{}
+	for _, name := range names {
+		key := strings.ToLower(fold.Replace(name))
+		if first, ok := seen[key]; ok {
+			warn(fmt.Sprintf("visually similar methods %q and %q", first, name))
+		} else {
+			seen[key] = name
+		}
+	}
 }

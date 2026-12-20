@@ -9,17 +9,15 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
-	"github.com/lengzhao/pluginkit/build"
-
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/contract/compiler"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/storage/journal"
+	"github.com/lengzhao/pluginkit/build"
 )
 
 const counterSource = `package contract
@@ -404,7 +402,7 @@ func TestPluginAssembly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rt.Identity() != contract.RuntimeID+"/crosschain=v2/maxGas=1000000/memoryMB=64/maxCallDepth=8" || len(result.Instances) != 1 {
+	if rt.Identity() != contract.RuntimeID+"/crosschain=v4/maxGas=1000000/memoryMB=64/maxCallDepth=8" || len(result.Instances) != 1 {
 		t.Fatalf("identity %q", rt.Identity())
 	}
 	if err := rt.(*contract.Runtime).Stop(context.Background()); err != nil {

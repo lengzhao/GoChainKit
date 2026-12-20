@@ -64,6 +64,7 @@ type Runtime struct {
 	validator cappolicy.ArtifactValidator
 	code      *codeStore
 	maxGas    uint64
+	maxDepth  int
 	identity  capcontract.RuntimeID
 	vm        *assembly.Runtime
 }
@@ -131,8 +132,8 @@ func Open(ctx context.Context, c Config) (*Runtime, error) {
 	}
 	// The consensus parameters are part of the identity, so chains binding it
 	// cannot mix nodes that would execute the same call differently.
-	id := capcontract.RuntimeID(fmt.Sprintf("%s/crosschain=v2/maxGas=%d/memoryMB=%d/maxCallDepth=%d", RuntimeID, c.MaxGas, c.MemoryMB, c.MaxCallDepth))
-	r := &Runtime{exec: exec, maxGas: c.MaxGas, identity: id, vm: vm}
+	id := capcontract.RuntimeID(fmt.Sprintf("%s/crosschain=v4/maxGas=%d/memoryMB=%d/maxCallDepth=%d", RuntimeID, c.MaxGas, c.MemoryMB, c.MaxCallDepth))
+	r := &Runtime{exec: exec, maxGas: c.MaxGas, maxDepth: c.MaxCallDepth, identity: id, vm: vm}
 	r.code, _ = instance[*codeStore](vm.Result, "contracts")
 	r.validator, _ = instance[cappolicy.ArtifactValidator](vm.Result, "validator")
 	if r.code == nil || r.validator == nil {
@@ -155,6 +156,7 @@ func instance[T any](result *build.Result, id string) (T, bool) {
 
 // Identity is RuntimeID followed by the consensus parameters maxGas,
 // memoryMB and maxCallDepth.
+func (r *Runtime) MaxCallDepth() int               { return r.maxDepth }
 func (r *Runtime) Identity() capcontract.RuntimeID { return r.identity }
 
 // Stop releases the vm graph. Calls in progress must have returned.

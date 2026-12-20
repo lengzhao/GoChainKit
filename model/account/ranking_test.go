@@ -77,7 +77,7 @@ func TestLiveRankingAndReserves(t *testing.T) {
 		t.Fatal(locked)
 	}
 	sameNames(t, "locked before withdrawal", locked.Members, "node-f", "node-b")
-	c.at(6, producer, c.tx("b", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Resign", struct{}{})}))
+	c.at(6, producer, c.tx("b", Transaction{Call: system.Election.MustCall("Resign", struct{}{})}))
 	sameNames(t, "resignation", c.checkRanking(), "node-a", "node-c", "node-d", "node-e")
 	c.at(11, []byte("node-f"))
 	if g := c.governed(); len(g.Members) != 2 || g.Members[0].ID != "node-f" || g.Members[1].ID != "node-b" {

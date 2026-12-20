@@ -12,7 +12,7 @@
 | github.com/lengzhao/pluginkit | v0.2.1 | vm 声明 v0.1.6，按 MVS 统一到 v0.2.1；vm 在 v0.2.1 下 build/vet/全量测试通过 |
 | github.com/tetratelabs/wazero | v1.12.0 | 由 vm 引入 |
 
-`RuntimeID` = `vm/wasip1/<ArtifactRuntimeVersion>/<ArtifactGasVersion>`。升级 vm 时如果运行时或计费规则版本变了，RuntimeID 也会变，链必须在配置里明确选用新版本。`Runtime.Identity()` 在其后追加共识参数 `/maxGas=…/memoryMB=…/maxCallDepth=…`，模型把它写进创世 binding，配置不同的节点无法互连。
+`RuntimeID` = `vm/wasip1/<ArtifactRuntimeVersion>/<ArtifactGasVersion>`。升级 vm 时如果运行时或计费规则版本变了，RuntimeID 也会变，链必须在配置里明确选用新版本。`Runtime.Identity()` 在其后追加共识参数 `/crosschain=v4/maxGas=…/memoryMB=…/maxCallDepth=…`，模型把它写进创世 binding，配置不同的节点无法互连。
 
 `Open` 只装配 vm 的执行图：
 
@@ -95,31 +95,21 @@ api:       {config: {maxRequestBytes: 5242880}}
 
 ### 交易格式
 
-[账户交易 v8](sharding/data-structures.md) 的 Payload 由 Kind 唯一确定。
-
-| 种类 | Kind | Payload |
-| --- | --- | --- |
-| 本片转账 | 0 | To、Amount |
-| 部署 | 1 | Code 为 DEFLATE 压缩的产物包，解压后 ≤ 32 MiB，压缩后 ≤ 2 MiB。GasLimit 限制部署用量 |
-| 调用 | 2 | Contract 为 32 字节地址，另带 Input 和 GasLimit。VM 调用的 Input 由 contract.EncodeCall 生成，≤ 128 KiB |
-
-[Go 原生系统合约](sharding/system-contracts.md)使用预留地址、Method 和 Args，GasLimit 为 0。下文的 Gas 规则仅用于 VM。
-
-VM 合约交易都要求 `GasLimit > 0`、`GasLimit ≤ maxGas`，并且 `Fee ≥ GasLimit × gasPrice`。`Fee` 是这笔交易最多支付的费用（对应分片协议 D19 的“费用上限”）。合约交易编码上限 `MaxContractTransactionBytes` = 3 MiB（建片和成员治理投票为 64 KiB，证明到账为 1 MiB，其他为 4 KiB）。产物包 4.8 MB，压缩后约 1.33 MB，这就是分片协议待定 P2 的处理方式：部署交易直接携带压缩正文，不另开正文路由。
+[账户交易 v10](sharding/data-structures.md) 显式携带 Contract、Method 和 Args。调用使用钱包 Call 构造参数，部署使用 ContractManager.Deploy，Args 为 DEFLATE 压缩包。每笔交易均要求正数 GasLimit 且 MaxFee 至少覆盖 GasLimit × GasPrice。
 
 ### 执行与结算
 
 每笔合约交易依次执行：
 
 1. nonce 校验同转账：已用过的拒绝，有空洞的延后。
-2. 余额不足 `Fee`，或本块合约交易的 `GasLimit` 之和将超过 `blockGas`，都延后（`TransactionDeferred`，构块时移出本块、留在交易池），不扣任何费用。
-3. 扣除 `Fee`、nonce 加 1。这一步在 checkpoint 之外，失败也保留。
+2. 余额不足 `GasLimit × GasPrice`，或本块合约交易的 `GasLimit` 之和将超过 `blockGas`，都延后（`TransactionDeferred`，构块时移出本块、留在交易池），不扣任何费用。
+3. 预扣 `GasLimit × GasPrice`、nonce 加 1。这一步在 checkpoint 之外，失败也保留。
 4. 开 checkpoint，计固有 Gas，再执行：
-   - 调用：`callGas + byteGas × len(Input)`，剩余的 Gas 作为 Runtime 预算。
+   - 调用：`callGas + byteGas × (len(Method) + len(Args))`，剩余的 Gas 作为 Runtime 预算。
    - 部署：先计 `deployGas + byteGas × len(Code)`；解压后再加 `storeByteGas × len(产物包)`；然后调用 `Deploy`，地址 = 代码地址（只由产物摘要决定）。
    - 固有 Gas 超过 `GasLimit`：OutOfGas。解压失败、产物被拒绝（`ErrRejected`）：Revert。
 5. Success 时保留状态并收下事件；Revert / OutOfGas 时回滚 checkpoint，状态与事件一起丢弃。
-6. 结算：收费 = `gasUsed × gasPrice`，计入区块手续费 Effect（有 Economics 时记给出块者，PoA 下按现状不记账，即销毁，对应待定 P4），退款 = `Fee − 收费` 退回发送方。OutOfGas 时 `gasUsed = GasLimit`。
+6. 结算：收费 = `gasUsed × gasPrice`，计入区块手续费 Effect（有 Economics 时记给出块者，PoA 下按现状不记账，即销毁，对应待定 P4），退款 = `预扣额 − 收费` 退回发送方。OutOfGas 时 `gasUsed = GasLimit`。
 
 本地故障（存储、取消、超时、Journal 限额等）直接让整块执行返回 error，不产生回执，也不会部分提交。
 
@@ -172,3 +162,11 @@ VM 合约交易都要求 `GasLimit > 0`、`GasLimit ≤ maxGas`，并且 `Fee �
 - Journal 的资源上限（条目数、字节数）仍以本地故障返回。`blockGas` 按默认 Journal 限额（64 MiB）设定，正常不会触达；调大 `blockGas` 时要同步调大 Journal 限额。
 - wazero 内存上限触发时 vm 报 PROCESS_FAILURE，目前按本地故障处理，偏保守；如果要改成确定性失败，需要 vm 区分这类错误码。
 - vm 的交易失败判定函数未导出，本包镜像了同一规则。vm 导出后应直接复用。
+
+## 调用原生合约
+
+VM 通过 `go:编号` 调用[系统方法](sharding/system-contracts.md)和已注册的 Go 扩展。`asset` 是 `go:6` 的别名。系统查询示例为 `contractapi.CallAs[[]byte]("go:3", "GetSupply")`，结果为规范 CBOR。治理、分片管理及选举写方法在 VM 边界传一个规范 CBOR 参数包。部署和候选人注册仅接受顶层交易。
+
+Go 扩展通过 `account.TypedMethod[A, R]` 注册方法，使用 `account.CallAs[R]` 直接传值。A 和 R 支持布尔、字符串、固定宽度整数及由它们组成的数组和结构体。指针、映射和切片不能用作此类扩展的参数或返回类型。注册表将类型签名计入执行身份。
+
+子调用失败时，运行时保留调用前累计用量与子调用用量之和作为已用 Gas 下限，避免重复计费。合约即使忽略错误也无法提交失败调用树的写入。

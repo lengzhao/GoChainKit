@@ -67,7 +67,7 @@ func TestReferenceLedgerArchiveReopenAndMissing(t *testing.T) {
 	}
 	head, _ := s.Head(ctx)
 	parent, _ := s.Block(ctx, head)
-	tx := accountTx(t, m, key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{To: assetcap.Address{2}, Amount: assetcap.Units(7)}})
+	tx := accountTx(t, m, key, account.Transaction{MaxFee: assetcap.Units(1), Nonce: 1, Call: account.TransferCall(assetcap.Address{2}, assetcap.Units(7))})
 	draft, e := p.Draft(ctx, parent, []core.Transaction{tx})
 	if e != nil {
 		t.Fatal(e)
@@ -101,7 +101,7 @@ func TestReferenceLedgerArchiveReopenAndMissing(t *testing.T) {
 		t.Fatal(e)
 	}
 	// A valid side branch must retain its own body even when it is not canonical.
-	sideTx := accountTx(t, m, key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{To: assetcap.Address{3}, Amount: assetcap.Units(8)}})
+	sideTx := accountTx(t, m, key, account.Transaction{MaxFee: assetcap.Units(1), Nonce: 1, Call: account.TransferCall(assetcap.Address{3}, assetcap.Units(8))})
 	sdraft, e := p.Draft(ctx, parent, []core.Transaction{sideTx})
 	if e != nil {
 		t.Fatal(e)

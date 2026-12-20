@@ -9,14 +9,12 @@ import (
 	"strings"
 	"testing"
 
-	signcap "github.com/lengzhao/GoChainKit/cap/signer"
-
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
@@ -40,8 +38,8 @@ func addrOf(k ed25519.PrivateKey) assetcap.Address { return Transaction{}.withKe
 func (c *electionChain) tx(name string, raw Transaction) core.Transaction {
 	c.t.Helper()
 	c.nonce[name]++
-	raw.Nonce, raw.Fee = c.nonce[name], assetcap.Units(1)
-	if call, ok := raw.Native(); ok && call.Method == "RegisterCandidate" {
+	raw.Nonce, raw.MaxFee = c.nonce[name], assetcap.Units(raw.GasLimit)
+	if call, ok := raw.Native(); ok && call.Method == "Register" {
 		c.prove(name, &raw, signerKey(strings.TrimPrefix(string(call.Args.(*system.CandidatePayload).Candidate.Member.ID), "node-")))
 	}
 	return signed(c.t, c.e, c.keys[name], raw)
@@ -51,7 +49,7 @@ func (c *electionChain) tx(name string, raw Transaction) core.Transaction {
 func (c *electionChain) txBy(name string, raw Transaction, member ed25519.PrivateKey) core.Transaction {
 	c.t.Helper()
 	c.nonce[name]++
-	raw.Nonce, raw.Fee = c.nonce[name], assetcap.Units(1)
+	raw.Nonce, raw.MaxFee = c.nonce[name], assetcap.Units(raw.GasLimit)
 	c.prove(name, &raw, member)
 	return signed(c.t, c.e, c.keys[name], raw)
 }
@@ -109,7 +107,7 @@ func editArgs[T any](tx *Transaction, edit func(*T)) {
 	if err != nil {
 		panic(err)
 	}
-	tx.Payload = &p
+	tx.Call = p
 }
 func proveCandidate(tx *Transaction, ctx context.Context, signer signcap.Signer, chain core.ID) error {
 	v, ok := tx.Native()
@@ -120,7 +118,7 @@ func proveCandidate(tx *Transaction, ctx context.Context, signer signcap.Signer,
 		return err
 	}
 	p, err := v.Encode()
-	tx.Payload = &p
+	tx.Call = p
 	return err
 }
 

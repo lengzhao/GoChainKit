@@ -74,7 +74,7 @@ type Querier interface {
 // A delegation can mint shares or return principal to the voter. Neither
 // outcome is a transfer to the candidate account.
 func WaitVote(ctx context.Context, g Querier, id string, call system.Invocation) (system.StakeResult, error) {
-	if (call.Method != "Delegate" && call.Method != "RegisterCandidate") || call.Shard == nil || call.Destination() == nil {
+	if (call.Method != "Delegate" && call.Method != "Register") || call.Shard == nil || call.Destination() == nil {
 		return system.StakeResult{}, errors.New("cross-shard election deposit required")
 	}
 	path := fmt.Sprintf("/v1/shards/%d/messages/%s", *call.Destination(), id)

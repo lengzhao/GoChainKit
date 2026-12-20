@@ -2,6 +2,12 @@
 
 API 分为领域服务、HTTP 传输和可选模型路由。`core` 不增加外部访问方法；应用可以替换传输层，复用同一受理与查询逻辑。
 
+## 账户合约只读查询
+
+启用账户路由且协议提供查询上下文时，使用 `POST /v1/contracts/query?at=<区块ID>`。省略 at 时锚定当前链头。请求为 [Call](../model/execution/context.go) 的严格 JSON，包含 Contract、Method、Args 与 GasLimit。Args 为 Base64，整个请求最多 256 KiB。接口不需要私钥、签名、Nonce 或授权。
+
+返回 at 和 result，业务结果按回执 Status 判断。查询不收取手续费，写入会导致调用失败。Asset.BalanceOf 的参数为 CBOR 编码的账户地址，输出为 16 字节大端金额。VM 输出使用合约 ABI 解码。签名交易的字段参见[账户交易 v10](sharding/data-structures.md)。
+
 ## 领域服务
 
 `api.Service` 在 `api` 包内注册为 `api/query`。Deps 只接收协议编解码与无状态校验、一个只读账本 owner，以及交易池。构造不打开数据库或监听端口。
@@ -133,3 +139,7 @@ curl http://127.0.0.1:8080/v1/node
 提交时在客户端按所选协议签名并编码交易，再将编码字节转成 Base64 放入 `data`。API 不生成钱包、不接收私钥，也不把普通 JSON 业务对象自动转换成协议交易。
 
 通用 API 不提供钱包签名、合约调用（EVM 链的 `POST /v1/evm/call` 是只读调用）、订阅或历史账户索引。管理接口（`/healthz`、`/readyz`、`/metrics`、`/v1/admin/...`）在独立的 `api/http/admin` 管理入口上，见 [运维探针与指标](operations.md) 和 [生产部署手册](production-deployment.md)。
+
+### 分片合约查询上下文
+
+只读合约查询使用指定区块对应的分片布局、时隙、时间和历史区块哈希。分片节点缺失上下文时返回错误。查询不能写入、转账或投递跨片消息。

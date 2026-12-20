@@ -15,12 +15,11 @@ import (
 	"slices"
 	"strconv"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"gopkg.in/yaml.v3"
 )
@@ -147,11 +146,9 @@ type Shard struct {
 	Fees Fees `yaml:"fees,omitempty" json:"fees"`
 }
 
-// Fees are one chain's minimum fees; zero means no minimum.
+// Fees are the shard gas price; zero selects the model default.
 type Fees struct {
-	Transfer      assetcap.Amount `yaml:"transfer,omitempty" json:"transfer"`
-	CrossTransfer assetcap.Amount `yaml:"crossTransfer,omitempty" json:"crossTransfer"`
-	GasPrice      assetcap.Amount `yaml:"gasPrice,omitempty" json:"gasPrice"`
+	GasPrice assetcap.Amount `yaml:"gasPrice,omitempty" json:"gasPrice"`
 }
 
 type Member struct {

@@ -33,8 +33,15 @@ func (r *Runtime) Execute(ctx context.Context, req capcontract.Request, host cap
 		return capcontract.Result{}, errors.New("contract: host with state required")
 	}
 	j := host.State()
-	in, err := codec.DecodeCall(req.Input)
-	if err != nil || req.Contract == "" {
+	var in codec.Call
+	var err error
+	if req.Method == "" {
+		in, err = codec.DecodeCall(req.Input)
+	} else {
+		in, err = codec.DecodeArgs(req.Input)
+		in.Function = req.Method
+	}
+	if err != nil || !capcontract.ValidMethod(in.Function) || req.Contract == "" {
 		return capcontract.Result{Status: capcontract.Revert}, nil
 	}
 	if req.Budget == 0 {
@@ -44,7 +51,17 @@ func (r *Runtime) Execute(ctx context.Context, req capcontract.Request, host cap
 	if err != nil {
 		return capcontract.Result{}, err
 	}
+	stack := &hostStack{limit: r.maxDepth}
+	stack.assets, _ = host.(capcontract.NativeHost)
+	ctx = context.WithValue(ctx, hostStackKey{}, stack)
 	result, err := r.run(withCrossChain(withState(ctx, j), host), req, in, host)
+	if stack.fault != nil {
+		err = stack.fault
+	}
+	if stack.failed && result.Status == capcontract.Success {
+		result.Status = capcontract.Revert
+		result.Output = nil
+	}
 	if err != nil || result.Status != capcontract.Success {
 		if rerr := j.Revert(ctx, cp); rerr != nil {
 			return capcontract.Result{}, errors.Join(err, rerr)

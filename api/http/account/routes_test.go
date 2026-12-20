@@ -1,29 +1,32 @@
 package account_test
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/tests/testledger"
-
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
 	accountapi "github.com/lengzhao/GoChainKit/api/http/account"
 	utxoapi "github.com/lengzhao/GoChainKit/api/http/utxo"
+	"github.com/lengzhao/GoChainKit/cap/asset"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/model/utxo"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
 
@@ -180,3 +183,29 @@ type provider struct {
 }
 
 func (p provider) ExecutionModel() modelcap.Engine { return p.engine }
+
+func TestContractQuery(t *testing.T) {
+	protocol, q := setup(t, "account")
+	routes, err := accountapi.New(accountapi.Config{}, accountapi.Deps{Protocol: protocol, Query: q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	for _, route := range routes.Routes() {
+		mux.Handle(route.Pattern, route.Handler)
+	}
+	call := system.Asset.MustCall("BalanceOf", asset.Address{})
+	body, err := json.Marshal(call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/v1/contracts/query", bytes.NewReader(body)))
+	var result struct {
+		At     string
+		Result account.Receipt
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.At == "" || result.Result.Status != account.StatusSuccess || !bytes.Equal(result.Result.Output, make([]byte, 16)) {
+		t.Fatal(w.Code, w.Body)
+	}
+}

@@ -46,7 +46,6 @@ import (
 	signer "github.com/lengzhao/GoChainKit/keystore/signer"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
-
 	accountwallet "github.com/lengzhao/GoChainKit/wallet/account"
 )
 
@@ -60,7 +59,7 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   transfer   sign and submit a transfer on --shard (--to --amount [--fee] [--dst-shard d for cross-shard])
   compile    compile Go contract source into a package (--source --out)
   deploy     sign and submit a contract deployment on --shard (--package --gas [--fee])
-  call       sign and submit a contract call on --shard (--contract --function [--arg type:value]... --gas [--fee])
+  call       sign and submit a contract call on --shard (--contract --function [--arg type:value]... [--allowance amount] --gas [--fee])
   submit     submit a transaction signed with --offline (--file, - for stdin)
   tx         transaction status (--id [--shard])
   track      cross-shard transfer by origin chain and transaction ID, hop by hop
@@ -167,7 +166,8 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	until := f.String("until", "arrived", "track --wait / cross-shard --wait: stop at included, arrived or final")
 	address := f.String("address", "", "account to query (balance)")
 	to := f.String("to", "", "recipient address (transfer)")
-	var amount, fee amountcli.Flag
+	var amount, fee, allowance amountcli.Flag
+	f.Var(&allowance, "allowance", "maximum amount the directly called contract can collect in this transaction")
 	f.Var(&amount, "amount", "amount (transfer): smallest units (10^18 per coin), or coins with the \"coin\" suffix, e.g. 1.25coin")
 	f.Var(&fee, "fee", "fee in smallest units or with the \"coin\" suffix; for contracts the fee cap (default when omitted: the executing chain's quote; an explicit value below it is refused)")
 	gas := f.Uint64("gas", 0, "gas limit (deploy, call)")
@@ -353,14 +353,19 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e != nil {
 			return e
 		}
-		pkg, e := compiler.Compile(ctx, string(src), work)
+		var warnings []string
+		pkg, e := compiler.CompileWithWarnings(ctx, string(src), work, func(s string) { warnings = append(warnings, s) })
 		if e != nil {
 			return e
 		}
 		if e = os.WriteFile(*out, pkg, 0o644); e != nil {
 			return e
 		}
-		return print(map[string]any{"package": *out, "bytes": len(pkg)})
+		result := map[string]any{"package": *out, "bytes": len(pkg)}
+		if len(warnings) > 0 {
+			result["warnings"] = warnings
+		}
+		return print(result)
 	case "election", "holding":
 		p, e := platform()
 		if e != nil {
@@ -475,6 +480,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			if t, e = w.Call(c, *function, values, *gas, assetcap.Amount{}, n); e != nil {
 				return e
 			}
+			t.Allowance = allowance.Amount
 		default:
 			if command == "candidate" {
 				if member, e = memberSigner(ctx, *memberDir, *memberKeyID, *memberPassword, *signerKey); e != nil {
@@ -586,7 +592,7 @@ func submit(ctx context.Context, gw *gateway.Gateway, signed query.Signed, wait 
 	}
 	var dst *gateway.DestinationObservation
 	call, native := t.Native()
-	vote := native && (call.Method == "Delegate" || call.Method == "RegisterCandidate") && call.Destination() != nil
+	vote := native && (call.Method == "Delegate" || call.Method == "Register") && call.Destination() != nil
 	if wait && vote {
 		if id, err := hex.DecodeString(signed.MessageID); err != nil || len(id) != 32 {
 			return fmt.Errorf("invalid vote message ID")
@@ -683,7 +689,7 @@ func memberSigner(ctx context.Context, dir, keyID, passwordEnv, want string) (si
 
 // stakeTransaction builds a vault transaction (validator-election.md).
 func stakeTransaction(command string, nonce uint64, dst *uint64, amount assetcap.Amount, candidate, memberID, signerKey, shares string, ticket uint64) (account.Transaction, error) {
-	t := account.Transaction{Kind: account.KindCall, Nonce: nonce}
+	t := account.Transaction{Nonce: nonce}
 	var target assetcap.Address
 	if command == "delegate" || command == "unbond" || command == "redeem" {
 		var err error
@@ -699,7 +705,7 @@ func stakeTransaction(command string, nonce uint64, dst *uint64, amount assetcap
 		if e != nil || len(key) != ed25519.PublicKeySize || memberID == "" || amount.IsZero() {
 			return t, errors.New("candidate needs --member-id, --signer-key (hex ed25519 public key) and --amount")
 		}
-		method = "RegisterCandidate"
+		method = "Register"
 		args = system.CandidatePayload{ToShard: dst, Stake: amount, Candidate: &system.Candidate{Member: valcap.Member{ID: core.ID(memberID), Key: signcap.PublicKey{Algorithm: suite.Algorithm, Bytes: key}}}}
 	case "delegate":
 		if amount.IsZero() {
@@ -725,7 +731,10 @@ func stakeTransaction(command string, nonce uint64, dst *uint64, amount assetcap
 		args = struct{}{}
 	}
 	p, err := system.Election.Call(method, args)
-	t.Payload = &p
+	t.Call = p
+	if err == nil && (command == "candidate" || command == "delegate") {
+		t.Allowance = amount
+	}
 	return t, err
 }
 

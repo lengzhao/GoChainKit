@@ -8,11 +8,10 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 // Per-chain pricing (protocol.md 各链独立定价): every chain sets its own
-// minimum fees and gas price in a table versioned by local height. A block
+// gas price in a table versioned by local height. A block
 // uses the entry in force at its own height, so pools recheck when an entry
 // takes effect and replay charges what the original block charged. Only the
 // executing chain charges: credits of inbound transfers are free, whatever
@@ -22,7 +21,7 @@ import (
 type FeeRule = assetcap.FeeRule
 
 // FeeTable is a chain's fee schedule ordered by From; the first entry starts
-// at height 0. An empty table charges no minimum.
+// at height 0. An empty table uses the configured schedule.
 type FeeTable []FeeRule
 
 func (t FeeTable) validate() error {
@@ -75,8 +74,22 @@ func effectiveGasPrice(rule FeeRule, fallback assetcap.Amount) assetcap.Amount {
 	return fallback
 }
 
+// GasPrice resolves a manifest price for the default account schedule.
+func GasPrice(price assetcap.Amount) assetcap.Amount {
+	if price.IsZero() {
+		return DefaultGasSchedule.GasPrice
+	}
+	return price
+}
+
+func (e *Engine) schedule() GasSchedule {
+	if e.contracts != nil {
+		return e.contracts.gas
+	}
+	return DefaultGasSchedule
+}
 func (e *Engine) gasPrice(rule FeeRule) assetcap.Amount {
-	return effectiveGasPrice(rule, e.contracts.gas.GasPrice)
+	return effectiveGasPrice(rule, e.schedule().GasPrice)
 }
 
 // staticGasPrice is the gas price when it cannot change with height, for the
@@ -91,39 +104,10 @@ func (e *Engine) staticGasPrice() assetcap.Amount {
 // MinimumFee quotes the reservation, before refunding unused contract gas.
 // The caller supplies the schedule price for rules without an override.
 func MinimumFee(t Transaction, rule FeeRule, fallback assetcap.Amount) (assetcap.Amount, error) {
-	return minimumFee(t, nil, rule, fallback)
-}
-
-// Admission already decoded the native invocation during preparation.
-func minimumFee(t Transaction, native *system.Invocation, rule FeeRule, fallback assetcap.Amount) (assetcap.Amount, error) {
-	if native != nil {
-		return native.MinimumFee(rule), nil
+	if t.GasLimit == 0 {
+		return assetcap.Amount{}, fmt.Errorf("gas limit required")
 	}
-	switch t.Kind {
-	case KindTransfer:
-		return rule.Transfer, nil
-	case KindCall:
-		p, ok := t.Payload.(*CallPayload)
-		if !ok || p == nil {
-			return assetcap.Amount{}, fmt.Errorf("expected call payload")
-		}
-		if t.nativeAddress() {
-			call, err := t.decodeNative()
-			if err != nil {
-				return assetcap.Amount{}, err
-			}
-			return call.MinimumFee(rule), nil
-		}
-		return gasFee(p.GasLimit, effectiveGasPrice(rule, fallback))
-	case KindDeploy:
-		p, ok := t.Payload.(*DeployPayload)
-		if !ok || p == nil {
-			return assetcap.Amount{}, fmt.Errorf("expected deploy payload")
-		}
-		return gasFee(p.GasLimit, effectiveGasPrice(rule, fallback))
-	default:
-		return assetcap.Amount{}, fmt.Errorf("no quote for kind %d", t.Kind)
-	}
+	return gasFee(t.GasLimit, effectiveGasPrice(rule, fallback))
 }
 
 func gasFee(limit uint64, price assetcap.Amount) (assetcap.Amount, error) {
@@ -134,17 +118,14 @@ func gasFee(limit uint64, price assetcap.Amount) (assetcap.Amount, error) {
 	return fee, nil
 }
 
-func (e *Engine) checkFee(t Transaction, native *system.Invocation, rule FeeRule) error {
-	var fallback assetcap.Amount
-	if e.contracts != nil {
-		fallback = e.contracts.gas.GasPrice
-	}
-	least, err := minimumFee(t, native, rule, fallback)
+func (e *Engine) checkFee(t Transaction, rule FeeRule) error {
+	fallback := e.schedule().GasPrice
+	least, err := MinimumFee(t, rule, fallback)
 	if err != nil {
 		return err
 	}
-	if t.Fee.Less(least) {
-		return fmt.Errorf("fee %s below this chain's minimum %s", t.Fee, least)
+	if t.MaxFee.Less(least) {
+		return fmt.Errorf("fee %s below this chain's minimum %s", t.MaxFee, least)
 	}
 	return nil
 }

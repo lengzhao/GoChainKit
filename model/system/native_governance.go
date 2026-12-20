@@ -2,14 +2,15 @@ package system
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
-	"github.com/lengzhao/GoChainKit/model/execution"
-
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
 	shard "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
 
@@ -29,37 +30,17 @@ func (m *Management) createFee(ctx context.Context, g getter) (asset.Amount, err
 	return asset.AmountFromBytes(raw)
 }
 
-func (e *Engine) setCreateFee(ctx context.Context, st store, tx core.Transaction, t Invocation, rule FeeRule, b *shard.Block) ([]byte, asset.Amount, error) {
-	reject := func(d core.TransactionDisposition, why string) ([]byte, asset.Amount, error) {
-		return nil, asset.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf("%s", why)}
+func (e *Engine) setCreateFee(ctx context.Context, st store, tx core.Transaction, t Invocation, b *shard.Block) ([]byte, error) {
+	reject := func(d core.TransactionDisposition, why string) ([]byte, error) {
+		return nil, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf("%s", why)}
 	}
 	if b == nil {
 		return reject(core.TransactionRejected, "governance requires root block context")
 	}
-	if err := t.CheckFee(rule); err != nil {
-		return reject(core.TransactionRejected, err.Error())
+	if err := st.Set(ctx, createFeeKey, t.Amount().Bytes()); err != nil {
+		return nil, err
 	}
-	balance, n, err := execution.Read(ctx, st, t.Sender())
-	if err != nil {
-		return nil, asset.Amount{}, err
-	}
-	if t.Nonce <= n {
-		return reject(core.TransactionRejected, "nonce already consumed")
-	}
-	if t.Nonce != n+1 {
-		return reject(core.TransactionDeferred, "nonce predecessor missing")
-	}
-	left, err := balance.Sub(t.Fee)
-	if err != nil {
-		return reject(core.TransactionDeferred, "insufficient balance")
-	}
-	if err = st.Set(ctx, execution.Key(t.Sender()), execution.EncodeAccount(left, t.Nonce)); err != nil {
-		return nil, asset.Amount{}, err
-	}
-	if err = st.Set(ctx, createFeeKey, t.Amount().Bytes()); err != nil {
-		return nil, asset.Amount{}, err
-	}
-	return t.Amount().Bytes(), t.Fee, nil
+	return t.Amount().Bytes(), nil
 }
 
 type ShardInfo struct{ ID, Parent, Activation uint64 }
@@ -73,40 +54,68 @@ type GovernanceParameters struct {
 // ReadSystem is the read-only native ABI at a specific ledger snapshot.
 // Only GetShard accepts an ID. Genesis and runtime registrations share a view.
 func (e *Engine) ReadSystem(ctx context.Context, s core.StateReader, address asset.Address, method string, id uint64) (any, error) {
+	value, _, err := e.ReadMethod(ctx, view.New(s), address, method, id, QueryBudget)
+	return value, err
+}
+
+// ReadMethod is shared by the HTTP snapshot, signed calls and nested frames.
+func (e *Engine) ReadMethod(ctx context.Context, source getter, address asset.Address, name string, id, limit uint64) (any, uint64, error) {
+	owner := SystemContract(address[31])
+	d, ok := methods[owner][name]
+	if !ok || !IsSystemAddress(address) {
+		return nil, 0, core.ErrNotFound
+	}
+	switch d.newArgs().(type) {
+	case *noArgs, *uint64:
+	default:
+		return nil, 0, core.ErrNotFound
+	}
+	meter := &readMeter{limit: limit}
+	if err := meter.charge(d.gas); err != nil {
+		return nil, limit, err
+	}
+	v, err := e.readSystem(ctx, readFrame{source, owner, meter}, address, name, id)
+	return v, meter.used, err
+}
+func IsReadGas(err error) bool { return errors.Is(err, errReadGas) }
+func (e *Engine) readSystem(ctx context.Context, g readFrame, address asset.Address, method string, id uint64) (any, error) {
 	if e.shard == nil || !IsSystemAddress(address) || (method != "GetShard" && id != 0) {
 		return nil, core.ErrNotFound
 	}
 	switch address {
 	case Treasury.Address():
 		if method == "GetSupply" {
-			return ReadSupply(ctx, s)
+			return supplyFrom(ctx, g)
 		}
 	case Election.Address():
 		if method == "GetTopN" && e.ElectionEnabled() {
-			rows, err := ReadRanking(ctx, s)
+			rows, err := readRanking(ctx, g)
 			return rows[:min(len(rows), int(e.election().Seats))], err
 		}
 		if method == "GetElection" && e.ElectionEnabled() {
-			return e.Election(ctx, s)
+			return e.electionView(ctx, g)
 		}
 	case Governance.Address(), ShardManager.Address():
 		m := e.shard.Management
 		if e.shard.ID != RootShard || m == nil {
 			return nil, core.ErrNotFound
 		}
-		g := view.New(s)
+
 		if address == Governance.Address() {
 			if method != "GetParameters" {
 				return nil, core.ErrNotFound
 			}
-			fee, err := m.createFee(ctx, g)
+			fee, err := g.fee(ctx, m)
 			return GovernanceParameters{fee, m.PublicitySlots, m.Governor, 1}, err
 		}
 		if method == "GetCreateFee" {
-			return m.createFee(ctx, g)
+			return g.fee(ctx, m)
 		}
 		if method != "GetShard" && method != "ListShards" {
 			return nil, core.ErrNotFound
+		}
+		if err := g.meter.charge(uint64(len(m.Initial))); err != nil {
+			return nil, err
 		}
 		topo, err := readTopology(ctx, g)
 		if err != nil {
@@ -134,4 +143,36 @@ func (e *Engine) ReadSystem(ctx context.Context, s core.StateReader, address ass
 		return out, nil
 	}
 	return nil, core.ErrNotFound
+}
+
+var governanceMethods = map[string]definition{"GetParameters": define[noArgs](2, runRead), "SetCreateFee": define[SetCreateFeeArgs](2, runGovernance)}
+
+func runGovernance(ctx context.Context, e *Engine, c *execution.Context, t Invocation, r execution.Result) (execution.Result, error) {
+	var err error
+	r.Receipt.Output, err = e.setCreateFee(ctx, c.Store, c.Tx, t, c.Block)
+	return r, err
+}
+
+func runRead(ctx context.Context, e *Engine, c *execution.Context, t Invocation, r execution.Result) (execution.Result, error) {
+	var id uint64
+	if arg, ok := t.Args.(*uint64); ok {
+		id = *arg
+	}
+	value, used, err := e.ReadMethod(ctx, c.Store, c.Contract, t.Method, id, c.GasLimit)
+	r.Receipt.GasUsed = used
+	if IsReadGas(err) {
+		r.Receipt.Status = "outOfGas"
+		r.Receipt.Contract = ""
+		return r, nil
+	}
+	if errors.Is(err, core.ErrNotFound) {
+		r.Receipt.Status = "revert"
+		r.Receipt.Contract = ""
+		return r, nil
+	}
+	if err != nil {
+		return r, err
+	}
+	r.Receipt.Output, err = wirecodec.Marshal(value)
+	return r, err
 }

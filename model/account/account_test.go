@@ -23,7 +23,7 @@ func TestTransferFeesRewardsAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx := signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(2), Payload: &TransferPayload{To: recipient, Amount: assetcap.Units(30)}})
+	tx := signed(t, e, key, Transaction{Nonce: 1, MaxFee: assetcap.Units(2), Call: TransferCall(recipient, assetcap.Units(30))})
 	result, err := e.Execute(ctx, modeltest.Reader(state), []core.Transaction{tx})
 	if err != nil {
 		t.Fatal(err)
@@ -32,7 +32,7 @@ func TestTransferFeesRewardsAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if balance, _ := Balance(ctx, modeltest.Reader(next), sender); balance != assetcap.Units(68) {
+	if balance, _ := Balance(ctx, modeltest.Reader(next), sender); balance != assetcap.Units(69) {
 		t.Fatal(balance)
 	}
 	if balance, _ := Balance(ctx, modeltest.Reader(next), recipient); balance != assetcap.Units(30) {
@@ -42,7 +42,7 @@ func TestTransferFeesRewardsAndReplay(t *testing.T) {
 		t.Fatal("parent mutated")
 	}
 	fees, err := asset.Fees(result)
-	if err != nil || fees != assetcap.Units(2) {
+	if err != nil || fees != assetcap.Units(1) {
 		t.Fatal(fees, err)
 	}
 	minted, err := e.Credit(ctx, modeltest.Reader(next), assetcap.Mint{ID: "reward", To: miner, Amount: fees})
@@ -53,7 +53,7 @@ func TestTransferFeesRewardsAndReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if balance, _ := Balance(ctx, modeltest.Reader(next), miner); balance != assetcap.Units(2) {
+	if balance, _ := Balance(ctx, modeltest.Reader(next), miner); balance != assetcap.Units(1) {
 		t.Fatal(balance)
 	}
 	if _, err := e.Execute(ctx, modeltest.Reader(next), []core.Transaction{tx}); !errors.Is(err, core.ErrInvalidTransaction) {
@@ -99,7 +99,7 @@ func TestSelfTransferAndInvalidStateTransitions(t *testing.T) {
 	owner := asset.AddressOf(key.Public().(ed25519.PublicKey))
 	e := testEngine(t, "self", assetcap.Allocation{Address: owner, Amount: assetcap.Units(100)})
 	state, _ := e.Genesis(ctx)
-	raw := Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(3), Payload: &TransferPayload{To: owner, Amount: assetcap.Units(50)}}
+	raw := Transaction{Nonce: 1, MaxFee: assetcap.Units(3), Call: TransferCall(owner, assetcap.Units(50))}
 	tx := signed(t, e, key, raw)
 	result, err := e.Execute(ctx, modeltest.Reader(state), []core.Transaction{tx})
 	if err != nil {
@@ -109,17 +109,17 @@ func TestSelfTransferAndInvalidStateTransitions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if balance, _ := Balance(ctx, modeltest.Reader(next), owner); balance != assetcap.Units(97) {
+	if balance, _ := Balance(ctx, modeltest.Reader(next), owner); balance != assetcap.Units(99) {
 		t.Fatal("self transfer changed principal", balance)
 	}
 	raw.Nonce = 2
-	raw.Payload.(*TransferPayload).Amount = assetcap.Units(100)
+	raw.Call = TransferCall(owner, assetcap.Units(100))
 	unfunded := signed(t, e, key, raw)
 	if _, err := e.Execute(ctx, modeltest.Reader(next), []core.Transaction{unfunded}); !errors.Is(err, core.ErrDeferredTransaction) {
 		t.Fatal("insufficient funds accepted", err)
 	}
 	raw.Nonce = 3
-	raw.Payload.(*TransferPayload).Amount = assetcap.Units(1)
+	raw.Call = TransferCall(owner, assetcap.Units(1))
 	gap := signed(t, e, key, raw)
 	if _, err := e.Execute(ctx, modeltest.Reader(next), []core.Transaction{gap}); !errors.Is(err, core.ErrDeferredTransaction) {
 		t.Fatal("nonce gap accepted", err)
@@ -128,9 +128,9 @@ func TestSelfTransferAndInvalidStateTransitions(t *testing.T) {
 	if err := other.ValidateTransaction(ctx, tx); !errors.Is(err, core.ErrInvalidTransaction) {
 		t.Fatal("cross network tx accepted")
 	}
-	raw.Payload.(*TransferPayload).Amount = assetcap.MaxAmount
-	raw.Fee = assetcap.Units(1)
-	if _, err := sign(e, key, raw); err == nil {
+	raw.Call = TransferCall(owner, assetcap.MaxAmount)
+	raw.MaxFee = assetcap.Units(1)
+	if _, err := e.CheckAdmission(ctx, modeltest.Reader(next), signed(t, e, key, raw), nil); err == nil {
 		t.Fatal("overflow accepted")
 	}
 }
@@ -145,7 +145,7 @@ func TestBatchReceiptOrderAndFailureIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	transfer := func(n uint64) core.Transaction {
-		return signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: n, Fee: assetcap.Units(n), Payload: &TransferPayload{To: assetcap.Address{1}, Amount: assetcap.Units(10)}})
+		return signed(t, e, key, Transaction{Nonce: n, MaxFee: assetcap.Units(n), Call: TransferCall(assetcap.Address{1}, assetcap.Units(10))})
 	}
 	first, second, missing := transfer(1), transfer(2), transfer(3)
 	for _, tc := range []struct {
@@ -168,11 +168,15 @@ func TestBatchReceiptOrderAndFailureIsolation(t *testing.T) {
 	}
 	for i, r := range out.Receipts {
 		receipt, err := DecodeReceipt(r.Data)
-		if err != nil || r.TransactionID != txs[i].ID() || receipt.Status != StatusSuccess || receipt.Fee != assetcap.Units(uint64(i+1)) {
+		if err != nil || r.TransactionID != txs[i].ID() || receipt.Status != StatusSuccess || receipt.Fee != assetcap.Units(1) {
 			t.Fatalf("receipt %d: %+v %v", i, r, err)
 		}
 	}
-	if fees, err := asset.Fees(out); err != nil || fees != assetcap.Units(3) {
+	if fees, err := asset.Fees(out); err != nil || fees != assetcap.Units(2) {
 		t.Fatalf("fees %v: %v", fees, err)
+	}
+	out.Receipts[0].Data[0] ^= 0xff
+	if _, err := DecodeReceipt(out.Receipts[1].Data); err != nil {
+		t.Fatalf("receipt buffers alias: %v", err)
 	}
 }

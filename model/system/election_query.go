@@ -41,7 +41,9 @@ func (e *Engine) ElectionEnabled() bool { return e.election() != nil }
 
 // Election returns the shard's election state.
 func (e *Engine) Election(ctx context.Context, s core.StateReader) (any, error) {
-	st := view.New(s)
+	return e.electionView(ctx, readFrame{view.New(s), Election, &readMeter{limit: QueryBudget}})
+}
+func (e *Engine) electionView(ctx context.Context, st readFrame) (any, error) {
 	out := ElectionView{Config: *e.election()}
 	var err error
 	rows, err := readRanking(ctx, st)
@@ -50,7 +52,7 @@ func (e *Engine) Election(ctx context.Context, s core.StateReader) (any, error) 
 	}
 	n := min(len(rows), int(out.Config.Seats))
 	out.TopN, out.Reserves = rows[:n:n], rows[n:]
-	if out.Governed, err = shardcap.ReadGoverned(ctx, st.Get); err != nil {
+	if out.Governed, err = st.roster(ctx); err != nil {
 		return nil, err
 	}
 	cands, err := readCandidates(ctx, st)
@@ -91,7 +93,7 @@ func (e *Engine) Election(ctx context.Context, s core.StateReader) (any, error) 
 	if out.Flow, err = readFlow(ctx, st); err != nil {
 		return nil, err
 	}
-	out.Supply, err = ReadSupply(ctx, s)
+	out.Supply, err = st.supply(ctx)
 	return out, err
 }
 

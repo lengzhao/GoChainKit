@@ -8,6 +8,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"testing"
+	"time"
 
 	_ "github.com/lengzhao/GoChainKit/api"
 	_ "github.com/lengzhao/GoChainKit/api/height"
@@ -24,6 +32,7 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
+	"github.com/lengzhao/GoChainKit/common/asset"
 	_ "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
 	_ "github.com/lengzhao/GoChainKit/keystore"
@@ -32,28 +41,15 @@ import (
 	_ "github.com/lengzhao/GoChainKit/keystore/signer"
 	_ "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/model/account"
-	"github.com/lengzhao/GoChainKit/node/assembly"
-	"github.com/lengzhao/GoChainKit/tests/testprotocol"
-
-	"github.com/lengzhao/GoChainKit/common/asset"
 	_ "github.com/lengzhao/GoChainKit/model/bitcoin"
 	_ "github.com/lengzhao/GoChainKit/model/evm"
 	"github.com/lengzhao/GoChainKit/model/utxo"
-
-	"io"
-	"net/http"
-	"os"
-	"path/filepath"
-	"runtime"
-	"sync"
-	"testing"
-	"time"
-
 	_ "github.com/lengzhao/GoChainKit/network"
 	_ "github.com/lengzhao/GoChainKit/network/identity"
 	_ "github.com/lengzhao/GoChainKit/network/router"
 	_ "github.com/lengzhao/GoChainKit/node"
 	_ "github.com/lengzhao/GoChainKit/node/application"
+	"github.com/lengzhao/GoChainKit/node/assembly"
 	_ "github.com/lengzhao/GoChainKit/node/capabilities"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/poa"
@@ -68,6 +64,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/storage/archive"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
 	_ "github.com/lengzhao/GoChainKit/storage/journal"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/pluginkit/config"
 )
@@ -302,7 +299,7 @@ func TestAPIModelTransfersAndSnapshots(t *testing.T) {
 				if initial["balance"] != "18014398509481984" || initial["nonce"] != "0" {
 					t.Fatal("precision lost", initial)
 				}
-				tx = accountTx(t, p.(modelcap.Provider).ExecutionModel().(*account.Engine), key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{To: recipient, Amount: assetcap.Units(25)}})
+				tx = accountTx(t, p.(modelcap.Provider).ExecutionModel().(*account.Engine), key, account.Transaction{MaxFee: assetcap.Units(1), Nonce: 1, Call: account.TransferCall(recipient, assetcap.Units(25))})
 			} else {
 				engine := p.(modelcap.Provider).ExecutionModel().(*utxo.Engine)
 				oldPoint = engine.GenesisOutpoints()[0]
@@ -329,7 +326,7 @@ func TestAPIModelTransfersAndSnapshots(t *testing.T) {
 						t.Fatal(v)
 					}
 					v = apiCall(t, url+"/v1/accounts/"+hex.EncodeToString(sender[:]), "GET", nil, 200)
-					if v["balance"] != "18014398509481959" || v["nonce"] != "1" {
+					if v["balance"] != "18014398509481958" || v["nonce"] != "1" {
 						t.Fatal(v)
 					}
 					v = apiCall(t, url+"/v1/accounts/"+hex.EncodeToString(sender[:])+"?at="+genesis, "GET", nil, 200)

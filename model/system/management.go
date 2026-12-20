@@ -12,14 +12,11 @@ import (
 	"math/bits"
 	"slices"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
-	"github.com/lengzhao/GoChainKit/model/execution"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
-	"github.com/lengzhao/GoChainKit/common/asset"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/model/execution"
 )
 
 // Root shard management contract (2026-12-16-architecture.md §4 创建分片).
@@ -227,58 +224,40 @@ func (e *Engine) checkManagementKind(t Invocation) error {
 }
 
 // createShard executes one creation request on the root at global slot.
-func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction, t Invocation, rule FeeRule, b *shardcap.Block) ([]byte, assetcap.Amount, assetcap.Amount, error) {
-	reject := func(d core.TransactionDisposition, f string, a ...any) ([]byte, assetcap.Amount, assetcap.Amount, error) {
-		return nil, assetcap.Amount{}, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
+func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction, t Invocation, b *shardcap.Block) ([]byte, assetcap.Amount, error) {
+	reject := func(d core.TransactionDisposition, f string, a ...any) ([]byte, assetcap.Amount, error) {
+		return nil, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
 	}
 	if b == nil {
 		return reject(core.TransactionRejected, "shard creation outside a sharded root block")
 	}
-	sender := asset.AddressOf(t.PublicKey)
-	balance, nonce, err := execution.Read(ctx, st, sender)
-	if err != nil {
-		return nil, assetcap.Amount{}, assetcap.Amount{}, err
-	}
-	if nonce == ^uint64(0) || t.Nonce <= nonce {
-		return reject(core.TransactionRejected, "nonce already consumed")
-	}
-	if t.Nonce != nonce+1 {
-		return reject(core.TransactionDeferred, "nonce predecessor missing")
-	}
-	if err := t.CheckFee(rule); err != nil {
-		return reject(core.TransactionRejected, "%v", err)
-	}
+	sender := t.Sender()
 	if err := e.checkCreate(ctx, st, t.Amount(), t.Creation(), b.Slot); err != nil {
 		return reject(core.TransactionRejected, "%w", err)
-	}
-	cost, _ := t.Cost()
-	left, err := balance.Sub(cost)
-	if err != nil {
-		return reject(core.TransactionDeferred, "insufficient balance")
 	}
 	c := t.Creation()
 	id, _ := c.Child()
 	topo, err := readTopology(ctx, st)
 	if err != nil {
-		return nil, assetcap.Amount{}, assetcap.Amount{}, err
+		return nil, assetcap.Amount{}, err
 	}
 	topo[id] = c.Activation
 	r := shardcap.Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Members: c.clone().Members, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
 	data, err := wirecodec.Marshal(r)
 	if err != nil {
-		return nil, assetcap.Amount{}, assetcap.Amount{}, err
+		return nil, assetcap.Amount{}, err
 	}
-	writes := map[string][]byte{execution.Key(sender): execution.EncodeAccount(left, t.Nonce), registryKey(id): data, topologyKey: encodeTopology(topo)}
+	writes := map[string][]byte{registryKey(id): data, topologyKey: encodeTopology(topo)}
 	for _, mem := range c.Members {
 		writes[memberKeyIndex+string(mem.Key)] = binary.BigEndian.AppendUint64(nil, id)
 	}
 	for _, k := range slices.Sorted(maps.Keys(writes)) {
 		if err := st.Set(ctx, k, writes[k]); err != nil {
-			return nil, assetcap.Amount{}, assetcap.Amount{}, err
+			return nil, assetcap.Amount{}, err
 		}
 	}
 	// Fee and creation amount are both burned.
-	return binary.BigEndian.AppendUint64(nil, id), t.Fee, t.Amount(), nil
+	return binary.BigEndian.AppendUint64(nil, id), t.Amount(), nil
 }
 
 // ErrShardExists reports a creation request for a registered ID.
@@ -290,7 +269,7 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 	if c == nil {
 		return fmt.Errorf("shard creation payload required")
 	}
-	fee, err := m.createFee(ctx, g)
+	fee, err := governanceFee(ctx, m, g)
 	if err != nil {
 		return err
 	}
@@ -409,5 +388,13 @@ func (e *Engine) ShardRegistry(ctx context.Context, s core.StateReader) ([]shard
 	if r == nil {
 		r = []shardcap.Registration{}
 	}
+	return r, err
+}
+
+var managerMethods = map[string]definition{"CreateShard": define[CreatePayload](4, runManager), "GetCreateFee": define[noArgs](1, runRead), "GetShard": define[uint64](2, runRead), "ListShards": define[noArgs](3, runRead)}
+
+func runManager(ctx context.Context, e *Engine, c *execution.Context, t Invocation, r execution.Result) (execution.Result, error) {
+	var err error
+	r.Receipt.Output, r.Burn, err = e.createShard(ctx, c.Store, c.Tx, t, c.Block)
 	return r, err
 }

@@ -10,16 +10,14 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	cmodel "github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
@@ -405,7 +403,7 @@ func (n *treeNet) send(src, dst, amount uint64) core.Transaction {
 	n.t.Helper()
 	n.nonces[src]++
 	c := n.shards[src]
-	raw := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(src), Nonce: n.nonces[src], Fee: assetcap.Units(1), Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: dst, To: n.user.addr, Amount: assetcap.Units(amount)})}
+	raw := account.Transaction{Shard: account.ShardID(src), Nonce: n.nonces[src], MaxFee: assetcap.Units(1), Call: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: dst, To: n.user.addr, Amount: assetcap.Units(amount)})}
 	var node *clusterNode
 	for _, x := range c.nodes {
 		if x.online {
@@ -414,6 +412,9 @@ func (n *treeNet) send(src, dst, amount uint64) core.Transaction {
 		}
 	}
 	chain := node.p.ExecutionModel().(*account.Engine).Chain()
+	if v, ok := raw.Native(); ok {
+		raw.Allowance = v.Principal()
+	}
 	if e := raw.Sign(n.ctx, suite.Key(n.user.key), chain); e != nil {
 		n.t.Fatal(e)
 	}

@@ -16,34 +16,27 @@ func TestMinimumFeeMatchesAdmission(t *testing.T) {
 		tx             Transaction
 		override, want uint64
 	}{
-		{"transfer", Transaction{Kind: KindTransfer}, 0, 3},
-		{"deploy", Transaction{Kind: KindDeploy, Payload: &DeployPayload{GasLimit: 11}}, 0, 55},
-		{"call", Transaction{Kind: KindCall, Payload: &CallPayload{GasLimit: 11}}, 0, 55},
-		{"override", Transaction{Kind: KindCall, Payload: &CallPayload{GasLimit: 11}}, 2, 22},
-		{"native local", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Delegate", system.DelegatePayload{})}, 0, 3},
-		{"native routed", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Delegate", system.DelegatePayload{ToShard: &dst})}, 0, 7},
+		{"transfer", Transaction{Call: Call{GasLimit: 1}}, 0, 5},
+		{"deploy", Transaction{Call: Call{GasLimit: 11}}, 0, 55},
+		{"call", Transaction{Call: Call{GasLimit: 11}}, 0, 55},
+		{"override", Transaction{Call: Call{GasLimit: 11}}, 2, 22},
+		{"native local", Transaction{Call: system.Election.MustCall("Delegate", system.DelegatePayload{})}, 0, 10},
+		{"native routed", Transaction{Call: system.Election.MustCall("Delegate", system.DelegatePayload{ToShard: &dst})}, 0, 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rule := FeeRule{Transfer: u(3), CrossTransfer: u(7), GasPrice: u(tc.override)}
+			rule := FeeRule{GasPrice: u(tc.override)}
 			tx := tc.tx
 			got, err := MinimumFee(tx, rule, e.contracts.gas.GasPrice)
 			if err != nil || got != u(tc.want) {
 				t.Fatalf("quote %v, %v", got, err)
 			}
-			var prepared *system.Invocation
-			tx.Fee = got
-			if call, ok := tx.Native(); ok {
-				prepared = &call
-			}
-			if err := e.checkFee(tx, prepared, rule); err != nil {
+			tx.MaxFee = got
+			if err := e.checkFee(tx, rule); err != nil {
 				t.Fatal(err)
 			}
 			if tc.want > 0 {
-				tx.Fee = u(tc.want - 1)
-				if call, ok := tx.Native(); ok {
-					prepared = &call
-				}
-				if e.checkFee(tx, prepared, rule) == nil {
+				tx.MaxFee = u(tc.want - 1)
+				if e.checkFee(tx, rule) == nil {
 					t.Fatal("accepted underpayment")
 				}
 			}
@@ -54,10 +47,10 @@ func TestMinimumFeeMatchesAdmission(t *testing.T) {
 func TestMinimumFeeRejectsInvalidInput(t *testing.T) {
 	rule := FeeRule{GasPrice: assetcap.AmountFromParts(2, 0)}
 	for _, tx := range []Transaction{
-		{Kind: 255},
-		{Kind: KindCall, Payload: (*CallPayload)(nil)},
-		{Kind: KindDeploy, Payload: &DeployPayload{GasLimit: ^uint64(0)}},
-		{Kind: KindCall, Payload: &CallPayload{Contract: system.Election.Address(), Input: []byte{0xff}}},
+		{Call: Call{}},
+		{Call: Call{}},
+		{Call: Call{GasLimit: ^uint64(0)}},
+		{Call: Call{Contract: system.Election.Address(), Method: "Call", Args: []byte{0xff}}},
 	} {
 		if _, err := MinimumFee(tx, rule, assetcap.Units(1)); err == nil {
 			t.Fatalf("quoted invalid transaction %+v", tx)

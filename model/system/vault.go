@@ -8,7 +8,6 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
-	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/execution"
 )
@@ -108,11 +107,10 @@ func (t Invocation) checkVaultShape() error {
 	return nil
 }
 
-// vaultOp executes one vault transaction: like a transfer it consumes the
-// next nonce and pays Fee. moved is the principal sent to another shard.
-func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t Invocation, rule FeeRule, b *shardcap.Block, outbound *execution.Sender) (receipt []byte, fee, moved assetcap.Amount, err error) {
-	reject := func(d core.TransactionDisposition, f string, a ...any) ([]byte, assetcap.Amount, assetcap.Amount, error) {
-		return nil, assetcap.Amount{}, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
+// vaultOp runs after reservation and collection. moved is the principal sent to another shard.
+func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t Invocation, b *shardcap.Block, outbound *execution.Sender) (receipt []byte, moved assetcap.Amount, err error) {
+	reject := func(d core.TransactionDisposition, f string, a ...any) ([]byte, assetcap.Amount, error) {
+		return nil, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf(f, a...)}
 	}
 	cfg := e.election()
 	if cfg == nil && !t.routed() {
@@ -121,25 +119,7 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t I
 	if b == nil {
 		return reject(core.TransactionRejected, "vault transactions execute in sharded blocks only")
 	}
-	sender := asset.AddressOf(t.PublicKey)
-	balance, nonce, err := execution.Read(ctx, st, sender)
-	if err != nil {
-		return nil, assetcap.Amount{}, assetcap.Amount{}, err
-	}
-	if nonce == ^uint64(0) || t.Nonce <= nonce {
-		return reject(core.TransactionRejected, "nonce already consumed")
-	}
-	if t.Nonce != nonce+1 {
-		return reject(core.TransactionDeferred, "nonce predecessor missing")
-	}
-	if err := t.CheckFee(rule); err != nil {
-		return reject(core.TransactionRejected, "%v", err)
-	}
-	cost, _ := t.Cost()
-	left, err := balance.Sub(cost)
-	if err != nil {
-		return reject(core.TransactionDeferred, "insufficient balance")
-	}
+	sender := t.Sender()
 	// Routed deposits return the outbound message ID.
 	var data []byte
 	if t.routed() {
@@ -160,7 +140,7 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t I
 		moved = t.Amount()
 	} else {
 		switch t.Method {
-		case "RegisterCandidate":
+		case "Register":
 			m, err := e.register(ctx, st, sender, t.Args.(*CandidatePayload).Candidate.Member, t.Amount(), b.Slot)
 			if err != nil {
 				return reject(core.TransactionRejected, "%v", err)
@@ -183,21 +163,21 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t I
 			if err != nil {
 				return reject(core.TransactionRejected, "%v", err)
 			}
-			if left, err = left.Add(y); err != nil {
-				return reject(core.TransactionRejected, "balance overflow")
+			if err := releaseVault(ctx, st, sender, y); err != nil {
+				return nil, assetcap.Amount{}, err
 			}
 			data = y.Bytes()
 		case "Resign":
 			c, ok, err := readCandidate(ctx, st, sender)
 			if err != nil {
-				return nil, assetcap.Amount{}, assetcap.Amount{}, err
+				return nil, assetcap.Amount{}, err
 			}
 			if !ok || c.Resigned != 0 {
 				return reject(core.TransactionRejected, "sender is not a standing candidate")
 			}
 			c.Resigned = b.Slot
 			if err := st.Set(ctx, candidateKey(sender), c.encode()); err != nil {
-				return nil, assetcap.Amount{}, assetcap.Amount{}, err
+				return nil, assetcap.Amount{}, err
 			}
 		}
 		target := t.Target()
@@ -205,11 +185,17 @@ func (e *Engine) vaultOp(ctx context.Context, st store, tx core.Transaction, t I
 			target = sender
 		}
 		if err := e.updateRanking(ctx, st, target); err != nil {
-			return nil, assetcap.Amount{}, assetcap.Amount{}, err
+			return nil, assetcap.Amount{}, err
 		}
 	}
-	if err := st.Set(ctx, execution.Key(sender), execution.EncodeAccount(left, t.Nonce)); err != nil {
-		return nil, assetcap.Amount{}, assetcap.Amount{}, err
-	}
-	return data, t.Fee, moved, nil
+	return data, moved, nil
+}
+
+var electionMethods = map[string]definition{"GetElection": define[noArgs](4, runRead), "GetTopN": define[noArgs](2, runRead), "Register": define[CandidatePayload](4, runElection), "Delegate": define[DelegatePayload](2, runElection), "Unbond": define[UnbondPayload](2, runElection), "Redeem": define[RedeemPayload](2, runElection), "Resign": define[struct{}](2, runElection)}
+
+func runElection(ctx context.Context, e *Engine, c *execution.Context, t Invocation, r execution.Result) (execution.Result, error) {
+	st := c.Store
+	var err error
+	r.Receipt.Output, r.Out, err = e.vaultOp(ctx, st, c.Tx, t, c.Block, c.Outbound)
+	return r, err
 }

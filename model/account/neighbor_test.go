@@ -7,15 +7,13 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/model/execution"
-
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	"github.com/lengzhao/GoChainKit/model/execution"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
@@ -94,7 +92,7 @@ func TestNeighborCreditsBeforeTransactions(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	addr := assetcap.Address(Transaction{}.withKey(key).Sender())
 	e, env := neighborEngine(t, 2, 10, nil, assetcap.Allocation{Address: addr, Amount: assetcap.Units(3)})
-	spend := signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(1), Payload: &TransferPayload{To: assetcap.Address{9}, Amount: assetcap.Units(10)}})
+	spend := signed(t, e, key, Transaction{Nonce: 1, MaxFee: assetcap.Units(1), Call: TransferCall(assetcap.Address{9}, assetcap.Units(10))})
 	if _, err := e.ExecuteInContext(ctx, genesisOf(t, e), []core.Transaction{spend}, env); !is(err, core.TransactionDeferred) {
 		t.Fatalf("spend without credit: %v", err)
 	}
@@ -129,9 +127,9 @@ func TestNeighborOutbound(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	addr := assetcap.Address(Transaction{}.withKey(key).Sender())
-	e, env := neighborEngine(t, 2, 10, FeeTable{{CrossTransfer: assetcap.Units(2)}}, assetcap.Allocation{Address: addr, Amount: assetcap.Units(100)})
+	e, env := neighborEngine(t, 2, 10, FeeTable{{GasPrice: assetcap.Units(2)}}, assetcap.Allocation{Address: addr, Amount: assetcap.Units(100)})
 	x := func(nonce uint64, dst uint64, fee uint64) core.Transaction {
-		return signed(t, e, key, Transaction{Kind: KindCall, Nonce: nonce, Fee: assetcap.Units(fee), Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: dst, To: addr, Amount: assetcap.Units(5)})})
+		return signed(t, e, key, Transaction{Nonce: nonce, MaxFee: assetcap.Units(fee), Call: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: dst, To: addr, Amount: assetcap.Units(5)})})
 	}
 	tr, err := e.ExecuteInContext(ctx, genesisOf(t, e), []core.Transaction{x(1, 1, 2), x(2, 4, 2)}, env)
 	if err != nil {
@@ -188,9 +186,9 @@ func TestFeeTableByHeight(t *testing.T) {
 	ctx := context.Background()
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	addr := assetcap.Address(Transaction{}.withKey(key).Sender())
-	fees := FeeTable{{Transfer: assetcap.Units(5)}, {From: 20, Transfer: assetcap.Units(9)}}
+	fees := FeeTable{{GasPrice: assetcap.Units(5)}, {From: 20, GasPrice: assetcap.Units(9)}}
 	e, env := neighborEngine(t, 2, 0, fees, assetcap.Allocation{Address: addr, Amount: assetcap.Units(100)})
-	tx := signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: 1, Fee: assetcap.Units(5), Payload: &TransferPayload{To: assetcap.Address{9}, Amount: assetcap.Units(1)}})
+	tx := signed(t, e, key, Transaction{Nonce: 1, MaxFee: assetcap.Units(5), Call: TransferCall(assetcap.Address{9}, assetcap.Units(1))})
 	state := genesisOf(t, e)
 	for h, want := range map[uint64]error{19: nil, 20: core.ErrInvalidTransaction} {
 		_, admit := e.CheckAdmission(ctx, state, tx, env.at(h))
@@ -208,7 +206,7 @@ func TestFeeTableByHeight(t *testing.T) {
 		}
 	}
 	// Fees are consensus rules: they enter the protocol version.
-	other, _ := neighborEngine(t, 2, 0, FeeTable{{Transfer: assetcap.Units(5)}, {From: 20, Transfer: assetcap.Units(10)}})
+	other, _ := neighborEngine(t, 2, 0, FeeTable{{GasPrice: assetcap.Units(5)}, {From: 20, GasPrice: assetcap.Units(10)}})
 	if e.Protocol() == other.Protocol() {
 		t.Fatal("fee table not bound")
 	}

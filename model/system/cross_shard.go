@@ -70,28 +70,7 @@ func (e *Engine) transfer(ctx context.Context, c *execution.Context, t Invocatio
 	reject := func(d core.TransactionDisposition, cause error) (execution.Result, error) {
 		return execution.Result{}, &core.TransactionError{TransactionID: c.TxID(), Disposition: d, Cause: cause}
 	}
-	if err = t.CheckFee(c.Rule); err != nil {
-		return reject(core.TransactionRejected, err)
-	}
 	from := c.Caller()
-	balance, nonce, err := execution.Read(ctx, c, from)
-	if err != nil {
-		return r, err
-	}
-	if t.Nonce <= nonce {
-		return reject(core.TransactionRejected, fmt.Errorf("nonce already consumed"))
-	}
-	if t.Nonce != nonce+1 {
-		return reject(core.TransactionDeferred, fmt.Errorf("nonce predecessor missing"))
-	}
-	cost, err := t.Cost()
-	if err != nil {
-		return reject(core.TransactionRejected, err)
-	}
-	left, err := balance.Sub(cost)
-	if err != nil {
-		return reject(core.TransactionDeferred, fmt.Errorf("insufficient balance"))
-	}
 	dst := *t.Destination()
 	args := shard.Transfer{From: from, To: t.Target(), Amount: t.Amount()}
 	m, err := CrossShard.send(c.Outbound, dst, Receive, args.Encode())
@@ -103,8 +82,8 @@ func (e *Engine) transfer(ctx context.Context, c *execution.Context, t Invocatio
 	}
 
 	r.Receipt.Output = m
-	r.Fee, r.Out = t.Fee, t.Amount()
-	return r, c.Set(ctx, execution.Key(from), execution.EncodeAccount(left, t.Nonce))
+	r.Out = t.Amount()
+	return r, nil
 }
 
 func (e *Engine) Deliver(ctx context.Context, st execution.Store, b *shard.Block, m shard.Envelope, call shard.Call) (asset.Amount, []byte, error) {
@@ -132,4 +111,12 @@ func (e *Engine) Deliver(ctx context.Context, st execution.Store, b *shard.Block
 		return p.Amount, nil, st.Set(ctx, execution.Key(p.To), execution.EncodeAccount(balance, nonce))
 	}
 	return zero, nil, fmt.Errorf("unsupported receiver")
+}
+
+var crossMethods = map[string]definition{"Transfer": define[TransferArgs](1, runCross)}
+
+func runCross(ctx context.Context, e *Engine, c *execution.Context, t Invocation, r execution.Result) (execution.Result, error) {
+	result, err := e.transfer(ctx, c, t)
+	result.Receipt.Contract = r.Receipt.Contract
+	return result, err
 }

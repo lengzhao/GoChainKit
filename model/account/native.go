@@ -9,26 +9,20 @@ import (
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/execution"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
-// vmExecution adapts the VM to the same per-call context and result as Go contracts.
-type vmExecution struct {
-	engine *Engine
-
-	gas   *uint64
-	cross *blockCross
-}
-
-func (v *vmExecution) Call(ctx context.Context, c *execution.Context, input []byte) (execution.Result, error) {
-	var r execution.Result
-	j, ok := c.Store.(capstate.Journal)
-	if !ok {
-		return r, fmt.Errorf("VM requires journal")
+func (e *Engine) invoke(ctx context.Context, c *execution.Context, input []byte, t *system.Invocation, bc *blockCross) (execution.Result, error) {
+	if t != nil {
+		return e.directory.prepared(ctx, c, t)
 	}
-	var err error
-	r.Receipt, r.Fee, err = v.engine.contracts.execute(ctx, v.engine, j, c, input, v.gas, v.cross)
-	return r, err
+	j, ok := c.Store.(capstate.Journal)
+	if !ok || e.contracts == nil {
+		return execution.Result{}, fmt.Errorf("contract journal unavailable")
+	}
+	return e.contracts.execute(ctx, j, c, input, bc)
 }
+
 func (e *Engine) ElectionEnabled() bool { return e.native.ElectionEnabled() }
 func (e *Engine) Election(ctx context.Context, s core.StateReader) (any, error) {
 	return e.native.Election(ctx, s)

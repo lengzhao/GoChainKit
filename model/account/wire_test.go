@@ -11,89 +11,45 @@ import (
 	"github.com/lengzhao/GoChainKit/tests/wiretest"
 )
 
-func TestWireTransactionPayloads(t *testing.T) {
-	for _, tt := range []struct {
-		tx   Transaction
-		want string
-	}{
-		{Transaction{Kind: KindDeploy, Shard: ShardID(2), Payload: &DeployPayload{Code: []byte{1}, GasLimit: 1}}, `"Kind":1,"Shard":2`},
-		{Transaction{Kind: KindTransfer, Shard: ShardID(2), Payload: &TransferPayload{Amount: asset.Units(9)}}, `"Kind":0,"Shard":2,"Nonce":0,"Fee":"0","Payload":{"To":`},
-		{Transaction{Kind: KindCall, Shard: ShardID(1), Payload: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: 5, Activation: 100, Burn: asset.Units(11)})}, `"Kind":2,"Shard":1`},
-	} {
-		raw, err := json.Marshal(tt.tx)
-		if err != nil || !bytes.Contains(raw, []byte(tt.want)) {
-			t.Fatalf("encode %s %v", raw, err)
+func TestWireCalls(t *testing.T) {
+	for _, c := range []Call{DeployCall([]byte{1}, 1), TransferCall(asset.Address{}, asset.Units(9)), system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: 5})} {
+		tx := Transaction{Shard: ShardID(1), Call: c}
+		raw, err := json.Marshal(tx)
+		if err != nil {
+			t.Fatal(err)
 		}
 		var back Transaction
-		if err = json.Unmarshal(raw, &back); err != nil || back.Kind != tt.tx.Kind {
-			t.Fatalf("decode %+v %v", back, err)
+		if err = json.Unmarshal(raw, &back); err != nil || back.Method != c.Method {
+			t.Fatalf("%s %v", raw, err)
 		}
-		again, err := json.Marshal(back)
-		if err != nil || !bytes.Equal(raw, again) {
-			t.Fatal("unstable payload")
-		}
-		for _, bad := range [][]byte{
-			bytes.Replace(raw, []byte(`"Version":9`), []byte(`"Version":6`), 1),
-			bytes.Replace(raw, []byte(`"Payload":{`), []byte(`"Payload":{"Unused":1,`), 1),
-			bytes.Replace(raw, []byte(`"Payload":{`), []byte(`"Code":"AQ==","Payload":{`), 1),
-		} {
-			if json.Unmarshal(bad, &back) == nil {
-				t.Fatalf("accepted %s", bad)
-			}
-		}
-	}
-}
-
-// Fields belonging to a different payload must not survive wire decoding.
-func TestPayloadFieldIsolation(t *testing.T) {
-	for _, tt := range []struct {
-		tx    Transaction
-		extra []string
-	}{
-		{Transaction{Kind: KindTransfer, Payload: &TransferPayload{Amount: asset.Units(1)}}, []string{"GasLimit", "Shares", "Vote", "Create", "Op"}},
-		{Transaction{Kind: KindDeploy, Payload: &DeployPayload{Code: []byte{1}, GasLimit: 1}}, []string{"To", "Input", "ToShard", "Contract"}},
-		{Transaction{Kind: KindCall, Payload: &CallPayload{Contract: asset.Address{2}, Input: []byte{1}, GasLimit: 1}}, []string{"Amount", "Code", "ToShard", "DstShard", "Candidate", "Op"}},
-	} {
-		raw, err := json.Marshal(tt.tx)
+		body, err := wirecodec.Marshal(tx)
 		if err != nil {
 			t.Fatal(err)
 		}
-		var decoded Transaction
-		if err = json.Unmarshal(raw, &decoded); err != nil {
+		if err = wirecodec.Unmarshal(body, &back); err != nil || back.Method != c.Method {
 			t.Fatal(err)
 		}
-		body, err := wirecodec.Marshal(tt.tx)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err = wirecodec.Unmarshal(body, &decoded); err != nil {
-			t.Fatal(err)
-		}
-		for _, invalid := range [][]byte{raw, append(bytes.Clone(body), 0), wiretest.Edit(t, body, 8, "Version")} {
+		for _, invalid := range [][]byte{raw, append(bytes.Clone(body), 0), wiretest.Edit(t, body, 9, "Version"), wiretest.Edit(t, body, 1, "Kind")} {
 			if _, err = decodeBinaryBody(invalid); err == nil {
-				t.Fatal("accepted JSON, trailing data or old version")
+				t.Fatal("accepted malformed or legacy transaction")
 			}
 		}
-		for _, field := range tt.extra {
-			if _, err = decodeBinaryBody(wiretest.Edit(t, body, 1, "Payload", field)); err == nil {
-				t.Fatalf("binary kind %d accepted %s", tt.tx.Kind, field)
-			}
-			bad := bytes.Replace(raw, []byte(`"Payload":{`), []byte(`"Payload":{"`+field+`":1,`), 1)
-			if json.Unmarshal(bad, &decoded) == nil {
-				t.Fatalf("kind %d accepted %s", tt.tx.Kind, field)
+		for _, field := range []string{"Kind", "Payload", "Fee", "Value"} {
+			bad := bytes.Replace(raw, []byte("{"), []byte(`{"`+field+`":1,`), 1)
+			if json.Unmarshal(bad, &back) == nil {
+				t.Fatalf("accepted %s", field)
 			}
 		}
 	}
 }
-
 func TestPreparedOwnership(t *testing.T) {
-	v := Transaction{Kind: KindCall, Nonce: 1, Shard: ShardID(1), PublicKey: make([]byte, 32), Signature: make([]byte, 64), Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: 2, To: [32]byte{7}, Amount: asset.Units(4)})}
+	v := Transaction{Nonce: 1, Shard: ShardID(1), PublicKey: make([]byte, 32), Signature: make([]byte, 64), Call: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: 2, To: [32]byte{7}, Amount: asset.Units(4)})}
 	tx, err := Wrap(v, "chain")
 	if err != nil {
 		t.Fatal(err)
 	}
 	p := tx.(*transaction)
-	if p.native == nil || p.cost != asset.Units(4) {
+	if p.native == nil || p.native.Amount() != asset.Units(4) {
 		t.Fatal("missing prepared call")
 	}
 	orig := bytes.Clone(p.encoded)
@@ -105,7 +61,7 @@ func TestPreparedOwnership(t *testing.T) {
 		copy.PublicKey[0]++
 		copy.Signature[0]++
 		*copy.Shard = 9
-		copy.Payload.(*CallPayload).Input[0]++
+		copy.Args[0]++
 	}
 	raw, err := new(Engine).EncodeTransaction(tx)
 	if err != nil {
@@ -128,7 +84,7 @@ func mustReceipt(t *testing.T, raw []byte) Receipt {
 }
 
 func TestDecodedTransactionOwnsCanonicalBytes(t *testing.T) {
-	tx := Transaction{Kind: KindTransfer, Nonce: 42, PublicKey: make([]byte, 32), Signature: make([]byte, 64), Payload: &TransferPayload{Amount: asset.Units(1)}}
+	tx := Transaction{Nonce: 42, PublicKey: make([]byte, 32), Signature: make([]byte, 64), Call: TransferCall([32]byte{}, asset.Units(1))}
 	raw, err := wirecodec.Marshal(tx)
 	if err != nil {
 		t.Fatal(err)

@@ -371,6 +371,14 @@ func (p *Protocol) QueryContext(ctx context.Context, history model.BlockHistory,
 		return nil, err
 	}
 	e := executionContext{candidate: b, history: executionHistory{chain: queryHistoryChain{history}, parent: anchor}, protocol: p}
+	if p.cfg.Shard != nil {
+		layout, slot, err := p.layoutAt(v.Header.Height)
+		if err != nil {
+			return nil, err
+		}
+		// Bind topology at the query anchor without consuming any messages.
+		e.block = &shardcap.Block{Layout: layout, Slot: slot}
+	}
 	if v.Header.Height > 0 {
 		e.parent, err = e.previous(ctx, b)
 		if err != nil {

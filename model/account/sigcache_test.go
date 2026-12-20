@@ -29,7 +29,7 @@ func TestVerifiedSignaturesAreCached(t *testing.T) {
 	v := &countingVerifier{}
 	e := bound(t, Config{Network: "sigcache", Signatures: v})
 	_, key, _ := ed25519.GenerateKey(rand.Reader)
-	tx := signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: 1, Payload: &TransferPayload{To: assetcap.Address{1}, Amount: assetcap.Units(1)}})
+	tx := signed(t, e, key, Transaction{Nonce: 1, Call: TransferCall(assetcap.Address{1}, assetcap.Units(1))})
 	for range 3 {
 		if err := e.ValidateTransaction(context.Background(), tx); err != nil {
 			t.Fatal(err)

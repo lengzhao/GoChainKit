@@ -2,9 +2,11 @@ package composed
 
 import (
 	"context"
-	"github.com/lengzhao/GoChainKit/cap/model"
-	"github.com/lengzhao/GoChainKit/core"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/cap/model"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/core"
 )
 
 type queryHistory struct{ nativeHistory }
@@ -37,5 +39,13 @@ func TestAnchoredQueryContext(t *testing.T) {
 	}
 	if c.(model.TimestampContext).Timestamp() != 123 {
 		t.Fatal("genesis timestamp lost")
+	}
+	p.cfg.Shard = &shardcap.Layout{Shard: 1, Delay: 3, Chains: shardcap.Table([]uint64{0, 0}, nil)}
+	c, err = p.QueryContext(ctx, h, b.ID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cb := c.(shardcap.BlockContext).ShardBlock(); cb == nil || cb.Layout.Shard != 1 || cb.Slot != 1 {
+		t.Fatalf("wrong shard context: %+v", cb)
 	}
 }

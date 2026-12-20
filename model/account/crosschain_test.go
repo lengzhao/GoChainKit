@@ -4,12 +4,11 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
@@ -19,6 +18,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/storage/journal"
 )
 
@@ -93,7 +93,7 @@ type shardChain struct {
 	slot   uint64
 }
 
-func newShard(t *testing.T, id uint64, gas account.GasSchedule) *shardChain {
+func newShard(t *testing.T, id uint64, gas account.GasSchedule, native ...account.GoContract) *shardChain {
 	t.Helper()
 	rt, err := contract.Open(context.Background(), contract.Config{CacheDir: t.TempDir(), Timeout: testTimeout})
 	if err != nil {
@@ -105,7 +105,7 @@ func newShard(t *testing.T, id uint64, gas account.GasSchedule) *shardChain {
 	e, err := newBoundEngine(account.Config{Network: account.ShardNetwork(xPlatform[:], id),
 		Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key.Public().(ed25519.PublicKey)), Amount: assetcap.Units(funds)}},
 		Shard:       &account.ShardConfig{Platform: xPlatform[:], ID: id},
-		Contracts:   &account.ContractConfig{Runtime: rt, Journals: journals, Gas: gas}})
+		Contracts:   &account.ContractConfig{Native: native, Runtime: rt, Journals: journals, Gas: gas}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +145,7 @@ func (c *shardChain) sign(tx account.Transaction) core.Transaction {
 
 func (c *shardChain) deploy(pkg []byte) core.Transaction {
 	code, _ := account.CompressCode(pkg)
-	return c.sign(account.Transaction{Kind: account.KindDeploy, Fee: assetcap.Units(11_000_000), Payload: &account.DeployPayload{Code: code, GasLimit: 11_000_000}})
+	return c.sign(account.Transaction{MaxFee: assetcap.Units(11_000_000), Call: account.DeployCall(code, 11_000_000)})
 }
 
 func (c *shardChain) call(address core.ID, fn string, args ...any) core.Transaction {
@@ -155,7 +155,7 @@ func (c *shardChain) call(address core.ID, fn string, args ...any) core.Transact
 		c.t.Fatal(err)
 	}
 	to, _ := account.ContractAddress(address)
-	return c.sign(account.Transaction{Kind: account.KindCall, Fee: assetcap.Units(2_000_000), Payload: &account.CallPayload{Contract: to, Input: in, GasLimit: 2_000_000}})
+	return c.sign(account.Transaction{MaxFee: assetcap.Units(2_000_000), Call: account.EncodedCall(to, in, 2_000_000)})
 }
 
 // run executes one block at the next slot and commits it.
@@ -395,5 +395,166 @@ func TestExplicitRemoteContract(t *testing.T) {
 	dst.run(msgs)
 	if got := dst.pongs(to); got != 10 {
 		t.Fatal("wrong remote result", got)
+	}
+}
+
+func TestShardQueryAndInboundGas(t *testing.T) {
+	id := system.SystemContract(8)
+	native := account.GoContract{ID: id, Version: "1", Methods: map[string]account.GoMethod{
+		"Spend": {Gas: 3, Run: func(g *account.GoContext, args []string) (string, error) {
+			if args[0] == "Exhaust" {
+				_ = g.Set("spent", []byte{1})
+				_ = g.Charge(^uint64(0))
+				return "ignored", nil
+			}
+			if args[0] == "Read" {
+				_, ok, err := g.Get("spent")
+				if ok {
+					t.Fatal("inbound write survived")
+				}
+				return "ok", err
+			}
+			if args[0] == "Large" {
+				_ = g.Charge(10000)
+			}
+			return "", errors.New("reject")
+		}},
+	}}
+	src, dst := newShard(t, 2, account.GasSchedule{}, native), newShard(t, 4, account.GasSchedule{}, native)
+	pkg := compile(t, `package contract
+import (
+ "github.com/lengzhao/GoChainKit/contract/crosschain"
+ "github.com/lengzhao/vm/contractapi"
+)
+func Where()uint64{if crosschain.IsNeighbor(4){return crosschain.ShardID()};return 0}
+func Send()(string,error){return crosschain.Send(4,"",200000,"Spend","Exhaust")}
+func Spend(s string)(string,error){return contractapi.CallAs[string]("go:8","Spend",s)}
+`)
+	addr, err := contract.Address(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []*shardChain{src, dst} {
+		c.run(nil, c.deploy(pkg))
+	}
+	a, _ := account.ContractAddress(addr)
+	in, _ := contract.EncodeCall("Where")
+	r, err := src.engine.QueryCall(t.Context(), core.NewMapState(src.state, ""), src.env(), account.EncodedCall(a, in, 200000))
+	var n uint64
+	if err != nil || r.Status != account.StatusSuccess || contract.DecodeOutput(r.Output, &n) != nil || n != 2 {
+		t.Errorf("query got %d %v %v", n, r.Status, err)
+	}
+	out, rs := src.run(nil, src.call(addr, "Spend", "Small"), src.call(addr, "Spend", "Large"), src.call(addr, "Send"))
+	if rs[0].Status != account.StatusRevert || rs[1].Status != account.StatusRevert || rs[1].GasUsed != rs[0].GasUsed+10000 {
+		t.Errorf("gas %d vs %d", rs[0].GasUsed, rs[1].GasUsed)
+	}
+	ms := sent(t, src.engine, out)
+	if len(ms) != 1 {
+		t.Fatal(rs)
+	}
+	dst.run(ms)
+	if got, ok := dst.result(ms[0]); !ok || got.Status != account.CallOutOfGas || got.GasUsed != 200000 {
+		t.Errorf("inbound %+v", got)
+	}
+	dst.run(nil, dst.call(addr, "Spend", "Read"))
+	fault := callEnvelope(2, 4, 98, 0, addr, "Spend", "Read")
+	_, err = dst.engine.ExecuteInContext(t.Context(), brokenNativeReader{core.NewMapState(dst.state, "")}, nil, dst.env(fault))
+	if !errors.Is(err, errNativeRead) {
+		t.Fatalf("inbound storage fault became a receipt: %v", err)
+	}
+}
+
+type brokenNativeReader struct{ core.StateReader }
+
+var errNativeRead = errors.New("native storage failure")
+
+func (r brokenNativeReader) Get(ctx context.Context, key []byte) ([]byte, error) {
+	if bytes.HasPrefix(key, []byte("contract/go/")) {
+		return nil, errNativeRead
+	}
+	return r.StateReader.Get(ctx, key)
+}
+
+func TestTypedNativeCalls(t *testing.T) {
+	a, b := system.SystemContract(8), system.SystemContract(9)
+	type request struct {
+		Amount assetcap.Amount
+		Owner  assetcap.Address
+	}
+	first := account.GoContract{ID: a, Version: "1", Methods: map[string]account.GoMethod{
+		"Run": account.TypedMethod(2, func(g *account.GoContext, n uint64) (uint64, error) {
+			v, err := account.CallAs[assetcap.Amount](g, b.Address(), "Echo", request{assetcap.Units(n), g.Address()})
+			if err != nil || v != assetcap.Units(n) {
+				return 0, errors.New("typed echo failed")
+			}
+			if _, err := account.CallAs[system.Supply](g, system.Treasury.Address(), "GetSupply"); err != nil {
+				return 0, err
+			}
+			return n, nil
+		}),
+		"Forward": account.TypedMethod(2, func(g *account.GoContext, n uint64) (uint64, error) {
+			_, err := account.CallAs[assetcap.Amount](g, system.Asset.Address(), "Collect", assetcap.Units(n))
+			if err != nil {
+				return 0, err
+			}
+			_, err = account.CallAs[[]byte](g, system.CrossShard.Address(), "Transfer", system.TransferArgs{Amount: assetcap.Units(n), To: b.Address(), DstShard: 4})
+			if n == 2 {
+				return 0, errors.New("rollback after sending")
+			}
+			return n, err
+		}),
+	}}
+	second := account.GoContract{ID: b, Version: "1", Methods: map[string]account.GoMethod{
+		"Echo": account.TypedMethod(4, func(g *account.GoContext, q request) (assetcap.Amount, error) {
+			if q.Owner != g.Caller() || g.Caller() != a.Address() {
+				return assetcap.Amount{}, errors.New("caller")
+			}
+			return q.Amount, nil
+		}),
+		"Double": account.TypedMethod(3, func(g *account.GoContext, n uint64) (uint64, error) { return 2 * n, nil }),
+	}}
+	src := newShard(t, 2, account.GasSchedule{}, first, second)
+	pkg := compile(t, `package contract
+import "github.com/lengzhao/vm/contractapi"
+func Relay(n uint64)(uint64,error){return contractapi.CallAs[uint64]("go:9","Double",n)}
+func Supply()([]byte,error){return contractapi.CallAs[[]byte]("go:3","GetSupply")}
+`)
+	addr, err := contract.Address(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src.run(nil, src.deploy(pkg))
+	_, rs := src.run(nil, src.call(account.ContractID(a.Address()), "Run", uint64(5)), src.call(addr, "Relay", uint64(8)), src.call(addr, "Supply"))
+	for i, want := range []uint64{5, 16} {
+		var n uint64
+		if rs[i].Status != account.StatusSuccess || contract.DecodeOutput(rs[i].Output, &n) != nil || n != want {
+			t.Fatal(i, rs[i], n)
+		}
+	}
+	var supply []byte
+	if rs[0].GasUsed != 7 || rs[2].Status != account.StatusSuccess || contract.DecodeOutput(rs[2].Output, &supply) != nil || len(supply) == 0 {
+		t.Fatal(rs[0], rs[2])
+	}
+	forward := func(n uint64) core.Transaction {
+		raw, err := contract.EncodeCall("Forward", n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return src.sign(account.Transaction{MaxFee: assetcap.Units(10), Allowance: assetcap.Units(n), Call: account.EncodedCall(a.Address(), raw, 10)})
+	}
+	out, rs := src.run(nil, forward(2), forward(3))
+	ms := sent(t, src.engine, out)
+	if rs[0].Status != account.StatusRevert || len(rs[0].Messages) != 0 || rs[1].Status != account.StatusSuccess || len(ms) != 1 {
+		t.Fatal(rs[0], rs[1], len(ms))
+	}
+	dst := newShard(t, 4, account.GasSchedule{})
+	dst.run(ms)
+	bal, err := account.Balance(t.Context(), core.NewMapState(dst.state, ""), b.Address())
+	if err != nil || bal != assetcap.Units(3) {
+		t.Fatal(bal, err)
+	}
+	flow, err := account.ReadSupply(t.Context(), core.NewMapState(src.state, ""))
+	if err != nil || flow.Out != assetcap.Units(3) {
+		t.Fatal(flow, err)
 	}
 }

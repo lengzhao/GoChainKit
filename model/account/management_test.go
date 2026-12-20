@@ -9,12 +9,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
@@ -59,7 +58,7 @@ func createReq(parent uint64, right bool, activation uint64, nonce uint64) Trans
 	if right {
 		child++
 	}
-	return Transaction{Kind: KindCall, Shard: ShardID(system.RootShard), Nonce: nonce, Fee: assetcap.Units(1), Payload: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: child, Activation: activation, Members: creationMembers(child, 4), Burn: assetcap.Units(testCreateFee)})}
+	return Transaction{Shard: ShardID(system.RootShard), Nonce: nonce, MaxFee: assetcap.Units(8), Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: child, Activation: activation, Members: creationMembers(child, 4), Burn: assetcap.Units(testCreateFee)})}
 }
 
 type mgmtFixture struct {
@@ -129,10 +128,10 @@ func TestCreateShardRegisters(t *testing.T) {
 	}
 	ctx := context.Background()
 	state := modeltest.Reader(f.state)
-	if a, _ := ReadAccount(ctx, state, f.addr); a.Balance != assetcap.Units(100*testCreateFee-testCreateFee-1) || a.Nonce != 1 {
+	if a, _ := ReadAccount(ctx, state, f.addr); a.Balance != assetcap.Units(100*testCreateFee-testCreateFee-8) || a.Nonce != 1 {
 		t.Fatalf("requester %+v", a)
 	}
-	if s, _ := ReadSupply(ctx, state); s.Burned != assetcap.Units(testCreateFee+1) || s.Out != assetcap.Units(0) {
+	if s, _ := ReadSupply(ctx, state); s.Burned != assetcap.Units(testCreateFee+8) || s.Out != assetcap.Units(0) {
 		t.Fatalf("supply %+v", s)
 	}
 	regs := f.registrations()
@@ -257,9 +256,9 @@ func TestCreateShardAuthority(t *testing.T) {
 	}
 	// Shape: payload only on its kind; no recipient.
 	for name, r := range map[string]Transaction{
-		"payload on transfer": {Kind: KindTransfer, Shard: ShardID(1), Nonce: 1, Payload: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: 5})},
-		"missing payload":     {Kind: KindCall, Shard: ShardID(1), Nonce: 1, Payload: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: 0, Burn: assetcap.Units(5)})},
-		"recipient":           {Kind: KindCall, Shard: ShardID(1), Nonce: 1, Payload: system.ShardManager.MustCall("CreateShard", map[string]int{"To": 1})},
+		"payload on transfer": {Shard: ShardID(1), Nonce: 1, Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: 5})},
+		"missing payload":     {Shard: ShardID(1), Nonce: 1, Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: 0, Burn: assetcap.Units(5)})},
+		"recipient":           {Shard: ShardID(1), Nonce: 1, Call: system.ShardManager.MustCall("CreateShard", map[string]int{"To": 1})},
 	} {
 		r.PublicKey = key.Public().(ed25519.PublicKey)
 		if _, err := r.SigningPayload(); err == nil {

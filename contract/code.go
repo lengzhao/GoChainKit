@@ -204,6 +204,16 @@ func (r *Runtime) Deploy(ctx context.Context, j capstate.Journal, pkg []byte) (c
 		}
 		return "", fmt.Errorf("%w: %v", ErrRejected, err)
 	}
+	if a.ABI == nil {
+		return "", fmt.Errorf("%w: missing ABI", ErrRejected)
+	}
+	var names []string
+	for _, fn := range a.ABI.Functions {
+		names = append(names, fn.Name)
+	}
+	if err := capcontract.CheckMethods(names); err != nil {
+		return "", fmt.Errorf("%w: %v", ErrRejected, err)
+	}
 	address, err := deployment.DeriveAddress(artifact.CodeDomain(), a.ManifestSHA256)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrRejected, err)

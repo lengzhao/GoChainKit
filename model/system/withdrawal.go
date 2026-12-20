@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
-	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 )
 
 // Ticket is one withdrawal request: Shares leave the vote at once and can be
@@ -82,7 +81,7 @@ func bondLocked(ctx context.Context, st getter, c assetcap.Address) (bool, error
 	if candidate.Resigned == 0 {
 		return true, nil
 	}
-	g, err := shardcap.ReadGoverned(ctx, st.Get)
+	g, err := readRoster(ctx, st)
 	if err != nil {
 		return false, err
 	}

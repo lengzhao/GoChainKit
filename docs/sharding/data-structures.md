@@ -2,7 +2,7 @@
 
 2026-12-19 · [正常路径设计](2026-12-19-normal-path.md) · [流程图](flows.md)
 
-本文描述由分片清单组装的节点使用的格式。**区块头 v3、账户模型 v10、账户交易 v9、分片布局 v5 一起启用。** 新格式改变创世绑定、区块 ID 和交易签名。节点和钱包需要同步更新，使用新网络和新数据目录。没有旧数据迁移或双读逻辑。通用单链、PoW 和其他独立的共识插件不使用分片头 v3。
+本文描述由分片清单组装的节点使用的格式。**区块头 v3、账户模型 v12、账户交易 v10、分片布局 v5 一起启用。** 新格式改变创世绑定、区块 ID 和交易签名。节点和钱包需要同步更新，使用新网络和新数据目录。没有旧数据迁移或双读逻辑。通用单链、PoW 和其他独立的共识插件不使用分片头 v3。
 
 下面把“写入”和“可推导”分开。交易根等承诺可以重算，仍要写入块头，以便不同节点比较执行结果。时间、下一跳等字段只需要在执行视图中出现。
 
@@ -53,43 +53,19 @@
 
 ## 2. 账户交易
 
-[账户交易](../../model/account/wire.go)在内存中仅保留下表除 Version 外的七个字段。签名、交易 ID、钱包和节点共用一套确定性 CBOR 编码。Kind 唯一决定 [Payload](../../model/execution/context.go) 的具体类型，分别为指向 TransferPayload、DeployPayload 或 CallPayload 的指针。系统方法参数仅在处理 Input 时解码，交易对象不保存 Op 或任何展开的业务参数。Payload 是包含确定性 CBOR 的字节串，仅选中一种业务结构。解码拒绝未知字段、错误版本及非规范编码。地址为 32 字节数组，金额与份额用 16 字节大端无符号整数编码，对外 JSON 使用十进制字符串；金额以最小单位表示，1 币等于 10¹⁸ 个最小单位。
+[Transaction](../../model/account/wire.go) 采用确定性 CBOR，JSON 仅作外部表示。嵌入的 Call 展开在交易顶层。
 
-| 公共字段 | 类型 | 用途及推导 |
-|---|---|---|
-| Version | uint8 | 固定 9，由编码器写入，解码时校验 |
-| Kind | uint8 | 选择唯一载荷类型。0 仅表示本片转账 |
-| Shard | uint64 | 签名绑定的执行分片，供网关路由。分片网络要求非零，普通单链允许省略或显式零 |
-| Nonce | uint64 | 付款账户交易序号。可从账户状态预测下一值，仍须签名绑定具体值 |
-| Fee | Amount | 用户授权的费用，合约交易预留该金额。实际扣费和退款从回执读取 |
-| Payload | 分类对象 | 具体参数见下表。不得夹带其他交易类型的可选字段 |
-| PublicKey | 字节串 | 账户验签公钥，当前 32 字节。Sender 为其 SHA-256 地址，不另传 From |
-| Signature | 字节串 | 账户签名，当前 64 字节。生成签名时省略此字段，完成签名后写入。所有交易都要签名 |
+| 字段 | 含义 |
+|---|---|
+| Version、Shard、Nonce | 版本 10、执行片与账户序号。非分片链省略 Shard |
+| Contract、Method、Args | 32 字节目标、1～16 个 ASCII 字母且首字母大写的方法名、二进制参数 |
+| GasLimit、MaxFee | 声明用量上限和总费用上限 |
+| Allowance | 仅本次直接目标可用的累计收款限额，默认零 |
+| PublicKey、Signature | 发送者公钥与签名 |
 
-| Kind | Payload 字段与用途 | 如何推导或校验 |
-|---|---|---|
-| 0 转账 | To 收款地址、Amount 金额 | 仅在 Shard 上执行，禁止出现 ToShard |
-| 1 部署 | Code 压缩合约包、GasLimit 执行上限 | 从规范代码包计算合约地址，预留地址不可部署 |
-| 2 调用 | Contract 目标地址、Input 参数字节、GasLimit 执行上限 | 从地址识别 VM 或 Go 原生合约。原生调用 GasLimit 为 0 |
+Asset.Transfer 的 Args 依次为 32 字节地址与 16 字节大端金额。ContractManager.Deploy 使用压缩代码包。其他系统方法使用类型化 CBOR 参数，VM 调用按 [ABI](../../contract/codec/input.go) 编码参数。方法名只在交易中出现一次。
 
-### 原生 Call 的 Input
-
-Input 内的 Method 选择函数，Args 是下表对应的参数对象。合约地址、方法和参数全部受签名保护。完整地址、权限、查询和示例见[系统合约设计](system-contracts.md)。
-
-| 合约方法 | Args 字段与用途 | 推导与校验 |
-|---|---|---|
-| ShardManager.CreateShard | ID 新片编号、Activation 激活槽、Members 初始有序成员、Burn 销毁额 | Parent = ID >> 1，Right = ID & 1。Members 每项含成员 ID 与公钥 Key。Fee 和 Burn 分开计算 |
-| Election.RegisterCandidate | Candidate.Member 出块身份与公钥、Candidate.Proof 出块密钥同意书、Stake 自有质押、可选 ToShard 目标邻片 | 金库归属签名账户，出块密钥签名独立于账户签名 |
-| CrossShard.Transfer | DstShard 目标片、To 收款地址、Amount 金额 | 发起人从签名推导，目标片须为直接邻片 |
-| Election.Delegate | ToShard 可选目标片、Candidate 候选人地址、Amount 本金 | 省略目标片时本地入金，指定其他片时发送投票消息。投票人从账户签名推导 |
-| Election.Unbond | Candidate 候选人地址、Shares 撤销份额 | 申请人从签名推导，份额与金额不能互换 |
-| Election.Redeem | Candidate 候选人地址、TicketID 票据编号 | 从票据和赎回时的金库净值计算支付金额 |
-| Election.Resign | 空对象 {} | 候选人由账户签名确定 |
-| Governance.SetCreateFee | CreateFee 新最低建片费 | 正数，要求根片治理账户签名。只扣交易费 |
-
-钱包的 kind 只有 transfer、deploy、call。operation 表达细分业务，例如跨片转账为 call / xtransfer，委托投票为 call / delegate。链上没有独立的 operation 字段。
-
-签名域取本片 ChainID、用途 account/tx 和版本 9。TxID 为 SHA-256，输入依次为带零结束符的 gochainkit/account/tx/v9、ChainID 和包含签名的规范交易。见[账户签名与封装](../../model/account/account.go)。
+签名域为本链 ChainID、account/tx 和版本 10。交易 ID 为带零结束符的 `gochainkit/account/tx/v10`、ChainID 和完整签名交易的 SHA-256。
 
 ## 3. 跨片消息
 
@@ -113,7 +89,7 @@ Input 内的 Method 选择函数，Args 是下表对应的参数对象。合约�
 
 ### 一笔交易如何贯穿三种结构
 
-例如 K = 3，片 2 在槽 100 执行发往片 1 的转账。交易 Kind 为 2，Shard 为 2，调用 CrossShard.Transfer，DstShard 为 1。回执产生 Origin 2、Dst 1、Seq 0 的 CrossShard.Receive 消息。片 1 在槽 103 的左子方向引用片 2 槽 100 的哈希，按父、左、右顺序消费输入，再执行本片交易。即使本片交易列表为空，也必须处理引用。
+例如 K = 3，片 2 在槽 100 执行发往片 1 的转账。Shard 为 2，调用 CrossShard.Transfer，DstShard 为 1。回执产生 Origin 2、Dst 1、Seq 0 的 CrossShard.Receive 消息。片 1 在槽 103 的左子方向引用片 2 槽 100 的哈希，按父、左、右顺序消费输入，再执行本片交易。即使本片交易列表为空，也必须处理引用。
 
 [源片输出缓存](../../protocol/composed/shard_output.go)按块哈希保存三个方向的有序列表，未命中时一次读取该块全部回执并核对父块和 ReceiptsRoot。[邻片预取](../../replication/neighbor/sync.go)在全验证模式下只从本机执行账本取数，可信模式要求配置的可信全节点达到列表一致门槛。派生缓存不属于共识状态。查询网关依赖配置节点返回的执行结果，不能独立凭邻片哈希证明消息包含关系。
 
@@ -121,7 +97,7 @@ Input 内的 Method 选择函数，Args 是下表对应的参数对象。合约�
 
 ### 一份交易的生命周期
 
-引擎按 Kind 解码唯一的 Payload。原生 Call 按地址和方法解析一次参数，绑定 Go 处理器。内部对象保存规范字节、交易 ID、付款人、静态成本和已解析调用。Wrap 拷贝外部输入，Unwrap 和编码接口返回副本。交易池、构块和重放使用同一对象时不再解析参数。
+引擎验证统一交易。原生 Call 按地址和方法解析一次参数，绑定 Go 处理器。内部对象保存规范字节、交易 ID、付款人、静态成本和已解析调用。Wrap 拷贝外部输入，Unwrap 和编码接口返回副本。交易池、构块和重放使用同一对象时不再解析参数。
 
 同一个引擎只缓存完成静态检查及验签的交易，按含签名的完整规范字节查找。FIFO 上限为 16,384 笔和 16 MiB 编码长度，任一达到即淘汰旧项。这个字节数不含 Go 对象开销。缓存未命中时从头验证。换链、重启或淘汰后允许重新解析。每次准入和执行仍根据当前状态检查 nonce、余额、费率、配额及合约规则。
 

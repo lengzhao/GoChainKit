@@ -9,19 +9,18 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-	"github.com/lengzhao/GoChainKit/shard"
-	"github.com/lengzhao/pluginkit"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/contract"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	"github.com/lengzhao/GoChainKit/shard"
 	"github.com/lengzhao/GoChainKit/storage/journal"
+	"github.com/lengzhao/pluginkit"
 )
 
 // ModelFees is shard s's model fee table: the manifest entry from height 0,
@@ -31,7 +30,7 @@ func ModelFees(s *shard.Shard) account.FeeTable {
 	if s.Fees == (shard.Fees{}) {
 		return nil
 	}
-	return account.FeeTable{{Transfer: s.Fees.Transfer, CrossTransfer: s.Fees.CrossTransfer, GasPrice: s.Fees.GasPrice}}
+	return account.FeeTable{{GasPrice: s.Fees.GasPrice}}
 }
 
 // ChainConfig is the model/account shard setting, including root-only

@@ -23,7 +23,7 @@ func TestCheckAdmissionNonceAndBalance(t *testing.T) {
 	}
 	state := modeltest.Reader(genesis)
 	tx := func(nonce, amount uint64) core.Transaction {
-		return signed(t, e, key, Transaction{Kind: KindTransfer, Nonce: nonce, Fee: assetcap.Units(1), Payload: &TransferPayload{To: assetcap.Address{1}, Amount: assetcap.Units(amount)}})
+		return signed(t, e, key, Transaction{Nonce: nonce, MaxFee: assetcap.Units(1), Call: TransferCall(assetcap.Address{1}, assetcap.Units(amount))})
 	}
 	a, err := e.CheckAdmission(ctx, state, tx(1, 10), nil)
 	if err != nil || a.Deferred || a.Gap != 0 || a.Sender != string(sender[:]) {

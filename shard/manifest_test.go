@@ -89,7 +89,7 @@ func TestPlatformIdentity(t *testing.T) {
 		"delay":    func(m *Manifest) { m.DelaySeconds = 30 },
 		"mgmt fee": func(m *Manifest) { m.Management.CreateFee = assetcap.Units(7) },
 		"notice":   func(m *Manifest) { m.Management.PublicitySlots++ },
-		"new fees": func(m *Manifest) { m.Management.Fees.Transfer = assetcap.Units(1) },
+		"new fees": func(m *Manifest) { m.Management.Fees.GasPrice = assetcap.Units(1) },
 		"pairs":    func(m *Manifest) { m.Limits.PairMessages = 1 },
 		"inbound":  func(m *Manifest) { m.Limits.MaxInboundMessages = 100 },
 		"topology": func(m *Manifest) { m.Topology = "" },
@@ -109,7 +109,7 @@ func TestPlatformIdentity(t *testing.T) {
 		"balance": func(m *Manifest) {
 			m.Shards[0].Allocations[0].Amount, _ = m.Shards[0].Allocations[0].Amount.Add(assetcap.Units(1))
 		},
-		"fees":  func(m *Manifest) { m.Shards[1].Fees.CrossTransfer = assetcap.Units(1) },
+		"fees":  func(m *Manifest) { m.Shards[1].Fees.GasPrice = assetcap.Units(1) },
 		"grown": func(m *Manifest) { *m = *sample(3, 4) },
 	} {
 		m := sample(2, 4)
@@ -376,7 +376,7 @@ func treeDistance(a, b uint64) int {
 	return d
 }
 
-const platformVector = "5f7da7f710470e59de42b4ae3738d473327c3b91a62e513cd2836acd6a60d98a"
+const platformVector = "4b6cd919dc60f72f001fc0608783c8bca933cd949e0342ba0f9e37bc02b2798d"
 
 // TestPerChainAllocationsAndFees: one address funded on every chain, each
 // allocation counted toward the supply; fees per chain and height.
@@ -394,8 +394,8 @@ func TestPerChainAllocationsAndFees(t *testing.T) {
 		t.Fatalf("supply across chains: %v", e)
 	}
 	m = sample(2, 4)
-	m.Shards[0].Fees = Fees{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(3), GasPrice: assetcap.Units(1)}
-	m.Shards[1].Fees = Fees{Transfer: assetcap.Units(5)}
+	m.Shards[0].Fees = Fees{GasPrice: assetcap.Units(1)}
+	m.Shards[1].Fees = Fees{GasPrice: assetcap.Units(5)}
 	data, _ := m.Marshal()
 	back, e := Parse(data)
 	if e != nil || back.Shards[0].Fees != m.Shards[0].Fees || back.PlatformID() != m.PlatformID() {

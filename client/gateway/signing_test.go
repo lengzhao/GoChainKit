@@ -14,7 +14,7 @@ func TestRecoveryOnlyRequiresPayingShard(t *testing.T) {
 		case "/v1/shards":
 			io.WriteString(w, `{"shardCount":2,"shards":[{"id":1,"network":"one","reachable":true,"chain":"aa"},{"id":2,"network":"two","reachable":false}]}`)
 		case "/v1/fees?shard=1":
-			io.WriteString(w, `{"from":1,"fees":{"crossTransfer":"7"}}`)
+			io.WriteString(w, `{"from":1,"fees":{"gasPrice":"7"}}`)
 		default:
 			t.Errorf("unexpected lookup %s", r.URL)
 			http.NotFound(w, r)

@@ -131,7 +131,7 @@ func runInit(ctx context.Context, args []string) error {
 	f.Var(&createFee, "create-fee", "amount a root shard-creation request burns: smallest units or coins with the \"coin\" suffix")
 	publicity := f.Uint64("publicity-slots", 0, "minimum notice in slots between registering a shard and its activation (default 24 h)")
 	var fees feeFlags
-	f.Var(&fees, "fee", "initial fees of one chain as shard:transfer:crossTransfer:gasPrice, repeatable (default: no minimum)")
+	f.Var(&fees, "fee", "initial fees of one chain as shard:gasPrice, repeatable (default: model gas price)")
 	if e := f.Parse(args); e != nil {
 		return e
 	}
@@ -398,15 +398,15 @@ func runConfig(ctx context.Context, args []string) error {
 	return nil
 }
 
-// feeFlags collects --fee shard:transfer:crossTransfer:gasPrice values.
+// feeFlags collects --fee shard:gasPrice values.
 type feeFlags map[uint64]shard.Fees
 
 func (f *feeFlags) String() string { return fmt.Sprint(map[uint64]shard.Fees(*f)) }
 
 func (f *feeFlags) Set(v string) error {
-	bad := fmt.Errorf("--fee %q: want shard:transfer:crossTransfer:gasPrice (amounts in smallest units or with the \"coin\" suffix)", v)
+	bad := fmt.Errorf("--fee %q: want shard:gasPrice (amounts in smallest units or with the \"coin\" suffix)", v)
 	parts := strings.Split(v, ":")
-	if len(parts) != 4 {
+	if len(parts) != 2 {
 		return bad
 	}
 	s, e := strconv.ParseUint(parts[0], 10, 64)
@@ -414,10 +414,9 @@ func (f *feeFlags) Set(v string) error {
 		return bad
 	}
 	var fee shard.Fees
-	for i, dst := range []*assetcap.Amount{&fee.Transfer, &fee.CrossTransfer, &fee.GasPrice} {
-		if *dst, e = amountcli.ParseQuantity(parts[i+1]); e != nil {
-			return fmt.Errorf("%w: %v", bad, e)
-		}
+	fee.GasPrice, e = amountcli.ParseQuantity(parts[1])
+	if e != nil {
+		return fmt.Errorf("%w: %v", bad, e)
 	}
 	if *f == nil {
 		*f = feeFlags{}

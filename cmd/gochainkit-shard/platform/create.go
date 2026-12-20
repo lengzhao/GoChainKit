@@ -241,10 +241,25 @@ func runCreate(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
+	source, e := mf.Shard(*via)
+	if e != nil {
+		return e
+	}
+	quote, e := account.GasPrice(source.Fees.GasPrice).MulUint64(call.GasLimit)
+	if e != nil {
+		return e
+	}
+	if fee.Amount.IsZero() {
+		fee.Amount = quote
+	}
+	if fee.Amount.Less(quote) {
+		return fmt.Errorf("fee below gas reservation %s", quote)
+	}
 	tx, e := account.NewCall(account.ShardID(*via), acct.Nonce+1, fee.Amount, call)
 	if e != nil {
 		return e
 	}
+	tx.Allowance = amount.Amount
 	if e = tx.Sign(ctx, gcked.Key(key), chain); e != nil {
 		return e
 	}

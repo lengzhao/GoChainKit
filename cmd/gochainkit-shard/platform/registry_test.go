@@ -106,7 +106,10 @@ func (f *growFixture) create(slot, parent uint64, right bool, activation uint64)
 		return 0, e
 	}
 	req.Members = []shardcap.ShardMember{{ID: fmt.Sprint("n", id), Key: bytes.Repeat([]byte{byte(id) + 100}, 32)}}
-	raw := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(1), Nonce: f.nonce + 1, Payload: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: id, Activation: activation, Members: req.Members, Burn: f.mf.Management.CreateFee})}
+	raw := account.Transaction{MaxFee: assetcap.Units(uint64(4 + len(req.Members))), Shard: account.ShardID(1), Nonce: f.nonce + 1, Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: id, Activation: activation, Members: req.Members, Burn: f.mf.Management.CreateFee})}
+	if v, ok := raw.Native(); ok {
+		raw.Allowance = v.Principal()
+	}
 	if e = raw.Sign(context.Background(), gcked.Key(f.key), f.root.Chain()); e != nil {
 		return 0, e
 	}
@@ -166,7 +169,7 @@ func checkGrowth(t *testing.T, governed bool) {
 	beforeLayouts, _ := shard.Layouts(f.mf)
 	// A transfer signed on shard 2 before the topology grows.
 	shard2 := f.engine(f.mf, 2)
-	old := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(2), Nonce: 1, Payload: &account.TransferPayload{To: assetcap.Address{9}, Amount: assetcap.Units(1)}}
+	old := account.Transaction{MaxFee: assetcap.Units(1), Shard: account.ShardID(2), Nonce: 1, Call: account.TransferCall(assetcap.Address{9}, assetcap.Units(1))}
 	if e = old.Sign(ctx, gcked.Key(f.key), shard2.Chain()); e != nil {
 		t.Fatal(e)
 	}

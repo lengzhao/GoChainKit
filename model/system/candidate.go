@@ -14,7 +14,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
-// Candidate is the "RegisterCandidate" payload: the member that signs blocks when
+// Candidate is the "Register" payload: the member that signs blocks when
 // the candidate is elected. Proof is the member key's signature over
 // CandidatePayload under CandidateDomain(chain): the block-signing key
 // consents to this account, shard, chain and nonce, in addition to the
@@ -40,7 +40,7 @@ func CandidateDomain(chain core.ID) signcap.Domain {
 // the member's ID and key. The nonce is consumed by the registration, so a
 // proof registers once; a later registration of the same pair needs a new one.
 func (t Invocation) CandidatePayload() ([]byte, error) {
-	if t.Method != "RegisterCandidate" || t.Args.(*CandidatePayload).Candidate == nil || len(t.PublicKey) != ed25519.PublicKeySize || t.Nonce == 0 {
+	if t.Method != "Register" || t.Args.(*CandidatePayload).Candidate == nil || len(t.PublicKey) != ed25519.PublicKeySize || t.Nonce == 0 {
 		return nil, fmt.Errorf("candidate payload needs a candidate registration with its account key and nonce")
 	}
 	var shard uint64
@@ -204,7 +204,7 @@ func exited(ctx context.Context, st getter, c assetcap.Address, s CandidateState
 	if s.Resigned == 0 {
 		return depositRejected{fmt.Errorf("candidate %x is standing", c[:8])}
 	}
-	g, err := shardcap.ReadGoverned(ctx, st.Get)
+	g, err := readRoster(ctx, st)
 	if err != nil {
 		return err
 	}

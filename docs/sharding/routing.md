@@ -1,19 +1,19 @@
 # 多分片组网、状态隔离与交易路由（分片 08）
 
-> 当前账户交易使用 [v9 结构](data-structures.md)。下文的地址归属、账户 v2 与选片限制记录已有实现。[新协议 D4–D8](protocol.md) 允许同地址在各链独立持有账户，交易显式指定执行片，跨片另指定目的片，各链独立计费。
+> 当前账户交易使用 [v10 结构](data-structures.md)。下文的地址归属、账户 v2 与选片限制记录已有实现。[新协议 D4–D8](protocol.md) 允许同地址在各链独立持有账户，交易显式指定执行片，跨片另指定目的片，各链独立计费。
 
 > 本文记录已有实现和测试，未覆盖新协议的连续槽位和邻片依赖。目标行为见[分片协议](protocol.md)。
 
 日期：2026-12-14。基线：main `3a3aa99`（已含分片 02、03、09）。接口约定见 [分片协议](protocol-v1.md)（分片 01）的 D1–D8，单片组网见 [单分片网络](network.md)（分片 02）。本文交付：
 
-- 账户交易与错片判定（第 1、2 节已按 v9 更新，其余实测记录保留历史环境）；
+- 账户交易与错片判定（第 1、2 节已按 v10 更新，其余实测记录保留历史环境）；
 - 多分片的数据、网络和身份隔离（D2、D3、D8）及其验证；
 - 无状态路由网关 `gochainkit-shard gateway` 和按片查询；
 - 多进程验收脚本与实测结果。
 
-## 1. 账户交易 v9
+## 1. 账户交易 v10
 
-字段与验签规则见[数据结构](data-structures.md)。交易只有 Transfer、Deploy、Call 三种，本片转账用 Transfer，跨片转账调用 CrossShard.Transfer。
+字段与验签规则见[数据结构](data-structures.md)。交易统一使用合约调用，本片转账调用 Asset.Transfer，跨片转账调用 CrossShard.Transfer。
 
 ## 2. 错片判定
 
@@ -107,7 +107,7 @@ scripts/shardnet.sh stop
 | --- | --- |
 | T-ID-1 | `shard/manifest_test.go` `TestPlatformIdentity` |
 | T-ID-2、T-ID-3、T-WS-1（HTTP）、T-WS-4、单片停机 | `tests/integration/shard_isolation_test.go` `TestShardIsolationAndRouting`：进程内启动同一平台的两个分片 |
-| T-WS-1/2/3、未知 Kind、非分片链的 Shard 字段 | `model/account/routing_test.go` `TestWrongShardRejected` |
+| T-WS-1/2/3、非法方法、非分片链的 Shard 字段 | `model/account/routing_test.go` `TestWrongShardRejected` |
 | T-RP-1/2、篡改 Shard、重复绑定、未绑定 | `model/account/routing_test.go` `TestCrossChainReplayRejected` |
 | 节点图的分片模式、离线 binding 与装配结果一致 | `cmd/gochainkit-shard/platform/init_test.go` |
 | 邻片自动入账 | `protocol/composed/poa/credit_test.go` |

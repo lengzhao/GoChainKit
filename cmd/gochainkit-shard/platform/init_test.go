@@ -263,14 +263,14 @@ func TestInitFees(t *testing.T) {
 	t.Setenv(shardkeys.PasswordEnv, "test-password")
 	ctx := context.Background()
 	out := filepath.Join(t.TempDir(), "net")
-	if e := runInit(ctx, []string{"--out", out, "--shards", "2", "--validators", "1", "--accounts", "1", "--fee", "1:1:3:1", "--fee", "2:2:5:2", "--genesis-time", "1700000000", "--p2p-port", "29400", "--api-port", "28400"}); e != nil {
+	if e := runInit(ctx, []string{"--out", out, "--shards", "2", "--validators", "1", "--accounts", "1", "--fee", "1:1", "--fee", "2:2", "--genesis-time", "1700000000", "--p2p-port", "29400", "--api-port", "28400"}); e != nil {
 		t.Fatal(e)
 	}
 	mf, e := shard.Load(filepath.Join(out, "platform.yaml"))
 	if e != nil {
 		t.Fatal(e)
 	}
-	if mf.Shards[0].Fees != (shard.Fees{Transfer: assetcap.Units(1), CrossTransfer: assetcap.Units(3), GasPrice: assetcap.Units(1)}) || mf.Shards[1].Fees != (shard.Fees{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(5), GasPrice: assetcap.Units(2)}) {
+	if mf.Shards[0].Fees != (shard.Fees{GasPrice: assetcap.Units(1)}) || mf.Shards[1].Fees != (shard.Fees{GasPrice: assetcap.Units(2)}) {
 		t.Fatalf("fees %+v %+v", mf.Shards[0].Fees, mf.Shards[1].Fees)
 	}
 	for s := range uint64(2) {
@@ -279,7 +279,7 @@ func TestInitFees(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		if !strings.Contains(string(data), `crossTransfer: "`+[]string{"3", "5"}[s]+`"`) {
+		if !strings.Contains(string(data), `gasPrice: "`+[]string{"1", "2"}[s]+`"`) {
 			t.Fatalf("shard %d config lacks its fees:\n%s", s, data)
 		}
 	}
@@ -299,7 +299,7 @@ func TestInitFees(t *testing.T) {
 	if string(with[1].Binding) == string(without[1].Binding) {
 		t.Fatal("chain fees do not enter the binding")
 	}
-	for i, bad := range [][]string{{"--fee", "3:1:1:1"}, {"--fee", "0:1:1:1"}, {"--fee", "1:1:1"}, {"--fee", "1:1:1:1", "--fee", "1:2:2:2"}, {"--fee", "0:-1:1:1"}, {"--fee", "x"}} {
+	for i, bad := range [][]string{{"--fee", "3:1"}, {"--fee", "0:1"}, {"--fee", "1:1:1"}, {"--fee", "1:1", "--fee", "1:2"}, {"--fee", "0:-1:1:1"}, {"--fee", "x"}} {
 		dir := filepath.Join(t.TempDir(), "bad")
 		args := append([]string{"--out", dir, "--shards", "2", "--validators", "1", "--accounts", "1"}, bad...)
 		if e := runInit(ctx, args); e == nil {

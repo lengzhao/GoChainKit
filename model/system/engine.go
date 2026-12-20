@@ -34,7 +34,6 @@ func New(cfg *ShardConfig, signatures signcap.Verifier) *Engine {
 
 type getter = execution.Getter
 type store = execution.Store
-type FeeRule = assetcap.FeeRule
 
 func seqKey(prefix string, shard uint64) string {
 	return prefix + string(binary.BigEndian.AppendUint64(nil, shard))

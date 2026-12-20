@@ -7,12 +7,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 // candidateTx is a registration of member for account name at the next
@@ -21,7 +20,7 @@ import (
 func (c *electionChain) candidateTx(name, member string, signer ed25519.PrivateKey, mutate func(*system.Invocation)) (core.Transaction, error) {
 	c.t.Helper()
 	raw := registerTx(member, 1_000)
-	raw.Nonce, raw.Fee = c.nonce[name]+1, u(1)
+	raw.Nonce, raw.MaxFee = c.nonce[name]+1, u(raw.GasLimit)
 	if signer != nil {
 		c.prove(name, &raw, signer)
 	}
@@ -33,7 +32,7 @@ func (c *electionChain) candidateTx(name, member string, signer ed25519.PrivateK
 		if err != nil {
 			return nil, err
 		}
-		raw.Payload = &p
+		raw.Call = p
 	}
 	tx, err := sign(c.e, c.keys[name], raw)
 	if err != nil {
@@ -101,7 +100,7 @@ func TestCandidateProof(t *testing.T) {
 	// Replay: alice's valid proof under bob's account, on shard 4 (another
 	// chain), or on another platform's chain of the same name.
 	good := registerTx("a", 1_000)
-	good.Nonce, good.Fee = 1, u(1)
+	good.Nonce, good.MaxFee = 1, u(good.GasLimit)
 	c.prove("alice", &good, signerKey("a"))
 	stolen := good
 	stolen.PublicKey, stolen.Signature = nil, nil
@@ -118,7 +117,7 @@ func TestCandidateProof(t *testing.T) {
 	}
 	reject("other shard", nil, err, "invalid member proof")
 	foreign := registerTx("a", 1_000)
-	foreign.Nonce, foreign.Fee, foreign.Shard = 1, u(1), ShardID(2)
+	foreign.Nonce, foreign.MaxFee, foreign.Shard = 1, u(foreign.GasLimit), ShardID(2)
 	foreign.PublicKey = c.keys["alice"].Public().(ed25519.PublicKey)
 	if err := proveCandidate(&foreign, context.Background(), gcked.Key(signerKey("a")), "chain/another-platform"); err != nil {
 		t.Fatal(err)
@@ -163,7 +162,7 @@ func TestCandidateDuplicateIdentity(t *testing.T) {
 	c.refused(c.txBy("bob", sameKey, signerKey("a")), "member ID or key already registered")
 	c.refused(c.tx("alice", registerTx("b", 1_000)), "candidate already registered")
 	// Resigned, out of every roster, but the bond is not redeemed.
-	c.ok(c.tx("alice", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Resign", struct{}{})}))
+	c.ok(c.tx("alice", Transaction{Call: system.Election.MustCall("Resign", struct{}{})}))
 	c.refused(c.txBy("bob", sameID, signerKey("b")), "vault keeps")
 	c.refused(c.tx("alice", registerTx("a", 1_000)), "vault keeps")
 	c.ok(c.tx("bob", registerTx("b", 1_000)))
@@ -183,7 +182,7 @@ func TestCandidateReRegisterAfterFullExit(t *testing.T) {
 	}
 	c.at(1, []byte("genesis"), reg("a", "a"), c.tx("v", delegateTx(a, 50)))
 	c.at(5, nil) // a locked for term 1
-	c.at(6, []byte("genesis"), c.tx("a", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Resign", struct{}{})}))
+	c.at(6, []byte("genesis"), c.tx("a", Transaction{Call: system.Election.MustCall("Resign", struct{}{})}))
 	c.refused(reg("a", "a"), "current or locked roster")
 	c.at(10, []byte("node-a")) // a serves term 1 (reward 10)
 	c.at(11, nil)              // a misses a slot (10% penalty)
@@ -246,7 +245,7 @@ func TestCandidateReRegisterDeterministic(t *testing.T) {
 	cfg := system.ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(100)}
 	c := electEngine(t, 2, &cfg, "a")
 	a := c.addr("a")
-	c.at(1, nil, c.tx("a", registerTx("a", 100)), c.tx("a", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Resign", struct{}{})}))
+	c.at(1, nil, c.tx("a", registerTx("a", 100)), c.tx("a", Transaction{Call: system.Election.MustCall("Resign", struct{}{})}))
 	c.at(2, nil, c.tx("a", unbondTx(a, c.holding("a", "a").Active.Units())))
 	c.at(12, nil, c.tx("a", redeemTx(a, 1)))
 	tx := c.tx("a", registerTx("a", 100))

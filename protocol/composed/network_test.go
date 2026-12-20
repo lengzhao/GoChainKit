@@ -206,7 +206,7 @@ func TestComposedAccountUTXORealNetworkAndRestart(t *testing.T) {
 				t.Fatal(e)
 			}
 			if m, ok := engine.(*account.Engine); ok {
-				tx = accountTx(t, m, key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Fee: assetcap.Units(2), Payload: &account.TransferPayload{To: to, Amount: assetcap.Units(30)}})
+				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, MaxFee: assetcap.Units(2), Call: account.TransferCall(to, assetcap.Units(30))})
 			}
 			root := t.TempDir()
 			nodes := []*composedNode{startNode(t, p, filepath.Join(root, "0")), startNode(t, p, filepath.Join(root, "1"))}

@@ -4,7 +4,7 @@
 # on each, and every transaction names its chain). Starts a fresh local
 # network (SHARDS × VALIDATORS, contracts on) and a gateway, then drives
 # `gochainkit-wallet account` through:
-#   1. platform, per-chain fees (chain 1: 1/3/gas 1, chain 2: 2/5/gas 2),
+#   1. platform, per-chain fees (chain 1: gas 1, chain 2: gas 2),
 #      one address, balance and nonce on every chain;
 #   2. transfer on chain 1 priced by chain 1; chain 2 untouched;
 #   3. offline signing for chain 2 (no network) then submit;
@@ -89,7 +89,7 @@ echo "== build"
 
 echo "== network: $SHARDS shards × $VALIDATORS members, contracts on, neighbor delay ${DELAY_SECONDS:-4}s"
 "$NET" init --shards "$SHARDS" --validators "$VALIDATORS" --accounts 2 --balance 100coin --contracts --genesis-delay 6s \
-	--slot-seconds "$SLOT_SECONDS" --delay-seconds "$DELAY_SECONDS" --fee 1:1:3:1 --fee 2:2:5:2 \
+	--slot-seconds "$SLOT_SECONDS" --delay-seconds "$DELAY_SECONDS" --fee 1:1 --fee 2:2 \
 	--p2p-port "${P2P_PORT:-19600}" --api-port "${API_PORT:-18600}"
 "$NET" start
 "$BIN/gochainkit-shard" gateway --network "$NETDIR/network.json" --listen "$GATEWAY_LISTEN" >"$R/gateway.log" 2>&1 &
@@ -147,17 +147,12 @@ s = json.load(open(sys.argv[1]))
 import shard_wire
 tx = shard_wire.loads(base64.b64decode(s["data"]))
 v = json.loads(sys.argv[4])
-target = tx
-parents = []
-if sys.argv[3] == "DstShard":
-    for key in ("Payload", "Input", "Args"):
-        parents.append((target, key))
-        target = shard_wire.loads(target[key])
-if v is None: del target[sys.argv[3]]
-else: target[sys.argv[3]] = v
-for parent, key in reversed(parents):
-    parent[key] = shard_wire.dumps(target)
-    target = parent
+field = sys.argv[3]
+target = shard_wire.loads(tx["Args"]) if field == "DstShard" else tx
+if v is None: del target[field]
+else: target[field] = v
+if field == "DstShard":
+    tx["Args"] = shard_wire.dumps(target)
 s["data"] = base64.b64encode(shard_wire.dumps(tx)).decode()
 if sys.argv[3] == "Shard" and v is not None: s["shard"] = v
 json.dump(s, open(sys.argv[2], "w"))
@@ -332,14 +327,14 @@ DEMO_PLATFORM_ID=$(field "$(cat "$NETDIR/network.json")" platformId)
 [ "$DEMO_PLATFORM_ID" = "$(field "$(cat "$DIR/platform.json")" platform)" ] || die "gateway platform differs from network.json"
 export DEMO_PLATFORM_ID
 wallet fees --all
-[ "$(field "$OUT" 0.fees.transfer)" = 1 ] && [ "$(field "$OUT" 1.fees.crossTransfer)" = 5 ] && [ "$(field "$OUT" 1.fees.gasPrice)" = 2 ] || die "fee tables"
+[ "$(field "$OUT" 0.fees.gasPrice)" = 1 ] && [ "$(field "$OUT" 1.fees.gasPrice)" = 2 ] || die "fee tables"
 wallet address --key "$A"
 wallet balance --all --key "$A"
 before0=$(field "$OUT" 0.balance); before1=$(field "$OUT" 1.balance)
 pass "platform, per-chain fees, balance and nonce per chain"
 
 if [ "${QUICK:-0}" = 1 ]; then
-	cross_transfer 1 2 18446744073709551616 3
+	cross_transfer 1 2 18446744073709551616 1
 	if [ "${READ_FAILURE:-1}" = 1 ]; then read_failure_check; fi
 	if [ "${RESTART:-1}" = 1 ]; then restart_check; fi
 	verify_transfers final
@@ -367,7 +362,7 @@ pass "offline signed chain-2 transfer at chain 2's fee 2 confirmed"
 echo; echo "== 4. rejections"
 wallet_fails "--shard required" transfer --key "$A" --to "$B" --amount 1
 wallet_fails "below chain 2's minimum 2" transfer --shard 2 --key "$A" --to "$B" --amount 1 --fee 1
-wallet_fails "below chain 1's minimum 3" transfer --shard 1 --dst-shard 2 --key "$A" --to "$B" --amount 1 --fee 2
+wallet_fails "below chain 1's minimum 1" transfer --shard 1 --dst-shard 2 --key "$A" --to "$B" --amount 1 --fee 0
 wallet_fails "duplicate transaction" submit --file "$DIR/c1-n1.json"
 wallet transfer --shard 2 --key "$A" --to "$B" --amount 9 --offline --platform "$DIR/platform.json" --nonce 1
 echo "$OUT" >"$DIR/c1-n1-reuse.json"
@@ -404,9 +399,9 @@ wallet submit --file "$DIR/c0-n2.json" --wait
 pass "the genuine chain-1 nonce-2 transaction still confirms"
 
 echo; echo "== 5. cross-shard to oneself both ways (neighbor credit, explicit chain 1)"
-cross_transfer 1 2 18446744073709551616 3
+cross_transfer 1 2 18446744073709551616 1
 if [ "${READ_FAILURE:-1}" = 1 ]; then read_failure_check; fi
-cross_transfer 2 1 20 5
+cross_transfer 2 1 20 2
 if [ "${RESTART:-1}" = 1 ]; then restart_check; fi
 verify_transfers final
 pass "both directions finalized in the original processing blocks"

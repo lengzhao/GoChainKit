@@ -8,6 +8,8 @@
 
 ## 数据格式与升级
 
+账户交易 v10 使用 [统一合约调用](docs/plans/2026-12-20-account-contracts.md)。本片转账调用 Asset.Transfer，部署调用 ContractManager.Deploy。所有调用显式指定方法和 GasLimit，MaxFee 限制总费用，Allowance 限制本次授权收款。详见[钱包](docs/sharding/wallet.md)和[交易格式](docs/sharding/data-structures.md)。
+
 节点间通信、区块、交易、回执和内部持久化记录使用二进制。原有专用二进制格式继续使用，原先用 JSON 编码的内部结构统一使用[确定性 CBOR](common/wirecodec/codec.go)。HTTP 和 CLI 保留 JSON，配置文件仍用 JSON 或 YAML。对外的 `data`、`raw` 等字节字段仍是 Base64，解码后按对应的二进制格式读取。邻片 HTTP 同步显式请求 `application/cbor`，默认响应仍为 JSON。
 
 本次变更影响创世绑定、签名和 ID。请同步更新节点、钱包及演练工具，重新生成创世和节点配置，使用独立的新数据目录。没有旧格式回退或自动迁移，请保留旧目录及密钥备份。

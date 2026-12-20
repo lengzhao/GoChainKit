@@ -24,6 +24,7 @@ type Deps struct {
 	Query    *api.Service      `json:"query"`
 }
 type Routes struct {
+	calls  queryProtocol
 	query  *api.Service
 	engine query.AccountReader
 	index  messageIndex
@@ -40,7 +41,8 @@ func New(_ Config, d Deps) (*Routes, error) {
 	if !ok || capability.IsNil(engine) {
 		return nil, fmt.Errorf("account API requires active account engine")
 	}
-	return &Routes{query: d.Query, engine: engine}, nil
+	calls, _ := d.Protocol.(queryProtocol)
+	return &Routes{query: d.Query, engine: engine, calls: calls}, nil
 }
 func (r *Routes) Protocol() core.ProtocolDescriptor { return r.query.Protocol() }
 func (r *Routes) LedgerID() *core.LedgerIdentity    { return r.query.LedgerID() }
@@ -63,6 +65,9 @@ func (r *Routes) Routes() []httpcap.Route {
 	}
 	if _, ok := r.engine.(systemReader); ok {
 		routes = append(routes, httpcap.Route{Pattern: "GET /v1/system/{contract}/{method}", Handler: http.HandlerFunc(r.system)})
+	}
+	if _, ok := r.engine.(callReader); ok && r.calls != nil {
+		routes = append(routes, httpcap.Route{Pattern: "POST /v1/contracts/query", Handler: http.HandlerFunc(r.call)})
 	}
 	return routes
 }

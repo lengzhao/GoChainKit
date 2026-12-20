@@ -45,11 +45,12 @@ func signed(t testing.TB, e *Engine, key ed25519.PrivateKey, raw Transaction) co
 }
 
 func sign(e *Engine, key ed25519.PrivateKey, raw Transaction) (core.Transaction, error) {
-	if raw.Kind == 0 {
-		raw.Kind = KindTransfer
-	}
+
 	if raw.Shard == nil && e.shard != nil {
 		raw.Shard = ShardID(e.shard.ID)
+	}
+	if v, ok := raw.Native(); ok {
+		raw.Allowance = v.Principal()
 	}
 	if err := raw.Sign(context.Background(), gcked.Key(key), e.Chain()); err != nil {
 		return nil, err

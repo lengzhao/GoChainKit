@@ -179,10 +179,10 @@ class RestartCheck(unittest.TestCase):
             self.assertIn("before", out)
 
     def test_tx_id_matches_go(self):
-        # model/account.Wrap: sha256("gochainkit/account/tx/v9\\x00" || chain || CBOR)
+        # model/account.Wrap: sha256("gochainkit/account/tx/v10\\x00" || chain || CBOR)
         import hashlib
         raw = bytes.fromhex("a1654e6f6e636501")
-        self.assertEqual(rc.tx_id(BINDING, b64(raw)), hashlib.sha256(b"gochainkit/account/tx/v9\x00" + BINDING + raw).hexdigest())
+        self.assertEqual(rc.tx_id(BINDING, b64(raw)), hashlib.sha256(b"gochainkit/account/tx/v10\x00" + BINDING + raw).hexdigest())
 
 
 class WireTest(unittest.TestCase):

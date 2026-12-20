@@ -6,7 +6,6 @@ import (
 	"reflect"
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
 	binary "github.com/lengzhao/binary"
 	capprotocol "github.com/lengzhao/vm/cap/protocol"
 )
@@ -30,6 +29,13 @@ func EncodeCall(function string, args ...any) ([]byte, error) {
 	if function == "" {
 		return nil, fmt.Errorf("%w: function required", ErrInput)
 	}
+	return encode(function, args)
+}
+
+// EncodeArgs builds the argument list of a signed account transaction.
+func EncodeArgs(args ...any) ([]byte, error) { return encode("", args) }
+
+func encode(function string, args []any) ([]byte, error) {
 	values, err := capprotocol.EncodeValues(args, nil)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInput, err)
@@ -37,7 +43,11 @@ func EncodeCall(function string, args ...any) ([]byte, error) {
 	if values == nil {
 		values = []capprotocol.Value{}
 	}
-	out, err := wirecodec.Marshal(Call{function, values})
+	var input any = values
+	if function != "" {
+		input = Call{function, values}
+	}
+	out, err := wirecodec.Marshal(input)
 	if err != nil {
 		return nil, err
 	}
@@ -68,6 +78,31 @@ func DecodeCall(input []byte) (Call, error) {
 	return c, nil
 }
 
+// SplitCall extracts the transaction method and its canonical argument list.
+func SplitCall(raw []byte) (string, []byte, error) {
+	c, err := DecodeCall(raw)
+	if err != nil {
+		return "", nil, err
+	}
+	b, err := wirecodec.Marshal(c.Args)
+	return c.Function, b, err
+}
+func DecodeArgs(raw []byte) (Call, error) {
+	var c Call
+	if len(raw) > MaxInput || callDecoder.Unmarshal(raw, &c.Args) != nil || c.Args == nil || capprotocol.ValidateValues(c.Args) != nil {
+		return Call{}, ErrInput
+	}
+	return c, nil
+}
+
+func EncodeOutput(value any) ([]byte, error) {
+	v, err := capprotocol.EncodeValues([]any{value}, nil)
+	if err != nil {
+		return nil, err
+	}
+	return v[0].Data, nil
+}
+
 // DecodeOutput strictly decodes Result.Output into a fixed-width Go value.
 func DecodeOutput(output []byte, out any) error {
 	return binary.NewCodec(nil).Unmarshal(output, out)
@@ -85,4 +120,14 @@ func DecodeValue(v capprotocol.Value, out any) error {
 		return err
 	}
 	return c.Unmarshal(v.Data, out)
+}
+
+type Arguments []capprotocol.Value
+
+func (a Arguments) Len() int { return len(a) }
+func (a Arguments) Decode(i int, dst any) error {
+	if i < 0 || i >= len(a) {
+		return ErrInput
+	}
+	return DecodeValue(a[i], dst)
 }

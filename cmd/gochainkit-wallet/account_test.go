@@ -176,7 +176,7 @@ func TestOneKeySignsEveryChainExplicitly(t *testing.T) {
 		t.Fatal("cross-shard transfer to self rejected:", err)
 	}
 	for _, d := range []any{1, nil} {
-		if _, err = f.engines[0].DecodeTransaction(wiretest.Edit(t, data, d, "Payload", "Input", "Args", "DstShard")); err == nil {
+		if _, err = f.engines[0].DecodeTransaction(wiretest.Edit(t, data, d, "Args", "DstShard")); err == nil {
 			t.Fatalf("DstShard changed to %v accepted", d)
 		}
 	}
@@ -573,8 +573,8 @@ func mustTx(t *testing.T, s query.Signed) map[string]any {
 // priced as chain 1. A cross-shard transfer reports the full amount arriving.
 func TestFeesQuotedByExecutingChain(t *testing.T) {
 	f := newFixture(t, 2)
-	f.platform.Shards[0].Fees = assetcap.FeeRule{Transfer: assetcap.Units(1), CrossTransfer: assetcap.Units(3), GasPrice: assetcap.Units(1)}
-	f.platform.Shards[1].Fees = assetcap.FeeRule{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(5), GasPrice: assetcap.Units(2)}
+	f.platform.Shards[0].Fees = assetcap.FeeRule{GasPrice: assetcap.Units(1)}
+	f.platform.Shards[1].Fees = assetcap.FeeRule{GasPrice: assetcap.Units(2)}
 	dir, _ := keystoreWith(t, "dora")
 	stub := &gatewayStub{f: f, status: "pending"}
 	srv := httptest.NewServer(stub)
@@ -586,10 +586,10 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 		return out.String(), err
 	}
 	out, err := run("platform", "--out", platformFile)
-	if err != nil || !strings.Contains(out, `"crossTransfer": "5"`) {
+	if err != nil || !strings.Contains(out, `"gasPrice": "2"`) {
 		t.Fatal(out, err)
 	}
-	if out, err = run("fees", "--shard", "1"); err != nil || !strings.Contains(out, `"crossTransfer": "3"`) {
+	if out, err = run("fees", "--shard", "1"); err != nil || !strings.Contains(out, `"gasPrice": "1"`) {
 		t.Fatal(out, err)
 	}
 	if _, err = run("fees"); err == nil {
@@ -610,20 +610,20 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 	}{
 		{[]string{"transfer", "--shard", "1", "--to", to, "--amount", "9"}, 1},
 		{[]string{"transfer", "--shard", "2", "--to", to, "--amount", "9"}, 2},
-		{[]string{"transfer", "--shard", "1", "--dst-shard", "2", "--to", to, "--amount", "9"}, 3},
-		{[]string{"transfer", "--shard", "2", "--dst-shard", "1", "--to", to, "--amount", "9"}, 5},
+		{[]string{"transfer", "--shard", "1", "--dst-shard", "2", "--to", to, "--amount", "9"}, 1},
+		{[]string{"transfer", "--shard", "2", "--dst-shard", "1", "--to", to, "--amount", "9"}, 2},
 		{[]string{"call", "--shard", "1", "--contract", to, "--function", "F", "--gas", "1000"}, 1000},
 		{[]string{"call", "--shard", "2", "--contract", to, "--function", "F", "--gas", "1000"}, 2000},
 		{[]string{"transfer", "--shard", "2", "--to", to, "--amount", "9", "--fee", "7"}, 7},
 	} {
 		s, err := sign(c.args...)
-		if err != nil || s.Fee != assetcap.Units(c.fee) || mustTx(t, s)["Fee"] != fmt.Sprint(c.fee) {
+		if err != nil || s.Fee != assetcap.Units(c.fee) || mustTx(t, s)["MaxFee"] != fmt.Sprint(c.fee) {
 			t.Fatalf("%v: fee %d (want %d) %v", c.args, s.Fee, c.fee, err)
 		}
 	}
 	hits := stub.hits
 	for _, args := range [][]string{
-		{"transfer", "--shard", "2", "--dst-shard", "1", "--to", to, "--amount", "9", "--fee", "4"},
+		{"transfer", "--shard", "2", "--dst-shard", "1", "--to", to, "--amount", "9", "--fee", "1"},
 		{"transfer", "--shard", "1", "--to", to, "--amount", "9", "--fee", "0"},
 		{"call", "--shard", "2", "--contract", to, "--function", "F", "--gas", "1000", "--fee", "1999"},
 	} {
@@ -660,7 +660,7 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 			t.Fatal(out, err)
 		}
 		src, d := res.Submitted.Shard, res.Destination
-		want := map[uint64]uint64{1: 3, 2: 5}[src]
+		want := map[uint64]uint64{1: 1, 2: 2}[src]
 		if d.Observation != gateway.BalanceIncreaseObserved || d.Verified || d.Amount != assetcap.Units(40) || d.Increase != "40" || res.Submitted.Fee != assetcap.Units(want) || fmt.Sprint(d.Shard) != dir[1] || d.To != who.Address {
 			t.Fatalf("%v: %s", dir, out)
 		}
@@ -726,16 +726,16 @@ func TestDestinationObservationNeverClaimsArrival(t *testing.T) {
 func TestQuoteRejectsUnknownShard(t *testing.T) {
 	f := newFixture(t, 2)
 	for _, s := range []uint64{0, 3, 1 << 32, ^uint64(0)} {
-		if _, err := accountwallet.Quote(f.platform, s, account.Transaction{Kind: account.KindTransfer, Payload: &account.TransferPayload{}}); err == nil {
+		if _, err := accountwallet.Quote(f.platform, s, account.Transaction{Call: account.Call{}}); err == nil {
 			t.Fatalf("shard %d quoted", s)
 		}
 	}
-	if q, err := accountwallet.Quote(f.platform, 1, account.Transaction{Kind: account.KindCall, Payload: &account.CallPayload{GasLimit: ^uint64(0)}}); err != nil || q != assetcap.Units(^uint64(0)) {
+	if q, err := accountwallet.Quote(f.platform, 1, account.Transaction{Call: account.Call{GasLimit: ^uint64(0)}}); err != nil || q != assetcap.Units(^uint64(0)) {
 		t.Fatal(q, err)
 	}
 	// 128-bit fees: a 64-bit gas limit overflows only with a price of 2^65 or more.
 	f.platform.Shards[0].Fees.GasPrice = assetcap.AmountFromParts(2, 0)
-	if _, err := accountwallet.Quote(f.platform, 1, account.Transaction{Kind: account.KindCall, Payload: &account.CallPayload{GasLimit: ^uint64(0)}}); err == nil {
+	if _, err := accountwallet.Quote(f.platform, 1, account.Transaction{Call: account.Call{GasLimit: ^uint64(0)}}); err == nil {
 		t.Fatal("gas × price overflow quoted")
 	}
 }
@@ -744,8 +744,8 @@ func TestQuoteRejectsUnknownShard(t *testing.T) {
 // chain's transfer minimum, or its cross-shard minimum for a neighbor vote.
 func TestStakeCommands(t *testing.T) {
 	f := newFixture(t, 2)
-	f.platform.Shards[0].Fees = assetcap.FeeRule{Transfer: assetcap.Units(1), CrossTransfer: assetcap.Units(3)}
-	f.platform.Shards[1].Fees = assetcap.FeeRule{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(5)}
+	f.platform.Shards[0].Fees = assetcap.FeeRule{GasPrice: assetcap.Units(1)}
+	f.platform.Shards[1].Fees = assetcap.FeeRule{GasPrice: assetcap.Units(2)}
 	dir, _ := keystoreWith(t, "dora")
 	stub := &gatewayStub{f: f, status: "pending"}
 	srv := httptest.NewServer(stub)
@@ -774,15 +774,12 @@ func TestStakeCommands(t *testing.T) {
 	signer := hex.EncodeToString(ed25519.NewKeyFromSeed(seed)[32:])
 	args := func(m map[string]any) map[string]any {
 		t.Helper()
-		if m["Kind"] != float64(account.KindCall) {
-			t.Fatal("expected call")
-		}
-		raw, _ := json.Marshal(m["Payload"])
-		var call account.CallPayload
-		if json.Unmarshal(raw, &call) != nil || call.Contract != system.Election.Address() || call.GasLimit != 0 {
+		raw, _ := json.Marshal(m)
+		var call account.Transaction
+		if json.Unmarshal(raw, &call) != nil || call.Contract != system.Election.Address() || call.GasLimit == 0 {
 			t.Fatal("wrong election call")
 		}
-		inv, ok := (account.Transaction{Kind: account.KindCall, Payload: &call}).Native()
+		inv, ok := call.Native()
 		if !ok {
 			t.Fatal("missing native method")
 		}
@@ -825,22 +822,22 @@ func TestStakeCommands(t *testing.T) {
 		fee   uint64
 		check func(map[string]any) bool
 	}{
-		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--member-keystore", memberDir, "--amount", "100"}, "candidate", 1,
+		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--member-keystore", memberDir, "--amount", "100"}, "candidate", 4,
 			func(m map[string]any) bool { return proved(m) && args(m)["Stake"] == "100" }},
-		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--member-keystore", memberDir, "--signer-key", strings.ToUpper(signer), "--amount", "100"}, "candidate", 1, proved},
-		{[]string{"candidate", "--shard", "1", "--dst-shard", "2", "--member-id", "node-x", "--member-keystore", memberDir, "--amount", "100"}, "candidate", 3,
+		{[]string{"candidate", "--shard", "1", "--member-id", "node-x", "--member-keystore", memberDir, "--signer-key", strings.ToUpper(signer), "--amount", "100"}, "candidate", 4, proved},
+		{[]string{"candidate", "--shard", "1", "--dst-shard", "2", "--member-id", "node-x", "--member-keystore", memberDir, "--amount", "100"}, "candidate", 4,
 			func(m map[string]any) bool { return proved(m) && args(m)["ToShard"] == float64(2) }},
-		{[]string{"delegate", "--shard", "2", "--candidate", cand, "--amount", "7"}, "delegate", 2,
+		{[]string{"delegate", "--shard", "2", "--candidate", cand, "--amount", "7"}, "delegate", 4,
 			func(m map[string]any) bool {
 				return args(m)["ToShard"] == nil && args(m)["Amount"] == "7"
 			}},
-		{[]string{"delegate", "--shard", "2", "--dst-shard", "1", "--candidate", cand, "--amount", "7"}, "delegate", 5,
+		{[]string{"delegate", "--shard", "2", "--dst-shard", "1", "--candidate", cand, "--amount", "7"}, "delegate", 4,
 			func(m map[string]any) bool { return args(m)["ToShard"] == float64(1) }},
-		{[]string{"unbond", "--shard", "1", "--candidate", cand, "--shares", "70000"}, "unbond", 1,
+		{[]string{"unbond", "--shard", "1", "--candidate", cand, "--shares", "70000"}, "unbond", 2,
 			func(m map[string]any) bool { return args(m)["Shares"] == "70000" }},
-		{[]string{"redeem", "--shard", "1", "--candidate", cand, "--ticket", "3"}, "redeem", 1,
+		{[]string{"redeem", "--shard", "1", "--candidate", cand, "--ticket", "3"}, "redeem", 2,
 			func(m map[string]any) bool { return args(m)["TicketID"] == float64(3) }},
-		{[]string{"resign", "--shard", "1"}, "resign", 1, func(map[string]any) bool { return true }},
+		{[]string{"resign", "--shard", "1"}, "resign", 2, func(map[string]any) bool { return true }},
 	} {
 		out, err := run(append(c.args, "--offline", "--platform", platformFile, "--nonce", "1")...)
 		var s query.Signed
@@ -868,11 +865,11 @@ func TestStakeCommands(t *testing.T) {
 
 func TestWaitForElectionMessage(t *testing.T) {
 	id := strings.Repeat("ab", 32)
-	for method, p := range map[string]*account.CallPayload{
-		"Delegate":          system.Election.MustCall("Delegate", system.DelegatePayload{Candidate: assetcap.Address{8}, ToShard: account.ShardID(2), Amount: assetcap.Units(90)}),
-		"RegisterCandidate": system.Election.MustCall("RegisterCandidate", system.CandidatePayload{ToShard: account.ShardID(2), Stake: assetcap.Units(90)}),
+	for method, p := range map[string]account.Call{
+		"Delegate": system.Election.MustCall("Delegate", system.DelegatePayload{Candidate: assetcap.Address{8}, ToShard: account.ShardID(2), Amount: assetcap.Units(90)}),
+		"Register": system.Election.MustCall("Register", system.CandidatePayload{ToShard: account.ShardID(2), Stake: assetcap.Units(90)}),
 	} {
-		tx := account.Transaction{Shard: account.ShardID(1), Kind: account.KindCall, PublicKey: bytes.Repeat([]byte{1}, 32), Payload: p}
+		tx := account.Transaction{Shard: account.ShardID(1), PublicKey: bytes.Repeat([]byte{1}, 32), Call: p}
 		call, ok := tx.Native()
 		if !ok {
 			t.Fatalf("expected %s", method)

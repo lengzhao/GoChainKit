@@ -7,11 +7,10 @@ import (
 	"fmt"
 	"strconv"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 const MaxTransactionBytes = 4096
@@ -60,11 +59,11 @@ func checkShardConfig(c Config) error {
 	return nil
 }
 
-// checkKind applies the stateless chain-selection rules of protocol.md D4–D8
+// checkRoute applies the stateless chain-selection rules of protocol.md D4–D8
 // so pools, builders and importers reject misdirected transactions alike.
 // The signed Shard selects the executing chain; no address implies a shard.
 // A transaction another shard would accept fails with WrongShardError.
-func (e *Engine) checkKind(p *transaction) error {
+func (e *Engine) checkRoute(p *transaction) error {
 	t := p.value
 	if e.shard == nil {
 		if t.nativeAddress() {

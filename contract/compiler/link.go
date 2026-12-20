@@ -2,7 +2,6 @@ package compiler
 
 import (
 	"bytes"
-
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -12,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/lengzhao/GoChainKit/contract/asset"
 	"github.com/lengzhao/GoChainKit/contract/crosschain"
 )
 
@@ -28,7 +28,16 @@ const contractAPIImport = "github.com/lengzhao/vm/contractapi"
 // entry points, so the library adds nothing to the ABI. Sources without the
 // import are returned unchanged. Linking is part of the compiled source, so
 // the package digest and therefore the contract address cover it.
+const AssetImport = "github.com/lengzhao/GoChainKit/contract/asset"
+
 func link(source string) (string, error) {
+	s, err := linkLibrary(source, CrossChainImport, "crosschain", crosschain.Source())
+	if err != nil {
+		return "", err
+	}
+	return linkLibrary(s, AssetImport, "asset", asset.Source())
+}
+func linkLibrary(source, importPath, prefix, librarySource string) (string, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, "contract.go", source, parser.SkipObjectResolution)
 	if err != nil {
@@ -46,16 +55,16 @@ func link(source string) (string, error) {
 		switch {
 		case path == contractAPIImport && (spec.Name == nil || spec.Name.Name == "contractapi"):
 			haveAPI = true
-		case path == CrossChainImport:
+		case path == importPath:
 			if imported {
-				return "", fmt.Errorf("contract: %s imported twice", CrossChainImport)
+				return "", fmt.Errorf("contract: %s imported twice", importPath)
 			}
-			imported, name = true, "crosschain"
+			imported, name = true, prefix
 			if spec.Name != nil {
 				name = spec.Name.Name
 			}
 			if name == "_" || name == "." {
-				return "", fmt.Errorf("contract: %s must be imported by name", CrossChainImport)
+				return "", fmt.Errorf("contract: %s must be imported by name", importPath)
 			}
 			var node ast.Node = spec
 			for _, d := range file.Decls {
@@ -71,7 +80,7 @@ func link(source string) (string, error) {
 	if !imported {
 		return source, nil
 	}
-	lib, names, err := library()
+	lib, names, err := library(prefix, librarySource)
 	if err != nil {
 		return "", err
 	}
@@ -102,10 +111,10 @@ func link(source string) (string, error) {
 			return true
 		}
 		if !names[sel.Sel.Name] {
-			bad = fmt.Errorf("contract: crosschain has no function %s", sel.Sel.Name)
+			bad = fmt.Errorf("contract: %s has no function %s", prefix, sel.Sel.Name)
 			return false
 		}
-		edits = append(edits, edit{fset.Position(sel.Pos()).Offset, fset.Position(sel.End()).Offset, "crosschain" + sel.Sel.Name})
+		edits = append(edits, edit{fset.Position(sel.Pos()).Offset, fset.Position(sel.End()).Offset, prefix + sel.Sel.Name})
 		return false
 	})
 	if bad != nil {
@@ -120,16 +129,16 @@ func link(source string) (string, error) {
 		at = e.to
 	}
 	out.WriteString(source[at:])
-	out.WriteString("\n\n// Linked " + CrossChainImport + ".\n")
+	out.WriteString("\n\n// Linked " + importPath + ".\n")
 	out.WriteString(lib)
 	return out.String(), nil
 }
 
 // library renders the embedded library with every function F renamed to
 // crosschainF and returns the names it defines.
-func library() (string, map[string]bool, error) {
+func library(prefix, librarySource string) (string, map[string]bool, error) {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "crosschain.go", crosschain.Source(), 0)
+	file, err := parser.ParseFile(fset, prefix+".go", librarySource, 0)
 	if err != nil {
 		return "", nil, err
 	}
@@ -144,7 +153,7 @@ func library() (string, map[string]bool, error) {
 			return "", nil, fmt.Errorf("contract: crosschain library may only declare exported functions")
 		}
 		names[f.Name.Name] = true
-		f.Name = ast.NewIdent("crosschain" + f.Name.Name)
+		f.Name = ast.NewIdent(prefix + f.Name.Name)
 		b.WriteString("\n")
 		if err := printer.Fprint(&b, fset, f); err != nil {
 			return "", nil, err

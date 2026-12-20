@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
@@ -18,6 +19,7 @@ import (
 	"github.com/lengzhao/GoChainKit/contract/artifact"
 	"github.com/lengzhao/GoChainKit/contract/codec"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
 
@@ -50,17 +52,17 @@ func (w *Wallet) QuoteAndSign(ctx context.Context, p *query.Platform, shard uint
 	if err != nil {
 		return query.Signed{}, err
 	}
-	t.Fee = quote
+	t.MaxFee = quote
 	if override != nil {
 		if override.Less(quote) {
 			return query.Signed{}, fmt.Errorf("--fee %s below chain %d's minimum %s for this transaction", *override, shard, quote)
 		}
-		t.Fee = *override
+		t.MaxFee = *override
 	}
 	if member != nil {
 		t.Shard, t.PublicKey = account.ShardID(shard), w.Key
 		call, ok := t.Native()
-		if !ok || call.Method != "RegisterCandidate" {
+		if !ok || call.Method != "Register" {
 			return query.Signed{}, fmt.Errorf("invalid candidate call")
 		}
 		if err := call.SignCandidate(ctx, member, p.ChainID(shard)); err != nil {
@@ -70,7 +72,7 @@ func (w *Wallet) QuoteAndSign(ctx context.Context, p *query.Platform, shard uint
 		if err != nil {
 			return query.Signed{}, err
 		}
-		t.Payload = &payload
+		t.Call = payload
 	}
 	return w.Sign(ctx, p, shard, t)
 }
@@ -110,21 +112,30 @@ func (w *Wallet) Sign(ctx context.Context, p *query.Platform, shard uint64, t ac
 	if e != nil {
 		return query.Signed{}, e
 	}
-	if native && (call.Method == "Delegate" || call.Method == "RegisterCandidate") && dst != nil && !shardcap.Adjacent(shard, *dst) {
+	if native && (call.Method == "Delegate" || call.Method == "Register") && dst != nil && !shardcap.Adjacent(shard, *dst) {
 		return query.Signed{}, fmt.Errorf("cross-shard election call requires a destination adjacent to shard %d", shard)
 	}
-	kind := map[uint8]string{account.KindTransfer: "transfer", account.KindDeploy: "deploy", account.KindCall: "call"}[t.Kind]
+	kind := "call"
+	if t.IsDeploy() {
+		kind = "deploy"
+	} else if t.IsTransfer() {
+		kind = "transfer"
+	}
 	operation := kind
 	var amount assetcap.Amount
-	if p, ok := t.Payload.(*account.TransferPayload); ok {
-		amount = p.Amount
+	if t.IsTransfer() {
+		transfer, err := system.Decode(execution.Metadata{}, t.Call)
+		if err != nil {
+			return query.Signed{}, err
+		}
+		amount = transfer.Amount()
 	}
 	if native {
 		operation = strings.ToLower(call.Method[:1]) + call.Method[1:]
 		if call.Method == "Transfer" {
 			operation = "xtransfer"
 		}
-		if call.Method == "RegisterCandidate" {
+		if call.Method == "Register" {
 			operation = "candidate"
 		}
 		amount = call.Amount()
@@ -136,16 +147,16 @@ func (w *Wallet) Sign(ctx context.Context, p *query.Platform, shard uint64, t ac
 			messageID = hex.EncodeToString(id[:])
 		}
 	}
-	return query.Signed{MessageID: messageID, ID: hex.EncodeToString([]byte(tx.ID())), Shard: shard, DstShard: dst, Kind: kind, Operation: operation, Nonce: t.Nonce, Fee: t.Fee, Amount: amount, Data: base64.StdEncoding.EncodeToString(data)}, nil
+	return query.Signed{MessageID: messageID, ID: hex.EncodeToString([]byte(tx.ID())), Shard: shard, DstShard: dst, Kind: kind, Operation: operation, Nonce: t.Nonce, Fee: t.MaxFee, Amount: amount, Data: base64.StdEncoding.EncodeToString(data)}, nil
 }
 
 // Transfer builds a transfer on the executing chain, or a cross-shard one
 // credited on chain dst when dst is set; to may be the sender itself.
 func (w *Wallet) Transfer(to assetcap.Address, amount, fee assetcap.Amount, nonce uint64, dst *uint64) account.Transaction {
 	if dst == nil {
-		return account.Transaction{Kind: account.KindTransfer, Nonce: nonce, Fee: fee, Payload: &account.TransferPayload{To: to, Amount: amount}}
+		return account.Transaction{Nonce: nonce, MaxFee: fee, Call: account.TransferCall(to, amount)}
 	}
-	return account.Transaction{Kind: account.KindCall, Nonce: nonce, Fee: fee, Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: *dst, To: to, Amount: amount})}
+	return account.Transaction{Nonce: nonce, MaxFee: fee, Allowance: amount, Call: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: *dst, To: to, Amount: amount})}
 }
 
 // Deploy builds a deployment of pkg on chain shard and returns its code
@@ -168,14 +179,14 @@ func (w *Wallet) Deploy(p *query.Platform, shard uint64, pkg []byte, gas uint64,
 	if e != nil {
 		return account.Transaction{}, assetcap.Address{}, e
 	}
-	return account.Transaction{Kind: account.KindDeploy, Nonce: nonce, Fee: fee, Payload: &account.DeployPayload{Code: code, GasLimit: gas}}, addr, nil
+	return account.Transaction{Nonce: nonce, MaxFee: fee, Call: account.DeployCall(code, gas)}, addr, nil
 }
 
 // Call builds a call of function on contract with typed args.
 func (w *Wallet) Call(c assetcap.Address, function string, args []any, gas uint64, fee assetcap.Amount, nonce uint64) (account.Transaction, error) {
-	in, e := codec.EncodeCall(function, args...)
-	if e != nil {
-		return account.Transaction{}, e
+	if !capcontract.ValidMethod(function) {
+		return account.Transaction{}, fmt.Errorf("invalid contract method %q", function)
 	}
-	return account.Transaction{Kind: account.KindCall, Nonce: nonce, Fee: fee, Payload: &account.CallPayload{Contract: c, Input: in, GasLimit: gas}}, nil
+	raw, err := codec.EncodeArgs(args...)
+	return account.Transaction{Nonce: nonce, MaxFee: fee, Call: account.Call{Contract: c, Method: function, Args: raw, GasLimit: gas}}, err
 }

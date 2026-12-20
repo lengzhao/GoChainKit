@@ -36,6 +36,7 @@ type Request struct {
 	Code     core.ID
 	Caller   core.ID
 	Contract core.ID
+	Method   string
 	Input    []byte
 	Budget   uint64
 }

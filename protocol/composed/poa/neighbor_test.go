@@ -9,20 +9,18 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	heightapi "github.com/lengzhao/GoChainKit/api/height"
+	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	cmodel "github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
-
-	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 )
 
 // Two real PoA shards (1 and 2, K=3) reference each other through
@@ -244,13 +242,16 @@ func (n *neighborNet) open(s int, online bool) *neighbor.Sync {
 // the same address on shard 2.
 func (n *neighborNet) transfer() {
 	n.user.nonce++
-	n.submit(0, account.Transaction{Kind: account.KindCall, Shard: account.ShardID(1), Nonce: n.user.nonce, Fee: assetcap.Units(1), Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: 2, To: n.user.addr, Amount: assetcap.Units(1)})})
+	n.submit(0, account.Transaction{Shard: account.ShardID(1), Nonce: n.user.nonce, MaxFee: assetcap.Units(1), Call: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: 2, To: n.user.addr, Amount: assetcap.Units(1)})})
 }
 
 // submit signs raw with the user's key for shard s and pools it there.
 func (n *neighborNet) submit(s int, raw account.Transaction) core.Transaction {
 	n.t.Helper()
 	chain := n.shards[s].nodes[0].p.ExecutionModel().(*account.Engine).Chain()
+	if v, ok := raw.Native(); ok {
+		raw.Allowance = v.Principal()
+	}
 	if e := raw.Sign(n.ctx, suite.Key(n.user.key), chain); e != nil {
 		n.t.Fatal(e)
 	}

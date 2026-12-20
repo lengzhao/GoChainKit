@@ -12,32 +12,26 @@ import (
 	"math/bits"
 	"strings"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
-	"github.com/lengzhao/GoChainKit/model/execution"
-
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 // Contract transaction rules
 //
-// A contract transaction is signed by an account like a transfer and consumes
-// the next nonce. KindDeploy carries Code; KindCall carries Input for the
-// target Contract, whose VM address is ContractID(Contract).
-//
+// All transactions carry an explicit contract, method and arguments.
 //   - Address: the code address of the package (contract.Address), the same
 //     on every chain and shard; chain, shard, deployer, nonce and initial state
 //     never enter it. A package deploys once per chain, without upgrade or
 //     replacement; a second deployment reverts. The signed Shard alone
 //     selects the chain (protocol.md D4–D8), and each chain keeps its own
 //     state for the address.
-//   - Reservation: Fee, which must cover GasLimit*GasPrice, is debited and
+//   - Reservation: GasLimit*GasPrice, bounded by MaxFee, is debited and
 //     the nonce advanced before execution. Too little balance, a nonce gap or
 //     a full block gas budget defers the transaction; nothing is charged.
 //   - Intrinsic gas: CallGas + ByteGas*len(Input) for calls; DeployGas +
@@ -45,7 +39,7 @@ import (
 //     gas above GasLimit is OutOfGas.
 //   - Settlement: the charge is GasUsed*GasPrice, where GasPrice is the
 //     chain's fee table price at the block height (fees.go), else the gas
-//     schedule's. It joins the block fee effect; Fee minus the charge is
+//     schedule's. It joins the block fee effect; the reservation minus the charge is
 //     refunded.
 //     OutOfGas uses the whole limit.
 //   - Rollback: the state and events of a Revert/OutOfGas transaction are
@@ -117,16 +111,18 @@ func (g GasSchedule) withDefaults() GasSchedule {
 // Journals provides per-block rollback journals (normally storage/journal,
 // whose limits must be identical on every node).
 type ContractConfig struct {
+	Native   []GoContract
 	Runtime  capcontract.Engine
 	Journals capstate.Factory
 	Gas      GasSchedule
 }
 
 type contracts struct {
-	runtime  capcontract.Engine
-	journals capstate.Factory
-	gas      GasSchedule
-	binding  string
+	directory *goDirectory
+	runtime   capcontract.Engine
+	journals  capstate.Factory
+	gas       GasSchedule
+	binding   string
 }
 
 func newContracts(c ContractConfig) (*contracts, error) {
@@ -137,25 +133,33 @@ func newContracts(c ContractConfig) (*contracts, error) {
 	if g.MaxGas > g.BlockGas {
 		return nil, errors.New("account contracts: maxGas exceeds blockGas")
 	}
+	native, specs, err := registerGo(c.Native)
+	if err != nil {
+		return nil, err
+	}
 	data, err := wirecodec.Marshal(struct {
+		Native  map[uint8]goSpec
 		Runtime capcontract.RuntimeID
 		Gas     GasSchedule
-	}{c.Runtime.Identity(), g})
+	}{specs, c.Runtime.Identity(), g})
 	if err != nil {
 		return nil, err
 	}
 	sum := sha256.Sum256(data)
-	return &contracts{runtime: c.Runtime, journals: c.Journals, gas: g, binding: hex.EncodeToString(sum[:])}, nil
+	return &contracts{directory: &goDirectory{methods: native}, runtime: c.Runtime, journals: c.Journals, gas: g, binding: hex.EncodeToString(sum[:])}, nil
 }
 
 // validate applies the stateless contract rules; price is the gas price when
 // it does not depend on the height, else 0 and execution checks the fee.
 func (c *contracts) validate(t Transaction, price assetcap.Amount) error {
+	if system.Reserved(t.Contract) && !t.IsDeploy() && c.directory.methods[t.Contract][t.Method].Gas == 0 {
+		return fmt.Errorf("unknown native method")
+	}
 	least, err := gasFee(t.Gas(), price)
 	switch {
 	case t.Gas() > c.gas.MaxGas:
 		return fmt.Errorf("gas limit above %d", c.gas.MaxGas)
-	case err != nil || t.Fee.Less(least):
+	case err != nil || t.MaxFee.Less(least):
 		return fmt.Errorf("fee below gas limit times gas price %d", price)
 	case len(t.code()) > MaxCodeBytes:
 		return fmt.Errorf("deploy code too large")
@@ -239,98 +243,72 @@ func DecodeReceipt(data []byte) (Receipt, error) { return execution.DecodeReceip
 // hex, also the Sender of its deployments.
 func SenderID(address assetcap.Address) core.ID { return core.ID(hex.EncodeToString(address[:])) }
 
-// execute applies one contract transaction on j. blockGas accumulates the
-// GasLimit of the block's contract transactions.
-func (c *contracts) execute(ctx context.Context, e *Engine, j capstate.Journal, call *execution.Context, input []byte, blockGas *uint64, bc *blockCross) (Receipt, assetcap.Amount, error) {
-	tx := call.Tx
-	price := e.gasPrice(call.Rule)
-	least, err := gasFee(call.GasLimit, price)
-	if err != nil || call.Fee.Less(least) {
-		return Receipt{}, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("fee below gas limit times gas price")}
-	}
-	sender := call.Caller()
-	balance, nonce, err := read(ctx, j, sender)
-	if err != nil {
-		return Receipt{}, assetcap.Amount{}, err
-	}
-	reject := func(disposition core.TransactionDisposition, cause string) (Receipt, assetcap.Amount, error) {
-		return Receipt{}, assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: disposition, Cause: fmt.Errorf("%s", cause)}
-	}
-	if nonce == ^uint64(0) || call.Nonce <= nonce {
-		return reject(core.TransactionRejected, "nonce already consumed")
-	}
-	if call.Nonce != nonce+1 {
-		return reject(core.TransactionDeferred, "nonce predecessor missing")
-	}
-	reserve := call.Fee
-	left, err := balance.Sub(reserve)
-	if err != nil {
-		return reject(core.TransactionDeferred, "insufficient balance for gas")
-	}
-	if call.GasLimit > c.gas.BlockGas-*blockGas {
-		return reject(core.TransactionDeferred, "block gas limit reached")
-	}
-	*blockGas += call.GasLimit
-	if err := j.Set(ctx, key(sender), encodeAccount(left, call.Nonce)); err != nil {
-		return Receipt{}, assetcap.Amount{}, err
-	}
-
-	cp, err := j.Checkpoint(ctx)
-	if err != nil {
-		return Receipt{}, assetcap.Amount{}, err
-	}
-	h := &host{invocation: call, state: j}
+// The caller has reserved gas and consumed the nonce outside this checkpoint.
+func (c *contracts) execute(ctx context.Context, j capstate.Journal, call *execution.Context, input []byte, bc *blockCross) (execution.Result, error) {
+	h := &host{contracts: c, invocation: call, state: j}
 	if bc != nil {
 		h.x = &xchain{bc: bc, sender: call.Outbound}
 	}
+	r, err := h.execute(ctx, input)
+	result := execution.Result{Receipt: r}
+	if err == nil && r.Status == StatusSuccess {
+		result.Out = h.out
+		result.Burn = h.burn
+	}
+	return result, err
+}
+
+// All journal-backed invocations, including inbound messages, settle their
+// host flags before releasing the outer checkpoint.
+func (h *host) execute(ctx context.Context, input []byte) (Receipt, error) {
+	c, call, j := h.contracts, h.invocation, h.state
+	cp, err := j.Checkpoint(ctx)
+	if err != nil {
+		return Receipt{}, err
+	}
 	r := Receipt{Status: StatusSuccess}
-	if call.Deploy {
+	if h.x != nil && h.x.inbound != nil {
+		if system.Reserved(call.Contract) {
+			r.Status = StatusRevert
+		} else {
+			err = c.invokeVM(ctx, h, capcontract.Request{Caller: capcontract.CrossChainCaller(h.x.inbound.Origin), Contract: ContractID(call.Contract), Input: input, Budget: call.GasLimit}, &r)
+		}
+	} else if call.Contract == system.ContractManager.Address() {
 		err = c.deploy(ctx, j, call, input, &r)
+	} else if system.Reserved(call.Contract) {
+		err = h.runGo(ctx, input, &r)
 	} else {
 		err = c.call(ctx, h, call, input, &r)
 	}
+	if h.fault != nil {
+		err = h.fault
+	}
+	if h.exhausted {
+		r.Status = StatusOutOfGas
+		r.GasUsed = call.GasLimit
+	} else if h.failed && r.Status == StatusSuccess {
+		r.Status = StatusRevert
+	}
 	if err != nil {
-		return Receipt{}, assetcap.Amount{}, errors.Join(err, j.Revert(ctx, cp))
+		return Receipt{}, errors.Join(err, j.Revert(ctx, cp))
 	}
 	if r.Status != StatusSuccess {
 		if err := j.Revert(ctx, cp); err != nil {
-			return Receipt{}, assetcap.Amount{}, err
+			return Receipt{}, err
 		}
 		r.Contract, r.Output = "", nil
 		call.Outbound = nil
 	} else {
 		if err := j.Release(ctx, cp); err != nil {
-			return Receipt{}, assetcap.Amount{}, err
+			return Receipt{}, err
 		}
 		r.Events = call.Events()
 
 	}
 
-	// Settle after execution: contracts cannot move native balances, but the
-	// balance is re-read so settlement never depends on that assumption.
-	// GasUsed <= GasLimit and GasLimit*price <= Fee, so neither step fails.
-	if r.Fee, err = price.MulUint64(r.GasUsed); err != nil {
-		return Receipt{}, assetcap.Amount{}, err
-	}
-	if r.Refund, err = reserve.Sub(r.Fee); err != nil {
-		return Receipt{}, assetcap.Amount{}, err
-	}
-	if !r.Refund.IsZero() {
-		balance, nonce, err := read(ctx, j, sender)
-		if err != nil {
-			return Receipt{}, assetcap.Amount{}, err
-		}
-		if balance, err = balance.Add(r.Refund); err != nil {
-			return Receipt{}, assetcap.Amount{}, err
-		}
-		if err := j.Set(ctx, key(sender), encodeAccount(balance, nonce)); err != nil {
-			return Receipt{}, assetcap.Amount{}, err
-		}
-	}
-	return r, r.Fee, nil
+	return r, nil
 }
 
-// intrinsic charges fixed gas; false means it exceeds the limit (OutOfGas).
 func intrinsic(limit uint64, r *Receipt, parts ...[2]uint64) bool {
 	var total uint64
 	for _, p := range parts {
@@ -367,7 +345,7 @@ func (c *contracts) deploy(ctx context.Context, j capstate.Journal, call *execut
 	if err != nil {
 		return err
 	}
-	if a, decodeErr := ContractAddress(address); decodeErr == nil && system.IsSystemAddress(a) {
+	if a, decodeErr := ContractAddress(address); decodeErr == nil && system.Reserved(a) {
 		r.Status = StatusRevert
 		return nil
 	}
@@ -377,11 +355,16 @@ func (c *contracts) deploy(ctx context.Context, j capstate.Journal, call *execut
 
 func (c *contracts) call(ctx context.Context, h *host, call *execution.Context, input []byte, r *Receipt) error {
 	g := c.gas
-	if !intrinsic(call.GasLimit, r, [2]uint64{1, g.CallGas}, [2]uint64{g.ByteGas, uint64(len(input))}) {
+	if !intrinsic(call.GasLimit, r, [2]uint64{1, g.CallGas}, [2]uint64{g.ByteGas, uint64(len(input) + len(call.Method))}) {
 		return nil
 	}
 	base := r.GasUsed
-	res, err := c.runtime.Execute(ctx, capcontract.Request{Caller: SenderID(call.Caller()), Contract: ContractID(call.Address()), Input: input, Budget: call.GasLimit - base}, h.contract())
+	return c.invokeVM(ctx, h, capcontract.Request{Caller: SenderID(call.Caller()), Contract: ContractID(call.Address()), Method: call.Method, Input: input, Budget: call.GasLimit - base}, r)
+}
+
+func (c *contracts) invokeVM(ctx context.Context, h *host, req capcontract.Request, r *Receipt) error {
+	base, call := r.GasUsed, h.invocation
+	res, err := c.runtime.Execute(ctx, req, h.contract())
 	if err != nil {
 		return err
 	}

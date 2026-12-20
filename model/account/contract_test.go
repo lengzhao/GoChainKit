@@ -12,19 +12,18 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/tests/wiretest"
-
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	"github.com/lengzhao/GoChainKit/common/asset"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/contract/compiler"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/storage/journal"
+	"github.com/lengzhao/GoChainKit/tests/wiretest"
 )
 
 const network = "gck-test/shard-3"
@@ -133,7 +132,7 @@ type chain struct {
 	height uint64
 }
 
-func newEngine(t *testing.T, gas account.GasSchedule) *account.Engine {
+func newEngine(t *testing.T, gas account.GasSchedule, native ...account.GoContract) *account.Engine {
 	t.Helper()
 	rt, err := contract.Open(context.Background(), contract.Config{CacheDir: t.TempDir(), Timeout: testTimeout})
 	if err != nil {
@@ -146,16 +145,16 @@ func newEngine(t *testing.T, gas account.GasSchedule) *account.Engine {
 	}
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{7}, 32))
 	e, err := newBoundEngine(account.Config{Network: network, Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key.Public().(ed25519.PublicKey)), Amount: assetcap.Units(funds)}},
-		Contracts: &account.ContractConfig{Runtime: rt, Journals: journals, Gas: gas}})
+		Contracts: &account.ContractConfig{Native: native, Runtime: rt, Journals: journals, Gas: gas}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	return e
 }
 
-func newChain(t *testing.T) *chain {
+func newChain(t *testing.T, native ...account.GoContract) *chain {
 	t.Helper()
-	e := newEngine(t, account.GasSchedule{})
+	e := newEngine(t, account.GasSchedule{}, native...)
 	state, err := e.Genesis(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -189,7 +188,7 @@ func (c *chain) deployPackage(pkg []byte, limit uint64) core.Transaction {
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	return c.sign(account.Transaction{Kind: account.KindDeploy, Fee: assetcap.Units(limit), Payload: &account.DeployPayload{Code: code, GasLimit: limit}})
+	return c.sign(account.Transaction{MaxFee: assetcap.Units(limit), Call: account.DeployCall(code, limit)})
 }
 
 func (c *chain) call(address core.ID, limit uint64, fn string, args ...any) core.Transaction {
@@ -202,8 +201,8 @@ func (c *chain) call(address core.ID, limit uint64, fn string, args ...any) core
 	if err != nil {
 		c.t.Fatal(err)
 	}
-	// Fee above GasLimit*GasPrice: the surplus is refunded with unused gas.
-	return c.sign(account.Transaction{Kind: account.KindCall, Fee: assetcap.Units(limit + 7), Payload: &account.CallPayload{Contract: to, Input: in, GasLimit: limit}})
+	// MaxFee above the reservation must never be debited.
+	return c.sign(account.Transaction{MaxFee: assetcap.Units(limit + 7), Call: account.EncodedCall(to, in, limit)})
 }
 
 // address names the code address of pkg.
@@ -396,7 +395,7 @@ func TestFailuresRollBackStateAndEvents(t *testing.T) {
 		c.call(address, 21_000, "Count"),                                    // intrinsic out of gas
 		c.call(account.ContractID(assetcap.Address{1}), 1_000_000, "Count"), // not deployed
 		c.call(address, 1_000_000, "Missing"),                               // unknown function
-		c.sign(account.Transaction{Kind: account.KindTransfer, Fee: assetcap.Units(2), Payload: &account.TransferPayload{To: c.sender, Amount: assetcap.Units(1)}}), // transfer in between
+		c.sign(account.Transaction{MaxFee: assetcap.Units(2), Call: account.TransferCall(c.sender, assetcap.Units(1))}), // transfer in between
 	}
 	rs, blockFee := c.block(txs...)
 	want := []string{account.StatusRevert, account.StatusOutOfGas, account.StatusRevert, account.StatusOutOfGas, account.StatusRevert, account.StatusRevert}
@@ -405,17 +404,17 @@ func TestFailuresRollBackStateAndEvents(t *testing.T) {
 		if r.Status != status || len(r.Events) != 0 || r.Output != nil || r.Contract != "" {
 			t.Fatalf("tx %d: %+v, want %s", i, r, status)
 		}
-		if status == account.StatusOutOfGas && r.Refund != assetcap.Units(7) { // only the fee surplus above the limit
+		if status == account.StatusOutOfGas && !r.Refund.IsZero() {
 			t.Fatalf("tx %d: out of gas must use the whole limit: %+v", i, r)
 		}
 		if r.Fee == assetcap.Units(0) {
 			t.Fatalf("tx %d: failure must still pay gas", i)
 		}
 	}
-	if rs[6] != nil {
+	if rs[6] == nil || rs[6].GasUsed != 1 {
 		t.Fatal("transfer receipt changed")
 	}
-	spent := checkFees(t, rs[:6], blockFee-2) + 2
+	spent := checkFees(t, rs[:6], blockFee-1) + 1
 	if a := c.account(); a.Nonce != before.Nonce+7 || u64(a.Balance) != u64(before.Balance)-spent {
 		t.Fatalf("account %+v, before %+v, spent %d", a, before, spent)
 	}
@@ -445,8 +444,8 @@ func TestDeployFailures(t *testing.T) {
 	bad[len(bad)/2] ^= 0xff
 	garbage := []byte("not deflate")
 	rs, blockFee := c.block(
-		c.sign(account.Transaction{Kind: account.KindDeploy, Fee: assetcap.Units(1_000_000), Payload: &account.DeployPayload{Code: garbage, GasLimit: 1_000_000}}),
-		c.sign(account.Transaction{Kind: account.KindDeploy, Fee: assetcap.Units(15_000_000), Payload: &account.DeployPayload{Code: bad, GasLimit: 15_000_000}}),
+		c.sign(account.Transaction{MaxFee: assetcap.Units(1_000_000), Call: account.DeployCall(garbage, 1_000_000)}),
+		c.sign(account.Transaction{MaxFee: assetcap.Units(15_000_000), Call: account.DeployCall(bad, 15_000_000)}),
 		c.deploy(5_000_000), // below intrinsic gas
 	)
 	for i, status := range []string{account.StatusRevert, account.StatusRevert, account.StatusOutOfGas} {
@@ -485,11 +484,11 @@ func TestDispositions(t *testing.T) {
 		return d.Disposition
 	}
 
-	// Reservation above balance, nonce gap and block gas are deferred.
+	// MaxFee above balance is allowed, nonce gap and block gas are deferred.
 	rich := c.call(address, 20_000_000, "Count")
-	rich = resign(t, c, rich, func(tx *account.Transaction) { tx.Fee = assetcap.Units(funds * 2) })
-	if _, err := execute(t, c.engine, c.state, 9, rich); disposition(err) != core.TransactionDeferred {
-		t.Fatalf("unaffordable gas: %v", err)
+	rich = resign(t, c, rich, func(tx *account.Transaction) { tx.MaxFee = assetcap.Units(funds * 2) })
+	if _, err := execute(t, c.engine, c.state, 9, rich); err != nil {
+		t.Fatalf("unused MaxFee must not be reserved: %v", err)
 	}
 	c.nonce = 1
 	gap := c.call(address, 1_000_000, "Count")
@@ -508,18 +507,18 @@ func TestDispositions(t *testing.T) {
 		t.Fatalf("consumed nonce: %v", err)
 	}
 	// Admission applies the same reservation rule.
-	if adm, err := c.engine.CheckAdmission(ctx, core.NewMapState(c.state, ""), rich, nil); err != nil || !adm.Deferred {
-		t.Fatalf("admission of unaffordable gas: %+v %v", adm, err)
+	if adm, err := c.engine.CheckAdmission(ctx, core.NewMapState(c.state, ""), rich, nil); err != nil || adm.Deferred {
+		t.Fatalf("admission with unused MaxFee: %+v %v", adm, err)
 	}
 
 	// Malformed contract transactions are invalid before execution.
 	in, _ := contract.EncodeCall("Count")
 	to, _ := account.ContractAddress(address)
 	for name, tx := range map[string]account.Transaction{
-		"no fee":     {Kind: account.KindCall, Payload: &account.CallPayload{Contract: to, Input: in, GasLimit: 1}},
-		"no gas":     {Kind: account.KindCall, Fee: assetcap.Units(1), Payload: &account.CallPayload{Contract: to, Input: in}},
-		"call no to": {Kind: account.KindCall, Fee: assetcap.Units(1), Payload: &account.CallPayload{Input: in, GasLimit: 1}},
-		"bad kind":   {Kind: 9, Fee: assetcap.Units(1), Payload: &account.CallPayload{Contract: to, Input: in, GasLimit: 1}},
+		"no fee":     {Call: account.EncodedCall(to, in, 1)},
+		"no gas":     {MaxFee: assetcap.Units(1), Call: account.Call{Contract: to, Method: "Call", Args: in}},
+		"call no to": {MaxFee: assetcap.Units(1), Call: account.Call{Method: "Call", Args: in, GasLimit: 1}},
+		"bad method": {MaxFee: assetcap.Units(1), Call: account.Call{Contract: to, Method: "bad", Args: in, GasLimit: 1}},
 	} {
 		tx.Nonce = 9
 		if err := tx.Sign(context.Background(), gcked.Key(c.key), c.engine.Chain()); err == nil {
@@ -528,8 +527,8 @@ func TestDispositions(t *testing.T) {
 	}
 	max := account.DefaultGasSchedule.MaxGas
 	for name, tx := range map[string]account.Transaction{
-		"above max gas":   {Kind: account.KindCall, Fee: assetcap.Units(max + 1), Payload: &account.CallPayload{Contract: to, Input: in, GasLimit: max + 1}},
-		"fee below limit": {Kind: account.KindCall, Fee: assetcap.Units(999), Payload: &account.CallPayload{Contract: to, Input: in, GasLimit: 1000}},
+		"above max gas":   {MaxFee: assetcap.Units(max + 1), Call: account.EncodedCall(to, in, max+1)},
+		"fee below limit": {MaxFee: assetcap.Units(999), Call: account.EncodedCall(to, in, 1000)},
 	} {
 		tx.Nonce, tx.Shard = 9, account.ShardID(0)
 		if err := tx.Sign(context.Background(), gcked.Key(c.key), c.engine.Chain()); err != nil {
@@ -643,10 +642,10 @@ func TestDeployCodeAddress(t *testing.T) {
 // Transfers keep their encoding and results whether contracts are enabled.
 func TestTransfersUnchangedByContracts(t *testing.T) {
 	c := newChain(t)
-	tx := c.sign(account.Transaction{Kind: account.KindTransfer, Fee: assetcap.Units(1), Payload: &account.TransferPayload{To: assetcap.Address{1}, Amount: assetcap.Units(5)}})
+	tx := c.sign(account.Transaction{MaxFee: assetcap.Units(1), Call: account.TransferCall(assetcap.Address{1}, assetcap.Units(5))})
 	v, _ := account.Unwrap(tx)
 	data, _ := json.Marshal(v)
-	for _, field := range []string{"Code", "Input", "GasLimit"} {
+	for _, field := range []string{"Code", "Input", "Payload", "Kind"} {
 		if bytes.Contains(data, []byte(`"`+field+`"`)) {
 			t.Fatalf("transfer encoding has %s", field)
 		}
@@ -693,9 +692,9 @@ func TestCodecAndBinding(t *testing.T) {
 		}
 	}
 	// Explicit zero contract fields are non-canonical for transfers.
-	transfer := c.sign(account.Transaction{Kind: account.KindTransfer, Payload: &account.TransferPayload{To: c.sender, Amount: assetcap.Units(1)}})
+	transfer := c.sign(account.Transaction{Call: account.TransferCall(c.sender, assetcap.Units(1))})
 	data, _ = c.engine.EncodeTransaction(transfer)
-	padded := wiretest.Edit(t, data, uint64(0), "Payload", "GasLimit")
+	padded := wiretest.Edit(t, data, uint64(0), "GasLimit")
 	if _, err := c.engine.DecodeTransaction(padded); err == nil {
 		t.Fatal("non-canonical transfer accepted")
 	}
@@ -704,7 +703,7 @@ func TestCodecAndBinding(t *testing.T) {
 	plain, _ := newBoundEngine(account.Config{Network: network})
 	other := newEngine(t, account.GasSchedule{CallGas: 30_000})
 	versions := map[string]bool{plain.Protocol().Version: true, c.engine.Protocol().Version: true, other.Protocol().Version: true}
-	if len(versions) != 3 || plain.Protocol().Version != "10" {
+	if len(versions) != 3 || plain.Protocol().Version != "12" {
 		t.Fatalf("versions %v", versions)
 	}
 }
@@ -746,14 +745,14 @@ func TestShardedContractRouting(t *testing.T) {
 		return w
 	}
 	code, _ := account.CompressCode(counterPackage(t))
-	misdeclared := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(2), Nonce: 1, Fee: assetcap.Units(11_000_000), Payload: &account.DeployPayload{Code: code, GasLimit: 11_000_000}})
+	misdeclared := sign(account.Transaction{Shard: account.ShardID(2), Nonce: 1, MaxFee: assetcap.Units(11_000_000), Call: account.DeployCall(code, 11_000_000)})
 	var wrong *account.WrongShardError
 	if err := e.ValidateTransaction(ctx, misdeclared); !errors.As(err, &wrong) || wrong.Expected != 2 {
 		t.Fatalf("deploy for another shard: %v", err)
 	}
 	peer, _ := account.CompressCode(peerPackage(t))
 	for i, code := range [][]byte{code, peer} {
-		tx := sign(account.Transaction{Kind: account.KindDeploy, Shard: account.ShardID(1), Nonce: uint64(i + 1), Fee: assetcap.Units(11_000_000), Payload: &account.DeployPayload{Code: code, GasLimit: 11_000_000}})
+		tx := sign(account.Transaction{Shard: account.ShardID(1), Nonce: uint64(i + 1), MaxFee: assetcap.Units(11_000_000), Call: account.DeployCall(code, 11_000_000)})
 		out, err := e.ExecuteInContext(ctx, core.NewMapState(state, ""), []core.Transaction{tx}, execContext{1})
 		if err != nil {
 			t.Fatal(err)
@@ -771,12 +770,12 @@ func TestShardedContractRouting(t *testing.T) {
 		}
 	}
 	in, _ := contract.EncodeCall("Count")
-	call := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(1), Nonce: 3, Fee: assetcap.Units(1000000), Payload: &account.CallPayload{Contract: assetcap.Address{1}, Input: in, GasLimit: 1000}}
+	call := account.Transaction{Shard: account.ShardID(1), Nonce: 3, MaxFee: assetcap.Units(1000000), Call: account.EncodedCall(assetcap.Address{1}, in, 1000)}
 	raw, err := wirecodec.Marshal(call)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = e.DecodeTransaction(wiretest.Edit(t, raw, 2, "Payload", "DstShard")); err == nil {
+	if _, err = e.DecodeTransaction(wiretest.Edit(t, raw, 2, "DstShard")); err == nil {
 		t.Fatal("accepted DstShard on call")
 	}
 
@@ -794,3 +793,179 @@ func newBoundEngine(cfg account.Config) (*account.Engine, error) {
 // testTimeout is the local wall-clock guard of test runtimes (see
 // contract/contract_test.go); not a consensus parameter.
 const testTimeout = "5m"
+
+func TestQueryCallReadOnly(t *testing.T) {
+	c := newChain(t)
+	addr := c.address(counterPackage(t))
+	c.block(c.deploy(15000000))
+	a, _ := account.ContractAddress(addr)
+	query := func(name string, args ...any) account.Receipt {
+		raw, err := contract.EncodeCall(name, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := c.engine.QueryCall(t.Context(), core.NewMapState(c.state, ""), execContext{1}, account.EncodedCall(a, raw, 1000000))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	if r := query("Incr", int64(7)); r.Status != account.StatusRevert {
+		t.Fatalf("query wrote state: %+v", r)
+	}
+	var n int64
+	if r := query("Count"); r.Status != account.StatusSuccess || contract.DecodeOutput(r.Output, &n) != nil || n != 0 || !r.Fee.IsZero() {
+		t.Fatal(r, n)
+	}
+}
+func TestAssetBridge(t *testing.T) {
+	c := newChain(t)
+	pkg := compile(t, `package contract
+import "github.com/lengzhao/GoChainKit/contract/asset"
+func Charge(first,second string)(string,error){
+ if _,err:=asset.Collect(first);err!=nil{return "",err}
+ return asset.Collect(second)
+}
+func Send(to string)(string,error){return asset.Transfer(to,"10")}
+`)
+	addr := c.address(pkg)
+	a, err := account.ContractAddress(addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rs, _ := c.block(c.deployPackage(pkg, 15000000))
+	if rs[0].Status != account.StatusSuccess {
+		t.Fatal(rs)
+	}
+	balance := func() assetcap.Amount {
+		b, err := account.Balance(t.Context(), core.NewMapState(c.state, ""), a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, tc := range []struct {
+		second, status string
+		balance        uint64
+	}{{"41", account.StatusRevert, 0}, {"40", account.StatusSuccess, 100}} {
+		tx := c.call(addr, 1000000, "Charge", "60", tc.second)
+		tx = resign(t, c, tx, func(tx *account.Transaction) { tx.Allowance = assetcap.Units(100) })
+		rs, _ := c.block(tx)
+		if rs[0].Status != tc.status || balance() != assetcap.Units(tc.balance) {
+			t.Fatalf("charge %s: %+v balance %v", tc.second, rs[0], balance())
+		}
+	}
+	rs, _ = c.block(c.call(addr, 1000000, "Send", string(account.SenderID(c.sender))))
+	if rs[0].Status != account.StatusSuccess || balance() != assetcap.Units(90) {
+		t.Fatal(rs[0], balance())
+	}
+}
+
+func TestMixedCallStack(t *testing.T) {
+	a, b := system.SystemContract(8), system.SystemContract(9)
+	pkg := compile(t, `package contract
+import "github.com/lengzhao/vm/contractapi"
+func Relay(s string)(string,error){return contractapi.CallAs[string]("go:9","Echo",s)}
+func Loop(s string)(string,error){return contractapi.CallAs[string]("go:8","Start",s)}
+`)
+	id, err := contract.Address(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vm, err := account.ContractAddress(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newChain(t, account.GoContract{ID: a, Version: "1", Methods: map[string]account.GoMethod{
+		"Start": {Gas: 3, Run: func(g *account.GoContext, args []string) (string, error) {
+			if err := g.Set("key", []byte(args[0])); err != nil {
+				return "", err
+			}
+			if args[0] == "Direct" {
+				return g.Call(b.Address(), "Echo", args[0])
+			}
+			v, _ := g.Call(vm, args[0], args[0])
+			return v, nil
+		}},
+		"Read": {Gas: 1, Run: func(g *account.GoContext, _ []string) (string, error) {
+			v, _, err := g.Get("key")
+			return string(v), err
+		}},
+	}}, account.GoContract{ID: b, Version: "1", Methods: map[string]account.GoMethod{
+		"Echo": {Gas: 4, Run: func(g *account.GoContext, args []string) (string, error) {
+			want := vm
+			if args[0] == "Direct" {
+				want = a.Address()
+			}
+			if g.Caller() != want {
+				t.Fatal("wrong caller")
+			}
+			if _, ok, err := g.Get("key"); ok || err != nil {
+				t.Fatal("store isolation")
+			}
+			return args[0], nil
+		}},
+	}})
+	c.block(c.deployPackage(pkg, 15000000))
+	for _, s := range []string{"Direct", "Relay", "Loop", "Read"} {
+		method, args := "Start", []any{s}
+		if s == "Read" {
+			method, args = "Read", nil
+		}
+		rs, _ := c.block(c.call(account.ContractID(a.Address()), 1000000, method, args...))
+		r := rs[0]
+		if s == "Loop" {
+			if r.Status != account.StatusRevert {
+				t.Fatal(r)
+			}
+			continue
+		}
+		if s == "Direct" && r.GasUsed != 7 {
+			t.Fatal(r)
+		}
+		if s == "Read" {
+			s = "Relay"
+		}
+		var got string
+		if r.Status != account.StatusSuccess || contract.DecodeOutput(r.Output, &got) != nil || got != s {
+			t.Fatal(s, r, got)
+		}
+	}
+}
+
+func TestGoDepthAndGrant(t *testing.T) {
+	var list []account.GoContract
+	for id := system.SystemContract(8); id <= 16; id++ {
+		list = append(list, account.GoContract{ID: id, Version: "1", Methods: map[string]account.GoMethod{
+			"Next": {Gas: 1, Run: func(g *account.GoContext, args []string) (string, error) {
+				if args[0] == "Collect" && id == 9 {
+					return g.Call(system.Asset.Address(), "Collect", "1")
+				}
+				if id == 16 {
+					return "ok", nil
+				}
+				return g.Call((id + 1).Address(), "Next", args...)
+			}},
+		}})
+	}
+	c := newChain(t, list...)
+	for _, tc := range []struct {
+		start          system.SystemContract
+		action, status string
+		limit          uint64
+	}{
+		{9, "Depth", account.StatusSuccess, 8}, {8, "Depth", account.StatusRevert, 10},
+		{9, "Depth", account.StatusOutOfGas, 7}, {8, "Collect", account.StatusRevert, 10}, {9, "Collect", account.StatusSuccess, 10},
+	} {
+		tx := c.call(account.ContractID(tc.start.Address()), tc.limit, "Next", tc.action)
+		tx = resign(t, c, tx, func(tx *account.Transaction) { tx.Allowance = assetcap.Units(1) })
+		rs, _ := c.block(tx)
+		if rs[0].Status != tc.status {
+			t.Fatal(tc, rs[0])
+		}
+	}
+	b, err := account.Balance(t.Context(), core.NewMapState(c.state, ""), system.SystemContract(9).Address())
+	if err != nil || b != assetcap.Units(1) {
+		t.Fatal(b, err)
+	}
+}

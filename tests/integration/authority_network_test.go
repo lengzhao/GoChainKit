@@ -11,8 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/tests/routertest"
-
 	"github.com/lengzhao/GoChainKit/api"
 	apihttp "github.com/lengzhao/GoChainKit/api/http"
 	accountapi "github.com/lengzhao/GoChainKit/api/http/account"
@@ -39,6 +37,7 @@ import (
 	static "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	replication "github.com/lengzhao/GoChainKit/replication"
 	store "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/routertest"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
@@ -226,7 +225,7 @@ func TestAuthorityThreeNodesHTTPForkAndObserverRecovery(t *testing.T) {
 		return h
 	}
 	genesis := head(nodes[0])
-	tx := accountTx(t, nodes[0].protocol.ExecutionModel().(*account.Engine), sender, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{To: recipient, Amount: assetcap.Units(7)}})
+	tx := accountTx(t, nodes[0].protocol.ExecutionModel().(*account.Engine), sender, account.Transaction{MaxFee: assetcap.Units(1), Nonce: 1, Call: account.TransferCall(recipient, assetcap.Units(7))})
 	wire, e := nodes[0].protocol.EncodeTransaction(tx)
 	if e != nil {
 		t.Fatal(e)
@@ -286,7 +285,7 @@ func TestAuthorityThreeNodesHTTPForkAndObserverRecovery(t *testing.T) {
 		}
 		defer s.Close()
 		a, e := account.Balance(ctx, s, owner)
-		if e != nil || a != assetcap.Units(93) {
+		if e != nil || a != assetcap.Units(92) {
 			t.Fatalf("sender balance %d: %v", a, e)
 		}
 		a, e = account.Balance(ctx, s, recipient)

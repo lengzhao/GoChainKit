@@ -60,7 +60,7 @@ func TestPoWAccountUTXOReorgRecovery(t *testing.T) {
 				t.Fatal(e)
 			}
 			if m, ok := engine.(*account.Engine); ok {
-				tx = accountTx(t, m, key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Fee: assetcap.Units(3), Payload: &account.TransferPayload{To: recipient, Amount: assetcap.Units(7)}})
+				tx = accountTx(t, m, key, account.Transaction{Nonce: 1, MaxFee: assetcap.Units(3), Call: account.TransferCall(recipient, assetcap.Units(7))})
 			}
 			path := filepath.Join(t.TempDir(), "chain.db")
 			s, e := storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, path), Protocol: p})
@@ -118,7 +118,7 @@ func TestPoWAccountUTXOReorgRecovery(t *testing.T) {
 				if v, e := account.Balance(ctx, snap, recipient); e != nil || v != assetcap.Units(7) {
 					t.Fatal("transfer failed", v, e)
 				}
-				if v, e := account.Balance(ctx, snap, miner); e != nil || v != assetcap.Units(53) {
+				if v, e := account.Balance(ctx, snap, miner); e != nil || v != assetcap.Units(51) {
 					t.Fatal("fees/reward mismatch", v, e)
 				}
 			} else {

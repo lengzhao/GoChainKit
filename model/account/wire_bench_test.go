@@ -13,8 +13,8 @@ func BenchmarkWireAccount(b *testing.B) {
 		name string
 		tx   Transaction
 	}{
-		{"Transfer", Transaction{Kind: KindTransfer, Payload: &TransferPayload{Amount: asset.Units(1)}}},
-		{"Deploy64KiB", Transaction{Kind: KindDeploy, Fee: asset.Units(1), Payload: &DeployPayload{Code: make([]byte, 64<<10), GasLimit: 1}}},
+		{"Transfer", Transaction{Call: TransferCall([32]byte{}, asset.Units(1))}},
+		{"Deploy64KiB", Transaction{MaxFee: asset.Units(1), Call: DeployCall(make([]byte, 64<<10), 1)}},
 	} {
 		tx := tc.tx
 		tx.Nonce = 1

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/hex"
 	"fmt"
+	"strconv"
+	"strings"
 
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
@@ -82,8 +84,16 @@ func (r *runner) Run(ctx context.Context, a *capartifact.Artifact, req caprunner
 		return r.inner.Run(ctx, a, req)
 	}
 	x, _ := ctx.Value(crossKey{}).(capcontract.CrossChain)
-	f := &crossFrame{parent: parent, x: x}
+	stack, _ := ctx.Value(hostStackKey{}).(*hostStack)
+	if stack != nil {
+		stack.depth++
+		defer func() { stack.depth-- }()
+	}
+	f := &crossFrame{parent: parent, x: x, stack: stack}
 	if cc, ok := callcontext.CallContextFrom(ctx); ok && cc != nil {
+		if cc.GasLimit != nil {
+			f.limit = *cc.GasLimit
+		}
 		if cc.ContractAddress != nil {
 			f.contract = core.ID(*cc.ContractAddress)
 		}
@@ -91,7 +101,25 @@ func (r *runner) Run(ctx context.Context, a *capartifact.Artifact, req caprunner
 			f.sender = core.ID(*cc.Sender)
 		}
 	}
+	if stack != nil && stack.assets != nil {
+		if !stack.assets.EnterVM(f.contract) {
+			stack.failed = true
+			return nil, crossError("invalid, recursive or too deep contract call")
+		}
+		defer stack.assets.LeaveVM()
+	}
 	res, err := r.inner.Run(capcall.WithContractCaller(ctx, f), a, req)
+	// The VM host protocol drops child results on error. Retain the
+	// cumulative floor for this frame only. Successful children are already
+	// included in the guest count and must not be added a second time.
+	if f.floor > 0 {
+		if res == nil && err != nil {
+			res = &caprunner.CallResult{}
+		}
+		if res != nil {
+			res.GasConsumed = max(res.GasConsumed, f.floor)
+		}
+	}
 	if res != nil && len(f.pending) != 0 {
 		res.Events = append(f.pending, res.Events...)
 	}
@@ -107,6 +135,9 @@ func (r *runner) Stop(ctx context.Context) error {
 }
 
 type crossFrame struct {
+	stack    *hostStack
+	limit    uint64
+	floor    uint64
 	parent   capcall.ContractCaller
 	x        capcontract.CrossChain
 	contract core.ID
@@ -119,6 +150,16 @@ func crossError(format string, a ...any) error {
 }
 
 func (f *crossFrame) Call(ctx context.Context, req capcall.CrossCallRequest) (*caprunner.CallResult, error) {
+	if req.Address == capcontract.AssetAddress {
+		return f.nativeCall(ctx, req, 6)
+	}
+	if raw, ok := strings.CutPrefix(req.Address, "go:"); ok {
+		id, err := strconv.ParseUint(raw, 10, 8)
+		if err != nil || strconv.FormatUint(id, 10) != raw || id == 0 {
+			return nil, crossError("invalid native address")
+		}
+		return f.nativeCall(ctx, req, byte(id))
+	}
 	if req.Address != CrossChainAddress {
 		if len(f.pending) != 0 {
 			req.Events = append(f.pending, req.Events...)

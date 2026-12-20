@@ -6,10 +6,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 func TestShardConfigBinding(t *testing.T) {
@@ -40,12 +39,12 @@ func TestUnshardedChainRejectsCrossShardKinds(t *testing.T) {
 	ctx := context.Background()
 	e := testEngine(t, "plain")
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
-	tx := signed(t, e, key, Transaction{Kind: KindCall, Shard: ShardID(0), Nonce: 1, Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: 1, To: assetcap.Address{1}, Amount: assetcap.Units(1)})})
+	tx := signed(t, e, key, Transaction{Shard: ShardID(0), Nonce: 1, Call: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: 1, To: assetcap.Address{1}, Amount: assetcap.Units(1)})})
 	if err := e.ValidateTransaction(ctx, tx); err == nil || !strings.Contains(err.Error(), "unsharded") {
 		t.Fatal(err)
 	}
 	for _, bad := range []Transaction{
-		{Kind: 9, Nonce: 1, PublicKey: key[32:], Payload: &TransferPayload{Amount: assetcap.Units(1)}},
+		{Nonce: 1, PublicKey: key[32:], Call: Call{Method: "bad"}},
 	} {
 		if _, err := Wrap(bad, e.Chain()); err == nil {
 			t.Fatalf("malformed transaction wrapped: %+v", bad)

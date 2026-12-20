@@ -4,10 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 // at runs txs as the block of local slot h produced by member (nil: empty).
@@ -65,7 +64,7 @@ func TestTermLockAtMidpoint(t *testing.T) {
 	c := electEngine(t, 2, &cfg, "a", "b", "c", "d", "v")
 	c.at(1, []byte("g"), c.tx("a", registerTx("a", 100)), c.tx("b", registerTx("b", 100)), c.tx("c", registerTx("c", 100)), c.tx("d", registerTx("d", 100)))
 	c.at(2, []byte("g"), c.tx("a", delegateTx(c.addr("a"), 200)), c.tx("b", delegateTx(c.addr("b"), 100)), c.tx("c", delegateTx(c.addr("c"), 100)))
-	c.at(3, []byte("g"), c.tx("d", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Resign", struct{}{})}))
+	c.at(3, []byte("g"), c.tx("d", Transaction{Call: system.Election.MustCall("Resign", struct{}{})}))
 	// Slot 4 is the last before the midpoint: v's delegation to c counts.
 	c.at(4, []byte("g"), c.tx("v", delegateTx(c.addr("c"), 50)))
 	if _, ok := c.term(1); ok {
@@ -143,7 +142,7 @@ func TestServingMemberBondUntilReplacement(t *testing.T) {
 	c := electEngine(t, 2, &cfg, "a", "b")
 	c.at(1, []byte("genesis"), c.tx("a", registerTx("a", 100)))
 	c.at(5, nil)
-	c.at(6, []byte("genesis"), c.tx("a", Transaction{Kind: KindCall, Payload: system.Election.MustCall("Resign", struct{}{})}))
+	c.at(6, []byte("genesis"), c.tx("a", Transaction{Call: system.Election.MustCall("Resign", struct{}{})}))
 	leave := func() Transaction { return unbondTx(c.addr("a"), u(1000000)) }
 	c.refused(c.tx("a", leave()), "retain registration bond")
 	c.at(10, []byte("node-a"))

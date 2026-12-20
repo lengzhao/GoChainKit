@@ -5,18 +5,15 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/lengzhao/GoChainKit/model/execution"
-
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
-
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/model/execution"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 // Adjacent contract calls (docs/sharding/2026-12-16-architecture.md §3)
@@ -109,6 +106,9 @@ func (x *xchain) Inbound() (uint64, [32]byte, bool) {
 
 func (x *xchain) Send(contract, destination core.ID, target, gas uint64, input []byte) ([32]byte, error) {
 	var zero [32]byte
+	if x.sender == nil {
+		return zero, fmt.Errorf("sending is disabled in this context")
+	}
 	if destination == "" {
 		destination = contract
 	}
@@ -116,7 +116,7 @@ func (x *xchain) Send(contract, destination core.ID, target, gas uint64, input [
 	if err != nil {
 		return zero, err
 	}
-	if gas == 0 || system.IsSystemAddress(to) {
+	if gas == 0 || system.Reserved(to) {
 		return zero, fmt.Errorf("invalid VM target or budget")
 	}
 	if x.inbound != nil {
@@ -135,9 +135,15 @@ func (x *xchain) Send(contract, destination core.ID, target, gas uint64, input [
 // host is the contract host of one top-level call: the block's journal and
 // context, its events and, on sharded blocks, the cross-chain context.
 type host struct {
-	state      capstate.Journal
-	invocation *execution.Context
-	x          *xchain
+	contracts         *contracts
+	stack             []assetcap.Address
+	fault             error
+	failed, exhausted bool
+	collected         assetcap.Amount
+	out, burn         assetcap.Amount
+	state             capstate.Journal
+	invocation        *execution.Context
+	x                 *xchain
 }
 
 func (h *host) State() capstate.Journal         { return h.state }
@@ -197,21 +203,18 @@ func (e *Engine) consume(ctx context.Context, st store, j capstate.Journal, env 
 		} else if c.Gas == 0 || system.IsSystemAddress(c.From) {
 			return total, fmt.Errorf("invalid VM call source or budget")
 		} else if e.contracts != nil && j != nil {
-			h := &host{state: j, invocation: &execution.Context{Store: j, Env: env, Contract: c.Contract, Block: bc.b, GasLimit: c.Gas}, x: &xchain{bc: bc, source: ContractID(c.From), inbound: &m}}
-			res, err := e.contracts.runtime.Execute(ctx, capcontract.Request{Caller: capcontract.CrossChainCaller(m.Origin), Contract: ContractID(c.Contract), Input: c.Input, Budget: c.Gas}, h.contract())
+			h := &host{contracts: e.contracts, state: j, invocation: &execution.Context{Store: j, Env: env, Contract: c.Contract, Block: bc.b, GasLimit: c.Gas}, x: &xchain{bc: bc, source: ContractID(c.From), inbound: &m}}
+			receipt, err := h.execute(ctx, c.Input)
 			if err != nil {
 				return total, err
 			}
-			if res.Used > c.Gas {
-				return total, fmt.Errorf("contract runtime used %d gas over budget %d", res.Used, c.Gas)
-			}
-			r.GasUsed = res.Used
-			switch res.Status {
-			case capcontract.Success:
-				r.Output = res.Output
+			r.GasUsed = receipt.GasUsed
+			switch receipt.Status {
+			case StatusSuccess:
+				r.Output = receipt.Output
 				r.Status = CallSuccess
-			case capcontract.OutOfGas:
-				r.Status, r.GasUsed = CallOutOfGas, c.Gas
+			case StatusOutOfGas:
+				r.Status = CallOutOfGas
 			}
 		}
 		data, err := execution.EncodeMessageResult(r)

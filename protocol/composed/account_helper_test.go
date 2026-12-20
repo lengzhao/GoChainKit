@@ -23,7 +23,7 @@ func accountEngine(t testing.TB, network string, allocations ...assetcap.Allocat
 // accountTx signs raw as a transfer for m's bound chain.
 func accountTx(t testing.TB, m *account.Engine, key ed25519.PrivateKey, raw account.Transaction) core.Transaction {
 	t.Helper()
-	raw.Kind = account.KindTransfer
+
 	if e := raw.Sign(context.Background(), gcked.Key(key), m.Chain()); e != nil {
 		t.Fatal(e)
 	}

@@ -1,65 +1,45 @@
 # Go 原生系统合约
 
-2026-12-19 · [数据结构](data-structures.md) · [正常路径](2026-12-19-normal-path.md) · [流程图](flows.md)
-
-账户交易 v9 只有转账、部署和调用。跨片转账、创建分片、调整建片费、登记候选人、投票和赎回都通过 Call 发起。合约决定可以写入哪些状态。节点验证签名和状态转换，按已确认的注册表启动新链。合约不能启动进程、分配端口或读取本机清单文件。
+账户交易 v10 统一调用合约。见[设计与实施记录](../plans/2026-12-20-account-contracts.md)。
 
 ## 入口与职责
 
-[地址和方法表](../../model/system/registry.go)定义五个固定地址。32 字节依次为十六进制前缀 `ff47434b`、27 个零字节和一字节编号。地址由节点内置，不能用部署交易替换。每条链有独立状态，同一地址在其他片不会获得根片权限。
+[地址和方法表](../../model/system/registry.go)定义七个固定地址。32 字节依次为十六进制前缀 `ff47434b`、27 个零字节和一字节编号。地址由节点内置，不能用部署交易替换。每条链有独立状态，同一地址在其他片不会获得根片权限。
 
 | 编号 | 合约与位置 | 可写方法或内部入口 | 只读方法 |
 |---|---|---|---|
 | 01 | [ShardManager](../../model/system/management.go)，根片 | CreateShard 校验费用、公示期、父片、成员和容量，写入登记 | GetShard、ListShards、GetCreateFee |
-| 02 | [Election](../../model/system/vault.go)，各片按配置启用 | RegisterCandidate、Delegate、Unbond、Redeem、Resign | GetElection、GetTopN，限启用选举的链 |
+| 02 | [Election](../../model/system/vault.go)，各片按配置启用 | Register、Delegate、Unbond、Redeem、Resign | GetElection、GetTopN，限启用选举的链 |
 | 03 | [Treasury](../../model/system/native_treasury.go)，各片 | 区块执行自动计入手续费、建片销毁额和出块奖励。 | GetSupply |
 | 04 | [Governance](../../model/system/native_governance.go)，根片 | SetCreateFee 调整平台最低建片费 | GetParameters |
 | 05 | [CrossShard](../../model/system/cross_shard.go)，各片 | Transfer 扣款并发出消息，Receive 只接受验证后的跨片输入 | 按 MessageID 查询到账结果 |
-
-手续费与建片额沿用销毁规则。出块奖励直接增加候选人金库净值，由持有人按份额分享，无需再次发起领奖交易。普通用户无法直接调用奖励或结算入口。
-
-### 调用链
-
-```mermaid
-flowchart TD
-    T[用户签名的交易] --> K{Kind}
-    K -->|0 Transfer| F[本片账户转账]
-    K -->|1 Deploy| D[VM 部署并检查预留地址]
-    K -->|2 Call| C[构建 execution.Context]
-    C --> A{Contract 地址}
-    A -->|普通地址| V[VM 执行 Input]
-    A -->|预留地址| N[按地址和方法解码原生参数]
-    N --> M[检查分片权限、签名账户和业务规则]
-    M --> G[Go 合约执行]
-    F --> S[区块状态与回执]
-    D --> S
-    V --> S
-    G --> S
-    S --> B[Treasury 记录资金变化并结算]
-```
-
-[交易编解码](../../model/account/wire.go)对两种调用共用 `CallPayload{Contract, Input, GasLimit}`。原生调用的 Input 和其中的 Args 均为确定性 CBOR 字节串。内部只有 Method 和 Args 两个字段，方法名与地址一起确定参数布局。调用者由签名公钥推导。原生方法不经过 WASM，GasLimit 固定为 0，继续按操作收取固定费用，跨片转账、邻片注册和委托使用跨片费率。普通 VM 调用仍按 Gas 计费。
-
-系统模块按地址和方法把 Args 解码成当前调用的参数，交易对象不再保存 Op 或参数副本。签名、交易 ID、网关、钱包和节点均使用同一份 v9 字节。两类合约写入同一份区块状态，有 VM 执行时共享区块日志。原生方法只返回业务输出，账户层统一生成 [Receipt](data-structures.md#receipt)，成功时按顺序附上出站消息。跨片 VM 消息不能替代本地签名调用系统合约，跨片注册和委托由 Election 接收。
+| 06 | [Asset](../../model/system/asset.go) | Transfer 从直接调用者转出，Collect 仅供受权合约收款 | BalanceOf |
+| 07 | [ContractManager](../../model/account/contract.go) | Deploy 部署不可升级的 VM 代码 | 无 |
 
 ## 执行边界
 
-[账户模块](../../model/account/native.go)负责验签后的执行调度和 VM 适配。[原生模块](../../model/system/registry.go)集中维护五个合约的地址、方法、参数和业务规则。两者依赖[共享执行接口](../../model/execution/context.go)。系统模块无需导入账户模块。普通转账仅更新本片账户。
+[账户批执行](../../model/account/batch.go)按地址和方法分发。签名绑定执行片、Nonce、GasLimit、MaxFee、Allowance 和完整调用。内置方法分别计费，部署和 VM 执行另计。区块按 GasLimit 累计，结算按实际用量。执行回滚丢弃业务写入、事件和消息，保留手续费和已消费的 Nonce。
 
-本地合约调用统一使用 `Call(context.Context, *execution.Context, []byte) (execution.Result, error)`。每次调用单独创建上下文，Input 单独传入。
+Go 扩展由节点信任，使用按地址隔离的 Store。VM 通过宿主访问状态。同步调用仅提供直接 Caller，所有帧共享深度限制和重入检查。跨片消息的入账和区块奖励均为内部入口。
 
-| 信息 | 来源和用途 |
-|---|---|
-| Caller、Address、TxID | 从公钥、目标合约和交易 ID 取得。合约参数不能指定签名账户 |
-| ShardID、Height、Slot | 取执行片、当前高度和区块槽位。没有分片区块信息时用高度作为槽位 |
-| Store、Emit | 读写当前区块视图，收集本次调用的事件供回执使用 |
-| Deploy、GasLimit、Rule、Quota | 标识部署、执行上限、当前费率和额度。原生方法沿用固定收费规则 |
+系统合约读写均按合约划分可访问的键。其他合约的成员表、供给量和治理费用通过限定用途的接口读取。同步写操作以直接调用者的账户支付本金，不能继承外层用户授权。Election.Register 依赖签名账户密钥和 Nonce，ContractManager.Deploy 需要顶层交易。跨片接收入口由协议调用。
 
-原生 Go 代码受节点信任，直接使用状态视图并按方法检查权限。VM 合约只通过受限宿主接口访问状态，无法直接取得 Store。跨片 VM 入站仍保留来源片和源合约身份。
+## Gas 计量
+
+| 方法 | 基础 Gas | 追加 Gas |
+|---|---:|---|
+| 两种 Transfer、BalanceOf、Collect、GetSupply、GetCreateFee | 1 | 无 |
+| SetCreateFee、GetParameters、Delegate、Unbond、Redeem、Resign | 2 | 无 |
+| Register | 4 | 无 |
+| CreateShard | 4 | 每名成员 1 |
+| GetShard、ListShards | 分别为 2、3 | 每个遍历的分片登记 1，含初始登记 |
+| GetElection、GetTopN | 分别为 4、2 | 每个遍历的候选人 4，排名数据按每 64 字节 1 向上取整 |
+
+最后两行的调用构造器默认给出 65,536 Gas 预算，可按需调整。实际计费取决于遍历量。部署和 VM 调用参见[运行时计费](../contract-vm.md)。
 
 ## 跨片转账与消息分发
 
-钱包的 `account transfer --dst-shard` 创建 Kind=2 的 Call，地址为 05，GasLimit 为零。Input 的 Method 为 Transfer，Args 包含 DstShard、To、Amount。源片核对签名账户的 nonce、余额、跨片费率和邻片配额，扣除本金与手续费。目标片只增加收款余额，保留收款人 nonce。两端各自记入 Out 和 In。
+钱包的 `account transfer --dst-shard` 调用 CrossShard.Transfer，Args 包含 DstShard、To、Amount。Allowance 等于转出本金，GasLimit 为 1。源片校验邻片配额并扣款，目标片只增加收款余额。
 
 ```mermaid
 sequenceDiagram
@@ -105,6 +85,7 @@ tx, err := account.NewCall(account.ShardID(1), nonce, fee, call)
 if err != nil {
     return err
 }
+tx.Allowance = createFee
 return tx.Sign(ctx, signer, rootChainID)
 ```
 

@@ -1,21 +1,21 @@
 package account
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
-
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
-	"github.com/lengzhao/GoChainKit/model/execution"
-	"github.com/lengzhao/GoChainKit/model/system"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/GoChainKit/common/asset"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 // One batch owns all mutable execution state for a single block. The engine
@@ -30,6 +30,10 @@ type blockBatch struct {
 	flow          system.Flow
 	fees, created assetcap.Amount
 	receipts      []core.Receipt
+	// Reuse only the synchronous root frame. Handlers never retain it.
+	root      execution.Context
+	last      Receipt
+	lastBytes []byte
 }
 
 // ExecuteInContext runs a batch in order. Batches without contract
@@ -55,7 +59,7 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 		st = viewStore{v}
 	}
 
-	batch := blockBatch{engine: e, st: st, env: env}
+	batch := blockBatch{engine: e, st: st, env: env, receipts: make([]core.Receipt, 0, len(txs))}
 	if err := batch.begin(ctx, b, journal); err != nil {
 		return model.Transition{}, err
 	}
@@ -94,42 +98,86 @@ func (batch *blockBatch) execute(ctx context.Context, tx core.Transaction) error
 		return &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 	}
 	prepared := tx.(*transaction)
-	var result execution.Result
-	var err error
-	switch t := prepared.value; t.Kind {
-	case KindTransfer:
-		result.Fee, err = batch.engine.transfer(ctx, batch.st, tx, t, batch.rule)
-	case KindDeploy, KindCall:
-		result, err = batch.call(ctx, prepared)
-	default:
-		return fmt.Errorf("unsupported operation %d", t.Kind)
+	t := prepared.value
+	price := batch.engine.gasPrice(batch.rule)
+	reserve, err := gasFee(t.GasLimit, price)
+	reject := func(d core.TransactionDisposition, msg string) error {
+		return &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf("%s", msg)}
 	}
+	if err != nil || t.MaxFee.Less(reserve) {
+		return reject(core.TransactionRejected, "insufficient MaxFee")
+	}
+	if t.GasLimit > batch.engine.schedule().BlockGas-batch.gas {
+		return reject(core.TransactionDeferred, "block gas limit reached")
+	}
+	bal, nonce, err := read(ctx, batch.st, prepared.sender)
 	if err != nil {
 		return err
+	}
+	if t.Nonce <= nonce {
+		return reject(core.TransactionRejected, "nonce already consumed")
+	}
+	if t.Nonce != nonce+1 {
+		return reject(core.TransactionDeferred, "nonce predecessor missing")
+	}
+	left, err := bal.Sub(reserve)
+	if err != nil || left.Less(prepared.cost) {
+		return reject(core.TransactionDeferred, "insufficient balance")
+	}
+	// A fixed, direct debit can share the nonce/reservation write. Never
+	// pre-debit an allowance. A direct method cannot revert after consuming
+	// the prepaid amount (a failed credit rejects the entire transition).
+	var prepaid assetcap.Amount
+	if !prepared.cost.IsZero() && prepared.native.Gas() <= t.GasLimit {
+		prepaid = prepared.cost
+		left, err = left.Sub(prepaid)
+		if err != nil {
+			return err
+		}
+	}
+	batch.gas += t.GasLimit
+	if err = batch.st.Set(ctx, key(prepared.sender), encodeAccount(left, t.Nonce)); err != nil {
+		return err
+	}
+	result, err := batch.call(ctx, prepared, prepaid)
+	if err != nil {
+		return err
+	}
+	if !prepaid.IsZero() && result.Receipt.Status != "" && result.Receipt.Status != StatusSuccess {
+		return fmt.Errorf("direct debit not settled")
+	}
+	if result.Receipt.GasUsed > t.GasLimit {
+		return fmt.Errorf("gas exceeds limit")
+	}
+	result.Fee, err = gasFee(result.Receipt.GasUsed, price)
+	if err != nil {
+		return err
+	}
+	result.Receipt.Refund, err = reserve.Sub(result.Fee)
+	if err != nil {
+		return err
+	}
+	if !result.Receipt.Refund.IsZero() {
+		if err = system.CreditBalance(ctx, batch.st, prepared.sender, result.Receipt.Refund); err != nil {
+			return err
+		}
 	}
 	return batch.record(tx.ID(), result)
 }
 
-func (batch *blockBatch) call(ctx context.Context, tx *transaction) (execution.Result, error) {
+func (batch *blockBatch) call(ctx context.Context, tx *transaction, prepaid assetcap.Amount) (execution.Result, error) {
 	t := tx.value
-	c := &execution.Context{Metadata: t.metadata(), Tx: tx, Store: batch.st, GasLimit: t.Gas(), Deploy: t.Kind == KindDeploy, Rule: batch.rule, Env: batch.env}
+	c := &batch.root
+	*c = execution.Context{Prepaid: prepaid, Metadata: t.metadata(), Tx: tx, Store: batch.st, GasLimit: t.Gas(), Contract: t.Contract, Method: t.Method, Env: batch.env}
 	if bc := batch.cross; bc != nil {
 		c.Block = bc.b
 		c.Outbound = &execution.Sender{Block: bc.b, Tx: tx, Quota: bc.quota, UsedGas: bc.gas, Limit: bc.limit}
 	}
-	var handler execution.Contract = &vmExecution{engine: batch.engine, gas: &batch.gas, cross: batch.cross}
-	var input []byte
-	if c.Deploy {
-		input = t.Payload.(*DeployPayload).Code
-	} else {
-		p := t.Payload.(*CallPayload)
-		c.Contract, input = p.Contract, p.Input
-		if tx.native != nil {
-			handler = batch.engine.native.Prepared(*tx.native)
-		}
-	}
-	result, err := handler.Call(ctx, c, input)
+	result, err := batch.engine.invoke(ctx, c, t.Args, tx.native, batch.cross)
 	if err != nil {
+		if errors.Is(err, system.ErrFunds) {
+			return execution.Result{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
+		}
 		return execution.Result{}, err
 	}
 	if sends := c.Outbound; sends != nil && len(sends.Messages) > 0 {
@@ -163,9 +211,22 @@ func (batch *blockBatch) record(id core.ID, result execution.Result) error {
 		receipt.Status = StatusSuccess
 	}
 	receipt.Fee = result.Fee
-	data, err := wirecodec.Marshal(receipt)
-	if err != nil {
-		return err
+	// Identical empty results are common in transfer batches. Cache the
+	// encoding locally and still give each receipt independently owned bytes.
+	var data []byte
+	simple := receipt.Output == nil && receipt.Messages == nil && receipt.Events == nil
+	prev := batch.last
+	if simple && batch.lastBytes != nil && receipt.Status == prev.Status && receipt.GasUsed == prev.GasUsed && receipt.Fee == prev.Fee && receipt.Refund == prev.Refund && receipt.Contract == prev.Contract {
+		data = bytes.Clone(batch.lastBytes)
+	} else {
+		data, err = wirecodec.Marshal(receipt)
+		if err != nil {
+			return err
+		}
+		if simple {
+			batch.last = receipt
+			batch.lastBytes = data
+		}
 	}
 	batch.fees = fees
 	batch.receipts = append(batch.receipts, core.Receipt{TransactionID: id, Data: data})

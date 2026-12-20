@@ -6,9 +6,8 @@ import (
 	"crypto/ed25519"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
@@ -29,7 +28,7 @@ func TestReferenceBodyStableWireAndFailClosed(t *testing.T) {
 		t.Fatal("mode not bound")
 	}
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
-	tx := accountTx(t, m, key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{Amount: assetcap.Units(1)}})
+	tx := accountTx(t, m, key, account.Transaction{MaxFee: assetcap.Units(1), Nonce: 1, Call: account.TransferCall([32]byte{}, assetcap.Units(1))})
 	g, _, _ := p.Genesis(ctx)
 	b, e := p.Draft(ctx, g, []core.Transaction{tx})
 	if e != nil {

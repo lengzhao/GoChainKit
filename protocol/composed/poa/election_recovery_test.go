@@ -9,8 +9,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
@@ -18,6 +16,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
 
@@ -45,8 +44,11 @@ func (g *electionNet) submit(shard uint64, name string, raw account.Transaction)
 	u := g.stakers[name]
 	k := fmt.Sprint(shard, name)
 	g.nonces[k]++
-	raw.Shard, raw.Nonce, raw.Fee = account.ShardID(shard), g.nonces[k], assetcap.Units(1)
+	raw.Shard, raw.Nonce, raw.MaxFee = account.ShardID(shard), g.nonces[k], assetcap.Units(raw.GasLimit)
 	chain := g.node(shard).p.ExecutionModel().(*account.Engine).Chain()
+	if v, ok := raw.Native(); ok {
+		raw.Allowance = v.Principal()
+	}
 	if e := raw.Sign(g.ctx, suite.Key(u.key), chain); e != nil {
 		g.t.Fatal(e)
 	}
@@ -121,7 +123,7 @@ func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 	// submits four independent registrations, then a delegation.
 	for i, m := range set {
 		name := string(rune('a' + i))
-		raw := account.Transaction{Kind: account.KindCall, Shard: account.ShardID(parent), Nonce: 1, PublicKey: g.stakers[name].key[32:], Payload: system.Election.MustCall("RegisterCandidate", system.CandidatePayload{ToShard: account.ShardID(down), Stake: assetcap.Units(100), Candidate: &system.Candidate{Member: m}})}
+		raw := account.Transaction{Shard: account.ShardID(parent), Nonce: 1, PublicKey: g.stakers[name].key[32:], Call: system.Election.MustCall("Register", system.CandidatePayload{ToShard: account.ShardID(down), Stake: assetcap.Units(100), Candidate: &system.Candidate{Member: m}})}
 		call, _ := raw.Native()
 		if err := call.SignCandidate(g.ctx, suite.Key(joined[i].priv), g.node(parent).p.ExecutionModel().(*account.Engine).Chain()); err != nil {
 			t.Fatal(err)
@@ -130,11 +132,11 @@ func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		raw.Payload = &payload
+		raw.Call = payload
 		g.submit(parent, name, raw)
 	}
 	g.step()
-	g.submit(parent, "a", account.Transaction{Kind: account.KindCall, Payload: system.Election.MustCall("Delegate", system.DelegatePayload{ToShard: account.ShardID(down), Candidate: g.stakers["a"].addr, Amount: assetcap.Units(25)})})
+	g.submit(parent, "a", account.Transaction{Call: system.Election.MustCall("Delegate", system.DelegatePayload{ToShard: account.ShardID(down), Candidate: g.stakers["a"].addr, Amount: assetcap.Units(25)})})
 	g.steps(11)
 	gv := g.governed(down)
 	if gv.PendingEpoch != 1 || gv.PendingHeight != activation || len(gv.Pending) != 4 || gv.Pending[0].ID != set[0].ID {

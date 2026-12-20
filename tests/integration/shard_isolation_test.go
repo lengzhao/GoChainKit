@@ -124,7 +124,7 @@ func TestShardIsolationAndRouting(t *testing.T) {
 	// holds an independent account on each chain.
 	api := func(s int) string { return nodes[s].api.Addresses()[0] }
 	signed := func(s uint64, nonce uint64) (account.Transaction, core.Transaction) {
-		raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(s + 1), Nonce: nonce, Payload: &account.TransferPayload{To: isolationRecipient, Amount: assetcap.Units(5)}}
+		raw := account.Transaction{MaxFee: assetcap.Units(1), Shard: account.ShardID(s + 1), Nonce: nonce, Call: account.TransferCall(isolationRecipient, assetcap.Units(5))}
 		if e := raw.Sign(ctx, suite.Key(senders[s]), chain(int(s))); e != nil {
 			t.Fatal(e)
 		}
@@ -186,7 +186,7 @@ func TestShardIsolationAndRouting(t *testing.T) {
 		return e == nil
 	})
 	addr0 := asset.AddressOf(senders[0][32:])
-	if r := apiCall(t, api(0)+"/v1/accounts/"+hex.EncodeToString(addr0[:]), "GET", nil, 200); r["balance"] != "995" || r["nonce"] != "1" {
+	if r := apiCall(t, api(0)+"/v1/accounts/"+hex.EncodeToString(addr0[:]), "GET", nil, 200); r["balance"] != "994" || r["nonce"] != "1" {
 		t.Fatal(r)
 	}
 }

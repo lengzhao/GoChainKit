@@ -1,6 +1,6 @@
-# 分片账户钱包（分片 07，账户 v9）
+# 分片账户钱包（分片 07，账户 v10）
 
-`gochainkit-wallet account` 是分片平台的账户钱包。按账户 v9（[protocol.md](protocol.md) D4）：每个分片都是独立的链，同一密钥在每条链上各有一个独立账户，余额、nonce 和合约状态互不相干。
+`gochainkit-wallet account` 是分片平台的账户钱包。按账户 v10（[protocol.md](protocol.md) D4）：每个分片都是独立的链，同一密钥在每条链上各有一个独立账户，余额、nonce 和合约状态互不相干。
 
 - 每笔交易都由用户显式指定执行链（`--shard`），跨片转账另外指定目的链（`--dst-shard`）。
 - 费用按执行链的费表报价。
@@ -20,26 +20,16 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 ## 安全约束
 
 - **私钥不离开钱包**：密钥保存在加密 keystore 中，口令通过 `GOCHAINKIT_KEYSTORE_PASSWORD` 提供。签名经 `keystore/signer` 完成：每次签名时临时解密，签完即清除。CLI 不提供导出私钥的命令，输出中也不含私钥。
-- **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "8"}`（v4 起金额为 uint128 带引号十进制）。签名覆盖 `Shard`、`DstShard`、`Amount` 和 `Fee`。签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，链都会拒绝。
+- **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "10"}`（v4 起金额为 uint128 带引号十进制）。签名覆盖 `Shard`、`DstShard`、`Amount` 和费用、授权上限。签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，链都会拒绝。
 - **片号必须显式给出**：`balance`、`fees`、`transfer`、`deploy`、`call`、`receipt` 缺少 `--shard` 时直接报错，从不默认为 0；超出平台范围的片号同样报错。
 - 不给 `--dst-shard` 就是链内转账。跨片转账必须指定相邻目的片，例如 `--shard 1 --dst-shard 2`。分片编号使用 uint64，从 1 开始，0 专用于纯单链。
 - **非法片号提前拒绝**：显式负值（如 `--shard -1`、`--dst-shard -2`）一律拒绝，`deploy`、`call` 带 `--dst-shard` 也拒绝。这些检查都在任何请求、签名或广播之前完成。`--dst-shard` 必须不同于 `--shard`，目的地址可以是自己。
 
 ## 费用
 
-每条链有独立费表（S4 的 `account.FeeTable`，按本链高度分版本），包含：
+每条链按高度设置 gasPrice，平台初始化用 `--fee 分片号:单价`。钱包按 GasLimit × GasPrice 报价，交易的 `--fee` 指定 MaxFee。高于报价的部分不预扣。跨片仅在执行链收费。普通转账使用 1 Gas，注册候选人使用 4 Gas，委托使用 2 Gas，建片使用 4 加成员数。详见[系统合约计费表](system-contracts.md#gas-计量)。
 
-- `transfer`：链内转账最低费；
-- `crossTransfer`：跨片转账最低费；
-- `gasPrice` 为合约 Gas 单价。为 0 时采用运行时价格，标准分片节点与钱包默认使用 1。
-
-网关的 `GET /v1/fees?shard=k` 返回该链清单中的初始项。`platform` 会把各链费表一并写入平台文件，离线签名也能按链报价。
-
-钱包报价与节点准入共用 `account.MinimumFee` 的计费规则。系统调用按注册的方法和目的分片定价，无法解码的系统调用会返回错误。自定义节点若修改了运行时 Gas 单价，应在清单中显式填写相同的非零单价，或在集成 SDK 时向 `account.MinimumFee` 传入实际单价。离线钱包无法从零值推断自定义价格。
-
-- **默认报价**：不给 `--fee` 时，钱包按执行链报价：链内转账用 `transfer`，跨片转账用 `crossTransfer`，合约用 `gas × gasPrice` 作为费用上限。
-- **显式费用**：给出的 `--fee` 低于报价时，在签名前拒绝（链也会拒收）；不低于报价时按给出的值签名。
-- **只在执行链收费**：跨片转账只在执行链收费，目的链全额入账，中间各片也不收费。合约结算按 `gasUsed × 该链 gasPrice` 收费，余下的费用上限退还。
+调用合约可用 `--allowance` 指定本笔授权。普通转账无需授权，跨片、质押和建片命令按本金构造授权。SDK 的 QuoteAndSign 保留传入的 Allowance。
 
 ## 命令
 
@@ -52,7 +42,7 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 | `transfer --shard k --to a --amount n [--fee f] [--dst-shard d]` | 不带 `--dst-shard` 时是链内转账；带上则是跨片转账，在 k 扣款，在 d 全额入账。`n`、`f` 为最小单位整数（1 枚 = 10¹⁸），或带 `coin` 后缀的整币如 `1.25coin`；无后缀的小数直接拒绝 |
 | `compile --source f --out pkg` | 把 Go 合约源码编译成合约包（链下工具，节点不编译） |
 | `deploy --shard k --package pkg --gas g [--fee f]` | 在链 k 部署，提交前即输出代码地址。同一包在每条链上地址相同、状态各自独立；同链重复部署同一代码会回滚 |
-| `call --shard k --contract a --function f [--arg type:value]... --gas g [--fee f] [--result type]` | 在链 k 调用合约；`--result` 按类型解码返回值 |
+| `call --shard k --contract a --function f [--arg type:value]... --gas g [--fee f] [--allowance n] [--result type]` | 在链 k 调用合约；`--result` 按类型解码返回值 |
 | `submit --file f` | 提交离线签好的交易（按签名数据中的 `Shard` 路由；跨片时从签名数据中读取目的链、收款方和金额） |
 | `tx --id [--shard k]` / `receipt --id --shard k [--wait]` | 查询交易状态和回执（转账回执，或合约的 status、gasUsed、fee、refund、events、output） |
 | `track --origin k --id tx [--wait --until included\|arrived\|final]` | 按源链和原交易 ID 逐跳跟踪跨片转账（S6），见下文 |
@@ -134,6 +124,8 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 
 ## 可执行示例
 
+下文保留旧网络的演练观测。以本页前面的 v10 费用和地址规则为准。
+
 快速演示使用临时目录，启动两个分片，每片 7 个节点。测试账户每片初始余额 100 枚。用同一账户从分片 1 向分片 2 转账 2⁶⁴ 个最小单位，源片扣除 18446744073709551619（含手续费 3），目标片增加 18446744073709551616。只有源片的 nonce 递增。
 
 ```sh
@@ -160,7 +152,7 @@ scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_
 
 脚本会：
 1. 构建程序；
-2. 用 `init --contracts --delay-seconds 4 --fee 1:1:3:1 --fee 2:2:5:2` 初始化 2 条链并启动。两条链费率不同：链 1 为 1/3/gas 1，链 2 为 2/5/gas 2；邻片引用延迟 K=2 槽；
+2. 用 `init --contracts --delay-seconds 4 --fee 1:1 --fee 2:2` 初始化 2 条链并启动。两条链费率不同：链 1 为 gas 1，链 2 为 gas 2；邻片引用延迟 K=2 槽；
 3. 启动网关；
 4. 逐条打印并执行钱包命令，任一结果不符合预期即失败退出。
 

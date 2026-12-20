@@ -11,19 +11,17 @@ import (
 	"fmt"
 	"sync/atomic"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
-	"github.com/lengzhao/GoChainKit/model/execution"
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	"github.com/lengzhao/GoChainKit/common/asset"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 type Config struct {
@@ -35,13 +33,14 @@ type Config struct {
 	// Shard enables cross-shard transfers; nil keeps a plain chain.
 	Shard *ShardConfig
 
-	// Fees is this chain's fee table; empty charges no minimum.
+	// Fees is this chain's fee table; empty selects the default gas price.
 	Fees FeeTable
 	// Contracts enables deploy and call transactions; nil rejects them.
 	Contracts *ContractConfig
 }
 type Engine struct {
 	native      *system.Engine
+	directory   *goDirectory
 	network     string
 	allocations []assetcap.Allocation
 	fees        FeeTable
@@ -52,13 +51,6 @@ type Engine struct {
 	contracts *contracts
 	verified  *preparedCache
 }
-
-// Transaction kinds (protocol.md D4). Zero is the plain transfer.
-const (
-	KindTransfer uint8 = 0
-	KindDeploy   uint8 = 1
-	KindCall     uint8 = 2
-)
 
 const KeyAlgorithm = "ed25519/gck-domain-v1"
 
@@ -88,10 +80,11 @@ func (e *WrongShardError) WrongShard() uint64 { return e.Expected }
 
 // Domain is the signing domain of account transactions on chain.
 func Domain(chain core.ID) signcap.Domain {
-	return signcap.Domain{Chain: chain, Purpose: "account/tx", Version: "9"}
+	return signcap.Domain{Chain: chain, Purpose: "account/tx", Version: "10"}
 }
 
-func (t *transaction) ID() core.ID { return t.id }
+func (t *transaction) Sender() assetcap.Address { return t.sender }
+func (t *transaction) ID() core.ID              { return t.id }
 
 // ShardID returns a pointer for Transaction.Shard and DstShard.
 func ShardID(v uint64) *uint64 { return &v }
@@ -139,7 +132,7 @@ func (t *Transaction) Sign(ctx context.Context, s signcap.Signer, chain core.ID)
 }
 
 // Wrap checks the structure and derives the chain-bound transaction ID:
-// sha256("gochainkit/account/tx/v9\0" ‖ chain ‖ canonical CBOR). It does not
+// sha256("gochainkit/account/tx/v10\0" ‖ chain ‖ canonical CBOR). It does not
 // verify the signature; the engine does on decode and validation.
 func Wrap(t Transaction, chain core.ID) (core.Transaction, error) {
 	if chain == "" {
@@ -150,20 +143,6 @@ func Wrap(t Transaction, chain core.ID) (core.Transaction, error) {
 func prepare(t Transaction, chain core.ID, raw []byte) (*transaction, error) {
 	if raw == nil {
 		// Wrap owns a deep copy. Wire decoding already allocated private data.
-		switch v := t.Payload.(type) {
-		case *TransferPayload:
-			if v == nil {
-				return nil, fmt.Errorf("nil transfer")
-			}
-		case *DeployPayload:
-			if v == nil {
-				return nil, fmt.Errorf("nil deploy")
-			}
-		case *CallPayload:
-			if v == nil {
-				return nil, fmt.Errorf("nil call")
-			}
-		}
 		t = t.clone()
 	}
 	p, err := t.describe()
@@ -188,7 +167,7 @@ func prepare(t Transaction, chain core.ID, raw []byte) (*transaction, error) {
 	p.encoded = data
 	p.chain = chain
 	h := sha256.New()
-	h.Write([]byte("gochainkit/account/tx/v9\x00"))
+	h.Write([]byte("gochainkit/account/tx/v10\x00"))
 	h.Write([]byte(chain))
 	h.Write(data)
 	p.id = core.ID(h.Sum(nil))
@@ -234,6 +213,16 @@ func New(c Config) (*Engine, error) {
 			return nil, err
 		}
 	}
+	if e.contracts != nil {
+		e.directory = e.contracts.directory
+	} else {
+		methods, _, err := registerGo(nil)
+		if err != nil {
+			return nil, err
+		}
+		e.directory = &goDirectory{methods: methods}
+	}
+	e.directory.system = e.native
 	e.fees = append(FeeTable(nil), c.Fees...)
 	return e, nil
 }
@@ -274,7 +263,7 @@ func (e *Engine) check(ctx context.Context, p *transaction) error {
 	if err != nil {
 		return err
 	}
-	if err = e.checkKind(p); err != nil {
+	if err = e.checkRoute(p); err != nil {
 		return err
 	}
 
@@ -297,6 +286,9 @@ func (e *Engine) check(ctx context.Context, p *transaction) error {
 		}
 
 	}
+	if t.GasLimit > e.schedule().MaxGas {
+		return fmt.Errorf("gas above maximum")
+	}
 	if t.isContract() {
 		if e.contracts == nil {
 			return fmt.Errorf("contract transactions disabled")
@@ -315,7 +307,7 @@ func (e *Engine) check(ctx context.Context, p *transaction) error {
 // Protocol binds contract support: the runtime identity and gas schedule are
 // consensus rules, so they enter the version and thereby the genesis binding.
 func (e *Engine) Protocol() core.ProtocolDescriptor {
-	version := "10" // unified message state and signed transactions
+	version := "12" // unified message state and signed transactions
 	if e.contracts != nil {
 		version += "+contract/" + e.contracts.binding
 	}
@@ -423,47 +415,6 @@ func (e *Engine) RequiresExecutionContext() bool {
 
 var _ model.ContextualEngine = (*Engine)(nil)
 
-// transfer moves funds between local accounts.
-func (e *Engine) transfer(ctx context.Context, st store, tx core.Transaction, t Transaction, rule FeeRule) (assetcap.Amount, error) {
-	sender := tx.(*transaction).sender
-	balance, nonce, err := read(ctx, st, sender)
-	if err != nil {
-		return assetcap.Amount{}, err
-	}
-	reject := func(disposition core.TransactionDisposition, cause string) (assetcap.Amount, error) {
-		return assetcap.Amount{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: disposition, Cause: fmt.Errorf("%s", cause)}
-	}
-	if nonce == ^uint64(0) || t.Nonce <= nonce {
-		return reject(core.TransactionRejected, "nonce already consumed")
-	}
-	if t.Nonce != nonce+1 {
-		return reject(core.TransactionDeferred, "nonce predecessor missing")
-	}
-	if err := e.checkFee(t, nil, rule); err != nil {
-		return reject(core.TransactionRejected, err.Error())
-	}
-	cost := tx.(*transaction).cost
-	left, err := balance.Sub(cost)
-	if err != nil {
-		return reject(core.TransactionDeferred, "insufficient balance")
-	}
-	// Apply sender first so a self-transfer debits only the fee.
-	if err := st.Set(ctx, key(sender), encodeAccount(left, t.Nonce)); err != nil {
-		return assetcap.Amount{}, err
-	}
-	receiverBalance, receiverNonce, err := read(ctx, st, t.Payload.(*TransferPayload).To)
-	if err != nil {
-		return assetcap.Amount{}, err
-	}
-	receiverBalance, err = receiverBalance.Add(t.Payload.(*TransferPayload).Amount)
-	if err != nil {
-		return reject(core.TransactionRejected, "recipient balance overflow")
-	}
-	if err := st.Set(ctx, key(t.Payload.(*TransferPayload).To), encodeAccount(receiverBalance, receiverNonce)); err != nil {
-		return assetcap.Amount{}, err
-	}
-	return t.Fee, nil
-}
 func (e *Engine) Credit(ctx context.Context, parent core.StateReader, mint assetcap.Mint) (model.Transition, error) {
 	if err := ctx.Err(); err != nil {
 		return model.Transition{}, err
@@ -512,7 +463,7 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 	}
 	rule, err := e.feesAt(execution)
 	if err == nil {
-		err = e.checkFee(t, call, rule)
+		err = e.checkFee(t, rule)
 	}
 	var b *shardcap.Block
 	if err == nil {
@@ -522,12 +473,19 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 		return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 	}
 	if call != nil && b != nil {
-		if err = e.native.Preflight(ctx, s, tx, *call, rule, b, t.Nonce == a.Nonce+1); err != nil {
+		if err = e.native.Preflight(ctx, s, tx, *call, b, t.Nonce == a.Nonce+1); err != nil {
 			return core.Admission{}, err
 		}
 	}
 	out := core.Admission{Sender: string(sender[:]), Gap: t.Nonce - a.Nonce - 1}
-	cost := prepared.cost
+	reserve, err := gasFee(t.GasLimit, e.gasPrice(rule))
+	if err != nil {
+		return core.Admission{}, err
+	}
+	cost, err := prepared.cost.Add(reserve)
+	if err != nil {
+		return core.Admission{}, fmt.Errorf("%w: cost overflow", core.ErrInvalidTransaction)
+	}
 	out.Deferred = out.Gap != 0 || a.Balance.Less(cost)
 	return out, nil
 }

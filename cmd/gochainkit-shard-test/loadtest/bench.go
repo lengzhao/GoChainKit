@@ -256,7 +256,7 @@ func runBench(ctx context.Context, args []string) error {
 	w := newFinWatch(c, nodes)
 	// Pay the source chain's minimum transfer fee (S4 fee table; the
 	// manifest entry is in force from height 0).
-	fee := sh.Fees.Transfer
+	fee := account.GasPrice(sh.Fees.GasPrice)
 	rep.TransferFee = fee
 	var txMu sync.Mutex
 	sent := map[string]*benchTx{}
@@ -311,7 +311,7 @@ func runBench(ctx context.Context, args []string) error {
 					// Accounts are per chain: any address is a valid recipient.
 					var to assetcap.Address
 					_, _ = rand.Read(to[:])
-					raw := account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(sh.ID), Nonce: s.nonce + 1, Fee: fee, Payload: &account.TransferPayload{To: to, Amount: assetcap.Units(1)}}
+					raw := account.Transaction{Shard: account.ShardID(sh.ID), Nonce: s.nonce + 1, MaxFee: fee, Call: account.TransferCall(to, assetcap.Units(1))}
 					if e := raw.Sign(load, gcked.Key(s.key), chain); e != nil {
 						note(e)
 						return

@@ -4,11 +4,9 @@ import (
 	"context"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
@@ -33,7 +31,7 @@ func TestNativeManagementAndGovernance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err := NewCall(ShardID(1), 1, asset.Units(1), p)
+	tx, err := NewCall(ShardID(1), 1, asset.Units(2), p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,41 +76,73 @@ func TestNativeWireAndReservedAddresses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var w struct {
-		Version, Kind        uint8
-		Shard                *uint64
-		Nonce                uint64
-		Fee                  asset.Amount
-		Payload              []byte
-		PublicKey, Signature []byte
-	}
-	var call CallPayload
-	var in system.NativeInput
+	var w wire
 	var args system.CreatePayload
-	if wirecodec.Unmarshal(data, &w) != nil || w.Kind != KindCall || wirecodec.Unmarshal(w.Payload, &call) != nil || call.Contract != system.ShardManager.Address() || wirecodec.Unmarshal(call.Input, &in) != nil || in.Method != "CreateShard" || wirecodec.Unmarshal(in.Args, &args) != nil || args.ID != 5 {
+	if wirecodec.Unmarshal(data, &w) != nil || w.Contract != system.ShardManager.Address() || w.Method != "CreateShard" || wirecodec.Unmarshal(w.Args, &args) != nil || args.ID != 5 {
 		t.Fatalf("invalid call %s", data)
 	}
 	got, err := f.e.DecodeTransaction(data)
 	if err != nil || got.ID() != tx.ID() {
 		t.Fatalf("decode %v", err)
 	}
-	for _, k := range []uint8{3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 255} {
-		w.Kind = k
+	for _, k := range []uint8{3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 16, 255} {
+		w.Version = k
 		bad, _ := wirecodec.Marshal(w)
 		var v Transaction
 		if wirecodec.Unmarshal(bad, &v) == nil {
 			t.Fatalf("accepted kind %d", k)
 		}
 	}
-	for _, bad := range []CallPayload{
-		{Contract: system.Treasury.Address(), Input: []byte(`{"Method":"ClaimTransfer","Args":{}}`)},
-		{Contract: system.Election.Address(), Input: call.Input},
-		{Contract: system.ShardManager.Address(), Input: call.Input, GasLimit: 1},
-		{Contract: system.ShardManager.Address(), Input: []byte(`{"Method":"CreateShard","Args":{"ID":5,"unknown":1}}`)},
-		{Contract: system.Governance.Address(), Input: []byte(`{"Method":"Unknown","Args":{}}`)},
+	for _, bad := range []Call{
+		{Contract: system.Treasury.Address(), Args: []byte(`{"Method":"ClaimTransfer","Args":{}}`)},
+		{Contract: system.Election.Address(), Method: "CreateShard", Args: w.Args},
+		{Contract: system.ShardManager.Address(), Method: "createShard", Args: w.Args, GasLimit: 1},
+		{Contract: system.ShardManager.Address(), Args: []byte(`{"Method":"CreateShard","Args":{"ID":5,"unknown":1}}`)},
+		{Contract: system.Governance.Address(), Args: []byte(`{"Method":"Unknown","Args":{}}`)},
 	} {
-		if _, err := NewCall(ShardID(1), 1, raw.Fee, bad); err == nil {
+		if _, err := NewCall(ShardID(1), 1, raw.MaxFee, bad); err == nil {
 			t.Fatal("accepted malformed call")
+		}
+	}
+}
+
+func TestNativeQueryAndSignedCall(t *testing.T) {
+	f := newMgmt(t, nil)
+	call := system.ShardManager.MustCall("GetShard", uint64(2))
+	r, err := f.e.QueryCall(t.Context(), modeltest.Reader(f.state), rootAt(1), call)
+	if err != nil || r.Status != StatusSuccess || !r.Fee.IsZero() {
+		t.Fatal(r, err)
+	}
+	data, err := f.try(1, Transaction{Call: call, MaxFee: asset.Units(call.GasLimit)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	paid, err := DecodeReceipt(data)
+	if err != nil || paid.Status != StatusSuccess || paid.Fee != asset.Units(r.GasUsed) || string(paid.Output) != string(r.Output) {
+		t.Fatal(paid, err)
+	}
+}
+
+func TestSystemTraversalGas(t *testing.T) {
+	f := newMgmt(t, nil)
+	call := system.ShardManager.MustCall("ListShards", nil)
+	for _, tc := range []struct {
+		limit  uint64
+		status string
+		used   uint64
+	}{{5, StatusOutOfGas, 5}, {6, StatusSuccess, 6}, {20, StatusSuccess, 6}} {
+		call.GasLimit = tc.limit
+		r, err := f.e.QueryCall(t.Context(), modeltest.Reader(f.state), rootAt(1), call)
+		if err != nil || r.Status != tc.status || r.GasUsed != tc.used || !r.Fee.IsZero() {
+			t.Fatal(tc, r, err)
+		}
+		raw, err := f.try(f.nonce+1, Transaction{Call: call, MaxFee: asset.Units(tc.limit)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		paid, err := DecodeReceipt(raw)
+		if err != nil || paid.GasUsed != tc.used || paid.Status != tc.status || paid.Fee != asset.Units(tc.used) || paid.Refund != asset.Units(tc.limit-tc.used) {
+			t.Fatal(tc, paid, err)
 		}
 	}
 }

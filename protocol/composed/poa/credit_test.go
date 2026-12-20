@@ -4,11 +4,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/model/system"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 // S4 acceptance (development-plan.md): cross-shard transfers between two
@@ -116,11 +115,11 @@ func (n *neighborNet) includedAt(s int, tx core.Transaction, top uint64) uint64 
 }
 
 func xfer(shard, dst uint64, nonce, amount, fee uint64, to assetcap.Address) account.Transaction {
-	return account.Transaction{Kind: account.KindCall, Shard: account.ShardID(shard + 1), Nonce: nonce, Fee: assetcap.Units(fee), Payload: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: dst + 1, To: to, Amount: assetcap.Units(amount)})}
+	return account.Transaction{Shard: account.ShardID(shard + 1), Nonce: nonce, MaxFee: assetcap.Units(fee), Call: system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: dst + 1, To: to, Amount: assetcap.Units(amount)})}
 }
 
 func local(shard uint64, nonce, amount, fee uint64, to assetcap.Address) account.Transaction {
-	return account.Transaction{Kind: account.KindTransfer, Shard: account.ShardID(shard + 1), Nonce: nonce, Fee: assetcap.Units(fee), Payload: &account.TransferPayload{To: to, Amount: assetcap.Units(amount)}}
+	return account.Transaction{Shard: account.ShardID(shard + 1), Nonce: nonce, MaxFee: assetcap.Units(fee), Call: account.TransferCall(to, assetcap.Units(amount))}
 }
 
 // K=30: Alice (one key, one address on both chains: 100 on A, 7 on B) sends
@@ -133,8 +132,8 @@ func TestNeighborCreditAfterK(t *testing.T) {
 	}
 	const k = 30
 	n := newNeighborNetWith(t, neighborSpec{k: k, balances: [2]uint64{100, 7}, fees: [2]account.FeeTable{
-		{{Transfer: assetcap.Units(2), CrossTransfer: assetcap.Units(2)}},
-		{{Transfer: assetcap.Units(5), CrossTransfer: assetcap.Units(5)}},
+		{{GasPrice: assetcap.Units(2)}},
+		{{GasPrice: assetcap.Units(5)}},
 	}})
 	alice, bob := n.user.addr, xsUser(1, 'b').addr
 	var x1, low, x2, x3, spend core.Transaction
@@ -217,8 +216,8 @@ func TestNeighborCreditAfterK(t *testing.T) {
 // charges each block the fees of its own height.
 func TestNeighborFeesByHeight(t *testing.T) {
 	n := newNeighborNetWith(t, neighborSpec{k: nbrK, balances: [2]uint64{100, 10}, fees: [2]account.FeeTable{
-		{{CrossTransfer: assetcap.Units(2)}},
-		{{Transfer: assetcap.Units(5)}, {From: 20, Transfer: assetcap.Units(9)}},
+		{{GasPrice: assetcap.Units(2)}},
+		{{GasPrice: assetcap.Units(5)}, {From: 20, GasPrice: assetcap.Units(9)}},
 	}})
 	alice, bob := n.user.addr, xsUser(1, 'b').addr
 	var t1, t2, x, t3 core.Transaction

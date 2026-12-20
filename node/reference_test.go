@@ -6,8 +6,6 @@ import (
 	"crypto/ed25519"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/tests/testledger"
-
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -23,6 +21,7 @@ import (
 	storage "github.com/lengzhao/GoChainKit/storage"
 	transactions "github.com/lengzhao/GoChainKit/storage/archive"
 	"github.com/lengzhao/GoChainKit/storage/backend"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 )
 
 func TestReferenceCoordinatorFreezesAndCommits(t *testing.T) {
@@ -55,7 +54,7 @@ func TestReferenceCoordinatorFreezesAndCommits(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	tx := accountTx(t, engine, key, account.Transaction{Kind: account.KindTransfer, Nonce: 1, Payload: &account.TransferPayload{To: assetcap.Address{3}, Amount: assetcap.Units(3)}})
+	tx := accountTx(t, engine, key, account.Transaction{MaxFee: assetcap.Units(1), Nonce: 1, Call: account.TransferCall(assetcap.Address{3}, assetcap.Units(3))})
 	if e = pool.Add(ctx, tx); e != nil {
 		t.Fatal(e)
 	}

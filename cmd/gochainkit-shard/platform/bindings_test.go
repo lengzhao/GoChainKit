@@ -93,9 +93,9 @@ func TestFeesEnterBindings(t *testing.T) {
 	if accountpoa.ModelFees(&mf.Shards[0]) != nil {
 		t.Fatal("a manifest without fees yields a fee table")
 	}
-	mf.Shards[1].Fees = shard.Fees{Transfer: assetcap.Units(5), CrossTransfer: assetcap.Units(7), GasPrice: assetcap.Units(2)}
+	mf.Shards[1].Fees = shard.Fees{GasPrice: assetcap.Units(2)}
 	got := accountpoa.ModelFees(&mf.Shards[1])
-	if len(got) != 1 || got[0].From != 0 || got[0].Transfer != assetcap.Units(5) || got[0].CrossTransfer != assetcap.Units(7) || got[0].GasPrice != assetcap.Units(2) {
+	if len(got) != 1 || got[0].From != 0 || got[0].GasPrice != assetcap.Units(2) {
 		t.Fatalf("fee table %+v", got)
 	}
 	after, e := shard.Bindings(mf)
