@@ -9,7 +9,6 @@ import (
 
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
-	"github.com/lengzhao/GoChainKit/cap/capability"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/utxo"
@@ -18,34 +17,43 @@ import (
 )
 
 type Config struct{}
+
+// Reader views this model in the outer protocol's state namespace.
+type Reader interface {
+	core.ProtocolBound
+	query.OutputReader
+}
 type Deps struct {
-	Protocol modelcap.Provider `json:"protocol"`
-	Query    *api.Service      `json:"query"`
+	Reader   Reader             `json:"reader,omitempty"`
+	Protocol core.ProtocolBound `json:"protocol"`
+	Query    api.Snapshots      `json:"query"`
 }
 type Routes struct {
-	query   *api.Service
-	engine  query.UTXOReader
+	query   api.Snapshots
+	coins   query.CoinReader
+	blocks  api.BlockSnapshots
+	engine  query.OutputReader
 	heights modelcap.BlockHeights
 }
 
 func New(_ Config, d Deps) (*Routes, error) {
-	if capability.IsNil(d.Protocol) || d.Query == nil {
-		return nil, fmt.Errorf("utxo API protocol and query required")
-	}
-	if err := core.RequireCompatible(d.Query.Protocol(), d.Protocol); err != nil {
-		return nil, err
-	}
-	engine, ok := d.Protocol.ExecutionModel().(query.UTXOReader)
-	if !ok || capability.IsNil(engine) {
-		return nil, fmt.Errorf("utxo API requires active utxo engine")
+	engine, err := api.ResolveReader[query.OutputReader](d.Query, d.Protocol, d.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("utxo API: %w", err)
 	}
 	heights, _ := d.Protocol.(modelcap.BlockHeights)
-	return &Routes{d.Query, engine, heights}, nil
+	coins, _ := engine.(query.CoinReader)
+	blocks, _ := d.Query.(api.BlockSnapshots)
+	return &Routes{query: d.Query, engine: engine, heights: heights, coins: coins, blocks: blocks}, nil
 }
 func (r *Routes) Protocol() core.ProtocolDescriptor { return r.query.Protocol() }
 func (r *Routes) LedgerID() *core.LedgerIdentity    { return r.query.LedgerID() }
 func (r *Routes) Routes() []httpcap.Route {
-	return []httpcap.Route{{Pattern: "GET /v1/utxos/{transaction}/{index}", Handler: http.HandlerFunc(r.read)}, {Pattern: "GET /v1/addresses/{address}/utxos", Handler: http.HandlerFunc(r.address)}}
+	routes := []httpcap.Route{{Pattern: "GET /v1/utxos/{transaction}/{index}", Handler: http.HandlerFunc(r.read)}}
+	if r.heights != nil && r.coins != nil && r.blocks != nil {
+		routes = append(routes, httpcap.Route{Pattern: "GET /v1/addresses/{address}/utxos", Handler: http.HandlerFunc(r.address)})
+	}
+	return routes
 }
 
 // Balance is anchored to At. Spendable is evaluated for the next block; totals
@@ -54,10 +62,6 @@ type Balance = query.UTXOBalance
 type Coin = query.UTXOWireCoin
 
 func (r *Routes) address(w http.ResponseWriter, req *http.Request) {
-	if r.heights == nil {
-		wire.WriteError(w, fmt.Errorf("address query requires block heights"))
-		return
-	}
 	raw, err := hex.DecodeString(req.PathValue("address"))
 	if err != nil || len(raw) != 32 {
 		wire.WriteError(w, api.ErrInvalidInput)
@@ -99,12 +103,8 @@ func (r *Routes) address(w http.ResponseWriter, req *http.Request) {
 			_ = s.Close()
 		}
 	}()
-	view, err := r.query.Block(req.Context(), anchor)
-	if err != nil {
-		wire.WriteError(w, err)
-		return
-	}
-	b, err := r.heights.DecodeBlock(view.Data)
+	history := api.AnchoredHistory{Query: r.blocks, Decoder: r.heights, Anchor: anchor}
+	b, err := history.Block(req.Context(), anchor)
 	if err != nil {
 		wire.WriteError(w, err)
 		return
@@ -114,7 +114,7 @@ func (r *Routes) address(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, fmt.Errorf("invalid height"))
 		return
 	}
-	coins, err := r.engine.Coins(req.Context(), s, owner, height+1)
+	coins, err := r.coins.Coins(req.Context(), s, owner, height+1)
 	if err != nil {
 		wire.WriteError(w, err)
 		return

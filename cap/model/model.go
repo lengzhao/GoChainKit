@@ -20,15 +20,22 @@ type Transition struct {
 	Effects  []Effect
 }
 
+// Engine executes one complete ordered block batch, including empty batches.
+// Calling Execute repeatedly on fragments is not equivalent: block-scoped
+// inputs and limits may be consumed once. Independent models may each run
+// once on their ordered subsequence with isolated state and merged receipts.
 // Engine returns isolated transaction changes. Model identity/configuration must
 // be included in the composed protocol's genesis binding by the assembler.
 type Engine interface {
-	core.ProtocolBound
-	core.TransactionCodec
-	core.TransactionValidator
+	core.TransactionProtocol
 	Genesis(context.Context) (map[string][]byte, error)
 	Execute(context.Context, core.StateReader, []core.Transaction) (Transition, error)
 }
+
+// ChainBinder receives the final chain identity after genesis is computed,
+// before any transactions are decoded. Wrappers must propagate it to every
+// child that binds signatures to this chain, failing construction on error.
+type ChainBinder interface{ BindChain(core.ID) error }
 
 // Factory constructs a fresh immutable engine for a protocol's network. The
 // protocol owns the network setting; reusable model configuration does not.
@@ -63,7 +70,7 @@ type QueryContextProvider interface {
 type BlockHistory interface {
 	core.ProtocolBound
 	Head(context.Context) (core.ID, error)
-	Block(context.Context, core.ID) (core.Block, error)
+	core.BlockReader
 }
 
 type ExecutionContext interface {
@@ -83,13 +90,27 @@ type ContextualEngine interface {
 // adding history reads when none of its selected rules require them.
 type ContextRequirement interface{ RequiresExecutionContext() bool }
 
+// Contextual selects the execution entry point for a block and for admission.
+// A parent supplying mandatory inputs (e.g. shard messages) must set forced.
+// A wrapper can use this same decision for each child without knowing its type.
+func Contextual(engine Engine, forced bool) (ContextualEngine, bool) {
+	contextual, ok := engine.(ContextualEngine)
+	if !ok {
+		return nil, false
+	}
+	if requirement, optional := engine.(ContextRequirement); optional && !forced && !requirement.RequiresExecutionContext() {
+		return nil, false
+	}
+	return contextual, true
+}
+
 // HeightContext optionally exposes the execution candidate's protocol height.
 // Height is not required by every model or protocol family.
 type HeightContext interface{ Height() uint64 }
 
 // BlockHeights is an optional protocol query capability for height-based models.
 type BlockHeights interface {
-	core.BlockCodec
+	core.BlockDecoder
 	BlockHeight(core.Block) (uint64, error)
 }
 

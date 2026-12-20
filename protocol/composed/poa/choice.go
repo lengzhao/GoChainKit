@@ -198,8 +198,12 @@ func NewChoice(_ ChoiceConfig, d ChoiceDeps) (*Choice, error) {
 
 func (c *Choice) ID() string { return c.id }
 
-// members resolves the ordered set anchored at the given block.
-func (c *Choice) members(ctx context.Context, anchor core.ID) ([]valcap.Member, error) {
+func (c *Choice) VerifyVote(ctx context.Context, key signer.PublicKey, domain signer.Domain, payload, signature []byte) error {
+	return c.deps.Verifier.Verify(ctx, key, domain, payload, signature)
+}
+
+// VoteMembers resolves the ordered set anchored at the given block.
+func (c *Choice) VoteMembers(ctx context.Context, anchor core.ID) ([]valcap.Member, error) {
 	s, e := c.deps.Members.Members(ctx, anchorBlock(anchor))
 	if e != nil {
 		return nil, e
@@ -325,7 +329,7 @@ func (c *Choice) ValidateFinality(ctx context.Context, parent, b composed.Envelo
 		return e
 	}
 	if f.Certificate != nil {
-		ms, e := c.members(ctx, parent.ID())
+		ms, e := c.VoteMembers(ctx, parent.ID())
 		if e != nil {
 			return e
 		}

@@ -37,7 +37,7 @@ const MaxSkipsLimit = 4096
 
 type Deps struct {
 	Protocol core.BuilderProtocol     `json:"protocol"`
-	Pool     core.Mempool             `json:"pool"`
+	Pool     core.CandidatePool       `json:"pool"`
 	Ledger   core.LedgerReader        `json:"ledger"`
 	Executor core.Executor            `json:"executor"`
 	Selector core.TransactionSelector `json:"selector"`

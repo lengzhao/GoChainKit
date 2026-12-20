@@ -46,7 +46,14 @@ type UTXOWireCoin struct {
 	Spendable     bool   `json:"spendable"`
 }
 
-type UTXOReader interface {
+type OutputReader interface {
 	Lookup(context.Context, core.StateReader, UTXOOutpoint) (UTXOOutput, error)
+}
+type CoinReader interface {
 	Coins(context.Context, core.StateReader, assetcap.Address, uint64) ([]UTXOCoin, error)
+}
+
+type UTXOReader interface {
+	OutputReader
+	CoinReader
 }

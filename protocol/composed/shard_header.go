@@ -97,8 +97,11 @@ func (h *Header) fromShardWire(w ShardHeader) error {
 	return nil
 }
 
+// SlotClock reconstructs time omitted from a sharded header.
+type SlotClock interface{ Timestamp(uint64) (int64, error) }
+
 // RestoreTime fills the execution view only. The fixed-slot rule validates it.
-func (h *Header) RestoreTime(clock interface{ Timestamp(uint64) (int64, error) }) error {
+func (h *Header) RestoreTime(clock SlotClock) error {
 	if h.Version != ShardHeaderVersion {
 		return nil
 	}
@@ -114,7 +117,7 @@ func (p *Protocol) restoreShard(h *Header) error {
 	if h.Version != ShardHeaderVersion {
 		return nil
 	}
-	clock, ok := p.rule.(interface{ Timestamp(uint64) (int64, error) })
+	clock, ok := p.rule.(SlotClock)
 	if !ok {
 		return fmt.Errorf("shard rule needs a slot clock")
 	}

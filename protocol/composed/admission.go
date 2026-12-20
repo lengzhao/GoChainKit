@@ -29,7 +29,7 @@ func (p *Protocol) CheckAdmission(ctx context.Context, history core.ChainStore, 
 		}
 		return core.Admission{}, fmt.Errorf("%w: %v", core.ErrInvalidTransaction, err)
 	}
-	contextual, useContext := p.contextual()
+	contextual, useContext := model.Contextual(p.engine, p.cfg.Shard != nil)
 	var execution model.ExecutionContext
 	if useContext {
 		if history == nil {

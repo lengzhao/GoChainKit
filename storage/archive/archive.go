@@ -23,7 +23,7 @@ type Config struct {
 type Protocol interface {
 	core.TransactionProtocol
 	core.GenesisProvider
-	core.BlockCodec
+	core.BlockEncoder
 	core.StateCommitter
 }
 type Deps struct {

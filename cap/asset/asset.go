@@ -20,8 +20,9 @@ type Mint struct {
 	To     Address
 	Amount Amount
 }
+
+// Currency credits a mint in the caller’s state view. It need not own a transaction codec.
 type Currency interface {
-	model.Engine
 	Credit(context.Context, core.StateReader, Mint) (model.Transition, error)
 }
 
@@ -38,7 +39,6 @@ const FeeEffect = "asset/fees/v2"
 // Callers must authenticate ownership and authorize release before invoking it;
 // neither operation is a public transaction or a source of voting authority.
 type Escrow interface {
-	Currency
 	Lock(context.Context, core.StateReader, Lock) (model.Transition, error)
 	Release(context.Context, core.StateReader, Release) (model.Transition, error)
 }

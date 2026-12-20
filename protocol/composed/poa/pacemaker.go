@@ -215,7 +215,7 @@ func (v *Voter) ReceiveTimeout(ctx context.Context, st SignedTimeout) (bool, err
 	if e != nil {
 		return false, e
 	}
-	if e = v.deps.Choice.deps.Verifier.Verify(ctx, ms[idx].Key, TimeoutDomain(core.ID(string(binding))), TimeoutPayload(st.Height, st.View), st.Signature); e != nil {
+	if e = v.deps.Choice.VerifyVote(ctx, ms[idx].Key, TimeoutDomain(core.ID(string(binding))), TimeoutPayload(st.Height, st.View), st.Signature); e != nil {
 		return false, fmt.Errorf("timeout: %w", e)
 	}
 	v.mu.Lock()

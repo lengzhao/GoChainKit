@@ -6,6 +6,5 @@ import (
 
 func init() {
 	pluginkit.Register("protocol/composed", NewComposed)
-	pluginkit.Register("protocol/composed/pow-protocol", NewComposedPoW)
 	pluginkit.Register("protocol/composed/executor", newExecutorPlugin)
 }

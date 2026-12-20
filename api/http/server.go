@@ -8,14 +8,13 @@ import (
 	"fmt"
 	"github.com/lengzhao/GoChainKit/api"
 	host "github.com/lengzhao/GoChainKit/api/transport"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
-	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/cap/query"
 	"github.com/lengzhao/GoChainKit/core"
 	"io"
 	"net/http"
-	"reflect"
 )
 
 type Config struct {
@@ -32,8 +31,8 @@ type Config struct {
 	ShutdownTimeout   string `json:"shutdownTimeout"`
 }
 type Deps struct {
-	Query   *api.Service            `json:"query"`
-	Network networkcap.Network      `json:"network,omitempty"`
+	Query   api.PublicQuery         `json:"query"`
+	Network core.ProtocolBound      `json:"network,omitempty"`
 	Modules []httpcap.RouteProvider `json:"modules,omitempty"`
 	// Observer optionally receives each request's route template, method,
 	// final status and latency.
@@ -46,15 +45,9 @@ type Server struct {
 	host    *host.Server
 }
 
-func nilValue(v any) bool {
-	if v == nil {
-		return true
-	}
-	r := reflect.ValueOf(v)
-	return r.Kind() == reflect.Ptr && r.IsNil()
-}
+func nilValue(v any) bool { return capability.IsNil(v) }
 func New(c Config, d Deps) (out *Server, err error) {
-	if d.Query == nil {
+	if nilValue(d.Query) {
 		return nil, fmt.Errorf("HTTP query service required")
 	}
 	if c.MaxIDBytes == 0 {

@@ -1,5 +1,7 @@
 # 模块与协议接口
 
+[架构与组合原则](architecture.md) 说明如何界定消费接口和包装器责任。协议族内的规则与封印见 [组合协议](composition.md)，同一接口可由单个插件或组合插件提供。
+
 GoChainKit 的通用组件依赖接口与协议能力，不规定具体区块头、交易字段、签名算法、ID 长度或状态承诺算法。稳定基础定义见 core/contracts.go；分支、共识、网络、复制、模型及资产的可选契约见 cap 对应子包，不保留旧路径别名。详见 [能力分层](capabilities.md)。
 
 ## 对象与标识
@@ -21,8 +23,8 @@ Protocol 由一组较小能力组成，开发者可以组合实现：
 
 - TransactionCodec：交易编码与解码。
 - TransactionValidator：无状态准入检查；状态相关验证仍属于 Executor。
-- BlockCodec：区块编码、解码与交易提取。
-- BlockFactory：创世、草稿和根据执行结果定稿。
+- BlockCodec 由 BlockEncoder、BlockDecoder 和交易提取组成。高度查询只需编码，读取历史视图只需解码。
+- BlockFactory 组合 GenesisProvider 和 ProposalFactory。前者提供创世，后者起草区块并根据执行结果定稿。
 - CandidateValidator：执行前核对候选绑定当前 canonical cursor，旧候选返回 ErrConflict；格式错误不能伪装成链头冲突。
 - BlockValidator：验证具体协议的引用关系、执行绑定和承诺；可以查询 ChainStore 检查额外引用。
 - TrustedDecoder（可选）：`DecodeTrustedBlock` / `DecodeTrustedTransaction`。它执行与完整解码相同的解析、规范编码、链绑定和 ID 检查，只跳过签名验证；受信区块的 `Transactions` 以及对这些交易调用的 `EncodeTransaction` 也不重验签名。只有当 ID 覆盖签名所签的全部字节时才可实现。存储只用它读取自己导入时已完整校验过的记录；网络、交易池和用户输入必须走验签解码。边界见 [存储](storage.md#受信读取不重验签名)。
@@ -128,6 +130,20 @@ API 领域服务位于 `api`，不依赖 HTTP 或具体账户模型。`cap/query
 ## 依赖与错误契约
 
 消费者使用 TransactionProtocol、BuilderProtocol、ExecutionProtocol、CoordinatorProtocol 与 LedgerProtocol 能力组合。默认协议可一次实现全部能力；不同消费者无需依赖完整 Protocol。
+
+| 消费方 | 公开依赖与职责 |
+| --- | --- |
+| `builder/basic` | BuilderProtocol 组合交易协议、ProposalFactory 和 BlockValidator。交易池只需 CandidatePool，提供候选副本并允许移除无效交易。 |
+| `node/coordinator` | CommitLedger 在同一账本上读取和提交，PoolRemoval 清理已确认交易。无需查询交易索引或接收新交易。 |
+| `node/default` | 通过 LedgerBound 核对账本归属。若账本还实现 Lifecycle，运行器将其纳入资源管理。包装器隐藏生命周期时，宿主必须显式装配实际资源。 |
+| `consensus/pow`、`consensus/authority` | ProductionLedger 提供协议与账本身份、链头和区块读取。挖矿循环通过 MiningProtocol 封印区块，只有配置工作量观测时才要求 WorkReader。导入器负责完整校验。 |
+| `protocol/composed/poa` | 投票依赖 VoteChoice 和 TimeoutSchedule，空块生产依赖 EmptyProtocol 和 SlotSchedule。启用空块时，封印规则须保留 SlotPolicy，避免本地签署过期槽位。 |
+| 邻片与动态扩容 | 邻片 HTTP 服务依赖 ServingProtocol 和可选 ArchiveProvider。扩容器通过 ExpansionTopology 更新拓扑并生成新片的依赖图。 |
+| `api/query`、`replication/sync` | PendingPool 接收交易并提供候选列表，无需删除交易。 |
+| `replication/importer` | ReorgPool 支持添加和移除，ImportLedger 负责分支导入、读取快照和确认索引，无需单链 Commit。 |
+| `api/http/ops` | CandidateReader 只读取候选。若交易池还提供 MempoolInspector，优先读取计数。 |
+
+这些接口按消费方拆分。可以把同一实例注入多个位置，协议描述符相同并不意味着两个实例共用账本。
 
 Ledger 汇总读、状态与原子提交能力；LedgerIdentity 是进程内账本 owner，不是协议或网络身份。构块器、协调器与根节点必须绑定同一 owner，相同协议的不同账本不能混装。存储内部在写事务中重查 head，前置校验不能替代 CAS。
 

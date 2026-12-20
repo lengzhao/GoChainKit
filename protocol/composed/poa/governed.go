@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
@@ -177,14 +178,16 @@ func copySet(s valcap.Set) valcap.Set {
 // nothing.
 type MembersBinding struct{}
 
+type LedgerBinder interface{ Bind(StateLedger) error }
+
 // MembersBindingDeps names the provider and the ledger.
 type MembersBindingDeps struct {
-	Members *Governed   `json:"members"`
-	Ledger  StateLedger `json:"ledger"`
+	Members LedgerBinder `json:"members"`
+	Ledger  StateLedger  `json:"ledger"`
 }
 
 func NewMembersBinding(_ struct{}, d MembersBindingDeps) (*MembersBinding, error) {
-	if d.Members == nil {
+	if capability.IsNil(d.Members) {
 		return nil, fmt.Errorf("members binding: governed provider required")
 	}
 	return &MembersBinding{}, d.Members.Bind(d.Ledger)

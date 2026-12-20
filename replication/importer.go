@@ -23,12 +23,26 @@ type ImportProtocol interface {
 	Parent(core.Block) (core.ID, error)
 	Transactions(core.Block) ([]core.Transaction, error)
 }
+
+// ReorgPool applies a canonical switch without enumerating pending transactions.
+type ReorgPool interface {
+	core.PoolRemoval
+	Add(context.Context, core.Transaction) error
+}
+
+// ImportLedger atomically imports a branch and owns its confirmation index.
+type ImportLedger interface {
+	core.LedgerReader
+	core.TransactionStore
+	Import(context.Context, core.ID, core.Block, core.ExecutionResult) (chaincap.BranchChange, error)
+}
+
 type ImportDeps struct {
-	Materializer bodycap.Materializer  `json:"materializer,omitempty"`
-	Rules        ImportProtocol        `json:"protocol"`
-	Ledger       chaincap.BranchLedger `json:"ledger"`
-	Executor     core.Executor         `json:"executor"`
-	Pool         core.Mempool          `json:"pool"`
+	Materializer bodycap.Materializer `json:"materializer,omitempty"`
+	Rules        ImportProtocol       `json:"protocol"`
+	Ledger       ImportLedger         `json:"ledger"`
+	Executor     core.Executor        `json:"executor"`
+	Pool         ReorgPool            `json:"pool"`
 	// Observer optionally receives stored, reorganized and rejected blocks.
 	// Imports carrying a caller-supplied execution result come from local
 	// producers (consensus engines) and count as produced; others as imported.

@@ -53,9 +53,16 @@ const (
 	maxAuditKeep         = 1000
 )
 
+// PeerControl supplies node status and disconnects. Persistent bans are optional.
+type PeerControl interface {
+	networkcap.PeerView
+	Addresses() []string
+	Disconnect(context.Context, string) error
+}
+
 type AdminDeps struct {
-	Query    *api.Service            `json:"query"`
-	Network  networkcap.Network      `json:"network,omitempty"`
+	Query    api.Bound               `json:"query"`
+	Network  PeerControl             `json:"network,omitempty"`
 	Modules  []httpcap.RouteProvider `json:"modules,omitempty"`
 	Observer observe.HTTPObserver    `json:"observer,omitempty"`
 }
@@ -76,7 +83,7 @@ type AdminServer struct {
 }
 
 func NewAdmin(c AdminConfig, d AdminDeps) (out *AdminServer, err error) {
-	if d.Query == nil {
+	if nilValue(d.Query) {
 		return nil, fmt.Errorf("admin: query required")
 	}
 	s := &AdminServer{cfg: c, deps: d}
@@ -120,9 +127,13 @@ func NewAdmin(c AdminConfig, d AdminDeps) (out *AdminServer, err error) {
 		}
 	}()
 	mux.HandleFunc("GET /v1/admin/node", s.node)
-	mux.HandleFunc("POST /v1/admin/peers/{id}/disconnect", s.mutate("disconnect"))
-	mux.HandleFunc("POST /v1/admin/peers/{id}/ban", s.mutate("ban"))
-	mux.HandleFunc("DELETE /v1/admin/peers/{id}/ban", s.mutate("unban"))
+	if s.deps.Network != nil {
+		mux.HandleFunc("POST /v1/admin/peers/{id}/disconnect", s.mutate("disconnect", s.deps.Network.Disconnect))
+		if bans, ok := s.deps.Network.(peerAdmin); ok {
+			mux.HandleFunc("POST /v1/admin/peers/{id}/ban", s.mutate("ban", bans.Ban))
+			mux.HandleFunc("DELETE /v1/admin/peers/{id}/ban", s.mutate("unban", bans.Unban))
+		}
+	}
 	for _, m := range d.Modules {
 		if nilValue(m) {
 			return nil, fmt.Errorf("admin: nil route provider")
@@ -393,31 +404,14 @@ func (s *AdminServer) node(w std.ResponseWriter, r *std.Request) {
 	}
 	WriteJSON(w, 200, out)
 }
-func (s *AdminServer) mutate(action string) std.HandlerFunc {
+func (s *AdminServer) mutate(action string, apply func(context.Context, string) error) std.HandlerFunc {
 	return func(w std.ResponseWriter, r *std.Request) {
 		id := r.PathValue("id")
 		if e := s.audit(action, r.Method, id, "requested"); e != nil {
 			s.auditUnavailable(w, r)
 			return
 		}
-		var e error
-		if s.deps.Network == nil {
-			e = fmt.Errorf("network unavailable")
-		} else {
-			switch action {
-			case "disconnect":
-				e = s.deps.Network.Disconnect(r.Context(), id)
-			case "ban", "unban":
-				p, ok := s.deps.Network.(peerAdmin)
-				if !ok {
-					e = fmt.Errorf("persistent bans unavailable")
-				} else if action == "ban" {
-					e = p.Ban(r.Context(), id)
-				} else {
-					e = p.Unban(r.Context(), id)
-				}
-			}
-		}
+		e := apply(r.Context(), id)
 		result := "success"
 		if e != nil {
 			result = "failure"

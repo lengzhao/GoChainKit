@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"
@@ -19,9 +20,18 @@ type AuthorityProducer interface {
 type AuthorityConfig struct {
 	Interval string `json:"interval"`
 }
+
+// ProductionLedger is the canonical view used by both production loops.
+type ProductionLedger interface {
+	core.ProtocolBound
+	core.LedgerBound
+	Head(context.Context) (core.ID, error)
+	core.BlockReader
+}
+
 type AuthorityDeps struct {
 	Protocol    core.ProtocolBound           `json:"protocol"`
-	Ledger      core.LedgerReader            `json:"ledger"`
+	Ledger      ProductionLedger             `json:"ledger"`
 	Builder     core.BlockBuilder            `json:"builder"`
 	Importer    replicationcap.BlockImporter `json:"importer"`
 	Replication replicationcap.Replicator    `json:"replication"`
@@ -37,7 +47,7 @@ func NewAuthority(c AuthorityConfig, d AuthorityDeps) (core.Consensus, error) {
 	if e != nil || interval <= 0 {
 		return nil, fmt.Errorf("positive authority polling interval required")
 	}
-	if d.Protocol == nil || d.Ledger == nil || d.Builder == nil || d.Importer == nil || d.Replication == nil {
+	if capability.IsNil(d.Protocol) || capability.IsNil(d.Ledger) || capability.IsNil(d.Builder) || capability.IsNil(d.Importer) || capability.IsNil(d.Replication) {
 		return nil, fmt.Errorf("authority dependencies required")
 	}
 	if e = core.RequireCompatible(d.Protocol.Protocol(), d.Ledger, d.Builder, d.Importer, d.Replication); e != nil {

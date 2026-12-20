@@ -5,18 +5,25 @@ import (
 	"context"
 	"fmt"
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/core"
 	"time"
 )
 
+// CommitLedger validates against a snapshot and commits on the same owner.
+type CommitLedger interface {
+	core.LedgerReader
+	core.Committer
+}
+
 type CoordinatorDeps struct {
 	Materializer bodycap.Materializer     `json:"materializer,omitempty"`
 	Protocol     core.CoordinatorProtocol `json:"protocol"`
-	Ledger       core.Ledger              `json:"ledger"`
+	Ledger       CommitLedger             `json:"ledger"`
 	Builder      core.BlockBuilder        `json:"builder"`
 	Executor     core.Executor            `json:"executor"`
-	Pool         core.Mempool             `json:"pool"`
+	Pool         core.PoolRemoval         `json:"pool"`
 	// Observer optionally counts committed blocks as produced: the host only
 	// commits blocks agreed by its consensus engine, which for the built-in
 	// engines are local proposals.
@@ -31,7 +38,7 @@ type Coordinator struct {
 }
 
 func NewCoordinator(d CoordinatorDeps) (*Coordinator, error) {
-	if d.Protocol == nil || d.Builder == nil || d.Ledger == nil || d.Executor == nil || d.Pool == nil {
+	if capability.IsNil(d.Protocol) || capability.IsNil(d.Builder) || capability.IsNil(d.Ledger) || capability.IsNil(d.Executor) || capability.IsNil(d.Pool) {
 		return nil, fmt.Errorf("node: all protocol-bound dependencies required")
 	}
 	if err := core.RequireCompatible(d.Protocol.Protocol(), d.Builder, d.Ledger, d.Executor, d.Pool); err != nil {

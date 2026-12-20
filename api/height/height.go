@@ -16,7 +16,8 @@ type Protocol interface {
 	BlockHeight(core.Block) (uint64, error)
 }
 type Ledger interface {
-	core.ChainStore
+	core.ProtocolBound
+	core.BlockReader
 	core.LedgerBound
 }
 type Config struct {

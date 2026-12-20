@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -45,11 +46,28 @@ type RootProtocol interface {
 	shardcap.ConfirmationProvider
 }
 
+// ExpansionTopology supplies the adopted view and builds the graph for a
+// newly activated shard using the same plan that produced its genesis.
+type ExpansionTopology interface {
+	shardcap.Topology
+	Advance(context.Context, []shardcap.Registration, uint64) ([]uint64, error)
+	Horizon() uint64
+	Manifest() *Manifest
+	Ordinal(uint64) (int, bool)
+	Registrations() []shardcap.Registration
+	Table(uint64) (map[uint64]shardcap.Chain, error)
+	NestedGraph(uint64, string, Endpoint, string) (map[string]any, error)
+}
+
+func (t *Topology) NestedGraph(id uint64, dir string, ep Endpoint, key string) (map[string]any, error) {
+	return t.platformPlan().nestedGraph(id, dir, ep, key)
+}
+
 // ExpanderDeps: the topology it grows, the root chain it reads finality and
 // registrations from, and the process hub new shards join.
 type ExpanderDeps struct {
 	Registry shardcap.RegistryReader `json:"registry"`
-	Topology *Topology               `json:"topology"`
+	Topology ExpansionTopology       `json:"topology"`
 	Root     core.LedgerReader       `json:"root"`
 	Protocol RootProtocol            `json:"protocol"`
 	Hub      shardcap.NeighborHub    `json:"hub"`
@@ -87,7 +105,7 @@ type nested struct {
 var attachments sync.Map // key → *Expander
 
 func NewExpander(c ExpanderConfig, d ExpanderDeps) (*Expander, error) {
-	if d.Topology == nil || d.Root == nil || d.Protocol == nil || d.Hub == nil {
+	if capability.IsNil(d.Topology) || capability.IsNil(d.Root) || capability.IsNil(d.Protocol) || capability.IsNil(d.Hub) {
 		return nil, fmt.Errorf("shard expander: topology, root ledger, root protocol and hub required")
 	}
 	if e := core.RequireCompatible(d.Protocol.Protocol(), d.Root); e != nil {
@@ -259,7 +277,7 @@ func (x *Expander) ensure(ctx context.Context, id uint64) {
 func (x *Expander) run(ctx context.Context, id uint64, ep Endpoint, n *nested) {
 	defer close(n.stopped)
 	e := func() error {
-		g, e := x.d.Topology.platformPlan().nestedGraph(id, x.cfg.Directory, ep, x.key)
+		g, e := x.d.Topology.NestedGraph(id, x.cfg.Directory, ep, x.key)
 		if e != nil {
 			return e
 		}
@@ -388,7 +406,7 @@ func attachedHub(c attachConfig, _ struct{}) (shardcap.NeighborHub, error) {
 	return x.d.Hub, nil
 }
 
-func attachedTopology(c attachConfig, _ struct{}) (*Topology, error) {
+func attachedTopology(c attachConfig, _ struct{}) (shardcap.Topology, error) {
 	x, e := attached(c.Key)
 	if e != nil {
 		return nil, e

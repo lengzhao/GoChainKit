@@ -11,6 +11,8 @@ import (
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/cap/capability"
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -125,7 +127,7 @@ func Unwrap(b core.Block) (Envelope, error) {
 	return clone(v.value), nil
 }
 func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, error) {
-	if c.Network == "" || c.GenesisTime <= 0 || engine == nil || rule == nil || choice == nil || rule.ID() == "" || choice.ID() == "" {
+	if c.Network == "" || c.GenesisTime <= 0 || capability.IsNil(engine) || capability.IsNil(rule) || capability.IsNil(choice) || rule.ID() == "" || choice.ID() == "" {
 		return nil, fmt.Errorf("composed configuration required")
 	}
 	if engine.Protocol().Network != c.Network {
@@ -133,6 +135,11 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	}
 	if e := engine.Protocol().Validate(); e != nil {
 		return nil, e
+	}
+	if required, ok := engine.(model.ContextRequirement); ok && required.RequiresExecutionContext() {
+		if _, ok := engine.(model.ContextualEngine); !ok {
+			return nil, fmt.Errorf("model requires execution context but lacks ExecuteInContext")
+		}
 	}
 	var economics Economics
 	var currency assetcap.Currency
@@ -156,6 +163,9 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 		c.Clock = time.Now
 	}
 	if c.Shard != nil {
+		if _, ok := rule.(SlotClock); !ok {
+			return nil, fmt.Errorf("shard rule needs a slot clock")
+		}
 		layout := c.Shard.Freeze()
 		if c.ReferenceBody {
 			return nil, fmt.Errorf("shard blocks require full transactions")
@@ -200,9 +210,9 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 		bindingData = append(append(bindingData, '/'), c.Shard.Binding()...)
 	}
 	binding := DoubleHash(bindingData)
-	// Models that sign under the chain identity (account v2) learn it here:
+	// Models that sign under the chain identity learn it here:
 	// the binding commits to their genesis, so it cannot be a constructor input.
-	if b, ok := engine.(interface{ BindChain(core.ID) error }); ok {
+	if b, ok := engine.(model.ChainBinder); ok {
 		if e = b.BindChain(core.ID(string(binding))); e != nil {
 			return nil, e
 		}
@@ -219,9 +229,11 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	if e = p.finalizeLinks(&p.genesis.Header, nil); e != nil {
 		return nil, e
 	}
-	p.genesis.Header.Consensus, e = rule.Genesis(p.genesis.Header)
-	if e != nil {
-		return nil, e
+	if header, ok := rule.(HeaderRule); ok {
+		p.genesis.Header.Consensus, e = header.Genesis(p.genesis.Header)
+		if e != nil {
+			return nil, e
+		}
 	}
 	return p, nil
 }
@@ -303,6 +315,13 @@ func (p *Protocol) Parent(b core.Block) (core.ID, error) {
 	e, err := Unwrap(b)
 	return core.ID(string(e.Header.Parent)), err
 }
+func (p *Protocol) draftConsensus(ctx context.Context, parent Envelope, h Header) ([]byte, error) {
+	if rule, ok := p.rule.(HeaderRule); ok {
+		return rule.Draft(ctx, parent, h)
+	}
+	return nil, nil
+}
+
 func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Transaction) (core.Block, error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
@@ -341,7 +360,7 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 			return nil, e
 		}
 	}
-	b.Header.Consensus, e = p.rule.Draft(ctx, old, b.Header)
+	b.Header.Consensus, e = p.draftConsensus(ctx, old, b.Header)
 	if e != nil {
 		return nil, e
 	}
@@ -423,7 +442,7 @@ func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, pa
 	if e = p.validateFinality(ctx, old, v); e != nil {
 		return e
 	}
-	if e = p.validateView(v.Header); e != nil {
+	if e = p.validateRuleHeader(v.Header); e != nil {
 		return e
 	}
 	if e = p.validateLinks(ctx, history, old.Header, v.Header); e != nil {
@@ -431,6 +450,13 @@ func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, pa
 	}
 	return p.rule.Validate(ctx, history, old, v, true)
 }
+func (p *Protocol) validateRuleHeader(h Header) error {
+	if _, ok := p.rule.(HeaderRule); !ok && len(h.Consensus) != 0 {
+		return fmt.Errorf("unexpected consensus field")
+	}
+	return p.validateView(h)
+}
+
 func (p *Protocol) common(ctx context.Context, history core.ChainStore, parent, b core.Block) error {
 	if e := ctx.Err(); e != nil {
 		return e
@@ -452,7 +478,7 @@ func (p *Protocol) common(ctx context.Context, history core.ChainStore, parent, 
 	if e = p.validateFinality(ctx, old, v); e != nil {
 		return e
 	}
-	if e = p.validateView(v.Header); e != nil {
+	if e = p.validateRuleHeader(v.Header); e != nil {
 		return e
 	}
 	if e = p.validateLinks(ctx, history, old.Header, v.Header); e != nil {
@@ -577,8 +603,15 @@ func (p *Protocol) Finalized(ctx context.Context, h core.ChainStore, b core.Bloc
 }
 
 type baseProtocol = Protocol
-type WorkProtocol struct {
+
+// SealingProtocol exposes seal production without inventing a work score.
+type SealingProtocol struct {
 	*baseProtocol
+	sealer SealingRule
+}
+
+type WorkProtocol struct {
+	*SealingProtocol
 	work WorkRule
 }
 
@@ -587,7 +620,7 @@ func NewPoW(c Config, engine model.Engine, rule WorkRule, choice Choice) (*WorkP
 	if e != nil {
 		return nil, e
 	}
-	return &WorkProtocol{p, rule}, nil
+	return &WorkProtocol{&SealingProtocol{p, rule}, rule}, nil
 }
 func (p *WorkProtocol) Work(b core.Block) (*big.Int, error) {
 	v, e := Unwrap(b)
@@ -596,12 +629,12 @@ func (p *WorkProtocol) Work(b core.Block) (*big.Int, error) {
 	}
 	return p.work.Work(v)
 }
-func (p *WorkProtocol) Seal(ctx context.Context, b core.Block) (core.Block, error) {
+func (p *SealingProtocol) Seal(ctx context.Context, b core.Block) (core.Block, error) {
 	v, e := Unwrap(b)
 	if e != nil {
 		return nil, e
 	}
-	v, e = p.work.Seal(ctx, v)
+	v, e = p.sealer.Seal(ctx, v)
 	if e != nil {
 		return nil, e
 	}
@@ -682,7 +715,7 @@ func (p *Protocol) AllowsSideBranchPruning() bool {
 	return allowsPruning(p.rule) && allowsPruning(p.choice)
 }
 func allowsPruning(v any) bool {
-	safe, ok := v.(interface{ AllowsSideBranchPruning() bool })
+	safe, ok := v.(chaincap.SideBranchPruning)
 	return ok && safe.AllowsSideBranchPruning()
 }
 

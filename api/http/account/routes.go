@@ -12,43 +12,53 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/capability"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
-	modelcap "github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
 type Config struct{}
+
+// Reader views this model in the outer protocol's state namespace.
+type Reader interface {
+	core.ProtocolBound
+	query.AccountReader
+}
 type Deps struct {
-	Protocol modelcap.Provider `json:"protocol"`
-	Query    *api.Service      `json:"query"`
+	Reader   Reader             `json:"reader,omitempty"`
+	Protocol core.ProtocolBound `json:"protocol"`
+	Query    api.Snapshots      `json:"query"`
 }
 type Routes struct {
-	calls  queryProtocol
-	query  *api.Service
-	engine query.AccountReader
-	index  messageIndex
+	calls   api.QueryProtocol
+	blocks  api.BlockSnapshots
+	query   api.Snapshots
+	engine  query.AccountReader
+	history api.ReceiptHistory
+	index   messageIndex
 }
 
 func New(_ Config, d Deps) (*Routes, error) {
-	if capability.IsNil(d.Protocol) || d.Query == nil {
-		return nil, fmt.Errorf("account API protocol and query required")
+	engine, err := api.ResolveReader[query.AccountReader](d.Query, d.Protocol, d.Reader)
+	if err != nil {
+		return nil, fmt.Errorf("account API: %w", err)
 	}
-	if err := core.RequireCompatible(d.Query.Protocol(), d.Protocol); err != nil {
-		return nil, err
+	var history api.ReceiptHistory
+	if _, indexes := engine.(query.MessageIndexer); indexes {
+		history, _ = d.Query.(api.ReceiptHistory)
+		if provider, ok := d.Query.(api.HistoryProvider); ok {
+			history = provider.ReceiptHistory()
+		}
 	}
-	engine, ok := d.Protocol.ExecutionModel().(query.AccountReader)
-	if !ok || capability.IsNil(engine) {
-		return nil, fmt.Errorf("account API requires active account engine")
-	}
-	calls, _ := d.Protocol.(queryProtocol)
-	return &Routes{query: d.Query, engine: engine, calls: calls}, nil
+	calls, _ := d.Protocol.(api.QueryProtocol)
+	blocks, _ := d.Query.(api.BlockSnapshots)
+	return &Routes{query: d.Query, history: history, engine: engine, calls: calls, blocks: blocks}, nil
 }
 func (r *Routes) Protocol() core.ProtocolDescriptor { return r.query.Protocol() }
 func (r *Routes) LedgerID() *core.LedgerIdentity    { return r.query.LedgerID() }
 func (r *Routes) Routes() []httpcap.Route {
 	routes := []httpcap.Route{{Pattern: "GET /v1/accounts/{address}", Handler: http.HandlerFunc(r.read)}}
-	if _, ok := r.engine.(query.MessageIndexer); ok {
+	if !capability.IsNil(r.history) {
 		routes = append(routes, httpcap.Route{Pattern: "GET /v1/messages/{id}/source", Handler: http.HandlerFunc(r.source)})
 	}
 	if _, ok := r.engine.(query.MessageReader); ok {
@@ -66,7 +76,7 @@ func (r *Routes) Routes() []httpcap.Route {
 	if _, ok := r.engine.(systemReader); ok {
 		routes = append(routes, httpcap.Route{Pattern: "GET /v1/system/{contract}/{method}", Handler: http.HandlerFunc(r.system)})
 	}
-	if _, ok := r.engine.(query.CallReader); ok && r.calls != nil {
+	if _, ok := r.engine.(query.CallReader); ok && r.calls != nil && r.blocks != nil {
 		routes = append(routes, httpcap.Route{Pattern: "POST /v1/contracts/query", Handler: http.HandlerFunc(r.call)})
 	}
 	return routes

@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -24,7 +25,7 @@ type RunnerConfig struct {
 	ShutdownTimeout string `json:"shutdownTimeout"`
 }
 type RunnerDeps struct {
-	Ledger    core.Ledger      `json:"ledger"`
+	Ledger    core.LedgerBound `json:"ledger"`
 	Host      BoundHost        `json:"host"`
 	Consensus core.Consensus   `json:"consensus"`
 	Resources []core.Lifecycle `json:"resources,omitempty"`
@@ -43,7 +44,7 @@ type consensusWorker struct {
 
 func (w consensusWorker) Run(ctx context.Context) error { return w.consensus.Run(ctx, w.host) }
 func NewRunner(cfg RunnerConfig, d RunnerDeps) (core.Node, error) {
-	if d.Ledger == nil || d.Host == nil || d.Consensus == nil {
+	if capability.IsNil(d.Ledger) || capability.IsNil(d.Host) || capability.IsNil(d.Consensus) {
 		return nil, fmt.Errorf("node: ledger, host and consensus required")
 	}
 	if d.Ledger.LedgerID() == nil || d.Host.LedgerID() != d.Ledger.LedgerID() {
@@ -70,7 +71,7 @@ func NewRunner(cfg RunnerConfig, d RunnerDeps) (core.Node, error) {
 		}
 	}
 	for _, r := range resources {
-		if r == nil || !reflect.TypeOf(r).Comparable() || isNil(r) {
+		if capability.IsNil(r) || !reflect.TypeOf(r).Comparable() {
 			return nil, fmt.Errorf("node: resource must have comparable nonnil identity")
 		}
 	}
@@ -81,7 +82,7 @@ func NewRunner(cfg RunnerConfig, d RunnerDeps) (core.Node, error) {
 	}
 	workers := []Worker{consensusWorker{d.Consensus, d.Host}}
 	for _, w := range d.Workers {
-		if w == nil || isNil(w) {
+		if capability.IsNil(w) {
 			return nil, fmt.Errorf("node: nil worker")
 		}
 		if bound, ok := w.(core.LedgerBound); ok && bound.LedgerID() != d.Ledger.LedgerID() {
@@ -90,14 +91,6 @@ func NewRunner(cfg RunnerConfig, d RunnerDeps) (core.Node, error) {
 		workers = append(workers, w)
 	}
 	return &runner{shutdown: timeout, resources: resources, workers: workers}, nil
-}
-func isNil(v any) bool {
-	r := reflect.ValueOf(v)
-	switch r.Kind() {
-	case reflect.Ptr, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
-		return r.IsNil()
-	}
-	return false
 }
 func (r *runner) Run(ctx context.Context) (out error) {
 	if !r.used.CompareAndSwap(false, true) {

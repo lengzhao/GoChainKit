@@ -8,6 +8,7 @@ import (
 	"sort"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/common/asset"
@@ -16,7 +17,11 @@ import (
 
 // Execute runs model semantics independently of consensus proof production.
 func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b core.Block) (core.ExecutionResult, error) {
-	p, history := executor.protocol, executor.history
+	return executor.protocol.ExecuteWithHistory(ctx, executor.history, s, b)
+}
+
+// ExecuteWithHistory runs a block with the supplied read-only chain view.
+func (p *Protocol) ExecuteWithHistory(ctx context.Context, history core.ChainStore, s core.StateReader, b core.Block) (core.ExecutionResult, error) {
 	v, e := Unwrap(b)
 	if e != nil {
 		return core.ExecutionResult{}, e
@@ -27,7 +32,7 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 	}
 	var transition model.Transition
 	var shardBlock *shardcap.Block
-	if contextual, useContext := p.contextual(); useContext {
+	if contextual, useContext := model.Contextual(p.engine, p.cfg.Shard != nil); useContext {
 		execution, err := p.executionContextFor(ctx, history, v)
 		if err != nil {
 			return core.ExecutionResult{}, err
@@ -122,16 +127,6 @@ func (executor *Executor) Execute(ctx context.Context, s core.StateReader, b cor
 	return r, nil
 }
 
-// contextual reports whether the engine executes with block context. Sharded
-// chains always do: every block carries its neighbor input.
-func (p *Protocol) contextual() (model.ContextualEngine, bool) {
-	contextual, useContext := p.engine.(model.ContextualEngine)
-	if requirement, ok := p.engine.(model.ContextRequirement); ok && p.cfg.Shard == nil {
-		useContext = useContext && requirement.RequiresExecutionContext()
-	}
-	return contextual, useContext
-}
-
 // executionContextFor builds the model-visible context of candidate v: its
 // parent and itself without auxiliary proofs, results or seal-dependent fields.
 func (p *Protocol) executionContextFor(ctx context.Context, history core.ChainStore, v Envelope) (executionContext, error) {
@@ -156,7 +151,7 @@ func (p *Protocol) executionContextFor(ctx context.Context, history core.ChainSt
 	stableEnvelope.Header.ReceiptsRoot = nil
 
 	stableEnvelope.Header.Consensus = nil
-	stableEnvelope.Header.Consensus, err = p.rule.Draft(ctx, parentEnvelope, stableEnvelope.Header)
+	stableEnvelope.Header.Consensus, err = p.draftConsensus(ctx, parentEnvelope, stableEnvelope.Header)
 	if err != nil {
 		return executionContext{}, err
 	}
@@ -167,23 +162,21 @@ func (p *Protocol) executionContextFor(ctx context.Context, history core.ChainSt
 	return executionContext{parent: stableParent, candidate: stableCandidate, history: executionHistory{chain: history, parent: parent.ID()}, protocol: p}, nil
 }
 
-// Executor supplies optional model history without introducing a protocol-ledger
-// construction cycle. Its public capability is execution, not ledger mutation.
+// HistoryExecutor is the complete protocol-side contract of the executor.
+// Wrappers need neither the concrete composed protocol nor its private state.
+type HistoryExecutor interface {
+	core.ProtocolBound
+	ExecuteWithHistory(context.Context, core.ChainStore, core.StateReader, core.Block) (core.ExecutionResult, error)
+}
+
 type Executor struct {
-	protocol *Protocol
+	protocol HistoryExecutor
 	history  core.ChainStore
 }
 
-// NewExecutor accepts this protocol family's capability without exposing its
-// concrete base object through the plugin dependency graph.
-func NewExecutor(protocol core.Protocol, history core.ChainStore) (*Executor, error) {
-	provider, ok := protocol.(interface{ executionProtocol() *Protocol })
-	if !ok || history == nil {
-		return nil, fmt.Errorf("composed protocol and history required")
-	}
-	p := provider.executionProtocol()
-	if p == nil {
-		return nil, fmt.Errorf("nil composed protocol")
+func NewExecutor(p HistoryExecutor, history core.ChainStore) (*Executor, error) {
+	if capability.IsNil(p) || capability.IsNil(history) {
+		return nil, fmt.Errorf("history executor and chain store required")
 	}
 	if err := core.RequireCompatible(p.Protocol(), history); err != nil {
 		return nil, err
@@ -206,7 +199,6 @@ func (e executionContext) ShardBlock() *shardcap.Block { return e.block }
 func (e executionContext) Parent() core.Block          { return e.parent }
 func (e executionContext) Candidate() core.Block       { return e.candidate }
 func (e executionContext) History() model.BlockHistory { return e.history }
-func (p *Protocol) executionProtocol() *Protocol       { return p }
 
 func (e executionContext) CommitState(ctx context.Context, base core.StateReader, writes map[string][]byte, deletes []string) (core.Commitment, error) {
 	return e.protocol.CommitState(ctx, base, writes, deletes)

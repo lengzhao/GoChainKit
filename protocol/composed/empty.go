@@ -66,7 +66,7 @@ func (p *Protocol) Empty(ctx context.Context, parent core.Block) (core.Block, er
 			return nil, e
 		}
 	}
-	if b.Header.Consensus, e = p.rule.Draft(ctx, old, b.Header); e != nil {
+	if b.Header.Consensus, e = p.draftConsensus(ctx, old, b.Header); e != nil {
 		return nil, e
 	}
 	return Wrap(b)

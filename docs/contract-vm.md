@@ -4,6 +4,10 @@
 
 `contract` 包把 [github.com/lengzhao/vm](https://github.com/lengzhao/vm) 的 Go 合约虚拟机接成 `cap/contract.Runtime`。合约代码、部署记录和合约状态都写在调用方传入的 `cap/state.Journal` 里，是否提交、何时回滚只由链决定。
 
+## 合约引擎边界
+
+账户模型的 contracts 依赖为 `cap/contract.Engine`。部署和调用使用同一个引擎。可在外部包中把多种引擎包装成一个 Engine，保持 Identity 非空，按需实现 `DepthLimit` 声明共享调用深度。类型与地址路由规则见 [架构与组合原则](architecture.md#多种合约运行时)。本文后续的包格式和版本只描述内置 VM。
+
 ## 版本与装配
 
 | 组件 | 版本 | 说明 |

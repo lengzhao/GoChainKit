@@ -26,13 +26,13 @@ type Config struct {
 }
 type Deps struct {
 	Protocol core.TransactionProtocol `json:"protocol"`
-	Network  networkcap.Network       `json:"network"`
-	Router   messagecap.MessageRouter `json:"router"`
+	Network  networkcap.PeerView      `json:"network"`
+	Router   messagecap.Requester     `json:"router"`
 }
 type ServerDeps struct {
 	Protocol core.TransactionProtocol  `json:"protocol"`
 	Source   bodycap.TransactionSource `json:"source"`
-	Router   messagecap.MessageRouter  `json:"router"`
+	Router   messagecap.Registrar      `json:"router"`
 }
 type Source struct {
 	d       Deps

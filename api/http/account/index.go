@@ -6,18 +6,12 @@ import (
 	"net/http"
 	"sync"
 
-	querycap "github.com/lengzhao/GoChainKit/cap/query"
-
 	"github.com/lengzhao/GoChainKit/api"
 	wire "github.com/lengzhao/GoChainKit/api/http"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
-type receiptHistory interface {
-	HeadID(context.Context) (core.ID, error)
-	querycap.BlockReceipts
-}
 type indexBlock struct {
 	parent  core.ID
 	entries map[[32]byte]query.MessageLocation
@@ -32,7 +26,7 @@ type messageIndex struct {
 	locations map[[32]byte]query.MessageLocation
 }
 
-func (idx *messageIndex) lookup(ctx context.Context, h receiptHistory, decoder query.MessageIndexer, key [32]byte) (query.MessageLocation, bool, error) {
+func (idx *messageIndex) lookup(ctx context.Context, h api.ReceiptHistory, decoder query.MessageIndexer, key [32]byte) (query.MessageLocation, bool, error) {
 	idx.mu.Lock()
 	defer idx.mu.Unlock()
 	var zero query.MessageLocation
@@ -91,7 +85,7 @@ func (r *Routes) source(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, api.ErrInvalidInput)
 		return
 	}
-	loc, found, err := r.index.lookup(req.Context(), r.query, r.engine.(query.MessageIndexer), [32]byte([]byte(id)))
+	loc, found, err := r.index.lookup(req.Context(), r.history, r.engine.(query.MessageIndexer), [32]byte([]byte(id)))
 	if err != nil {
 		wire.WriteError(w, err)
 		return
