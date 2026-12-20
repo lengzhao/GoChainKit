@@ -30,3 +30,18 @@ ETH sender 拒绝未签名、无重放保护和错误 chain ID 的交易。签�
 有状态执行、出块、持久化和节点同步见[原生模型完整自定义链](native-chains.md)。两个 adapter 均为直接调用的 Go 库，无需插件注册。
 
 Ethereum 工具和 EVM 模型共享 `model/evm/adapter.Codec` 的 canonical 编解码；工具保留 LatestSigner，EVM 保留 London 准入策略。模型冻结并缓存解析结果，但执行时仍校验当前实例策略及真实链状态。EVM 的私有 `stateSession` 负责独立 rawdb/trie 的恢复、预算、提交、差量和关闭，不改变账本持久格式。
+
+## Nano (XNO)
+
+`model/nano/adapter` 适配 Nano 状态区块：规范 JSON 编解码、`nano_`/`xrb_` 地址（BLAKE2b-40 校验和）和 raw 金额（1 XNO = 10^30 raw，十进制字符串，使用 `big.Int`）。
+
+```go
+xno, err := nano.New(nano.Config{})
+// 检查 err；raw 是状态区块的规范 JSON。
+block, err := xno.Decode(raw) // *nano.Block
+pub, err := nano.AddressToPublicKey("nano_...")
+```
+
+导入路径 `github.com/lengzhao/GoChainKit/model/nano/adapter`。默认交易限额 1 MiB，可配置上限 4 MiB。`Decode` 拒绝未知字段、多余字节和非规范编码；`ParseRaw` 只接受十进制数字。
+
+解码校验 `state` 类型、账户与代表地址、32 字节 `previous`/`link`、64 字节签名、8 字节 work 和十进制 `balance`。它不验证签名、工作量、余额上限、链上存在性或确认状态；这些属于节点 RPC 和执行模型。
