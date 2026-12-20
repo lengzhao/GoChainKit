@@ -58,7 +58,7 @@ func (g *Governed) Identity() core.ID { return g.id }
 // Bind attaches the ledger the provider reads states from. A provider is
 // bound once; genesis membership needs no ledger.
 func (g *Governed) Bind(l StateLedger) error {
-	if l == nil {
+	if capability.IsNil(l) {
 		return fmt.Errorf("governed validators: ledger required")
 	}
 	if !g.ledger.CompareAndSwap(nil, &l) && *g.ledger.Load() != l {
@@ -89,7 +89,7 @@ func (g *Governed) Members(ctx context.Context, parent core.Block) (valcap.Set, 
 	if e := ctx.Err(); e != nil {
 		return valcap.Set{}, e
 	}
-	if parent == nil || parent.ID() == "" {
+	if capability.IsNil(parent) || parent.ID() == "" {
 		return valcap.Set{}, fmt.Errorf("governed validators: parent required")
 	}
 	id := parent.ID()
@@ -137,6 +137,9 @@ func (g *Governed) load(ctx context.Context, parent core.Block) (valcap.Set, err
 		if e != nil {
 			return valcap.Set{}, fmt.Errorf("governed validators: anchor %x: %w", []byte(parent.ID()), e)
 		}
+		if capability.IsNil(b) || b.ID() != parent.ID() {
+			return valcap.Set{}, fmt.Errorf("governed validators: anchor block identity mismatch")
+		}
 		if env, e = composed.Unwrap(b); e != nil {
 			return valcap.Set{}, e
 		}
@@ -148,8 +151,8 @@ func (g *Governed) load(ctx context.Context, parent core.Block) (valcap.Set, err
 	if e != nil {
 		return valcap.Set{}, fmt.Errorf("governed validators: state of %x: %w", []byte(parent.ID()), e)
 	}
-	if c, ok := st.(interface{ Close() error }); ok {
-		defer c.Close()
+	if capability.IsNil(st) {
+		return valcap.Set{}, fmt.Errorf("governed validators: missing parent state")
 	}
 	gov, e := shardcap.ReadGoverned(ctx, func(ctx context.Context, k string) ([]byte, bool, error) {
 		v, e := st.Get(ctx, []byte(k))
@@ -158,7 +161,7 @@ func (g *Governed) load(ctx context.Context, parent core.Block) (valcap.Set, err
 		}
 		return v, e == nil, e
 	})
-	if e != nil {
+	if e = errors.Join(e, st.Close()); e != nil {
 		return valcap.Set{}, e
 	}
 	_, ms := gov.At(env.Header.Height + 1)

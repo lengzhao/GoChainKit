@@ -25,7 +25,7 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	ctx := req.Context()
-	anchor, s, err := r.query.Snapshot(ctx, at)
+	anchor, s, err := api.OpenSnapshot(ctx, r.query, at)
 	if err != nil {
 		wire.WriteError(w, err)
 		return

@@ -222,25 +222,24 @@ done
 for _ in $(seq 30); do curl -fsS "$GATEWAY/v1/shards/$CHILD/chain/head" >/dev/null 2>&1 && break; sleep 1; done
 curl -fsS "$GATEWAY/v1/shards/$CHILD/chain/head" >"$R/gateway-child-head.json" || die "gateway has no route to shard $CHILD"
 # Parent links: PARENT's block at slot ACT+K references CHILD's genesis and
-# later ones CHILD's blocks (header Links[Right]).
-python3 - "$PAPI" "$ACT" "$((DELAY_SECONDS / 2))" "$(height "$PAPI")" "$PARENT" >"$R/links.txt" <<'PY' || die "shard $PARENT links to shard $CHILD"
+# later ones CHILD's blocks (header NeighborRefs[Right]).
+python3 - "$PAPI" "$ACT" "$((DELAY_SECONDS / 2))" "$(height "$PAPI")" "$PARENT" "$(shard_api "$CHILD" 0)" "$CHILD" >"$R/links.txt" <<'PY' || die "shard $PARENT links to shard $CHILD"
 import json, sys, base64, urllib.request, shard_wire
 api, act, k, top, parent = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
-def block(h):
-    with urllib.request.urlopen(f"{api}/v1/shards/{parent}/heights/{h}", timeout=3) as r:
-        c = json.load(r)
-    with urllib.request.urlopen(f"{api}/v1/shards/{parent}/blocks/{c['ids'][0]}", timeout=3) as r:
-        return json.load(r)
+child_api, child = sys.argv[6:]
+def block_id(endpoint, shard, height):
+    with urllib.request.urlopen(f"{endpoint}/v1/shards/{shard}/heights/{height}", timeout=5) as r:
+        return json.load(r)["ids"][0]
 for h in (act - 1, act, act + k, top - 1):
-    links = shard_wire.view(base64.b64decode(block(h)["raw"]))["Header"]["NeighborRefs"]
-    right = links[2]
-    print(h, "right reference:", None if right is None else right[:16])
-    if h < act:
-        assert right is None, (h, right)
-    elif h < act + k:
-        assert right == "", (h, right)
-    else:
-        assert right and len(base64.b64decode(right)) == 32, (h, right)
+    bid = block_id(api, parent, h)
+    with urllib.request.urlopen(f"{api}/v1/shards/{parent}/blocks/{bid}", timeout=5) as r:
+        raw = json.load(r)["raw"]
+    right = shard_wire.view(base64.b64decode(raw))["Header"]["NeighborRefs"][2]
+    ref = base64.b64decode(right, validate=True)
+    expected = bytes(32) if h < act + k else bytes.fromhex(block_id(child_api, child, h - act - k))
+    print(h, "right reference:", ref.hex())
+    if ref != expected:
+        raise SystemExit(f"height {h}: expected {expected.hex()}, got {ref.hex()}")
 PY
 cat "$R/links.txt"
 wallet balance --all --key "$A" >"$R/balances-before.json"
@@ -249,7 +248,7 @@ wallet balance --all --key "$A" >"$R/balances-after.json"
 [ "$(row_of "$CHILD" balance <"$R/balances-after.json")" = 50 ] || die "shard $CHILD credit"
 X=$(cat "$R/xtransfer.json")
 [ "$(field "$X" transfer.status.status)" = credited ] && [ "$(( $(field "$X" transfer.status.hops.1.height) + ACT ))" -eq "$(field "$X" transfer.status.hops.1.slot)" ] || die "gateway tracking of the credit on shard $CHILD"
-pass "shard $CHILD producing on its members and executed by every running node; shard $PARENT links reference it from slot $ACT; gateway routes to it; $PARENT -> $CHILD transfer of 50 credited and tracked"
+pass "shard $CHILD producing on its members and executed by every running node; shard $PARENT first references it at slot $((ACT + DELAY_SECONDS / 2)); gateway routes to it; $PARENT -> $CHILD transfer of 50 credited and tracked"
 
 echo; echo "== 5. $OFFLINE restarts after the activation slot"
 "$NET" start "$OFFLINE"
@@ -297,7 +296,7 @@ for m, v in views.items():
 PY
 cat "$R/topologies.txt"
 python3 "$ROOT/scripts/shardnet-convergence.py" "$NETDIR/network.json" 120 | tee "$R/convergence.txt"
-pass "original members kept their processes; $(wc -l <"$R/topologies.txt" | tr -d ' ') nodes report one topology; every replica of every shard finalized and agreed on new blocks"
+pass "original members kept their processes; $(wc -l <"$R/topologies.txt" | tr -d ' ') nodes report one topology; all replicas agree on new confirmed blocks for each shard"
 
 completed=1
 printf '{"shards":%s,"parent":%s,"child":%s,"activation":%s,"registeredSlot":%s,"steps":[%s]}\n' "$SHARDS" "$PARENT" "$CHILD" "$ACT" "$RSLOT" "$(IFS=,; echo "${steps[*]}")" >"$R/auto-activate.json"

@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
@@ -127,12 +128,15 @@ type contracts struct {
 }
 
 func newContracts(c ContractConfig) (*contracts, error) {
-	if c.Journals == nil || c.Runtime == nil && len(c.Native) == 0 {
+	if capability.IsNil(c.Journals) || c.Runtime == nil && len(c.Native) == 0 {
 		return nil, errors.New("contracts require journals and a VM or native methods")
 	}
 	depth := c.MaxCallDepth
 	var identity capcontract.RuntimeID
 	if c.Runtime != nil {
+		if capability.IsNil(c.Runtime) {
+			return nil, errors.New("nil contract runtime")
+		}
 		identity = c.Runtime.Identity()
 		if identity == "" {
 			return nil, errors.New("contract runtime identity required")

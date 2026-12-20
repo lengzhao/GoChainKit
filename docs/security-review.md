@@ -2,7 +2,7 @@
 
 审查日期：2026-12-11。范围：HTTP API、libp2p 网络与消息路由、密钥、共识/验证、配置默认值与 `cmd/` 入口。依据为本仓库源码与现有测试；修复后 `make ci`（gofmt、build、vet、`go test -race ./...`）通过。
 
-本文只记录可由外部输入或配置真实触发的问题，不罗列泛化建议。位置中标注“main”的行号指修复前 main 分支，其余为当前分支。严重度按“谁能触发 × 影响”判定：未认证网络/HTTP 对端可致链停顿、改写主链或持续资源放大为高；需特定条件或影响有界为中；仅本地配置、开发路径或信息暴露为低。
+本文只记录可由外部输入或配置真实触发的问题，不罗列泛化建议。位置中标注“main”的行号指修复前 main 分支，其余为审查当日版本。严重度按“谁能触发 × 影响”判定：未认证网络/HTTP 对端可致链停顿、改写主链或持续资源放大为高；需特定条件或影响有界为中；仅本地配置、开发路径或信息暴露为低。
 
 ## 结论摘要
 
@@ -93,7 +93,7 @@
 - 位置：`model/utxo/coins.go:37`；`api/http/utxo/routes.go:132`
 - 描述：`GET /v1/addresses/{address}/utxos` 每次扫描整个输出前缀，再按所有者过滤，代价为 O(UTXO 集)，与 `limit/offset` 无关。请求会检查取消，因此受 `requestTimeout`（10 s）与 `maxConcurrent`（64）约束，但单个客户端即可让节点 CPU 与存储读取持续饱和。
 - 触发条件：未认证 HTTP 客户端并发请求。
-- 处理结论：后续任务。需要按所有者建立索引；索引是否进入状态承诺属于协议决策，也可作为本地派生索引，需要单独设计。在此之前，生产部署应把查询 API 放在带限流的反向代理之后。
+- 当前边界（2026-12-20）：启用 UTXO 地址聚合路由后按所有者索引读取。余额仍需汇总该地址的全部输出，分页只限制返回条数。大额分散持币地址仍需查询限流。
 - 2026-12-11 更新（GCK-11）：已修复。所有者索引进入共识状态（`model/utxo/owner/` 前缀），与输出在同一状态转换中更新，查询只扫描该所有者的输出（见 `model/utxo/README.md`）。UTXO 模型协议版本变为 `3/owner-index`，创世与状态承诺改变；旧 UTXO 链需要新链身份或协调迁移，没有自动迁移。公共查询 API 仍建议放在带限流的反向代理之后。
 
 ### M-3 有效侧链块无保存上限
@@ -117,7 +117,7 @@
 - 位置：`protocol/composed/poa/sealer.go` `Sealer.Seal`/`Ready`；表现在 `tests/integration/authority_network_test.go` 的 `at` 断言。
 - 描述：在 main 上以 `-race -count=60` 运行可以复现。原签名器只检查“当前 slot 大于父块 slot 且轮到本成员”，不记录自己已经签过哪些 slot。测试中三个断开的成员各自在 slot 1/2/3 出块。连接时时钟仍停在 slot 3，member-2 重组到 winner（slot 1 的块）后，又在 slot 3 以 winner 为父签出第二个高度 2 的块，即同 slot 双签。测试在这个块上等到三节点链头一致并取作 `target`，随后 member-0 在 slot 4 出了高度 3 的块，API 返回的 `at` 因此与 `target` 不一致。失败输出：`target` 为 `h=2 ts=genesis+3 prod=member-2`，`at` 为 `h=3 ts=genesis+4 prod=member-0`。
 - 触发条件：成员在本 slot 已出块，又在同一 slot 内因重组切换到另一个父块。时序决定测试是否失败。
-- 处理结论：已修复，是生产代码缺陷，没有只放宽测试。`Sealer` 用互斥锁记录已签名的最高 slot，`Seal` 拒绝为不高于它的 slot 再签名，`Ready` 也会提前返回 `ErrNoProposal`。每个签名器进程每个 slot 最多签一个块，重组后放弃本 slot 剩余时间，等下一个属于自己的 slot。限制：记录只在内存中，同一 slot 内重启不受保护；验证规则仍不拒绝双签，双签证据与惩罚不在本次范围。回归测试：`protocol/composed/poa/sealer_test.go` `TestNoSecondSignatureInSameSlot`。集成测试另断言 slot 4 的链头只能是 member-0 以 winner 为父的高度 2 块。`go test -race -count=100` 连续通过。
+- 当前边界（2026-12-20）：签名器记录已签位置，阻止同一实例重复签名。配置持久化 `slotFile` 后，签名前保存位置，启动时加载。未配置时仅进程内有效。回滚记录或多实例共用密钥仍有双签风险。见 [Sealer](../protocol/composed/poa/sealer.go)。
 
 ### M-5 管理入口审计被抓取与探针写满（GCK-19）
 
@@ -134,7 +134,7 @@
 - 严重度：低
 - 位置：`api/http/server.go:226-232`
 - 描述：未认证请求可以拿到本节点 multiaddr 与全部 peer ID，便于攻击者定位网络。
-- 处理结论：接受风险。默认监听 127.0.0.1，开发网络需要该信息。对外暴露 API 前，应通过配置移除 `network` 依赖或在代理层屏蔽该路由；管理与公开查询的分离已列入 TODO。
+- 当前边界（2026-12-20）：仅在配置管理入口及网络信息依赖时提供拓扑。限制管理端监听范围并保护令牌，泄露后仍可能暴露拓扑。
 - 2026-12-11 更新（GCK-7）：已解决。公共 `GET /v1/node` 只返回协议身份；监听地址与 peer 列表改由令牌鉴权的管理入口 `GET /v1/admin/node` 提供。
 
 ### L-2 `/metrics` 每次复制交易池
@@ -149,7 +149,7 @@
 - 严重度：低
 - 位置：`api/height`（`AtHeight` 按锚点遍历，见 `docs/reference-bodies.md`）；`protocol/composed/pow/rules.go:185-209`（每块最多回溯 `retargetInterval` 个祖先）
 - 描述：高度查询为 O(锚点高度)，PoW 每块验证最多读取 2016 个祖先（默认值）。
-- 处理结论：接受风险。前者受 HTTP 超时与并发约束，文档已说明它不是持久化高度索引；后者有界，并已由 H-2 前移到执行之前。持久化高度索引已列入 TODO 的性能项。
+- 当前边界（2026-12-20）：[高度查询](../api/height/height.go)在账本提供 `AncestorIndex` 时走索引，规范链锚点可直接定位，侧链仍需回溯到交点。无索引时沿父链读取，两条路径均受 `MaxDepth` 限制。PoW 调难仍有独立的有界读取成本。
 - 2026-12-12 更新（GCK-18）：分支账本实现 `chain.AncestorIndex`，`api/height` 与同步冷启动改用持久化 canonical 高度索引，与链高无关；线性账本仍按祖先遍历。PoW 调难回溯仍为有界遍历，接受风险。
 
 ### L-4 HTTP 响应全量缓冲

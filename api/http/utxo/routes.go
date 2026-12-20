@@ -92,7 +92,7 @@ func (r *Routes) address(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, err)
 		return
 	}
-	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	anchor, s, err := api.OpenSnapshot(req.Context(), r.query, at)
 	if err != nil {
 		wire.WriteError(w, err)
 		return
@@ -161,7 +161,7 @@ func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, err)
 		return
 	}
-	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	anchor, s, err := api.OpenSnapshot(req.Context(), r.query, at)
 	if err != nil {
 		wire.WriteError(w, err)
 		return

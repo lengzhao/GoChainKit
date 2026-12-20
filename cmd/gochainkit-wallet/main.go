@@ -76,9 +76,13 @@ func run(args []string) error {
 		if err != nil || len(data) != 32 {
 			return fmt.Errorf("transaction ID must be 64 hex characters")
 		}
-		var out any
+		var out map[string]json.RawMessage
 		if err := client.Request(ctx, "GET", "/v1/transactions/"+strings.ToLower(*transaction), nil, &out); err != nil {
 			return err
+		}
+		var got string
+		if json.Unmarshal(out["id"], &got) != nil || !strings.EqualFold(got, *transaction) {
+			return fmt.Errorf("transaction ID mismatch")
 		}
 		return print(out)
 	}

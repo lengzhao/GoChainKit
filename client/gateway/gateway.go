@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -104,6 +105,9 @@ func (g *Gateway) Submit(ctx context.Context, s query.Signed) (Admission, error)
 	if e := g.do(ctx, "POST", "/v1/transactions", map[string]string{"data": s.Data}, &a); e != nil {
 		return a, e
 	}
+	if s.ID == "" || !strings.EqualFold(a.ID, s.ID) {
+		return Admission{}, fmt.Errorf("admission transaction ID mismatch")
+	}
 	if a.Status == "confirmed" {
 		return a, fmt.Errorf("%w: %s already confirmed in block %s on shard %d; not executed again", ErrDuplicate, a.ID, a.BlockID, s.Shard)
 	}
@@ -122,6 +126,9 @@ type TxStatus struct {
 func (g *Gateway) Transaction(ctx context.Context, id string, s uint64) (TxStatus, error) {
 	var out TxStatus
 	e := g.do(ctx, "GET", "/v1/transactions/"+id+"?shard="+strconv.FormatUint(s, 10), nil, &out)
+	if e == nil && (id == "" || !strings.EqualFold(out.ID, id)) {
+		return TxStatus{}, fmt.Errorf("transaction ID mismatch")
+	}
 	return out, e
 }
 
@@ -139,6 +146,9 @@ func (g *Gateway) Receipt(ctx context.Context, id string, s uint64) (RawReceipt,
 	if err := g.Query(ctx, fmt.Sprintf("/v1/shards/%d/receipts/%s", s, id), &in); err != nil {
 		return RawReceipt{}, err
 	}
+	if id == "" || !strings.EqualFold(in.ID, id) || (in.Shard != 0 && in.Shard != s) {
+		return RawReceipt{}, fmt.Errorf("receipt transaction or shard mismatch")
+	}
 	in.Shard = s
 	return in, nil
 }
@@ -148,7 +158,14 @@ func (g *Gateway) Wait(ctx context.Context, id string, s uint64) (RawReceipt, er
 	for {
 		st, e := g.Transaction(ctx, id, s)
 		if e == nil && st.Status == "confirmed" {
-			return g.Receipt(ctx, id, s)
+			receipt, err := g.Receipt(ctx, id, s)
+			if err != nil {
+				return RawReceipt{}, err
+			}
+			if st.BlockID == "" || receipt.BlockID != st.BlockID || receipt.Index != st.Index {
+				return RawReceipt{}, fmt.Errorf("transaction location changed before receipt query")
+			}
+			return receipt, nil
 		}
 		var api *httpapi.APIError
 		if e != nil && !(errors.As(e, &api) && api.Status == http.StatusNotFound) {

@@ -18,6 +18,20 @@ API 分为领域服务、HTTP 传输和可选模型路由。`core` 不增加外�
 
 状态查询使用明确区块 ID；省略锚点时只读取一次链头，然后打开该区块的不可变快照。调用方负责关闭快照，并保留关闭错误。通用 API 不提供任意状态键或全状态扫描。
 
+## 预设、SDK 和钱包的适用范围
+
+| 配置 | 签名与提交 | 回执及历史状态 |
+| --- | --- | --- |
+| `single`、`pow` | 使用对应 KV 协议编码，通过通用 HTTP 接口提交 | 可查交易和区块。回执取决于协议，不挂载账户和 UTXO 模块 |
+| `pow-account`、`pow-reference` | 按账户模型绑定的链身份签名，提交到节点。引用正文预设还要求独立归档 | 查 `/v1/receipts/{id}` 和 `/v1/accounts/{address}?at={block}`。后者的 at 为区块 ID。只有 `pow-reference` 额外挂载高度查询 |
+| `pow-utxo` | [UTXO 钱包](../wallet/utxo/)选择可花费输出并签名，[客户端](../client/utxo/)提交。CLI 用 `sign` 离线签名或 `send` 构造、签名并提交 | CLI 用 `transaction --id` 查交易，`balance` 查当前余额。回执和指定历史块通过 HTTP 或 SDK 的 `Request` 查询 |
+| `native-bitcoin`、`native-evm` | 使用[原生协议适配器](native-chains.md)对应的交易编码 | 使用各自模型的查询模块。不能用通用账户或 UTXO 钱包推断其签名及回执格式 |
+| 分片账户开发网 | [账户钱包](../wallet/account/)和 [Gateway](../client/gateway/)按执行片签名、提交。CLI 用 `account transfer --offline`、`account submit`，或 `account transfer --wait` | `account tx`、`account receipt` 按 ID 查询。指定旧块用网关 `Query` 请求 `/v1/shards/{shard}/accounts/{address}?at={block}` |
+
+节点通用 API 与分片网关入口不同。分片钱包依赖平台清单和执行片，不直接连接单链的 `pow-account`。历史查询用区块 ID 固定快照，交易 ID 只用于查交易和回执。查询已花费输出时，当前状态可能返回 404，交易前的可用快照仍可读。余额中的 `spendable` 与 `immature` 分开返回。
+
+缺少查询模块时请求未挂载的路由会得到 404。装配账户模块却没有账户读取器时构造失败。提交返回 `accepted` 后仍需等待上链。网关客户端核对响应中的交易 ID，等待回执时还会比对包含块与交易序号。两次查询间发生换叉且位置改变时返回 `transaction location changed before receipt query`，应重新按交易 ID 查询，避免重复提交。
+
 ## HTTP 契约
 
 | 请求 | 语义 |
@@ -108,6 +122,17 @@ node:
 
 ## 可选模型查询
 
+### 绑定与失败行为
+
+| 场景 | [查询接口](../api/interfaces.go)与路由的行为 |
+| --- | --- |
+| 配置了显式 reader | 先校验外层协议，子模型适配器自行转换快照命名空间。未配置时才从当前执行模型取能力。缺少基础读取能力或显式绑定错误会阻止该模块装配 |
+| 账本身份 | 查询服务必须提供非空 `LedgerID`。显式 reader 和当前模型若声明账本绑定，必须指向同一实例，否则返回 `ErrLedgerMismatch`。只读传入快照的无账本适配器无需持有账本 |
+| 消息来源 | 需同时具备 `MessageIndexer` 与回执历史。独立提供的 `BoundReceiptHistory` 必须与查询服务同协议、同账本。未提供历史就不挂载来源路由。索引从一次读取的链头沿父块更新，重组时替换分叉部分 |
+| 快照与历史 | 账户、UTXO、Bitcoin 和 EVM 路由通过 `OpenSnapshot` 查状态。省略锚点时服务只取一次链头。指定旧块且快照仍可读时仍读该块，已裁剪或不存在时传递存储错误。空锚点或返回其他块时关闭快照并报错。`AnchoredHistory` 固定上下文链头，按请求 ID 校验区块视图和解码结果。失败时不改查最新块 |
+
+### 查询入口
+
 账户和 UTXO 路由由独立插件贡献，通用 HTTP 服务通过类型化 Deps 接收路由能力列表，不按模型名称分支。模型适配器从显式 reader 或协议当前使用的模型取得读取能力，并与查询服务绑定同一账本。
 
 - `GET /v1/accounts/{address}`：账户余额与序号。
@@ -124,11 +149,9 @@ node:
 
 | 路由 | 附加依赖 |
 | --- | --- |
-| `GET /v1/messages/{id}/source` | MessageIndexer 和实际可读的 ReceiptHistory。api/query 只在账本支持 BlockReceipts 时提供历史。 |
+| `GET /v1/messages/{id}/source` | MessageIndexer 和实际可读的 BoundReceiptHistory。api/query 只在账本支持 BlockReceipts 时提供历史。 |
 | `GET /v1/addresses/{address}/utxos` | CoinReader、BlockSnapshots 和 BlockHeights。单个输出查询只需 OutputReader。 |
 | `POST /v1/contracts/query`、`POST /v1/evm/call` | 对应模型的 CallReader、BlockSnapshots 和 QueryProtocol。 |
-
-[AnchoredHistory](../api/interfaces.go) 固定快照锚点，校验区块视图 ID 和解码后的区块 ID。适配器不得在请求中途切换到新的链头。
 
 未指定 reader 时，`cap/model.Provider` 仅向模型专属适配器暴露实际执行引擎；通用 HTTP 与核心执行接口不要求这项能力。例如在账户配置图中新增：
 

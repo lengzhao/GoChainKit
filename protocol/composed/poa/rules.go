@@ -21,6 +21,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
@@ -113,7 +114,7 @@ type Rules struct {
 }
 
 func New(c Config, d Deps) (*Rules, error) {
-	if c.GenesisTime <= 0 || c.SlotSeconds <= 0 || d.Members == nil || d.Verifier == nil || d.Members.Identity() == "" {
+	if c.GenesisTime <= 0 || c.SlotSeconds <= 0 || capability.IsNil(d.Members) || capability.IsNil(d.Verifier) || d.Members.Identity() == "" {
 		return nil, fmt.Errorf("PoA configuration and dependencies required")
 	}
 	if c.FutureDrift == 0 {

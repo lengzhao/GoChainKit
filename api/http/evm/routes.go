@@ -71,7 +71,7 @@ func (r *Routes) account(w http.ResponseWriter, req *http.Request) {
 		transport.WriteError(w, err)
 		return
 	}
-	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	anchor, s, err := api.OpenSnapshot(req.Context(), r.query, at)
 	if err != nil {
 		transport.WriteError(w, err)
 		return
@@ -99,7 +99,7 @@ func (r *Routes) storage(w http.ResponseWriter, req *http.Request) {
 		transport.WriteError(w, err)
 		return
 	}
-	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	anchor, s, err := api.OpenSnapshot(req.Context(), r.query, at)
 	if err != nil {
 		transport.WriteError(w, err)
 		return
@@ -147,7 +147,7 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 		transport.WriteError(w, err)
 		return
 	}
-	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	anchor, s, err := api.OpenSnapshot(req.Context(), r.query, at)
 	if err != nil {
 		transport.WriteError(w, err)
 		return

@@ -43,11 +43,19 @@ func New(_ Config, d Deps) (*Routes, error) {
 	if err != nil {
 		return nil, fmt.Errorf("account API: %w", err)
 	}
-	var history api.ReceiptHistory
+	var history api.BoundReceiptHistory
 	if _, indexes := engine.(query.MessageIndexer); indexes {
-		history, _ = d.Query.(api.ReceiptHistory)
+		history, _ = d.Query.(api.BoundReceiptHistory)
 		if provider, ok := d.Query.(api.HistoryProvider); ok {
 			history = provider.ReceiptHistory()
+		}
+		if !capability.IsNil(history) {
+			if history.LedgerID() != d.Query.LedgerID() {
+				return nil, core.ErrLedgerMismatch
+			}
+			if err := core.RequireCompatible(d.Query.Protocol(), history); err != nil {
+				return nil, err
+			}
 		}
 	}
 	calls, _ := d.Protocol.(api.QueryProtocol)
@@ -95,7 +103,7 @@ func (r *Routes) message(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, err)
 		return
 	}
-	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	anchor, s, err := api.OpenSnapshot(req.Context(), r.query, at)
 	if err != nil {
 		wire.WriteError(w, err)
 		return
@@ -129,7 +137,7 @@ func (r *Routes) registry(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, err)
 		return
 	}
-	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	anchor, s, err := api.OpenSnapshot(req.Context(), r.query, at)
 	if err != nil {
 		wire.WriteError(w, err)
 		return
@@ -159,7 +167,7 @@ func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, err)
 		return
 	}
-	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	anchor, s, err := api.OpenSnapshot(req.Context(), r.query, at)
 	if err != nil {
 		wire.WriteError(w, err)
 		return
@@ -194,7 +202,7 @@ func (r *Routes) atState(w http.ResponseWriter, req *http.Request, field string,
 		wire.WriteError(w, err)
 		return
 	}
-	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	anchor, s, err := api.OpenSnapshot(req.Context(), r.query, at)
 	if err != nil {
 		wire.WriteError(w, err)
 		return
@@ -281,7 +289,7 @@ func (r *Routes) system(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, err)
 		return
 	}
-	anchor, s, err := r.query.Snapshot(req.Context(), at)
+	anchor, s, err := api.OpenSnapshot(req.Context(), r.query, at)
 	if err != nil {
 		wire.WriteError(w, err)
 		return

@@ -155,7 +155,7 @@ node:
     host: host
     consensus: consensus
     resources: [network, router, api, admin, backup-admin]
-    workers: [api, admin, backup-admin]
+    workers: [api, voter, admin, backup-admin]
 EOF
 grep -c '' "$CONF" | xargs echo "config lines:"
 
@@ -233,6 +233,42 @@ step "7. Stop the node"
 stop_node
 "$BIN/gochainkit-storage" verify --config "$CONF" | tee "$WORK/verify-original.txt"
 
+step "7b. Check separate signer recovery materials before restoring the ledger"
+# Use the last stopped signing position, never an older copy from snapshot time.
+# Never start another signer with an empty position to test for missing files.
+signer_files() {
+    [ -s "$1/sealer-slot.cbor" ] && [ -s "$1/vote-lock.cbor" ] && [ -d "$1/keys" ]
+}
+signer_files "$NODE" || fail "missing signing position, vote lock or keys"
+mkdir -m 700 "$WORK/signer"
+cp -R "$NODE/keys" "$WORK/signer/"
+cp "$NODE/sealer-slot.cbor" "$WORK/signer/"
+if signer_files "$WORK/signer"; then fail "accepted missing vote lock"; fi
+cp "$NODE/vote-lock.cbor" "$WORK/signer/"
+signer_files "$WORK/signer" || fail "incomplete signer backup"
+diff -r "$NODE/keys" "$WORK/signer/keys"
+# Redirect only the temporary configuration. Startup must fail before readiness.
+reject_start() {
+    local name=$1 from=$2 to=$3 pattern=$4 log="$WORK/$1.log"
+    sed "s#$NODE/$from#$WORK/$to#g" "$CONF" >"$WORK/$name.yaml"
+    grep -Fq "$WORK/$to" "$WORK/$name.yaml" || fail "no $from in generated configuration"
+    "$BIN/gochainkit" --config "$WORK/$name.yaml" >"$log" 2>&1 &
+    NODE_PID=$!
+    for _ in $(seq 100); do
+        kill -0 "$NODE_PID" 2>/dev/null || break
+        if admin_get /readyz >/dev/null 2>&1; then fail "$name reached ready"; fi
+        sleep 0.2
+    done
+    if kill -0 "$NODE_PID" 2>/dev/null; then fail "$name did not abort"; fi
+    if wait "$NODE_PID"; then fail "$name returned success"; fi
+    NODE_PID=""
+    grep -Ei "$pattern" "$log" || fail "$name failed for an unexpected reason"
+}
+printf 'invalid' >"$WORK/bad.cbor"
+reject_start missing-keys keys empty-keys 'authority sealer public key: signer: key store read failed'
+reject_start bad-slot sealer-slot.cbor bad.cbor 'bad.cbor'
+reject_start bad-lock vote-lock.cbor bad.cbor 'bad.cbor'
+
 step "8. Import the snapshot into a new database and verify it"
 mkdir -m 700 "$WORK/restore"
 "$BIN/gochainkit-storage" import --config "$CONF" --in "$WORK/backup/chain.snap" --db "$WORK/restore/chain.db"
@@ -245,6 +281,9 @@ RESTORED_HEIGHT=$(awk '$1 == "head" {print $4}' "$WORK/verify-restored.txt")
 [ "$RESTORED_HEIGHT" -ge "$BLOCKS" ] || fail "restored height $RESTORED_HEIGHT < $BLOCKS"
 
 step "9. Switch to the restored ledger and start"
+# Exercise the separate copies, preserving the original key and signing files.
+sed "s#$NODE/keys#$WORK/signer/keys#g; s#$NODE/sealer-slot.cbor#$WORK/signer/sealer-slot.cbor#g; s#$NODE/vote-lock.cbor#$WORK/signer/vote-lock.cbor#g" "$CONF" >"$WORK/restored.yaml"
+CONF="$WORK/restored.yaml"
 mv "$NODE/chain.db" "$NODE/chain.db.pre-restore"
 mv "$WORK/restore/chain.db" "$NODE/chain.db"
 start_node "$WORK/node-2.log"

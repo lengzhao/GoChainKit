@@ -29,6 +29,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
@@ -189,7 +190,7 @@ type Choice struct {
 type ChoiceConfig struct{}
 
 func NewChoice(_ ChoiceConfig, d ChoiceDeps) (*Choice, error) {
-	if d.Members == nil || d.Verifier == nil || d.Members.Identity() == "" {
+	if capability.IsNil(d.Members) || capability.IsNil(d.Verifier) || d.Members.Identity() == "" {
 		return nil, fmt.Errorf("PoA choice: members and verifier required")
 	}
 	h := sha256.Sum256(append([]byte("gochainkit/poa/finality-choice/v3\x00"), []byte(d.Members.Identity())...))

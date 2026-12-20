@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -184,7 +185,7 @@ func New(c Config) (*Engine, error) {
 	if c.Network == "" || len(c.Network) > 128 {
 		return nil, fmt.Errorf("account network required")
 	}
-	if c.Signatures == nil {
+	if capability.IsNil(c.Signatures) {
 		return nil, fmt.Errorf("account signature verifier required")
 	}
 	if err := c.Fees.validate(); err != nil {

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/query"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -81,7 +82,7 @@ type Service struct {
 }
 
 func New(c Config, d Deps) (*Service, error) {
-	if d.Protocol == nil || d.Ledger == nil || d.Pool == nil {
+	if capability.IsNil(d.Protocol) || capability.IsNil(d.Ledger) || capability.IsNil(d.Pool) {
 		return nil, fmt.Errorf("API protocol, ledger and pool required")
 	}
 	if err := core.RequireCompatible(d.Protocol.Protocol(), d.Ledger, d.Pool); err != nil {
@@ -298,17 +299,18 @@ func (s *Service) Snapshot(ctx context.Context, at core.ID) (core.ID, core.State
 var _ query.Submitter = (*Service)(nil)
 
 // ReceiptHistory exposes the actual ledger capability only when available.
-func (s *Service) ReceiptHistory() ReceiptHistory {
+func (s *Service) ReceiptHistory() BoundReceiptHistory {
 	reader, ok := s.ledger.(query.BlockReceipts)
 	if !ok {
 		return nil
 	}
-	return receiptHistory{s.ledger, reader}
+	return receiptHistory{s.ledger, s.ledger.Head, reader}
 }
 
 type receiptHistory struct {
-	ledger Ledger
+	Bound
+	head func(context.Context) (core.ID, error)
 	query.BlockReceipts
 }
 
-func (h receiptHistory) HeadID(ctx context.Context) (core.ID, error) { return h.ledger.Head(ctx) }
+func (h receiptHistory) HeadID(ctx context.Context) (core.ID, error) { return h.head(ctx) }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
+	"strings"
 	"testing"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -213,3 +214,24 @@ func TestFeeTableByHeight(t *testing.T) {
 }
 
 // The neighbor protocol has no claims: they are invalid on every path.
+
+func TestNeighborTransferConsumedOnce(t *testing.T) {
+	ctx := context.Background()
+	e, env := neighborEngine(t, 2, 10, nil)
+	addr := assetcap.Address{1}
+	for _, source := range []uint64{1, 4, 5} {
+		msg := credit(source, 2, 1, addr, 7)
+		tr, err := e.ExecuteInContext(ctx, genesisOf(t, e), nil, env.with(msg))
+		if err != nil {
+			t.Fatal(source, err)
+		}
+		state := modeltest.Reader(tr.Writes)
+		if _, err = e.ExecuteInContext(ctx, state, nil, env.with(msg)); err == nil || !strings.Contains(err.Error(), "already consumed") {
+			t.Fatalf("source %d replay: %v", source, err)
+		}
+		a, err := ReadAccount(ctx, state, addr)
+		if err != nil || a.Balance != assetcap.Units(7) {
+			t.Fatal(source, a, err)
+		}
+	}
+}

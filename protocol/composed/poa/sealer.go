@@ -76,6 +76,11 @@ func NewSealer(c SealerConfig, d SealerDeps) (*Sealer, error) {
 	if _, e := s.record.load(&s.signed); e != nil {
 		return nil, fmt.Errorf("authority sealer slot record: %w", e)
 	}
+	// A configured producer must be able to read its key before the node
+	// advertises readiness. Membership still depends on the parent state.
+	if _, err := d.Signer.PublicKey(context.Background()); err != nil {
+		return nil, fmt.Errorf("authority sealer public key: %w", err)
+	}
 	return s, nil
 }
 

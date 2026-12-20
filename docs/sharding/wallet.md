@@ -45,7 +45,7 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 | `call --shard k --contract a --function f [--arg type:value]... --gas g [--fee f] [--allowance n] [--result type]` | 在链 k 调用合约；`--result` 按类型解码返回值 |
 | `submit --file f` | 提交离线签好的交易（按签名数据中的 `Shard` 路由；跨片时从签名数据中读取目的链、收款方和金额） |
 | `tx --id [--shard k]` / `receipt --id --shard k [--wait]` | 查询交易状态和回执（转账回执，或合约的 status、gasUsed、fee、refund、events、output） |
-| `track --origin k --id tx [--wait --until included\|arrived\|final]` | 按源链和原交易 ID 逐跳跟踪跨片转账（S6），见下文 |
+| `track --origin k --id tx [--wait --until included\|arrived\|final]` | 按源链和原交易 ID 跟踪相邻分片转账，见下文 |
 
 通用参数：`--keystore`、`--key`、`--api`（网关地址）、`--wait`、`--timeout`、`--observe-timeout`、`--until`。
 
@@ -53,13 +53,13 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 - `--timeout`（默认 2 分钟）：请求，以及等待执行链确认；
 - `--observe-timeout`（默认 10 分钟）：执行链确认之后跨片跟踪的独立预算，`track --wait` 也用它。
 
-两者不叠加截断：跟踪不受 `--timeout` 限制。每一跳要晚 K 个槽，以 K=30、2 秒一槽为例，四跳到达目的链需要 240 秒，再加终局延迟，所以跟踪预算默认取 10 分钟。实网脚本用 `WAIT_TIMEOUT`、`OBSERVE_TIMEOUT` 分别传入这两个值。
+两者不叠加截断：跟踪不受 `--timeout` 限制。当前仅支持直接邻片。以 K=30、2 秒一槽为例，目标处理槽比源槽晚 60 秒，还需预留确认时间，所以跟踪预算默认取 10 分钟。实网脚本用 `WAIT_TIMEOUT`、`OBSERVE_TIMEOUT` 分别传入这两个值。
 
 **等待参数先校验**：`--until`（`included`/`arrived`/`final`）和两个超时在签名、提交之前校验，拼错时不会发出任何交易。片号参数（`--shard`、`--dst-shard`、`--origin`）使用 uint64，超出范围时由参数解析器拒绝。
 
 **`--wait`**：等待执行链确认，并打印回执。对跨片转账，再按 `--until`（默认 `arrived`）跟踪，在 `--observe-timeout` 内输出 `transfer` 字段（同 `track`）。网关没有 S6 接口时，退回下面的余额观察。
 
-## 跨片转账跟踪（S6）
+## 跨片转账跟踪
 
 当前网关的 `GET /v1/transfers/{origin}/{tx}` 支持相邻片转账。`origin` 从 1 开始，`tx` 是 64 位十六进制交易 ID。网关从源片已有的执行回执读取消息，核对平台、源片、交易 ID 和目的片，并确认源块仍在规范链上。目的片在源槽 + K 的规范块必须沿正确方向引用该源块哈希。节点执行这个块时会处理该方向的整批入站消息，因此网关可以据此判断到账，无需向源片回发跨片回执。
 
@@ -69,15 +69,17 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 
 | 情况 | 网关应答 | 钱包 |
 |---|---|---|
-| 源片或目的片节点不可达、消息批次读不到或与根不符 | `incomplete`，该跳 `error` | 不算撤销 |
+| 源片或目的片节点不可达、源端列表或目标结果不可读 | `incomplete`，该跳 `error` | 不算撤销 |
 | 源回执指向的块已不在规范链 | `incomplete`，源跳 `conflict` | 撤销此前的“已到账” |
-| 源回执不存在（交易已回滚） | `unknown` | 撤销 |
-| 目的块引用了另一源块，或已承诺的批次不含本消息 | `incomplete`，目的跳 `conflict` | 撤销，不算到账 |
+| 源回执不存在 | `unknown` | 有此前核验记录时才可判断撤销 |
+| 目的块引用了另一源块 | `incomplete`，目的跳 `conflict` | 撤销，不算到账 |
 | 交易在新分支重新上链并被引用 | `credited`，块哈希变化 | 记为重新到账 |
 
 **索引与状态。** [源片本地索引](data-structures.md#本地消息索引)从规范链回执重建，不进入状态根。网关通过源回执和源片出站列表核对消息，再读取目的片相应快照中的 MessageResult。该结果属于目的片共识状态。网关无状态，旧网关缺少接口并返回普通 404 时，钱包仅报告未经验证的余额观察。
 
-查询仍信任配置的完整节点：网关核对哈希链，但不独立验证签名和终局证书。两片各自以查询时的链头为准，快照时间可能不同。只有两个链头的现有 PoA 终局信息都覆盖相应处理块，才返回 `final=true`。全局槽号为分片激活槽加本地高度，查询目标块时需要减去目标片激活槽。
+查询仍信任配置的完整节点：网关核对哈希链，但不独立验证签名和确认过程。两片各自以查询时的链头为准，快照时间可能不同。只有两个链头的本地确认检查点都覆盖相应处理块，才返回 `final=true`。全局槽号为分片激活槽加本地高度，查询目标块时需要减去目标片激活槽。
+
+[钱包客户端](../../client/gateway/track.go)检查 `credited` 的证据。至少需要源、目的两端，首尾片号须匹配，每跳均需 verified、found、非空处理块且无错误或冲突。若汇总为 `final=true`，还要求每跳均为 final。缺证或矛盾会降为 `incomplete` 并清除汇总确认标志。单次证据不足不能断定回滚。默认等待到 `arrived`，显式选择 `--until final` 才等待两端[确认](finality.md)，该阶段仍无不可逆保证。
 
 **整体状态**（网关）与**钱包阶段**：
 
@@ -87,8 +89,8 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 | `in_flight`，首跳已核验 | — | `included` | 已包含：源链已扣款，其余跳尚未处理 |
 | `in_flight`，无已核验跳 | — | `in_flight` | 尚无可核验的跳 |
 | `incomplete` | — | `incomplete` | 某跳读不到或记录冲突（如处于另一分支），通常是暂时状态 |
-| `credited` | false | `arrived` | 已到账：每一跳都已核验，目的链已入账，尚未全部终局 |
-| `credited` | true | `final` | 已终局：已到账，且每一跳的处理块在各自链上都已终局 |
+| `credited` | false | `arrived` | 已到账：每一跳都已核验，目的链已入账，尚未全部确认 |
+| `credited` | true | `final` | 已到账且两端检查点均已覆盖处理块 |
 
 **每一跳**区分两个块：
 - `block`、`height`、`actualSlot`：处理这条消息的块，以及计划槽 `slot`（源槽 + i×K）；
@@ -101,7 +103,7 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 - `arrivalRevoked`：被撤销的视图之前已到账（每一跳都已核验）。只撤销了包含或部分路径时不设置。
 - `recredited`：已到账被撤销之后，在新分支上再次到账（重放后的状态）。此时 `blocks` 给出新分支的处理块。如果一次轮询之间直接从旧块的到账变成新块的到账，同一事件会同时带 `revoked`、`arrivalRevoked` 和 `recredited`。旧分支只包含、从未到账时，新分支上的到账是首次到账，不标 `recredited`。
 
-网关返回的视图必须属于所查的交易：响应里的 `origin` 和 `tx` 与请求不一致时，钱包报错，不会把另一笔交易的状态或终局当成本笔。
+网关返回的视图必须属于所查的交易：响应里的 `origin` 和 `tx` 与请求不一致时，钱包报错，不会把另一笔交易的状态或确认当成本笔。
 
 `reached` 表示是否在窗口内达到 `--until` 指定的阶段；没达到时返回最后一次视图，不报错。
 
@@ -134,13 +136,13 @@ QUICK=1 VALIDATORS=7 bash scripts/shard-wallet-demo.sh
 
 快速和完整演示都会在重启检查前模拟目标片读取失败。设置 `READ_FAILURE=0` 可跳过该步骤，`RESTART=0` 只跳过整网重启。
 
-1. 等待 1 → 2 转账终局。首次读取已经是 `final` 也有效。脚本把第一次确认终局的响应保存为 `reports/transfer-1-evidence.json.final`。
-2. 停掉分片 2 的全部成员。网关应返回 `incomplete`，只有目标跳带读取错误，源跳仍在原块中核验且保持终局。钱包单次读取也应为 `incomplete`，无撤销标记。停机尚未生效时，原块的相同终局结果可以重试，不能单独作为读取失败的证据。
-3. 恢复分片 2 后，原处理块必须仍已终局，钱包读取为 `final`，无撤销或重新到账标记，余额和 nonce 不变。保留 `reports/transfer-1-unreadable.json`、`reports/track-1-unreadable.json`、`reports/transfer-1-recovered.json` 和 `reports/track-1-recovered.json`。
+1. 等待 1 → 2 转账确认。首次读取已经是 `final` 也有效。脚本把首次达到 `final`的响应保存为 `reports/transfer-1-evidence.json.final`。
+2. 停掉分片 2 的全部成员。网关应返回 `incomplete`，只有目标跳带读取错误，源跳仍在原块中核验且保持确认。钱包单次读取也应为 `incomplete`，无撤销标记。停机尚未生效时，原块的相同确认结果可以重试，不能单独作为读取失败的证据。
+3. 恢复分片 2 后，原处理块必须仍已确认，钱包读取为 `final`，无撤销或重新到账标记，余额和 nonce 不变。保留 `reports/transfer-1-unreadable.json`、`reports/track-1-unreadable.json`、`reports/transfer-1-recovered.json` 和 `reports/track-1-recovered.json`。
 
-目标片恢复或整网重启时，连接失败、目标跳明确不可读可以重试。已确认终局的转账如果再出现可读的同块未终局响应，脚本立即失败并保留第一次异常。副本落后也可能产生这种现象，需结合各节点的终局检查点再判断是否发生链上回退。
+目标片恢复或整网重启时，连接失败、目标跳明确不可读可以重试。已确认的转账如果再出现可读的同块未确认响应，脚本立即失败并保留第一次异常。副本落后也可能产生这种现象，需结合各节点的确认检查点再判断是否发生链上回退。
 
-完整演示还包括离线签名、反向转账和合约调用。每笔转账分别保存到账和终局证据，重启前后对照两跳的角色、槽、高度和处理块。即使设置 `RESTART=0`，仍须验证原处理块已终局。合约调用成功和失败都要核对目标执行结果，并等到两跳均终局。报告保存在 `reports/transfer-<源片>-*.json`、`reports/ping-final.json` 和 `reports/pong-failed-final.json`。
+完整演示还包括离线签名、反向转账和合约调用。每笔转账分别保存到账和确认证据，重启前后对照两跳的角色、槽、高度和处理块。即使设置 `RESTART=0`，仍须验证原处理块已确认。合约调用成功和失败都要核对目标执行结果，并等到两跳均确认。报告保存在 `reports/transfer-<源片>-*.json`、`reports/ping-final.json` 和 `reports/pong-failed-final.json`。
 
 `make shard-e2e-test` 可离线运行模拟网关与重启检查的回归测试，不启动节点。
 

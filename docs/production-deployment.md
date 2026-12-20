@@ -2,7 +2,9 @@
 
 本手册说明单个 GoChainKit 节点从配置、启动、监控到备份恢复、升级和故障处置的操作步骤。所有命令都已在 [scripts/production-drill.sh](../scripts/production-drill.sh) 中按顺序实际执行，见文末「演练」。字段名、默认值和端点以源码为准；更详细的语义见 [运维探针与指标](operations.md)、[持久化存储](storage.md)、[外部 API](api.md) 和 [网络与共识](network-consensus.md)。
 
-适用范围：节点用户自己运行的链（PoA 或 PoW），使用 Bolt 账本。GoChainKit 是框架，不是现成的公链客户端：链规则、成员和创世由部署方决定。合约执行、BFT 最终性、动态验证者、持久交易池都还没有实现（见 [TODO](../TODO.md)），需要这些能力的链不应按本手册上线。
+适用范围：节点用户自己运行的链（PoA 或 PoW），使用 Bolt 账本。GoChainKit 是框架，不是现成的公链客户端：链规则、成员和创世由部署方决定。本手册覆盖单链部署。账户模型可配置 Go 原生合约和 VM，启用前核对运行时、日志、gas 和调用深度。分片的动态成员由 Election 和届次切换管理，部署前另行核对[分片流程](sharding/2026-12-19-normal-path.md)与[验证模式](sharding/verification-modes.md)。单链演练不覆盖分片选举、独立 BFT 最终性或交易池重启恢复。
+
+PoA 签名器需要跨重启保护时，为每把签名密钥配置独占、持久的 `slotFile`。恢复前核对签名记录，避免旧备份覆盖较新的签名位置，禁止多个实例并发使用同一密钥。见[审查记录](security-review.md)。
 
 ## 1. 前置条件
 
@@ -64,7 +66,7 @@ node:
     host: host
     consensus: consensus
     resources: [network, router, api, admin, backup-admin]   # 保留原有资源，再加两项
-    workers: [api, admin, backup-admin]
+    workers: [api, voter, admin, backup-admin]
 ```
 
 注意：
@@ -165,11 +167,13 @@ gochainkit-storage backup --socket /srv/gck/node/run/admin.sock --out /backup/gc
 ```
 
 - 节点继续运行；快照是单个只读事务中的一致视图，带 SHA-256 校验和，权限 0600，目标文件已存在时拒绝。
-- 快照不含密钥目录、封禁文件、审计文件、配置和外部正文归档（`pow-reference` 的 `archive.db`），这些要另外备份。
+- 快照不含密钥目录、签名位置、投票锁、封禁文件、审计文件、配置和外部正文归档（`pow-reference` 的 `data/pow-reference-archive.db`），这些要另外备份。
 - 备份持有长只读事务，期间 Bolt 文件扩容可能等待；在低负载时段进行，留足磁盘空间。
 - 快照只校验完整性，不认证来源；存放和传输时自行保护。保留多代快照，并定期按 6.2 在临时目录恢复一次，确认可用。
 
 ### 6.2 恢复与切换
+
+先对照[恢复材料表](storage.md#恢复材料与就绪判断)核对配置和备份。沿用 authority-init 模板的投票模式时保留 `voter` 工作进程。停机后保存最新的 `sealer-slot.cbor` 与 `vote-lock.cbor`，恢复前确认旧签名实例已退出。无法确认记录是否最新时保持签名停用。缺少历史文件可能被当成第一次启动。
 
 ```sh
 # 1. 导入到一个新路径（目标必须不存在）。只构建账本子图，不打开配置中的原库，可在节点运行时执行。

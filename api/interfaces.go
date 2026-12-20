@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 
@@ -21,6 +22,21 @@ type Bound interface {
 type Snapshots interface {
 	Bound
 	Snapshot(context.Context, core.ID) (core.ID, core.StateReader, error)
+}
+
+// OpenSnapshot checks the resolved anchor before transferring ownership to the caller.
+func OpenSnapshot(ctx context.Context, q Snapshots, at core.ID) (core.ID, core.StateReader, error) {
+	anchor, state, err := q.Snapshot(ctx, at)
+	if err != nil {
+		return "", nil, err
+	}
+	if capability.IsNil(state) {
+		return "", nil, fmt.Errorf("query returned no snapshot")
+	}
+	if anchor == "" || (at != "" && anchor != at) {
+		return "", nil, errors.Join(fmt.Errorf("query snapshot anchor mismatch"), state.Close())
+	}
+	return anchor, state, nil
 }
 
 type BlockSnapshots interface {
@@ -49,6 +65,9 @@ func ResolveReader[T any](q Bound, protocol core.ProtocolBound, reader core.Prot
 	if err := core.RequireCompatible(q.Protocol(), protocol); err != nil {
 		return zero, err
 	}
+	if q.LedgerID() == nil {
+		return zero, core.ErrLedgerMismatch
+	}
 	var source any
 	if reader != nil {
 		if capability.IsNil(reader) {
@@ -57,9 +76,6 @@ func ResolveReader[T any](q Bound, protocol core.ProtocolBound, reader core.Prot
 		if err := core.RequireCompatible(q.Protocol(), reader); err != nil {
 			return zero, err
 		}
-		if owner, ok := reader.(core.LedgerBound); ok && (owner.LedgerID() == nil || owner.LedgerID() != q.LedgerID()) {
-			return zero, core.ErrLedgerMismatch
-		}
 		source = reader
 	} else if provider, ok := protocol.(model.Provider); ok {
 		source = provider.ExecutionModel()
@@ -67,6 +83,9 @@ func ResolveReader[T any](q Bound, protocol core.ProtocolBound, reader core.Prot
 	r, ok := source.(T)
 	if !ok || capability.IsNil(r) {
 		return zero, fmt.Errorf("query requires %v on an explicit reader or active model", reflect.TypeFor[T]())
+	}
+	if owner, ok := source.(core.LedgerBound); ok && owner.LedgerID() != q.LedgerID() {
+		return zero, core.ErrLedgerMismatch
 	}
 	return r, nil
 }
@@ -77,8 +96,14 @@ type ReceiptHistory interface {
 	query.BlockReceipts
 }
 
+// BoundReceiptHistory identifies the owner when history is supplied separately.
+type BoundReceiptHistory interface {
+	Bound
+	ReceiptHistory
+}
+
 // HistoryProvider returns nil when the backing ledger has no receipt history.
-type HistoryProvider interface{ ReceiptHistory() ReceiptHistory }
+type HistoryProvider interface{ ReceiptHistory() BoundReceiptHistory }
 
 // QueryProtocol constructs the execution context at a specific snapshot.
 type QueryProtocol interface {

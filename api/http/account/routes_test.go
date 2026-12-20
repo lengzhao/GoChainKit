@@ -138,7 +138,9 @@ func TestModelRouteConstructionAndValidation(t *testing.T) {
 type closingLedger struct{ api.Ledger }
 type closingReader struct{ core.StateReader }
 
-func (closingReader) Close() error { return errors.New("secret close failure") }
+func (r closingReader) Close() error {
+	return errors.Join(r.StateReader.Close(), errors.New("secret close failure"))
+}
 func (l closingLedger) Snapshot(ctx context.Context, id core.ID) (core.StateReader, error) {
 	s, e := l.Ledger.Snapshot(ctx, id)
 	if e != nil {
@@ -207,5 +209,59 @@ func TestContractQuery(t *testing.T) {
 	}
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.At == "" || result.Result.Status != account.StatusSuccess || !bytes.Equal(result.Result.Output, make([]byte, 16)) {
 		t.Fatal(w.Code, w.Body)
+	}
+}
+
+// A query may supply receipt history separately from its state snapshots.
+type splitQuery struct {
+	api.Snapshots
+	history api.BoundReceiptHistory
+}
+
+func (q splitQuery) ReceiptHistory() api.BoundReceiptHistory { return q.history }
+
+func TestOptionalReceiptHistoryBinding(t *testing.T) {
+	protocol, service := setup(t, "account")
+	_, other := setup(t, "account")
+	for _, tc := range []struct {
+		name       string
+		history    api.BoundReceiptHistory
+		wantSource bool
+	}{{"absent", nil, false}, {"same ledger", service.ReceiptHistory(), true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			routes, err := accountapi.New(accountapi.Config{}, accountapi.Deps{Protocol: protocol, Query: splitQuery{service, tc.history}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]bool{}
+			for _, r := range routes.Routes() {
+				got[r.Pattern] = true
+			}
+			if !got["GET /v1/accounts/{address}"] || got["GET /v1/messages/{id}/source"] != tc.wantSource {
+				t.Fatal(got)
+			}
+		})
+	}
+	_, err := accountapi.New(accountapi.Config{}, accountapi.Deps{Protocol: protocol, Query: splitQuery{service, other.ReceiptHistory()}})
+	if !errors.Is(err, core.ErrLedgerMismatch) {
+		t.Fatalf("foreign history: %v", err)
+	}
+}
+
+type movingQuery struct{ api.Snapshots }
+
+func (q movingQuery) Snapshot(ctx context.Context, _ core.ID) (core.ID, core.StateReader, error) {
+	id, s, err := q.Snapshots.Snapshot(ctx, "")
+	if err != nil {
+		return "", nil, err
+	}
+	return id, closingReader{s}, nil
+}
+
+func TestSnapshotRejectsHeadSubstitution(t *testing.T) {
+	_, service := setup(t, "account")
+	id, s, err := api.OpenSnapshot(context.Background(), movingQuery{service}, "historical")
+	if id != "" || s != nil || err == nil || !strings.Contains(err.Error(), "secret close failure") {
+		t.Fatalf("wrong anchor was not rejected and closed: %q %v %v", id, s, err)
 	}
 }

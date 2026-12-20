@@ -61,7 +61,8 @@ cleanup() {
 	stop_pid "$NEW/node.pid"; stop_pid "$IMP/node.pid"
 	"$NET" stop >/dev/null 2>&1 || true
 }
-trap cleanup EXIT
+# Bash 3.2 may otherwise mask an interrupted run with a successful EXIT trap.
+trap 'rc=$?; cleanup; [ -s "$R/newcomer-drill.json" ] || exit 1; exit "$rc"' EXIT
 
 echo "== build"
 (cd "$ROOT" && go build -o "$BIN/" ./cmd/gochainkit ./cmd/gochainkit-shard ./cmd/gochainkit-wallet)
@@ -103,10 +104,13 @@ pass newcomer-config "keygen after init; config for member newcomer (not in the 
 "$NET" start >/dev/null
 sleep 1
 "$NET" status | awk 'NR>1{print $1, $2}' >"$R/pids-before.txt"
+# A busy port may serve another network even after our own node exited.
+awk '$2 == "-" {print $1 " exited during startup" > "/dev/stderr"; bad=1} END {exit bad}' "$R/pids-before.txt" || die "check member logs and port assignments"
 start_gateway() {
 	"$BIN/gochainkit-shard" gateway --network "$NETDIR/network.json" --listen "$GATEWAY_LISTEN" >>"$R/gateway.log" 2>&1 &
 	gw=$!
 	for _ in $(seq 200); do
+		kill -0 "$gw" 2>/dev/null || die "gateway exited during startup"
 		curl -fsS "$GATEWAY/v1/shards" 2>/dev/null | grep -q '"reachable":true' && ! curl -fsS "$GATEWAY/v1/shards" | grep -q '"reachable":false' && return
 		sleep 0.3
 	done
