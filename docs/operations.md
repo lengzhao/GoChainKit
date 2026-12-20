@@ -64,7 +64,7 @@ admin:
 | `node/devnet/utxopow/template.yaml`（`gochainkit-devnet init` 生成） | composed-pow / pow | ✓ | importer | 难度 | chain.db |
 | `gochainkit-authority-init` 生成的 `node.yaml` | composed / authority (PoA) | ✓ | importer | slot 签名 / 漏块 | chain.db |
 
-`presets/transactions.yaml` 是无链的交易工具服务，不含账本，不接 `api/http/ops`。内置协议（kv、powkv、composed）都实现 `BlockHeight`，因此所有链配置都有 `gochainkit_chain_head_height`；第三方协议未实现时省略该指标。PoW/PoA 配置中 `node/coordinator` 不提交区块，故未接 `observer`，出块计数来自 `replication/importer`。devnet 生成的公共 API 默认监听 `127.0.0.1:8080`。容器部署需要访问时须有意识地配置监听及网络隔离。
+内置协议（kv、powkv、composed）都实现 `BlockHeight`，因此所有链配置都有 `gochainkit_chain_head_height`；第三方协议未实现时省略该指标。PoW/PoA 配置中 `node/coordinator` 不提交区块，故未接 `observer`，出块计数来自 `replication/importer`。devnet 生成的公共 API 默认监听 `127.0.0.1:8080`。容器部署需要访问时须有意识地配置监听及网络隔离。
 
 ## 管理操作和审计
 

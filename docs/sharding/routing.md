@@ -49,7 +49,7 @@
 | 工具 | 作用 |
 | --- | --- |
 | `scripts/shardnet.sh init --shards 2` | 2 片 × 21 成员，复用分片 02 的单片配置生成器；分片 s 的成员 i 端口为 `base + 100·s + i` |
-| `gochainkit-shard isolation` | 对运行中的网络和网关逐项检查：每片成员身份一致、两片 chain 不同、数据目录不共享、网关可达性、错片交易与错片查询返回 421、跨片重放被拒、经网关的片内转账在各自分片确认（查 receipt）、观察窗口内各片独立出块且成员落后不超过 2 个块；`--stopped k` 表示 k 片被有意停掉 |
+| `gochainkit-shard-test isolation` | 对运行中的网络和网关逐项检查：每片成员身份一致、两片 chain 不同、数据目录不共享、网关可达性、错片交易与错片查询返回 421、跨片重放被拒、经网关的片内转账在各自分片确认（查 receipt）、观察窗口内各片独立出块且成员落后不超过 2 个块；`--stopped k` 表示 k 片被有意停掉 |
 | `scripts/shardnet-multi-verify.sh` | 完整演练：启动网关 → 所有分片并发稳态探针（各自带转账负载）→ `isolation` → 停掉 `STOP_SHARD` 的全部成员 → `isolation --stopped` 并对其余分片做负载探针 → 重启并探测恢复 |
 
 ```sh

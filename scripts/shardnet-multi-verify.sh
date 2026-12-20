@@ -58,7 +58,7 @@ echo "== steady: $shards shards, $STEADY at $TX_RATE tx/s each"
 probe_all "$STEADY" steady $all || fail "steady probe"
 
 echo "== isolation checks (all shards up)"
-"$BIN/gochainkit-shard" isolation --network "$DIR/network.json" --gateway "$GATEWAY" --report "$R/multi-isolation.json" || fail "isolation"
+"$BIN/gochainkit-shard-test" isolation --network "$DIR/network.json" --gateway "$GATEWAY" --report "$R/multi-isolation.json" || fail "isolation"
 
 fi
 
@@ -66,7 +66,7 @@ echo "== outage: stopping every member of shard $STOP_SHARD"
 # shellcheck disable=SC2046
 "$NET" stop $(members_of "$STOP_SHARD") >/dev/null
 others=$(for s in $all; do if [ "$s" != "$STOP_SHARD" ]; then echo "$s"; fi; done)
-"$BIN/gochainkit-shard" isolation --network "$DIR/network.json" --gateway "$GATEWAY" --stopped "$STOP_SHARD" --report "$R/multi-isolation-outage.json" || fail "isolation with shard $STOP_SHARD down"
+"$BIN/gochainkit-shard-test" isolation --network "$DIR/network.json" --gateway "$GATEWAY" --stopped "$STOP_SHARD" --report "$R/multi-isolation-outage.json" || fail "isolation with shard $STOP_SHARD down"
 probe_all "$OUTAGE" outage $others || fail "outage probe"
 
 echo "== recovery: restarting shard $STOP_SHARD"

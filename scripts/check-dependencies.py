@@ -58,7 +58,9 @@ def violation(source, target, test=False):
         return not (test or domain == "tests")
     if not test and target == "api/http/ops/resource":
         return source != "api/http/ops"
-    if not test and source.startswith("cmd/gochainkit-shard/"):
+    if not test and target.startswith("cmd/gochainkit-shard-test/"):
+        return source != "cmd/gochainkit-shard-test"
+    if not test and source.startswith(("cmd/gochainkit-shard/", "cmd/gochainkit-shard-test/")):
         root = "cmd/gochainkit-shard/"
         if target.startswith(root):
             shared = {"command", "nodeapi", "workspace", "keys"}

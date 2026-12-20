@@ -61,7 +61,7 @@
 
 `gochainkit-shard config` 默认使用全验证。全验证需要为每个其他片给出 `--follow <片>=<p2p>,<api>` 和若干 `--follow-seed <片>=<multiaddr>`。局部验证使用 `--verify local`，再为每个邻片给出 `--neighbor <片>=<url>` 和 `--trusted <片>=<url>`。
 
-`gochainkit-shard modes` 用于检查运行中的网络：
+`gochainkit-shard-test modes` 用于检查运行中的网络：
 - **状态根**：取所有执行该片的节点的最小链头高度减 1，比较各节点在该高度的区块哈希和状态根。执行该片的节点包括本片的全验证成员和局部成员，以及其他片全节点上的跟随实例。
 - **签名人**：从高度 1 到比较高度，每块的出块者都必须是本片成员。
 - **局部节点**：可信核对必须有确认且没有冲突。

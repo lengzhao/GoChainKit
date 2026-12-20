@@ -67,7 +67,12 @@ class Boundaries(unittest.TestCase):
 
     def test_shard_commands_compose_only_at_root(self):
         root = "cmd/gochainkit-shard/"
-        for source, target in [("checks", "gateway"), ("platform", "audit"),
+        drill = "cmd/gochainkit-shard-test/"
+        self.assertTrue(guard.violation(root[:-1], guard.MODULE + drill + "checks"))
+        self.assertTrue(guard.violation(drill + "checks", guard.MODULE + root + "gateway"))
+        self.assertFalse(guard.violation(drill[:-1], guard.MODULE + drill + "checks"))
+        self.assertFalse(guard.violation(drill + "checks", guard.MODULE + root + "nodeapi"))
+        for source, target in [("platform", "audit"),
                                ("nodeapi", "platform"), ("gateway", "keys"), ("workspace", "keys")]:
             self.assertTrue(guard.violation(root + source, guard.MODULE + root + target))
         self.assertFalse(guard.violation(root + "gateway", guard.MODULE + root + "nodeapi"))

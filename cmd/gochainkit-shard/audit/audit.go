@@ -34,6 +34,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -44,6 +45,7 @@ import (
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
+	"github.com/lengzhao/GoChainKit/node/assembly"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	"github.com/lengzhao/GoChainKit/shard"
@@ -59,7 +61,14 @@ type auditDB struct {
 }
 
 func openAuditDB(path, member string) (*auditDB, error) {
-	db, e := bolt.Open(path, 0o400, &bolt.Options{ReadOnly: true})
+	info, err := os.Stat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() == 0 {
+		return nil, fmt.Errorf("expected nonempty database %q", path)
+	}
+	db, e := bolt.Open(path, 0o400, &bolt.Options{ReadOnly: true, Timeout: time.Second})
 	if e != nil {
 		return nil, fmt.Errorf("%s: %w", path, e)
 	}
@@ -91,6 +100,9 @@ func openAuditDB(path, member string) (*auditDB, error) {
 			return nil
 		})
 	})
+	if e == nil && len(a.ids) == 0 {
+		e = errors.New("missing genesis")
+	}
 	if e != nil {
 		db.Close()
 		return nil, fmt.Errorf("%s: %w", member, e)
@@ -153,11 +165,12 @@ func (a *auditDB) receipts(h uint64) ([]core.Receipt, error) {
 // Block audit.
 
 type setInfo struct {
-	ID      string   `json:"id"`
-	Members []string `json:"members"`
-	From    uint64   `json:"from"` // first height signed by this set
-	Normal  int      `json:"normalBlocks"`
-	Empty   int      `json:"emptyBlocks"`
+	announced [32]byte
+	ID        string   `json:"id"`
+	Members   []string `json:"members"`
+	From      uint64   `json:"from"` // first height signed by this set
+	Normal    int      `json:"normalBlocks"`
+	Empty     int      `json:"emptyBlocks"`
 	// Term and Keys come from the term snapshot in state.
 	// EmptyBy counts empty blocks by the member the schedule assigned.
 	EmptyBy map[string]int `json:"emptyBy,omitempty"`
@@ -233,7 +246,7 @@ func auditChain(ctx context.Context, genesis []valcap.Member, ids []core.ID, blo
 			}
 			sets, setIDs = append(sets, c.Announce), append(setIDs, c.MemberSet)
 			cur = len(sets) - 1
-			a.Sets = append(a.Sets, &setInfo{ID: shortID(c.MemberSet[:]), Members: memberIDs(c.Announce), From: uint64(h)})
+			a.Sets = append(a.Sets, &setInfo{announced: c.MemberSet, ID: shortID(c.MemberSet[:]), Members: memberIDs(c.Announce), From: uint64(h)})
 			row.Announce = true
 		} else if c.Announce != nil {
 			return fail("announcement of the unchanged set")
@@ -515,14 +528,116 @@ func errString(e error) string {
 	return "rejected: " + e.Error()
 }
 
+func auditMember(ctx context.Context, mf *shard.Manifest, s *shard.Shard, binding []byte, d *auditDB) (*chainAudit, error) {
+	for i := range d.blocks {
+		if !bytes.Equal(d.blocks[i].Header.Binding, binding) {
+			return nil, fmt.Errorf("height %d: wrong shard binding", i)
+		}
+		ts, err := mf.SlotTime(s.Activation + uint64(i))
+		if err != nil {
+			return nil, err
+		}
+		d.blocks[i].Header.Timestamp = ts
+	}
+	a, err := auditChain(ctx, s.Validators(), d.ids, d.blocks)
+	if err != nil || len(a.Sets) == 1 {
+		return a, err
+	}
+	if mf.Election == nil {
+		return nil, errors.New("unexpected validator change on static shard")
+	}
+	// Each announced set is the elected set of the term starting there.
+	head, e := d.state(a.Head)
+	if e != nil {
+		return nil, e
+	}
+	for _, set := range a.Sets[1:] {
+		term, ok, e := system.ReadTerm(ctx, head, set.From/mf.Election.TermSlots)
+		if e != nil {
+			return nil, e
+		}
+		members := make([]valcap.Member, len(term.Members))
+		for i, r := range term.Members {
+			members[i] = r.Member
+		}
+		if !ok || term.Start != set.From || term.Status != system.TermElected || shardcap.SetID(members) != core.ID(set.announced[:]) {
+			return nil, fmt.Errorf("set at height %d does not match locked term", set.From)
+		}
+		set.Term = fmt.Sprintf("term %d locked at %d, epoch %d", term.Term, term.LockedAt, term.Epoch)
+		for _, r := range term.Members {
+			set.Keys = append(set.Keys, string(r.Member.ID)+":"+hex.EncodeToString(r.Member.Key.Bytes)[:12])
+		}
+	}
+	return a, nil
+}
+
+func auditNode(ctx context.Context, mf *shard.Manifest, config string) (map[string]any, error) {
+	file, err := os.Open(config)
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := assembly.Decode(file)
+	if err = errors.Join(err, file.Close()); err != nil {
+		return nil, err
+	}
+	report := map[string]any{"platform": shard.PlatformHex(mf), "config": config}
+	bindings, err := shard.Bindings(mf)
+	if err != nil {
+		return nil, err
+	}
+	for i, sh := range mf.Shards {
+		id := sh.ID
+		name := shard.ShardPrefix(id) + "backend"
+		if _, ok := cfg.Plugins[name]; !ok && len(mf.Shards) == 1 {
+			name = "backend"
+		}
+		plugin, _ := cfg.Plugins[name].(map[string]any)
+		params, _ := plugin["config"].(map[string]any)
+		path, _ := params["path"].(string)
+		if plugin["use"] != "storage/backend/bolt" || path == "" {
+			return nil, fmt.Errorf("missing Bolt backend %s for shard %d", name, id)
+		}
+		d, err := openAuditDB(path, name)
+		if err != nil {
+			return nil, err
+		}
+		a, err := auditMember(ctx, mf, &sh, bindings[i].Binding, d)
+		d.db.Close()
+		if err != nil {
+			return nil, fmt.Errorf("shard %d: %w", id, err)
+		}
+		report[fmt.Sprintf("shard%d", id)] = a
+	}
+	return report, nil
+}
+
 func runAudit(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("audit", flag.ContinueOnError)
+	config := f.String("config", "", "node.yaml of a stopped full node")
+	manifest := f.String("manifest", "", "platform manifest for --config")
 	netDir := f.String("net", "", "network directory from init (platform.yaml, nodes/); members must be stopped")
 	at := f.String("restart-head", "", "hex ID (or prefix) of shard 1's head before the restart")
 	resumed := f.Uint64("restart-resumed", 0, "shard 1 head height first read after the restart: later blocks were built by the restarted members (required with --restart-head)")
 	out := f.String("out", "", "report file (default stdout)")
 	if e := f.Parse(args); e != nil {
 		return e
+	}
+	if *config != "" {
+		if *manifest == "" || *netDir != "" || *at != "" || *resumed != 0 {
+			return errors.New("use --config with --manifest only, without network or restart options")
+		}
+		mf, err := shard.Load(*manifest)
+		if err != nil {
+			return err
+		}
+		report, err := auditNode(ctx, mf, *config)
+		if err != nil {
+			return err
+		}
+		return writeReport(*out, report)
+	}
+	if *netDir == "" || *manifest != "" {
+		return errors.New("specify --net or --config with --manifest")
 	}
 	mf, e := shard.Load(filepath.Join(*netDir, "platform.yaml"))
 	if e != nil {
@@ -531,7 +646,11 @@ func runAudit(ctx context.Context, args []string) error {
 	report := map[string]any{"platform": hex.EncodeToString(func() []byte { p := mf.PlatformID(); return p[:] }())}
 	dbs := map[uint64][]*auditDB{}
 	var failures []string
-	for _, s := range mf.Shards {
+	bindings, err := shard.Bindings(mf)
+	if err != nil {
+		return err
+	}
+	for index, s := range mf.Shards {
 		sr := map[string]any{}
 		var ref *auditDB
 		var refAudit *chainAudit
@@ -541,23 +660,12 @@ func runAudit(ctx context.Context, args []string) error {
 				return e
 			}
 			defer d.db.Close()
-			for i := range d.blocks {
-				if d.blocks[i].Header.Version != composed.ShardHeaderVersion {
-					return fmt.Errorf("expected shard header")
-				}
-				ts, err := mf.SlotTime(s.Activation + uint64(i))
-				if err != nil {
-					return err
-				}
-				d.blocks[i].Header.Timestamp = ts
-			}
 			dbs[s.ID] = append(dbs[s.ID], d)
-			a, e := auditChain(ctx, s.Validators(), d.ids, d.blocks)
-			row := map[string]any{"head": a.Head, "finalized": a.FinalH, "finalizedId": a.FinalID, "seals": a.Seals}
+			a, e := auditMember(ctx, mf, &s, bindings[index].Binding, d)
 			if e != nil {
-				row["error"] = e.Error()
-				failures = append(failures, fmt.Sprintf("shard %d %s: %v", s.ID, m.ID, e))
+				return fmt.Errorf("shard %d %s: %w", s.ID, m.ID, e)
 			}
+			row := map[string]any{"head": a.Head, "finalized": a.FinalH, "finalizedId": a.FinalID, "seals": a.Seals}
 			sr[m.ID] = row
 			if ref == nil || a.Head > refAudit.Head {
 				ref, refAudit = d, a
@@ -579,24 +687,6 @@ func runAudit(ctx context.Context, args []string) error {
 			}
 		}
 		sr["agreedThroughFinalized"] = low
-		// Each announced set is the elected set of the term starting there.
-		if head, e := ref.state(uint64(len(ref.ids) - 1)); e == nil {
-			for _, set := range refAudit.Sets[1:] {
-				term, ok, e := system.ReadTerm(ctx, head, set.From/mf.Election.TermSlots)
-				var got []string
-				for _, r := range term.Members {
-					got = append(got, string(r.Member.ID))
-				}
-				if e != nil || !ok || term.Start != set.From || term.Status != system.TermElected || !slices.Equal(got, set.Members) {
-					failures = append(failures, fmt.Sprintf("shard %d: set from %d %v is not the locked term %+v", s.ID, set.From, set.Members, got))
-				}
-				set.Term = fmt.Sprintf("term %d locked at %d, epoch %d", term.Term, term.LockedAt, term.Epoch)
-				for _, r := range term.Members {
-					set.Keys = append(set.Keys, string(r.Member.ID)+":"+hex.EncodeToString(r.Member.Key.Bytes)[:12])
-				}
-
-			}
-		}
 		sr["sets"] = refAudit.Sets
 		sr["reference"] = ref.member
 		// Boundary rows: around every set change.
@@ -605,7 +695,7 @@ func runAudit(ctx context.Context, args []string) error {
 			if i == 0 {
 				continue
 			}
-			for h := set.From - 3; h <= set.From+4 && h <= refAudit.Head; h++ {
+			for h := max(set.From, 4) - 3; h <= set.From+4 && h <= refAudit.Head; h++ {
 				rows = append(rows, refAudit.rows[h-1])
 			}
 		}
@@ -685,13 +775,8 @@ func runAudit(ctx context.Context, args []string) error {
 	}
 	report["votes"] = votes
 	report["failures"] = failures
-	data, _ := json.MarshalIndent(report, "", " ")
-	if *out != "" {
-		if e := os.WriteFile(*out, data, 0o644); e != nil {
-			return e
-		}
-	} else {
-		fmt.Println(string(data))
+	if err := writeReport(*out, report); err != nil {
+		return err
 	}
 	if len(failures) != 0 {
 		return errors.New("audit failed:\n  " + strings.Join(failures, "\n  "))
@@ -707,4 +792,16 @@ func longest(ds []*auditDB) *auditDB {
 		}
 	}
 	return out
+}
+
+func writeReport(out string, report map[string]any) error {
+	data, err := json.MarshalIndent(report, "", " ")
+	if err != nil {
+		return err
+	}
+	if out != "" {
+		return os.WriteFile(out, data, 0644)
+	}
+	_, err = fmt.Println(string(data))
+	return err
 }

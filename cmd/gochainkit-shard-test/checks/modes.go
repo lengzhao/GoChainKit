@@ -20,7 +20,7 @@ import (
 	"github.com/lengzhao/GoChainKit/shard"
 )
 
-// ModesReport is the result of `gochainkit-shard modes`: the deployment-mode
+// ModesReport is the result of `gochainkit-shard-test modes`: the deployment-mode
 // checks of docs/sharding/2026-12-16-architecture.md §6 item 6 against a
 // running network.
 type ModesReport struct {
@@ -262,7 +262,7 @@ func (d *modes) compare(ctx context.Context, j uint64) {
 		h, e = d.c.Block(ctx, api, h.Parent)
 	}
 	// Over the API this checks the authorized list and the presence of a
-	// proof; `signers` verifies the proofs offline.
+	// proof; `audit` verifies the proofs offline.
 	d.check(fmt.Sprintf("shard %d signers", j), e == nil && bad == 0, "%d blocks, producers %v, unsigned empty %d, unlisted or unproven %d (%v)", height, sm.Producers, sm.Empty, bad, e)
 	d.rep.Shards = append(d.rep.Shards, sm)
 }

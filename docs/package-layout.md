@@ -6,7 +6,7 @@
 - storage 包保留原子提交 owner；后端、管理服务、归档和 journal 是其子包。
 - composed 的 PoW 规则归入 `protocol/composed/pow`；PoA 规则、成员、选链和本地封印归入同一 `protocol/composed/poa` 包，分别使用 `New`、`NewMembers`、`newChoice`、`NewSealer` 构造。通用工作量策略也被 powkv 使用，放在 `protocol/work`。
 - network 包旁放 identity/router；replication 包旁放正文获取与补齐；builder/selector 保留可替换策略边界。
-- api 包旁放高度查询、交易工具服务、metrics 和通用 HTTP transport；node 包旁放 application/startup、assembly、devnet、resource；keystore 包旁放签名、secret 和钱包。
+- api 包旁放高度查询、metrics 和通用 HTTP transport；node 包旁放 application/startup、assembly、devnet、resource；keystore 包旁放签名、secret 和钱包。
 - 注册与实现同包。二进制显式 import 所需实现，不增加聚合包或路径别名。
 
 ## Network 的唯一来源
@@ -61,7 +61,6 @@ protocol:
 | `api/evm` | `api/http/evm` |
 | `api/ops` | `api/http/ops` |
 | `api/admin` | `api/http/admin` |
-| `service/transactions` | `api/transactions` |
 | `transactions/bitcoin` | `model/bitcoin/adapter` |
 | `transactions/ethereum` | `model/evm/adapter` |
 | `body/local` | `replication/materializer/local` |

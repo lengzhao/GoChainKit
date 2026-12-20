@@ -30,7 +30,7 @@ import (
 	"github.com/lengzhao/GoChainKit/shard"
 )
 
-// IsolationReport is the result of `gochainkit-shard isolation`: the
+// IsolationReport is the result of `gochainkit-shard-test isolation`: the
 // multi-shard acceptance checks of shard 08 against a running network.
 type IsolationReport struct {
 	Platform string        `json:"platform"`

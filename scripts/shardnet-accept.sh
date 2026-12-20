@@ -46,7 +46,7 @@ if [ -x "$ROOT/scripts/shardnet-resources.py" ]; then
 		>"$OUT/reports/resources.txt" 2>&1) &
 fi
 set +e
-"$SHARDNET_BIN/gochainkit-shard" bench --network "$SHARDNET_DIR/network.json" \
+"$SHARDNET_BIN/gochainkit-shard-test" bench --network "$SHARDNET_DIR/network.json" \
 	--rate "$RATE" --accounts "$ACCOUNTS" --duration "$DURATION" --warmup "$WARMUP" --settle "$SETTLE" \
 	--min-tps "$MIN_TPS" --commit "$COMMIT" --report "$OUT/reports/bench.json" 2>&1 | tee "$OUT/reports/bench.txt"
 BENCH=${PIPESTATUS[0]}

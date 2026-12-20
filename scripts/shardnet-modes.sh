@@ -49,7 +49,7 @@ cleanup() {
 }
 trap cleanup EXIT
 say() { echo "== $(date +%T) $*" | tee -a "$R/summary.txt"; }
-modes() { "$BIN/gochainkit-shard" modes --network "$SHARDNET_DIR/network.json" "$@" | tee -a "$R/summary.txt"; }
+modes() { "$BIN/gochainkit-shard-test" modes --network "$SHARDNET_DIR/network.json" "$@" | tee -a "$R/summary.txt"; }
 alive() { # every member process is running
 	local dead
 	dead=$("$NET" status | awk 'NR>1 && $2=="-" {print $1}')
@@ -57,13 +57,13 @@ alive() { # every member process is running
 }
 load() { # seconds
 	for s in $(seq "$SHARDS"); do
-		"$BIN/gochainkit-shard" bench --network "$SHARDNET_DIR/network.json" --shard "$s" --rate "$RATE" --accounts 6 \
+		"$BIN/gochainkit-shard-test" bench --network "$SHARDNET_DIR/network.json" --shard "$s" --rate "$RATE" --accounts 6 \
 			--duration "${1}s" --warmup 5s --settle 10s --report "$R/bench-$s-$2.json" >"$R/bench-$s-$2.log" 2>&1 &
 	done
 }
 
 say "build"
-(cd "$ROOT" && go build -o "$BIN/" ./cmd/gochainkit ./cmd/gochainkit-shard ./cmd/gochainkit-wallet)
+(cd "$ROOT" && go build -o "$BIN/" ./cmd/gochainkit ./cmd/gochainkit-shard ./cmd/gochainkit-shard-test ./cmd/gochainkit-wallet)
 say "network: $SHARDS shards × $VALIDATORS members ($LOCALS local per shard), D=${DELAY_SECONDS:-10}s"
 "$NET" init --shards "$SHARDS" --validators "$VALIDATORS" --local "$LOCALS" --accounts 8 --genesis-delay 15s \
 	--delay-seconds "${DELAY_SECONDS:-10}" --p2p-port "${P2P_PORT:-41600}" --api-port "${API_PORT:-42600}" \

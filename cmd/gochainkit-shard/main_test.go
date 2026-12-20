@@ -9,7 +9,7 @@ import (
 
 func TestCommands(t *testing.T) {
 	r := commands()
-	names := []string{"init", "keygen", "config", "probe", "bench", "gateway", "isolation", "modes", "signers", "registry", "create", "expand", "audit"}
+	names := []string{"init", "keygen", "config", "registry", "create", "expand", "gateway", "audit"}
 	if len(r) != len(names) {
 		t.Fatal(r.Usage())
 	}

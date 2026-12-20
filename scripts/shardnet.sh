@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # One-host sharded PoA network: N shards × 21 members, one process per member.
 #
-#   scripts/shardnet.sh build                 build gochainkit and gochainkit-shard into $SHARDNET_BIN
+#   scripts/shardnet.sh build                 build gochainkit, gochainkit-shard and gochainkit-shard-test into $SHARDNET_BIN
 #   scripts/shardnet.sh init [init flags]     generate keys, platform.yaml, node configs (gochainkit-shard init)
 #   scripts/shardnet.sh start [member...]     start all (or the named) members in the background
 #   scripts/shardnet.sh stop [member...]      SIGTERM, wait for clean shutdown
 #   scripts/shardnet.sh kill [member...]      SIGKILL (crash drill)
 #   scripts/shardnet.sh restart member...     stop then start
 #   scripts/shardnet.sh status                pid, height and head of every member
-#   scripts/shardnet.sh probe [probe flags]   gochainkit-shard probe against this network
+#   scripts/shardnet.sh probe [probe flags]   gochainkit-shard-test probe against this network
 #
 # Environment: SHARDNET_DIR (default data/shardnet), SHARDNET_PPROF_BASE
 # (optional pprof port base), SHARDNET_BIN (default
@@ -43,7 +43,7 @@ pid_of() { [ -f "$1/node.pid" ] && kill -0 "$(cat "$1/node.pid")" 2>/dev/null &&
 
 cmd_build() {
 	mkdir -p "$BIN"
-	(cd "$ROOT" && go build -o "$BIN/" ./cmd/gochainkit ./cmd/gochainkit-shard)
+	(cd "$ROOT" && go build -o "$BIN/" ./cmd/gochainkit ./cmd/gochainkit-shard ./cmd/gochainkit-shard-test)
 	echo "binaries in $BIN"
 }
 
@@ -106,6 +106,6 @@ stop) signal_and_wait TERM "$@" ;;
 kill) [ $# -gt 0 ] || die "kill needs member names"; signal_and_wait KILL "$@" ;;
 restart) [ $# -gt 0 ] || die "restart needs member names"; signal_and_wait TERM "$@"; cmd_start "$@" ;;
 status) cmd_status ;;
-probe) "$BIN/gochainkit-shard" probe --network "$DIR/network.json" "$@" ;;
+probe) "$BIN/gochainkit-shard-test" probe --network "$DIR/network.json" "$@" ;;
 *) sed -n '2,15p' "$0"; exit 2 ;;
 esac

@@ -189,7 +189,7 @@
 
 ## 已核对且未发现问题
 
-- HTTP：`api/transport` 默认值为请求体 2 MiB+1 KiB（`MaxBytesReader`）、`ReadHeaderTimeout` 5 s、`ReadTimeout`/`WriteTimeout` 15 s、`IdleTimeout` 30 s、请求超时 10 s、并发 64（超出立即返回 429），默认监听 127.0.0.1。请求 JSON 拒绝未知字段与尾随数据，ID 长度受限，错误响应只含固定错误码。EVM `call` 的 gas 受区块 `gasLimit` 约束，超时会取消解释器。交易工具服务的请求体与并发上限均有界。
+- HTTP：`api/transport` 默认值为请求体 2 MiB+1 KiB（`MaxBytesReader`）、`ReadHeaderTimeout` 5 s、`ReadTimeout`/`WriteTimeout` 15 s、`IdleTimeout` 30 s、请求超时 10 s、并发 64（超出立即返回 429），默认监听 127.0.0.1。请求 JSON 拒绝未知字段与尾随数据，ID 长度受限，错误响应只含固定错误码。EVM `call` 的 gas 受区块 `gasLimit` 约束，超时会取消解释器。
 - 消息路由：帧与路由名长度、全局及按 peer 的并发、超时、响应大小都有上限；未认证发送方被拒绝。正文服务的请求体为 2 KiB，ID 为 1 KiB，正文经过规范编码与 ID 复核。
 - 同步：请求中的交易总量不超过 2 MiB，locator 不超过 128 个，响应页不超过 32 块、2 MiB，区块解码前先检查 4 MiB 上限与规范 JSON。
 - 密钥：scrypt + AES-GCM，AAD 绑定 key ID；目录 0700、文件 0600，拒绝符号链接与宽松权限；用 `os.Root` 防止路径逃逸；写入采用临时文件、fsync、link 方式；口令与私钥用后清零；签名错误不回显存储信息。authority-init 与 devnet 拒绝覆盖已有目录。

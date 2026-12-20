@@ -8,14 +8,14 @@
 
 ## 1. 统计口径
 
-`gochainkit-shard bench` 只统计**它自己签名发出、并出现在已终局规范块中**的普通转账，按交易 ID 去重：
+`gochainkit-shard-test bench` 只统计**它自己签名发出、并出现在已终局规范块中**的普通转账，按交易 ID 去重：
 
 - 终局：压测器轮询各节点链头，记录每个链头 `Header.Finality.Finalized` 所指的检查点**区块 ID** 及首次观测时间（分片 03 的区块头终局，正常落后链头 2 个块）。统计链（节点 0 的规范链）上，只有恰好是某个已观测终局检查点、或是其祖先的块才算终局；另一分支上同高度的终局块不会让统计链上的块计入。终局时间取该块及其在统计链上的后代检查点中最早被观测到的时间；终局延迟 = 终局时间 − 交易提交时间。观测协程在统计前先退出（join），避免并发读写。
 - 稳定窗口：从开始加压起，跳过 `--warmup`，到停止加压为止；只统计 slot 起点落在窗口内的块。TPS = 窗口内已终局的自有转账数 ÷ 窗口秒数。
 - 不计入：空块、跨片消息入账、其他来源的交易、被回滚（不在节点 0 的规范链上）的块，以及沉淀期结束仍未终局的交易。
 - 成功：账户模型中任何一笔转账执行失败都会使整个块无效（`model/account`），所以规范块里的转账都执行成功，不需要逐笔查回执。
 - 积压：窗口内提交、但窗口结束时还没终局的自有转账数；失败率 =（提交被拒 + 沉淀期后仍未终局）÷ 提交尝试次数。
-- 状态一致性和漏块：同时运行 `gochainkit-shard probe`（不发交易），见分片 02 的 network.md §6。
+- 状态一致性和漏块：同时运行 `gochainkit-shard-test probe`（不发交易），见分片 02 的 network.md §6。
 
 压测器为每个测试账户开一个协程，按 `rate / accounts` 的速率限速，固定发往一个节点（按账户轮转分配到各成员节点）。签名在运行时用真实 ed25519 密钥完成。测试账户密钥从加密 keystore 并行解密（scrypt，每个约 128 MiB），默认只保存在内存中。分阶梯多次压测时，可以用 `--key-cache <文件>` 把解密后的测试密钥明文写入该文件（0600 权限）。缓存文件记录平台 ID 和分片号，读取时还会逐个核对密钥推导出的地址；属于其他网络，或者网络重新初始化过的缓存都会被拒绝，不会被误用。
 
@@ -31,7 +31,7 @@ scripts/shardnet.sh init --validators 7 --accounts 128 --slot-seconds 2
 scripts/shardnet.sh start
 scripts/shardnet.sh probe --duration 12m --report probe7.json &
 probe_pid=$!
-data/shardnet-bin/gochainkit-shard bench --network "$SHARDNET_DIR/network.json" \
+data/shardnet-bin/gochainkit-shard-test bench --network "$SHARDNET_DIR/network.json" \
     --rate 60 --duration 11m --warmup 1m --settle 20s --min-tps 50 --report bench7.json
 wait "$probe_pid"
 ```
@@ -89,7 +89,7 @@ export SHARDNET_DIR=$PWD/data/b04 SHARDNET_PPROF_BASE=17600
 scripts/shardnet.sh build
 scripts/shardnet.sh init --accounts 1024          # 21 个成员，2 秒 slot；1,024 个测试账户
 scripts/shardnet.sh start                         # 每个成员在 17600+i 上提供 pprof
-data/shardnet-bin/gochainkit-shard bench --network $SHARDNET_DIR/network.json \
+data/shardnet-bin/gochainkit-shard-test bench --network $SHARDNET_DIR/network.json \
     --rate 200 --duration 150s --warmup 30s --settle 20s --report bench200.json
     # 可选：--key-cache $SHARDNET_DIR/bench-keys.json，后续阶梯不再重复解密
 scripts/shardnet.sh probe --duration 150s --report probe.json   # 并行观测一致性和漏块

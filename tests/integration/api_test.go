@@ -19,7 +19,6 @@ import (
 	_ "github.com/lengzhao/GoChainKit/api/http/ops"
 	_ "github.com/lengzhao/GoChainKit/api/http/utxo"
 	_ "github.com/lengzhao/GoChainKit/api/metrics"
-	_ "github.com/lengzhao/GoChainKit/api/transactions"
 	_ "github.com/lengzhao/GoChainKit/builder"
 	_ "github.com/lengzhao/GoChainKit/builder/selector"
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -38,9 +37,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/common/asset"
 	_ "github.com/lengzhao/GoChainKit/model/bitcoin"
-	_ "github.com/lengzhao/GoChainKit/model/bitcoin/adapter"
 	_ "github.com/lengzhao/GoChainKit/model/evm"
-	_ "github.com/lengzhao/GoChainKit/model/evm/adapter"
 	"github.com/lengzhao/GoChainKit/model/utxo"
 
 	"io"
