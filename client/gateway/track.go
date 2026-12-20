@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/cap/query/transferapi"
+	"github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/client/httpapi"
 )
 
@@ -44,7 +45,7 @@ func (s TransferStatus) Stage() string {
 	switch s.Status {
 	case TransferCredited:
 		// A summary cannot override contradictory evidence from a shard.
-		if len(s.Hops) < 2 || s.Hops[0].Shard != s.Origin || s.Hops[len(s.Hops)-1].Shard != s.Dst {
+		if s.badRoute() {
 			return TransferIncomplete
 		}
 		for i, h := range s.Hops {
@@ -69,14 +70,27 @@ func (s TransferStatus) Stage() string {
 	return TransferIncomplete
 }
 
+// badRoute reports a credit whose shape no shard could have produced. Phase
+// one transfers go between direct tree neighbours only (2026-12-16
+// architecture, shard numbering and phase-one transfers): exactly the source
+// and the destination hop. The transfer payload refuses zero amounts.
+func (s TransferStatus) badRoute() bool {
+	return len(s.Hops) != 2 || s.Hops[0].Shard != s.Origin || s.Hops[1].Shard != s.Dst || !shard.Adjacent(s.Origin, s.Dst) || s.Amount.IsZero()
+}
+
 // badHop reports hop i of a credit as unproven or contradictory. Besides the
-// shard's own record (found in a block, no read error, no conflict) the
-// route must be consistent (2026-12-16 architecture, K > 0): the first hop
-// sent the message, the last one credited it, any hop between forwarded it,
-// and every hop was processed strictly after the previous one.
+// shard's own record (found in a non-blank block, no read error, no
+// conflict) the route must be consistent with the slot rules (2026-12-16
+// architecture: K > 0 and slot h references its neighbours at exactly h−K;
+// the gateway derives global slot = activation + height):
+//   - the first hop sent the message, the last one credited it, any hop
+//     between forwarded it;
+//   - a hop's processing slot, when given, is its scheduled slot;
+//   - its local height never exceeds its global slot;
+//   - every hop is scheduled strictly after the previous one.
 func (s TransferStatus) badHop(i int) bool {
 	h := s.Hops[i]
-	if !h.Verified || !h.Found || h.Block == "" || h.Error != "" || h.Conflict != "" {
+	if !h.Verified || !h.Found || strings.TrimSpace(h.Block) == "" || h.Error != "" || h.Conflict != "" {
 		return true
 	}
 	role := "forwarded"
@@ -89,11 +103,10 @@ func (s TransferStatus) badHop(i int) bool {
 	if h.Role != role {
 		return true
 	}
-	if i == 0 {
-		return false
+	if h.ActualSlot != 0 && h.ActualSlot != h.Slot || h.Height > h.Slot {
+		return true
 	}
-	p := s.Hops[i-1]
-	return h.Slot <= p.Slot || (h.ActualSlot != 0 && p.ActualSlot != 0 && h.ActualSlot <= p.ActualSlot)
+	return i > 0 && h.Slot <= s.Hops[i-1].Slot
 }
 
 // stageRank orders stages for --until.
@@ -131,12 +144,21 @@ func (g *Gateway) Transfer(ctx context.Context, origin uint64, tx string) (Trans
 	if out.Origin != origin || !strings.EqualFold(out.Tx, tx) {
 		return TransferStatus{}, fmt.Errorf("gateway answered transfer %d/%s for %d/%s", out.Origin, out.Tx, origin, tx)
 	}
-	if out.Stage() == TransferIncomplete && out.Status != TransferIncomplete {
-		// A rejected credit or an unrecognised status: report it as
-		// incomplete and withdraw what its contradictory hops claimed.
-		out.Status, out.Final = TransferIncomplete, false
+	// Only a consistent credit keeps success flags. Anything else (a
+	// rejected credit, an unrecognised status, or an incomplete or pending
+	// view that still claims them) loses the summary finality and every
+	// flag its unproven hops claimed; on an impossible route nothing past
+	// the source is evidence. Valid source evidence stays.
+	switch stage := out.Stage(); stage {
+	case "arrived", "final":
+	default:
+		if stage == TransferIncomplete {
+			out.Status = TransferIncomplete
+		}
+		out.Final = false
+		route := out.badRoute()
 		for i := range out.Hops {
-			if out.badHop(i) {
+			if out.badHop(i) || i > 0 && route {
 				out.Hops[i].Verified, out.Hops[i].Final = false, false
 			}
 		}

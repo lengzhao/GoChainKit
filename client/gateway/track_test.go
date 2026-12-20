@@ -8,14 +8,14 @@ import (
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 )
 
-// view builds a gateway view of a 3-hop transfer 0 -> 1 -> 2 (slots 100,
-// 130, 160) whose hops i < len(blocks) are verified in blocks[i]; at is the
+// view builds a gateway view of an adjacent transfer 1 -> 3 (slots 100,
+// 130) whose hops i < len(blocks) are verified in blocks[i]; at is the
 // snapshot each shard answered from.
 func view(status string, final bool, at string, blocks ...string) TransferStatus {
 	v := TransferStatus{Origin: 1, Tx: strings.Repeat("ab", 32), Dst: 3, Amount: assetcap.Units(40), Status: status, Final: final}
-	roles := []string{"sent", "forwarded", "credited"}
-	for i := range 3 {
-		h := TransferHop{Shard: uint64(i + 1), Slot: uint64(100 + 30*i), At: at}
+	roles := []string{"sent", "credited"}
+	for i, shard := range []uint64{1, 3} {
+		h := TransferHop{Shard: shard, Slot: uint64(100 + 30*i), At: at}
 		if i < len(blocks) {
 			h.Verified, h.Found, h.Role, h.Block, h.ActualSlot, h.Final = true, true, roles[i], blocks[i], h.Slot, final
 		}
@@ -35,10 +35,9 @@ func TestStages(t *testing.T) {
 		{view(TransferUnknown, false, "h0"), "unknown"},
 		{view(TransferInFlight, false, "h1"), "in_flight"}, // nothing verified yet
 		{view(TransferInFlight, false, "h1", "A"), "included"},
-		{view(TransferInFlight, false, "h1", "A", "B"), "included"},
 		{view(TransferIncomplete, false, "h1", "A"), "incomplete"},
-		{view(TransferCredited, false, "h2", "A", "B", "C"), "arrived"},
-		{view(TransferCredited, true, "h3", "A", "B", "C"), "final"},
+		{view(TransferCredited, false, "h2", "A", "C"), "arrived"},
+		{view(TransferCredited, true, "h3", "A", "C"), "final"},
 	} {
 		if got := c.v.Stage(); got != c.want {
 			t.Fatalf("%s final=%v blocks=%v: stage %s, want %s", c.v.Status, c.v.Final, c.v.blocks(), got, c.want)
@@ -79,17 +78,17 @@ func summary(t *Tracking) []string {
 func TestTrackerOriginRollback(t *testing.T) {
 	tr := follow(
 		view(TransferInFlight, false, "h1", "A"),
-		view(TransferCredited, false, "h2", "A", "B", "C"),
+		view(TransferCredited, false, "h2", "A", "C"),
 		view(TransferUnknown, false, "h3"),        // A replaced: no send on the new branch yet
 		view(TransferInFlight, false, "h4", "A2"), // sent again on the new branch
-		view(TransferCredited, false, "h5", "A2", "B2", "C2"),
-		view(TransferCredited, true, "h6", "A2", "B2", "C2"),
+		view(TransferCredited, false, "h5", "A2", "C2"),
+		view(TransferCredited, true, "h6", "A2", "C2"),
 	)
 	want := []string{"included", "arrived", "unknown!revoked!arrivalRevoked", "included", "arrived!recredited", "final"}
 	if got := summary(tr); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("history %v, want %v", got, want)
 	}
-	if tr.Stage != "final" || strings.Join(tr.History[4].Blocks, ",") != "A2,B2,C2" {
+	if tr.Stage != "final" || strings.Join(tr.History[4].Blocks, ",") != "A2,C2" {
 		t.Fatalf("%+v", tr)
 	}
 }
@@ -103,7 +102,7 @@ func TestTrackerFirstArrivalAfterRevokedInclusion(t *testing.T) {
 		view(TransferInFlight, false, "h1", "A"),
 		view(TransferUnknown, false, "h2"),
 		view(TransferInFlight, false, "h3", "A2"),
-		view(TransferCredited, false, "h4", "A2", "B2", "C2"),
+		view(TransferCredited, false, "h4", "A2", "C2"),
 	)
 	want := "included,unknown!revoked,included,arrived"
 	if got := strings.Join(summary(tr), ","); got != want {
@@ -111,19 +110,19 @@ func TestTrackerFirstArrivalAfterRevokedInclusion(t *testing.T) {
 	}
 	tr = follow(
 		view(TransferInFlight, false, "h1", "A"),
-		view(TransferCredited, false, "h2", "A2", "B2", "C2"),
-		view(TransferCredited, true, "h3", "A2", "B2", "C2"),
+		view(TransferCredited, false, "h2", "A2", "C2"),
+		view(TransferCredited, true, "h3", "A2", "C2"),
 	)
 	want = "included,arrived!revoked,final"
 	if got := strings.Join(summary(tr), ","); got != want {
 		t.Fatalf("history %s, want %s", got, want)
 	}
-	// A partial route (two verified hops) revoked before arrival is still
-	// not an arrival revoked.
+	// A revoked inclusion followed by the new branch's inclusion and
+	// arrival is still not an arrival revoked.
 	tr = follow(
-		view(TransferInFlight, false, "h1", "A", "B"),
+		view(TransferInFlight, false, "h1", "A"),
 		view(TransferInFlight, false, "h2", "A2"),
-		view(TransferCredited, false, "h3", "A2", "B2", "C2"),
+		view(TransferCredited, false, "h3", "A2", "C2"),
 	)
 	want = "included,included!revoked,arrived"
 	if got := strings.Join(summary(tr), ","); got != want {
@@ -140,29 +139,29 @@ func TestTrackerFirstArrivalAfterRevokedInclusion(t *testing.T) {
 // the credit moves from C to C2.
 func TestTrackerDestinationRollback(t *testing.T) {
 	tr := follow(
-		view(TransferCredited, false, "h2", "A", "B", "C"),
-		view(TransferInFlight, false, "h3", "A", "B"),
-		view(TransferCredited, false, "h4", "A", "B", "C2"),
+		view(TransferCredited, false, "h2", "A", "C"),
+		view(TransferInFlight, false, "h3", "A"),
+		view(TransferCredited, false, "h4", "A", "C2"),
 	)
 	want := []string{"arrived", "included!revoked!arrivalRevoked", "arrived!recredited"}
 	if got := summary(tr); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("history %v, want %v", got, want)
 	}
 	// Replacing a block directly (no intermediate view) is also a revocation.
-	tr = follow(view(TransferCredited, false, "h2", "A", "B", "C"), view(TransferCredited, false, "h3", "A", "B", "C3"))
+	tr = follow(view(TransferCredited, false, "h2", "A", "C"), view(TransferCredited, false, "h3", "A", "C3"))
 	// One poll jumps from the old credit to the new block: revoked and
 	// re-credited in the same event; the next identical poll adds nothing
 	// and the tracker no longer owes a re-arrival.
 	tr = follow(
-		view(TransferCredited, false, "h2", "A", "B", "C"),
-		view(TransferCredited, false, "h3", "A", "B", "C3"),
-		view(TransferCredited, false, "h4", "A", "B", "C3"),
-		view(TransferCredited, true, "h5", "A", "B", "C3"),
+		view(TransferCredited, false, "h2", "A", "C"),
+		view(TransferCredited, false, "h3", "A", "C3"),
+		view(TransferCredited, false, "h4", "A", "C3"),
+		view(TransferCredited, true, "h5", "A", "C3"),
 	)
 	if got := summary(tr); strings.Join(got, ",") != "arrived,arrived!revoked!arrivalRevoked!recredited,final" {
 		t.Fatalf("history %v", got)
 	}
-	if b := tr.History[1].Blocks; strings.Join(b, ",") != "A,B,C3" {
+	if b := tr.History[1].Blocks; strings.Join(b, ",") != "A,C3" {
 		t.Fatalf("re-credit blocks %v", b)
 	}
 }
@@ -171,25 +170,25 @@ func TestTrackerDestinationRollback(t *testing.T) {
 // the view incomplete but proves no rollback; a moving snapshot (At) with the
 // same processing blocks is no change at all.
 func TestTrackerUnreadableHopIsNotRevocation(t *testing.T) {
-	down := view(TransferIncomplete, false, "h3", "A", "B")
-	down.Hops[2].Error = "shard 2 unreachable"
+	down := view(TransferIncomplete, false, "h3", "A")
+	down.Hops[1].Error = "shard 3 unreachable"
 	tr := follow(
-		view(TransferCredited, false, "h2", "A", "B", "C"),
-		view(TransferCredited, false, "h2b", "A", "B", "C"), // head moved, same blocks
+		view(TransferCredited, false, "h2", "A", "C"),
+		view(TransferCredited, false, "h2b", "A", "C"), // head moved, same blocks
 		down,
-		view(TransferCredited, false, "h4", "A", "B", "C"),
+		view(TransferCredited, false, "h4", "A", "C"),
 	)
 	want := []string{"arrived", "incomplete", "arrived"}
 	if got := summary(tr); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("history %v, want %v", got, want)
 	}
-	if tr.Status.Hops[2].At != "h4" || tr.Status.Hops[2].Block != "C" {
-		t.Fatalf("block and snapshot: %+v", tr.Status.Hops[2])
+	if tr.Status.Hops[1].At != "h4" || tr.Status.Hops[1].Block != "C" {
+		t.Fatalf("block and snapshot: %+v", tr.Status.Hops[1])
 	}
 	// A conflicting record (found, not verified, no error) is a revocation.
-	conflict := view(TransferIncomplete, false, "h5", "A", "B")
-	conflict.Hops[2].Found, conflict.Hops[2].Conflict = true, "processed at slot 161, scheduled 160 (another branch)"
-	tr = follow(view(TransferCredited, false, "h2", "A", "B", "C"), down, conflict)
+	conflict := view(TransferIncomplete, false, "h5", "A")
+	conflict.Hops[1].Found, conflict.Hops[1].Conflict = true, "processed at slot 131, scheduled 130 (another branch)"
+	tr = follow(view(TransferCredited, false, "h2", "A", "C"), down, conflict)
 	if got := summary(tr); strings.Join(got, ",") != "arrived,incomplete,incomplete!revoked!arrivalRevoked" {
 		t.Fatalf("history %v", got)
 	}
@@ -262,6 +261,10 @@ func TestCreditNeedsConsistentHops(t *testing.T) {
 		"notFinal":         func(h *TransferHop) { h.Final = false },
 		"missingBlock":     func(h *TransferHop) { h.Block = "" },
 		"wrongDestination": func(h *TransferHop) { h.Shard = 9 },
+		"blankBlock":       func(h *TransferHop) { h.Block = " \t" },
+		"actualAtSource":   func(h *TransferHop) { h.ActualSlot = 3 },
+		"actualOffSlot":    func(h *TransferHop) { h.ActualSlot = 34 },
+		"heightAboveSlot":  func(h *TransferHop) { h.Height = 34 },
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := adjacent(TransferCredited, true, 2, [2]string{"A", "B"}, [2]string{}, [2]string{})

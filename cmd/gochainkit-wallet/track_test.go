@@ -17,14 +17,14 @@ import (
 	"github.com/lengzhao/GoChainKit/client/gateway"
 )
 
-// view builds a gateway view of a 3-hop transfer 0 -> 1 -> 2 (slots 100,
-// 130, 160) whose hops i < len(blocks) are verified in blocks[i]; at is the
+// view builds a gateway view of an adjacent transfer 1 -> 3 (slots 100,
+// 130) whose hops i < len(blocks) are verified in blocks[i]; at is the
 // snapshot each shard answered from.
 func view(status string, final bool, at string, blocks ...string) gateway.TransferStatus {
 	v := gateway.TransferStatus{Origin: 1, Tx: strings.Repeat("ab", 32), Dst: 3, Amount: assetcap.Units(40), Status: status, Final: final}
-	roles := []string{"sent", "forwarded", "credited"}
-	for i := range 3 {
-		h := gateway.TransferHop{Shard: uint64(i + 1), Slot: uint64(100 + 30*i), At: at}
+	roles := []string{"sent", "credited"}
+	for i, shard := range []uint64{1, 3} {
+		h := gateway.TransferHop{Shard: shard, Slot: uint64(100 + 30*i), At: at}
 		if i < len(blocks) {
 			h.Verified, h.Found, h.Role, h.Block, h.ActualSlot, h.Final = true, true, roles[i], blocks[i], h.Slot, final
 		}
@@ -75,10 +75,10 @@ func TestTrackCommand(t *testing.T) {
 	id := strings.Repeat("ab", 32)
 	stub := &gatewayStub{f: f, transfers: []gateway.TransferStatus{
 		view(gateway.TransferInFlight, false, "h1", "A"),
-		view(gateway.TransferCredited, false, "h2", "A", "B", "C"),
-		view(gateway.TransferInFlight, false, "h3", "A", "B"),
-		view(gateway.TransferCredited, false, "h4", "A", "B", "C2"),
-		view(gateway.TransferCredited, true, "h5", "A", "B", "C2"),
+		view(gateway.TransferCredited, false, "h2", "A", "C"),
+		view(gateway.TransferInFlight, false, "h3", "A"),
+		view(gateway.TransferCredited, false, "h4", "A", "C2"),
+		view(gateway.TransferCredited, true, "h5", "A", "C2"),
 	}}
 	for _, args := range [][]string{
 		{"track", "--id", id},
@@ -104,7 +104,7 @@ func TestTrackCommand(t *testing.T) {
 		t.Fatal(out, err)
 	}
 	want := "included,arrived,included!revoked!arrivalRevoked,arrived!recredited,final"
-	if !tr.Reached || tr.Stage != "final" || strings.Join(summary(&tr), ",") != want || tr.Status.Hops[2].Block != "C2" || tr.Status.Hops[2].At != "h5" {
+	if !tr.Reached || tr.Stage != "final" || strings.Join(summary(&tr), ",") != want || tr.Status.Hops[1].Block != "C2" || tr.Status.Hops[1].At != "h5" {
 		t.Fatalf("%s", out)
 	}
 	// Window ends before the stage: the last view, not reached, no error.
@@ -131,7 +131,7 @@ func TestCrossShardWaitTracksByID(t *testing.T) {
 	dir, _ := keystoreWith(t, "gus")
 	stub := &gatewayStub{f: f, status: "pending", transfers: []gateway.TransferStatus{
 		view(gateway.TransferInFlight, false, "h1", "A"),
-		view(gateway.TransferCredited, false, "h2", "A", "B", "C"),
+		view(gateway.TransferCredited, false, "h2", "A", "C"),
 	}}
 	to := hex.EncodeToString(bytes.Repeat([]byte{8}, 32))
 	out, err := runWith(t, stub, dir, "gus", "transfer", "--shard", "1", "--dst-shard", "3", "--to", to, "--amount", "40", "--wait", "--observe-timeout", "5s")
@@ -168,7 +168,7 @@ func TestCrossShardWaitTracksByID(t *testing.T) {
 func TestWaitParametersCheckedBeforeSending(t *testing.T) {
 	f := newFixture(t, 3)
 	dir, _ := keystoreWith(t, "hal")
-	stub := &gatewayStub{f: f, status: "pending", transfers: []gateway.TransferStatus{view(gateway.TransferCredited, false, "h", "A", "B", "C")}}
+	stub := &gatewayStub{f: f, status: "pending", transfers: []gateway.TransferStatus{view(gateway.TransferCredited, false, "h", "A", "C")}}
 	to := hex.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	signedFile := t.TempDir() + "/signed.json"
 	platformFile := t.TempDir() + "/platform.json"
@@ -205,7 +205,7 @@ func TestWaitParametersCheckedBeforeSending(t *testing.T) {
 func TestShardFlagsFit64Bits(t *testing.T) {
 	f := newFixture(t, 2)
 	dir, _ := keystoreWith(t, "ivy")
-	stub := &gatewayStub{f: f, status: "pending", transfers: []gateway.TransferStatus{view(gateway.TransferCredited, true, "h", "A", "B", "C")}}
+	stub := &gatewayStub{f: f, status: "pending", transfers: []gateway.TransferStatus{view(gateway.TransferCredited, true, "h", "A", "C")}}
 	id, to := strings.Repeat("ab", 32), hex.EncodeToString(bytes.Repeat([]byte{7}, 32))
 	for _, args := range [][]string{
 		{"track", "--origin", "18446744073709551616", "--id", id},
@@ -231,7 +231,7 @@ func TestShardFlagsFit64Bits(t *testing.T) {
 func TestTransferViewMustMatch(t *testing.T) {
 	f := newFixture(t, 3)
 	dir, _ := keystoreWith(t, "jon")
-	other := view(gateway.TransferCredited, true, "h", "A", "B", "C") // origin 1, tx abab…
+	other := view(gateway.TransferCredited, true, "h", "A", "C") // origin 1, tx abab…
 	stub := &gatewayStub{f: f, foreign: true, transfers: []gateway.TransferStatus{other}}
 	for _, args := range [][]string{
 		{"track", "--origin", "1", "--id", strings.Repeat("cd", 32)}, // other tx
@@ -263,7 +263,7 @@ func TestTrackingBudgetIsSeparate(t *testing.T) {
 	for range 8 {
 		slow = append(slow, view(gateway.TransferInFlight, false, "h", "A"))
 	}
-	stub := &gatewayStub{f: f, status: "pending", transfers: append(slow, view(gateway.TransferCredited, false, "h", "A", "B", "C"))}
+	stub := &gatewayStub{f: f, status: "pending", transfers: append(slow, view(gateway.TransferCredited, false, "h", "A", "C"))}
 	work := t.TempDir()
 	if _, err := runWith(t, stub, dir, "kim", "platform", "--out", work+"/platform.json"); err != nil {
 		t.Fatal(err)
@@ -323,7 +323,10 @@ func TestTrackConflictingCreditDoesNotReachFinal(t *testing.T) {
 
 // TestTrackRejectsInconsistentAdjacentCredit: a credited view must show the
 // source hop sent and the target hop credited at a strictly later slot
-// (K > 0), and only known statuses count. None of these views may reach
+// (K > 0) and, when its processing slot is given, exactly at its schedule
+// with a height not above it; the route is one hop between direct
+// neighbours with a nonzero amount and non-blank blocks; only known
+// statuses count. None of these views may reach
 // arrived or final, or keep a final flag; the untouched view reaches both.
 func TestTrackRejectsInconsistentAdjacentCredit(t *testing.T) {
 	base := func() gateway.TransferStatus {
@@ -333,6 +336,38 @@ func TestTrackRejectsInconsistentAdjacentCredit(t *testing.T) {
 		"target slot equals source": func(string) gateway.TransferStatus { v := base(); v.Hops[1].Slot = 3; return v },
 		"target slot before source": func(string) gateway.TransferStatus { v := base(); v.Hops[1].Slot = 2; return v },
 		"target role sent":          func(string) gateway.TransferStatus { v := base(); v.Hops[1].Role = "sent"; return v },
+		// Source ActualSlot omitted, target scheduled at 33 but processed
+		// at or before the source slot, or off its scheduled slot.
+		"target actual slot before source": func(string) gateway.TransferStatus { v := base(); v.Hops[1].ActualSlot = 2; return v },
+		"target actual slot equals source": func(string) gateway.TransferStatus { v := base(); v.Hops[1].ActualSlot = 3; return v },
+		"target actual slot after schedule": func(string) gateway.TransferStatus {
+			v := base()
+			v.Hops[1].ActualSlot = 34
+			return v
+		},
+		"target height above its slot": func(string) gateway.TransferStatus {
+			v := base()
+			v.Hops[0].Height, v.Hops[0].ActualSlot = 3, 3
+			v.Hops[1].Height, v.Hops[1].ActualSlot = 34, 33
+			return v
+		},
+		"same shard":         func(string) gateway.TransferStatus { v := base(); v.Dst, v.Hops[1].Shard = 1, 1; return v },
+		"non-adjacent shard": func(string) gateway.TransferStatus { v := base(); v.Dst, v.Hops[1].Shard = 4, 4; return v },
+		"extra forwarded hop": func(string) gateway.TransferStatus {
+			v := base()
+			mid := v.Hops[0]
+			mid.Shard, mid.Role, mid.Slot, mid.Block = 3, "forwarded", 33, "C"
+			v.Hops[1].Slot = 63
+			v.Hops = []gateway.TransferHop{v.Hops[0], mid, v.Hops[1]}
+			return v
+		},
+		"zero amount":        func(string) gateway.TransferStatus { v := base(); v.Amount = assetcap.Units(0); return v },
+		"blank target block": func(string) gateway.TransferStatus { v := base(); v.Hops[1].Block = "   "; return v },
+		"incomplete conflict keeps success flags": func(string) gateway.TransferStatus {
+			v := base()
+			v.Status, v.Hops[1].Conflict = gateway.TransferIncomplete, "mismatch"
+			return v
+		},
 		"status is the waited stage": func(until string) gateway.TransferStatus {
 			v := base()
 			v.Status, v.Final, v.Hops = until, false, nil
@@ -360,6 +395,10 @@ func TestTrackRejectsInconsistentAdjacentCredit(t *testing.T) {
 				if i > 0 && (h.Verified || h.Final) {
 					t.Fatalf("%s --until %s kept the target hop: %s", name, until, out)
 				}
+			}
+			// The source's own evidence is not contradicted and stays.
+			if len(tr.Status.Hops) > 0 && (!tr.Status.Hops[0].Verified || !tr.Status.Hops[0].Final) {
+				t.Fatalf("%s --until %s dropped the source hop: %s", name, until, out)
 			}
 		}
 	}
