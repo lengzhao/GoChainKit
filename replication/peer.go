@@ -12,7 +12,7 @@ import (
 func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([]byte, error) {
 	req, e := p.peerRequest(ctx, peer, cursor)
 	if e != nil {
-		return cursor, localService(e)
+		return cursor, e
 	}
 	raw, e := wirecodec.Marshal(req)
 	if e != nil {
@@ -71,8 +71,8 @@ func (p *chainSync) peerRequest(ctx context.Context, peer string, cursor []byte)
 	}
 	req.Locator, err = p.chain.locatorFor(ctx, chain)
 	if err != nil {
-		return req, err
+		return req, p.anchorError(ctx, chain.tip(), err)
 	}
 	req.Transactions, err = p.pendingBytes(ctx, peer, syncRequestBytes)
-	return req, err
+	return req, localService(err)
 }

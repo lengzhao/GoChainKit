@@ -600,3 +600,108 @@ func TestSyncLocatorFollowsEqualHeightReorg(t *testing.T) {
 		t.Fatalf("stale branch locator: imported %v", imported)
 	}
 }
+
+// Simulate a reorg followed by eviction between two independent ledger reads.
+// No sleeps or scheduler assumptions: the first lookup at old triggers the move.
+type switchingIndex struct {
+	powTestLedger
+	head   core.ID
+	failAt string
+	fault  error
+}
+
+func (l *switchingIndex) Head(context.Context) (core.ID, error) { return l.head, nil }
+func (l *switchingIndex) lookup(stage string, id core.ID) error {
+	if id == "old" && l.failAt == stage {
+		l.head = "new"
+		return l.fault
+	}
+	if id == "old" && l.head == "new" {
+		return core.ErrNotFound
+	}
+	return nil
+}
+func (l *switchingIndex) LedgerHeight(_ context.Context, id core.ID) (uint64, error) {
+	if id == "genesis" {
+		return 0, nil
+	}
+	return 1, l.lookup("height", id)
+}
+func (l *switchingIndex) AncestorAt(_ context.Context, id core.ID, h uint64) (core.ID, error) {
+	if err := l.lookup("ancestor", id); err != nil {
+		return "", err
+	}
+	if h == 0 {
+		return "genesis", nil
+	}
+	return id, nil
+}
+func (l *switchingIndex) Block(_ context.Context, id core.ID) (core.Block, error) {
+	if err := l.lookup("block", id); err != nil {
+		return nil, err
+	}
+	return powTestBlock(id), nil
+}
+func TestSyncEvictedAnchor(t *testing.T) {
+	ctx := context.Background()
+	for _, stage := range []string{"height", "ancestor", "block", "fallback"} {
+		t.Run(stage, func(t *testing.T) {
+			l := &switchingIndex{head: "old", failAt: stage, fault: core.ErrNotFound}
+			var ledger SyncLedger = l
+			if stage == "fallback" {
+				l.failAt = "block"
+				ledger = struct{ SyncLedger }{l}
+			}
+			p := &chainSync{SyncDeps: SyncDeps{Rules: powTestProtocol{}, Ledger: ledger, Pool: powTestPool{}}}
+			raw, err := wirecodec.Marshal(p.message())
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := p.handle(ctx, "peer", raw)
+			if !errors.Is(err, core.ErrConflict) || len(data) != 0 || len(p.fatalErrors) != 0 {
+				t.Fatalf("stale page: %v, fatal=%v", err, p.fatalErrors)
+			}
+			data, err = p.handle(ctx, "peer", raw)
+			var page syncMessage
+			if err != nil || wirecodec.Unmarshal(data, &page) != nil || len(page.Blocks) != 2 || string(page.Blocks[1]) != "new" {
+				t.Fatalf("retry: %+v %v", page, err)
+			}
+			if stage != "block" {
+				l.head = "old"
+				if _, err = p.syncPeer(ctx, "peer", nil); !errors.Is(err, core.ErrConflict) {
+					t.Fatalf("stale locator: %v", err)
+				}
+				req, err := p.peerRequest(ctx, "peer", nil)
+				if err != nil || len(req.Locator) == 0 || string(req.Locator[0]) != "new" {
+					t.Fatalf("retry locator: %+v %v", req, err)
+				}
+			}
+		})
+	}
+}
+
+func TestSyncAnchorFailureStillFatal(t *testing.T) {
+	disk := errors.New("disk fault")
+	for _, tc := range []struct {
+		name   string
+		ledger SyncLedger
+		cause  error
+	}{
+		{"unchanged", &switchingIndex{head: "old"}, core.ErrNotFound},
+		{"retained", powTestLedger{}, core.ErrNotFound},
+		{"mixed", &switchingIndex{head: "new"}, errors.Join(core.ErrNotFound, disk)},
+		{"probe failure", &switchingIndex{head: "new", failAt: "block", fault: disk}, core.ErrNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &chainSync{SyncDeps: SyncDeps{Ledger: tc.ledger}}
+			err := p.anchorError(t.Context(), "old", tc.cause)
+			var local *replicationcap.LocalServiceError
+			if !errors.As(err, &local) || !errors.Is(err, tc.cause) {
+				t.Fatalf("lost local failure: %v", err)
+			}
+			if tc.name == "probe failure" && !errors.Is(err, disk) {
+				t.Fatalf("lost probe error: %v", err)
+			}
+		})
+	}
+}

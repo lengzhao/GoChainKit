@@ -1,0 +1,78 @@
+goos: darwin
+goarch: arm64
+pkg: github.com/lengzhao/GoChainKit/tests/bench
+cpu: Apple M4
+BenchmarkLedgerStages/execute-4         	     100	    647328 ns/op	     15448 tx/s	  120968 B/op	    1167 allocs/op
+BenchmarkLedgerStages/execute-4         	     100	    625905 ns/op	     15977 tx/s	  119001 B/op	    1167 allocs/op
+BenchmarkLedgerStages/execute-4         	     100	    612523 ns/op	     16326 tx/s	  120969 B/op	    1167 allocs/op
+PASS
+       22.45 real        10.30 user         1.05 sys
+            50577408  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               12784  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                6884  signals received
+               70301  voluntary context switches
+               60835  involuntary context switches
+        243993685468  instructions retired
+         44844428021  cycles elapsed
+            23675480  peak memory footprint
+goos: darwin
+goarch: arm64
+pkg: github.com/lengzhao/GoChainKit/tests/bench
+cpu: Apple M4
+BenchmarkLedgerStages/commit-4         	     100	  10688094 ns/op	       935.6 tx/s	 1483673 B/op	    6560 allocs/op
+BenchmarkLedgerStages/commit-4         	     100	  11051634 ns/op	       904.8 tx/s	 1456140 B/op	    6556 allocs/op
+BenchmarkLedgerStages/commit-4         	     100	  11059416 ns/op	       904.2 tx/s	 1445998 B/op	    6555 allocs/op
+PASS
+       21.01 real        10.32 user         1.05 sys
+            51298304  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               12809  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                6808  signals received
+               70370  voluntary context switches
+               61909  involuntary context switches
+        243739061610  instructions retired
+         44977566435  cycles elapsed
+            24167000  peak memory footprint
+goos: darwin
+goarch: arm64
+pkg: github.com/lengzhao/GoChainKit/tests/bench
+cpu: Apple M4
+BenchmarkLedgerStages/query-4         	     100	      6364 ns/op	    157140 queries/s	   27869 B/op	     202 allocs/op
+BenchmarkLedgerStages/query-4         	     100	      6178 ns/op	    161867 queries/s	   27869 B/op	     202 allocs/op
+BenchmarkLedgerStages/query-4         	     100	      4417 ns/op	    226415 queries/s	   27869 B/op	     202 allocs/op
+PASS
+       17.26 real         8.82 user         0.80 sys
+            48480256  maximum resident set size
+                   0  average shared memory size
+                   0  average unshared data size
+                   0  average unshared stack size
+               12236  page reclaims
+                   0  page faults
+                   0  swaps
+                   0  block input operations
+                   0  block output operations
+                   0  messages sent
+                   0  messages received
+                5029  signals received
+               51849  voluntary context switches
+               45354  involuntary context switches
+        208831760056  instructions retired
+         37939363444  cycles elapsed
+            24478320  peak memory footprint

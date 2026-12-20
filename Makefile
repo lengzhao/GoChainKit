@@ -28,7 +28,7 @@ fmt:
 
 # Full local baseline (tens of minutes at default scale; see docs/performance.md).
 bench:
-	go test ./tests/bench -run '^$$' -bench '^Benchmark(Block|StateCommitment|ChainHeight|Branches|Restart)$$' -benchmem -timeout 0
+	go test ./tests/bench -run '^$$' -bench '^Benchmark(LedgerStages|Block|StateCommitment|ChainHeight|Branches|Restart)$$' -benchmem -timeout 0
 	go test ./tests/bench -run '^$$' -bench '^BenchmarkDiskGrowth$$' -benchmem -benchtime=1x -timeout 0
 
 # Small-scale single-iteration run of every baseline so the suite cannot rot
@@ -41,7 +41,7 @@ bench-smoke:
 	go test ./tests/bench -run '^$$' -benchtime=1x \
 		-bench '^BenchmarkStateCommitment$$/^entries=1000$$'
 	$(BENCH_SMOKE_ENV) go test ./tests/bench -run '^$$' -benchtime=1x \
-		-bench '^Benchmark(ChainHeight|Branches|DiskGrowth|Restart)$$'
+		-bench '^Benchmark(LedgerStages|ChainHeight|Branches|DiskGrowth|Restart)$$'
 
 # Validates the example alert rules and Alertmanager routing. Without the
 # tools it prints how to get them and succeeds, so local `make ci` never

@@ -50,7 +50,7 @@ func (p *chainSync) handle(ctx context.Context, peer string, raw []byte) (out []
 	}
 	chain, e := p.canonical(ctx)
 	if e != nil {
-		return nil, localService(e)
+		return nil, e
 	}
 	// start is the first ascending position to send: just above the highest
 	// shared locator, or above the requester's cursor when it is canonical here.
@@ -64,7 +64,7 @@ func (p *chainSync) handle(ctx context.Context, peer string, raw []byte) (out []
 		}
 		i, ok, e := chain.position(ctx, core.ID(loc))
 		if e != nil {
-			return nil, localService(e)
+			return nil, p.anchorError(ctx, chain.tip(), e)
 		}
 		if ok && i+1 > start {
 			start = i + 1
@@ -73,7 +73,7 @@ func (p *chainSync) handle(ctx context.Context, peer string, raw []byte) (out []
 	if start <= chain.height() && len(req.Cursor) > 0 {
 		i, ok, e := chain.position(ctx, core.ID(req.Cursor))
 		if e != nil {
-			return nil, localService(e)
+			return nil, p.anchorError(ctx, chain.tip(), e)
 		}
 		// Another peer may already have advanced our requester past this cursor.
 		if ok && i+1 > start {
@@ -87,11 +87,11 @@ func (p *chainSync) handle(ctx context.Context, peer string, raw []byte) (out []
 	for j := start; j <= height && len(resp.Blocks) < maxPageBlocks; j++ {
 		id, e := chain.at(ctx, j)
 		if e != nil {
-			return nil, localService(e)
+			return nil, p.anchorError(ctx, chain.tip(), e)
 		}
 		b, e := p.Ledger.Block(ctx, id)
 		if e != nil {
-			return nil, localService(e)
+			return nil, p.anchorError(ctx, chain.tip(), e)
 		}
 		v, e := p.Rules.EncodeBlock(b)
 		if e != nil {

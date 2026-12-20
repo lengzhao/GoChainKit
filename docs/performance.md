@@ -1,5 +1,41 @@
 # 性能基线
 
+## 2026-12-20 账本分阶段基线
+
+Apple M4、darwin/arm64、Go 1.27.3，GOMAXPROCS=4。版本为 `e7bd19e` 加本轮同步修复和[基准文件](../tests/bench/stages_test.go)（Git blob `82cff9fd30ef2bf7889c9b0d2239e1649278f915`）。[原始采样](benchmarks/2026-12-20-m4-stages.txt)保留三轮结果。各列取三轮中位数，每轮 100 次，耗时为轮内平均值。
+
+| 阶段 | 吞吐 | 耗时/次 | B/次 | 分配次数/次 |
+|---|---:|---:|---:|---:|
+| 执行一块 | 15,977 tx/s | 625,905 ns | 120,968 | 1,167 |
+| 提交一块 | 904.8 tx/s | 11,051,634 ns | 1,456,140 | 6,556 |
+| 查询一个区块 | 161,867 次/s | 6,178 ns | 27,869 | 202 |
+
+使用单链完整状态，PoWKV、累计工作量选链、`state-tree/v1` 和默认 Bolt 后端。每轮从同一规格的 1,000 块夹具副本开始，每块 10 笔签名写入，循环覆盖 1,000 个键，按键、账户和递增 nonce 生成 64 字节值。两个写入阶段均逐块执行并提交 100 个新区块，每次检查链头。只计指定阶段，签名、构造草稿、打开快照和封块均在计时外。
+
+- 执行计一次 `Executor.Execute`，使用正常交易校验和状态承诺计算。
+- 提交计一次 `KVStore.Import`，使用已执行的结果，包含账本自身校验和 Bolt 写入。未计入网络接收或再次执行。
+- 查询固定链头，重复调用 `AtHeight` 读取链头前 10 块处的区块，含核对区块 ID。该结果代表重复本地读取。
+
+每次分配量来自 Go 计时区间。下表按独立进程统计，含建库、预跑、三轮测量和未计时的配套步骤。峰值 RSS 不能归到单次操作。分阶段吞吐不能直接换算为全网 TPS。
+
+| 进程 | 用户 CPU 秒 | 系统 CPU 秒 | 峰值 RSS (MiB) |
+|---|---:|---:|---:|
+| 执行 | 10.30 | 1.05 | 48.23 |
+| 提交 | 10.32 | 1.05 | 48.92 |
+| 查询 | 8.82 | 0.80 | 46.23 |
+
+在仓库根目录串行复跑，`time -l` 使用 macOS 版本。快速校验可用 `make bench-smoke`。
+
+```sh
+d=$(mktemp -d)
+go test -c -o "$d/stages.test" ./tests/bench
+for phase in execute commit query; do
+  GOMAXPROCS=4 GCK_BENCH_BASE=1000 /usr/bin/time -l "$d/stages.test" \
+    -test.run '^$' -test.bench "^BenchmarkLedgerStages$/$phase$" \
+    -test.benchtime=100x -test.count=3 -test.benchmem
+done
+```
+
 ## 2026-12-20 账户模型 v13 · R5～R9
 
 在 Apple M4、darwin/arm64、Go 1.27.3 上用 `git archive 5522587` 导出上一版，与工作区使用同一 BenchmarkTransferBatch。每批 256 笔转账，复用验签缓存和初始状态。只测内存批执行与回执生成，不含签名、共识、网络及落盘。

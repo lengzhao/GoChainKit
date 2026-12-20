@@ -2,6 +2,7 @@ package replication
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
@@ -68,29 +69,50 @@ func (c indexedChain) position(ctx context.Context, id core.ID) (uint64, bool, e
 	return h, e == nil && at == id, e
 }
 
+// Independent ledger reads can straddle a reorg and eviction. Discard the
+// whole page/locator only if the old tip is gone and a new head exists.
+// The next sync round will build a fresh view. Other failures remain fatal.
+func (p *chainSync) anchorError(ctx context.Context, tip core.ID, cause error) error {
+	missing := func(err error) bool { return err == core.ErrNotFound }
+	if tip == "" || !onlyExpected(cause, missing) {
+		return localService(cause)
+	}
+	head, err := p.Ledger.Head(ctx)
+	if err == nil && head != "" && head != tip {
+		_, err = p.Ledger.Block(ctx, tip)
+		if onlyExpected(err, missing) {
+			return core.ErrConflict
+		}
+	}
+	if pureCancellation(err) {
+		return err
+	}
+	return localService(errors.Join(cause, err))
+}
+
 // canonical returns the canonical chain at the current head: the ledger's
 // height index when it offers one, else the cached in-memory index. Callers
 // hold p.mu.
 func (p *chainSync) canonical(ctx context.Context) (canonicalChain, error) {
+	head, e := p.Ledger.Head(ctx)
+	if e != nil {
+		return nil, localService(e)
+	}
 	if index, ok := p.Ledger.(chaincap.AncestorIndex); ok {
-		head, e := p.Ledger.Head(ctx)
-		if e != nil {
-			return nil, e
-		}
 		top, e := index.LedgerHeight(ctx, head)
 		if e == nil {
 			return indexedChain{index, head, top}, nil
 		}
 		if !onlyExpected(e, func(err error) bool { return err == chaincap.ErrNoHeightIndex }) {
-			return nil, e
+			return nil, p.anchorError(ctx, head, e)
 		}
 	}
-	ids, e := p.chain.canonicalIndex(ctx, p.Ledger, p.Rules)
+	ids, e := p.chain.canonicalIndex(ctx, p.Ledger, p.Rules, head)
 	if e != nil {
-		return nil, e
+		return nil, p.anchorError(ctx, head, e)
 	}
 	if len(ids) == 0 {
-		return nil, fmt.Errorf("empty canonical chain")
+		return nil, localService(fmt.Errorf("empty canonical chain"))
 	}
 	return cachedChain{ids, p.chain.positions}, nil
 }
@@ -100,11 +122,7 @@ func (p *chainSync) canonical(ctx context.Context) (canonicalChain, error) {
 // above the last common ancestor are read, so serving a peer request no longer
 // walks and decodes the whole chain. Callers hold chainSync.mu and must not retain or
 // modify the returned slice after releasing it. On error the cache is unchanged.
-func (p *chainCache) canonicalIndex(ctx context.Context, ledger SyncLedger, rules SyncProtocol) ([]core.ID, error) {
-	head, e := ledger.Head(ctx)
-	if e != nil {
-		return nil, e
-	}
+func (p *chainCache) canonicalIndex(ctx context.Context, ledger SyncLedger, rules SyncProtocol, head core.ID) ([]core.ID, error) {
 	if p.ids != nil && head == p.head {
 		return p.ids, nil
 	}
@@ -120,7 +138,7 @@ func (p *chainCache) canonicalIndex(ctx context.Context, ledger SyncLedger, rule
 			return nil, fmt.Errorf("ancestry cycle")
 		}
 		seen[id] = true
-		if e = ctx.Err(); e != nil {
+		if e := ctx.Err(); e != nil {
 			return nil, e
 		}
 		b, e := ledger.Block(ctx, id)
