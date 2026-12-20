@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Multi-process election drill (docs/sharding/validator-election.md) on a
 # fresh full-verification network: 2 shards × 5 members, one process each,
-# 2 s slots, K = 2, terms of TERM slots (default 90), 4 seats, reward 1 coin
+# 2 s slots, K = 2, terms of TERM_SLOTS slots (default 90), 4 seats, reward 1 coin
 # per normal block, accelerated trial penalty of 5% per missed slot. Through the wallet and gateway:
 #   1. five funded accounts on shard 1 register the five members' signing
 #      keys with equal 10 coin bonds (each member key signs its consent from
@@ -35,7 +35,7 @@ export PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}"
 DIR=${DRILL_DIR:-$ROOT/data/election-drill}
 BIN="$DIR/bin"
 NETDIR="$DIR/net"
-TERM_SLOTS=${TERM:-90}
+TERM_SLOTS=${TERM_SLOTS:-90}
 GATEWAY_LISTEN=${GATEWAY_LISTEN:-127.0.0.1:28998}
 GATEWAY="http://$GATEWAY_LISTEN"
 export GOCHAINKIT_KEYSTORE_PASSWORD=${GOCHAINKIT_KEYSTORE_PASSWORD:-development-only-change-me}
@@ -144,7 +144,7 @@ pass cross-shard-vote "6 coin -> shares 1:10000 on shard 1; failed vote credited
 
 echo "== 3. term 1 locked at the midpoint"
 mid=$((TERM_SLOTS / 2))
-[ "$(height 1)" -lt "$mid" ] || die "registration finished after the midpoint; raise TERM"
+[ "$(height 1)" -lt "$mid" ] || die "registration finished after the midpoint; raise TERM_SLOTS"
 wait_height 1 $((mid + 1))
 t1=$(election 1 /terms/1)
 echo "$t1" >"$R/term1.json"

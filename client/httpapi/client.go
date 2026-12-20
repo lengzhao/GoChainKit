@@ -38,6 +38,12 @@ func (e *APIError) Error() string {
 }
 
 func (g *Client) Request(ctx context.Context, method, path string, in, out any) error {
+	return g.RequestChecked(ctx, method, path, in, out, nil)
+}
+
+// RequestChecked validates successful response headers before decoding the body.
+// Non-2xx responses retain their APIError even when routing headers are absent.
+func (g *Client) RequestChecked(ctx context.Context, method, path string, in, out any, check func(http.Header) error) error {
 	var body io.Reader
 	if in != nil {
 		data, e := json.Marshal(in)
@@ -75,6 +81,11 @@ func (g *Client) Request(ctx context.Context, method, path string, in, out any) 
 		}
 		_ = json.Unmarshal(data, &wire)
 		return &APIError{Status: resp.StatusCode, Code: wire.Error.Code, Body: string(data)}
+	}
+	if check != nil {
+		if err := check(resp.Header); err != nil {
+			return err
+		}
 	}
 	if out == nil {
 		return nil

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"sync/atomic"
 
@@ -61,7 +62,12 @@ func (g *Governed) Bind(l StateLedger) error {
 	if capability.IsNil(l) {
 		return fmt.Errorf("governed validators: ledger required")
 	}
-	if !g.ledger.CompareAndSwap(nil, &l) && *g.ledger.Load() != l {
+	if g.ledger.CompareAndSwap(nil, &l) {
+		return nil
+	}
+	// Value wrappers can contain slices, maps or interfaces with non-comparable
+	// values. Reject a repeat binding when we cannot establish identity.
+	if !reflect.ValueOf(l).Comparable() || *g.ledger.Load() != l {
 		return fmt.Errorf("governed validators: already bound to another ledger")
 	}
 	return nil

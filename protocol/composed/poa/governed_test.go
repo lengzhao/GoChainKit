@@ -71,3 +71,29 @@ func TestGovernedRosterFollowsParentAfterReorg(t *testing.T) {
 		}
 	}
 }
+
+func TestGovernedRepeatedBinding(t *testing.T) {
+	l := &forkLedger{}
+	var g Governed
+	if err := g.Bind(l); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Bind(l); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.Bind(&forkLedger{}); err == nil {
+		t.Fatal("accepted different ledger")
+	}
+	type wrapped struct {
+		StateLedger
+		options []string
+	}
+	w := wrapped{l, []string{"x"}}
+	var other Governed
+	if err := other.Bind(w); err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Bind(w); err == nil {
+		t.Fatal("unverifiable second binding accepted")
+	}
+}

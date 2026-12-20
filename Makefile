@@ -66,6 +66,7 @@ dependencies-test:
 	python3 scripts/check-dependencies-test.py
 
 shard-e2e-test:
+	bash scripts/shard-election-drill-test.sh
 	bash -n scripts/shard-wallet-demo.sh
 	python3 -B scripts/shard-demo-check-test.py
 	python3 -B scripts/shardnet-restart-check-test.py

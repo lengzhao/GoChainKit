@@ -300,6 +300,7 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		var s uint64
 		var addr string
 		fmt.Sscanf(r.URL.Path, "/v1/shards/%d/accounts/%s", &s, &addr)
+		w.Header().Set("X-Shard", strconv.FormatUint(s, 10))
 		g.accountReads = append(g.accountReads, s)
 		json.NewEncoder(w).Encode(map[string]any{"address": addr, "balance": jsonUint(100 + uint64(s-1) + g.credits[s]), "nonce": jsonUint(g.nonce)})
 	case r.URL.Path == "/v1/fees":
@@ -329,6 +330,7 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		json.NewEncoder(w).Encode(map[string]any{"id": id, "status": "confirmed", "blockId": "bb", "index": "0"})
 	case strings.Contains(r.URL.Path, "/receipts/"):
+		w.Header().Set("X-Shard", strings.Split(r.URL.Path, "/")[3])
 		receipt, _ := wirecodec.Marshal(account.Receipt{Status: account.StatusSuccess})
 		json.NewEncoder(w).Encode(map[string]any{"id": r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:], "data": receipt, "blockId": "bb", "index": "0"})
 	case r.URL.Path == "/v1/transactions" && r.Method == "POST":

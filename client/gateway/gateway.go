@@ -81,12 +81,32 @@ type AccountState struct {
 	At    string `json:"at"`
 }
 
+// shardRead verifies the gateway routing header even when the node payload
+// has no shard field.
+func (g *Gateway) shardRead(ctx context.Context, s uint64, path string, out any) error {
+	id := strconv.FormatUint(s, 10)
+	c := httpapi.Client{BaseURL: g.BaseURL, HTTP: g.HTTP}
+	return c.RequestChecked(ctx, http.MethodGet, "/v1/shards/"+id+path, nil, out, func(h http.Header) error {
+		values := h.Values("X-Shard")
+		if len(values) != 1 || values[0] != id {
+			return fmt.Errorf("expected X-Shard %s, got %q", id, values)
+		}
+		return nil
+	})
+}
+
 // Account reads a's account on shard s through the gateway's per-shard API.
 func (g *Gateway) Account(ctx context.Context, s uint64, a assetcap.Address) (AccountState, error) {
 	var out AccountState
-	e := g.do(ctx, "GET", fmt.Sprintf("/v1/shards/%d/accounts/%s", s, hex.EncodeToString(a[:])), nil, &out)
+	address := hex.EncodeToString(a[:])
+	if err := g.shardRead(ctx, s, "/accounts/"+address, &out); err != nil {
+		return AccountState{}, err
+	}
+	if !strings.EqualFold(out.Address, address) || (out.Shard != 0 && out.Shard != s) {
+		return AccountState{}, fmt.Errorf("account address or shard mismatch")
+	}
 	out.Shard, out.Coins = s, out.Balance.Coins()
-	return out, e
+	return out, nil
 }
 
 // Admission is the node's answer to a submission.
@@ -143,7 +163,7 @@ type RawReceipt struct {
 
 func (g *Gateway) Receipt(ctx context.Context, id string, s uint64) (RawReceipt, error) {
 	var in RawReceipt
-	if err := g.Query(ctx, fmt.Sprintf("/v1/shards/%d/receipts/%s", s, id), &in); err != nil {
+	if err := g.shardRead(ctx, s, "/receipts/"+id, &in); err != nil {
 		return RawReceipt{}, err
 	}
 	if id == "" || !strings.EqualFold(in.ID, id) || (in.Shard != 0 && in.Shard != s) {

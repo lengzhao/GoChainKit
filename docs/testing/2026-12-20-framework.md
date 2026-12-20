@@ -14,11 +14,11 @@
 
 ## 本机多进程演练
 
-在仓库根目录运行。每次使用新目录，顺序执行可避免端口重叠。脚本会自行停止所建网络。选举脚本用环境变量 `TERM` 指定届长，运行时显式给定数值。
+在仓库根目录运行。每次使用新目录，顺序执行可避免端口重叠。脚本会自行停止所建网络。选举脚本用环境变量 `TERM_SLOTS` 指定届长，默认 90，不读取终端类型 `TERM`。
 
 ```bash
 work=$(mktemp -d)
-TERM=90 DRILL_DIR="$work/election" bash scripts/shard-election-drill.sh
+TERM_SLOTS=90 DRILL_DIR="$work/election" bash scripts/shard-election-drill.sh
 DEMO_DIR="$work/activation" bash scripts/shard-auto-activate-demo.sh
 DRILL_DIR="$work/join" API_PORT=12100 P2P_PORT=13100 FOLLOW_API_PORT=22100 FOLLOW_P2P_PORT=23100 GATEWAY_LISTEN=127.0.0.1:22555 bash scripts/shard-newcomer-drill.sh
 DEMO_DIR="$work/wallet" FULL_CHECK=1 API_PORT=14100 P2P_PORT=15100 bash scripts/shard-wallet-demo.sh
