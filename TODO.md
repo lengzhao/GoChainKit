@@ -38,9 +38,17 @@
 - P2 由 `TestSupervisorRetryAndStop`、`TestCheckpointWriteFailureAndRetry`、`TestLegacyCheckpointAndView` 覆盖启动退避、取消回收、写盘失败、重启和旧版检查点兼容。运行状态含义见[运行新片](docs/sharding/root-management.md#33-运行新片)。
 - 复跑命令为 `go test -race ./node ./shard ./cmd/gochainkit-shard/gateway ./cmd/gochainkit-shard/platform ./replication/neighbor ./protocol/composed/poa`。范围为本地测试，未进行多进程扩片压测或断电演练。
 
+## 可靠性原则与待验证边界
+
+本轮仅明确设计约束。以下为后续验收项，未完成实现或验证。按需复用现有接口，不要求预先开发多共识组合器或独立 BFT 服务。
+
+- [ ] P0 验证[组合终局性](docs/architecture.md#终局性组合)的全员认可、同分支祖先判断、缺失结果、冲突拒绝和终局不可回退。
+- [ ] P0 补齐[跨片联动重组](docs/sharding/cross-shard.md#跨片重组约束)，验证[依赖终局约束](docs/sharding/finality.md#跨片终局约束)、资产守恒、去重和状态一致性。
+- [ ] P1 验证父片换叉对已发布创世的影响、拓扑检查点断电恢复、重组中重启及网络分区恢复后的收敛。
+
 ## 暂缓与候选方向
 
-- 分片先覆盖全量验证和直接邻接路径。多跳转发、局部验证扩展、跨分片联动回滚及全网压力演练暂缓。旧阶段脚本不自动纳入当前验收。
+- 分片先覆盖全量验证和直接邻接路径。多跳转发、局部验证扩展及全网压力演练暂缓。旧阶段脚本不自动纳入当前验收。
 - 共识与协议方向包括独立 BFT 最终性、GOVM 专属协议、轻客户端状态证明和外链结算。立项前明确所需信任假设和验证规则。
 - 服务扩展包括地址与事件索引、可处理重组的订阅、钱包密钥管理、持久交易池与冲突替换。先确认使用方和恢复语义。
 - 新签名套件、数据库后端、对象模型与并行执行按实际需求评估。并行执行须能验证结果与规定的串行顺序一致。
