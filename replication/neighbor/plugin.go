@@ -159,6 +159,9 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 		if d.Hub == nil {
 			return nil, fmt.Errorf("neighbor service: a dynamic topology needs full verification (hub)")
 		}
+		if _, ok := s.v.(candidateVerifier); !ok {
+			return nil, fmt.Errorf("neighbor service: dynamic verifier must support candidate verification")
+		}
 		stop, err := d.Topology.Subscribe(s.adopt)
 		if err != nil {
 			return nil, err
@@ -168,29 +171,62 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 	return s, nil
 }
 
-// adopt follows every newly adopted neighbor of Self through the hub. Before
-// Start it only extends the configuration; afterwards the running Sync.
-func (s *Service) adopt(ctx context.Context, _ *shardcap.TopologySnapshot, added []shardcap.Spec) error {
+type candidateVerifier interface {
+	CandidateVerifier(*shardcap.NeighborUpdate) (shardcap.NeighborVerifier, error)
+}
+
+// An unopened service must not start from a half-updated configuration.
+// A running service remains readable while the private archive replays.
+func (s *Service) adopt(ctx context.Context, u *shardcap.NeighborUpdate) (func(bool), error) {
 	self := s.cfg.Self
-	for _, sp := range added {
-		if sp.ID == self || (sp.ID != self>>1 && sp.ID>>1 != self) {
-			continue
-		}
-		p, src := Peer{Shard: sp.ID, Activation: sp.Activation}, scoped{hubProvider{s.hub, sp.ID}, sp.ID}
-		s.mu.Lock()
-		y := s.sync
-		if y == nil && !slices.ContainsFunc(s.cfg.Neighbors, func(q Peer) bool { return q.Shard == p.Shard }) {
-			s.cfg.Neighbors = append(s.cfg.Neighbors, p)
-			s.providers = append(s.providers, src)
-		}
-		s.mu.Unlock()
-		if y != nil {
-			if err := y.AddNeighbor(ctx, p, src); err != nil {
-				return fmt.Errorf("prepare neighbor %d: %w", sp.ID, err)
-			}
+	var peers []Peer
+	for _, sp := range u.Added {
+		if sp.ID != self && (sp.ID == self>>1 || sp.ID>>1 == self) {
+			peers = append(peers, Peer{Shard: sp.ID, Activation: sp.Activation})
 		}
 	}
-	return nil
+	if len(peers) == 0 {
+		return nil, nil
+	}
+	sourceFor := func(p Peer) Provider { return scoped{hubProvider{s.hub, p.Shard}, p.Shard} }
+	s.mu.Lock()
+	y := s.sync
+	if y == nil {
+		return func(commit bool) {
+			defer s.mu.Unlock()
+			if !commit {
+				return
+			}
+			for _, p := range peers {
+				if !slices.ContainsFunc(s.cfg.Neighbors, func(q Peer) bool { return q.Shard == p.Shard }) {
+					s.cfg.Neighbors = append(s.cfg.Neighbors, p)
+					s.providers = append(s.providers, sourceFor(p))
+				}
+			}
+		}, nil
+	}
+	s.mu.Unlock()
+	verifier, err := s.v.(candidateVerifier).CandidateVerifier(u)
+	if err != nil {
+		return nil, err
+	}
+	if capability.IsNil(verifier) {
+		return nil, fmt.Errorf("neighbor service: missing candidate verifier")
+	}
+	y.adding.Lock()
+	trial := y.trial(verifier)
+	for _, p := range peers {
+		if err := trial.add(ctx, p, sourceFor(p)); err != nil {
+			y.adding.Unlock()
+			return nil, fmt.Errorf("prepare neighbor %d: %w", p.Shard, err)
+		}
+	}
+	return func(commit bool) {
+		defer y.adding.Unlock()
+		if commit {
+			y.publish(trial)
+		}
+	}, nil
 }
 
 // Hub collects the ledgers of every shard a full-verification process

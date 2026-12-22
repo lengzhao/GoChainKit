@@ -146,8 +146,12 @@ func (t *Topology) Subscribe(fn shardcap.PrepareNeighbors) (func(), error) {
 	if fn == nil {
 		return nil, errors.New("nil topology participant")
 	}
-	if err := fn(context.Background(), t.snapshot, sortedSpecs(t.specs, nil)); err != nil {
+	finish, err := fn(context.Background(), &shardcap.NeighborUpdate{Table: t.snapshot, Horizon: t.horizon, Added: sortedSpecs(t.specs, nil)})
+	if err != nil {
 		return nil, err
+	}
+	if finish != nil {
+		finish(true)
 	}
 	t.watchers = append(t.watchers, &fn)
 	return func() {
@@ -289,11 +293,21 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 	if len(added) > 0 || len(ordered) != len(old) {
 		snap = shardcap.NewTopologySnapshot(plan.base.Chains).WithScheduled(ordered)
 	}
+	var finishes []func(bool)
+	defer func() {
+		for i := len(finishes) - 1; i >= 0; i-- {
+			finishes[i](false)
+		}
+	}()
 	if len(added) > 0 {
-		changes := sortedSpecs(specs, added)
+		update := &shardcap.NeighborUpdate{Table: snap, Horizon: h, Added: sortedSpecs(specs, added)}
 		for _, w := range t.watchers {
-			if err := (*w)(ctx, snap, changes); err != nil {
+			finish, err := (*w)(ctx, update)
+			if err != nil {
 				return nil, fmt.Errorf("prepare neighbors: %w", err)
+			}
+			if finish != nil {
+				finishes = append(finishes, finish)
 			}
 		}
 	}
@@ -304,6 +318,11 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 	if e := t.save(topologyFile{Version: t.version + 1, RootFinal: final, Platform: t.platform, Horizon: h, Registrations: ordered}); e != nil {
 		return nil, e
 	}
+	// Publish dependencies before consumers, then admit the new slots.
+	for _, finish := range finishes {
+		finish(true)
+	}
+	finishes = nil
 	t.mu.Lock()
 	t.plan, t.regs, t.specs, t.snapshot = plan, ordered, specs, snap
 	t.horizon, t.final = h, final

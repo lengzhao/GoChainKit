@@ -47,7 +47,7 @@ func (g *group) Run(ctx context.Context) (out error) {
 			out = errors.Join(out, e)
 			continue
 		}
-		if e != nil && !pureCancellation(e) {
+		if e != nil && !core.PureCancellation(e) {
 			out = errors.Join(out, e)
 		}
 	}

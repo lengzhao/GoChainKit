@@ -10,7 +10,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
-	"github.com/lengzhao/GoChainKit/core"
+
 	"github.com/lengzhao/pluginkit/build"
 )
 
@@ -29,8 +29,8 @@ func (d NestedDeps) context(ctx context.Context) context.Context {
 
 // OpenNested binds the parent only during PluginKit's managed preparation.
 // Prepare runs before dependent constructors. Plain Build lacks that phase.
-func OpenNested(ctx context.Context, graph map[string]any, d NestedDeps) (*build.Runtime[core.Node], error) {
-	return build.Open[core.Node](d.context(ctx), graph, "node")
+func OpenNested(ctx context.Context, graph map[string]any, d NestedDeps) (*build.Runtime[ReadyNode], error) {
+	return build.Open[ReadyNode](d.context(ctx), graph, "node")
 }
 
 type parentHub struct{ shardcap.NeighborHub }

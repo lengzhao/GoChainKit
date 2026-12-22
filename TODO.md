@@ -22,14 +22,21 @@
 - [x] 拆分扩容控制、运行监督、图装配与查询，区分注册、激活与运行状态。
 - [x] 注入准备、持久化、启动和恢复故障，验证重试与重启。
 
+### 二次评审修复
+
+- [x] P0 隔离候选身份与同步状态，后续参与者失败或写盘失败时撤销。用 `TestDynamicTopologyConsumers` 验证更换父块后可重试，用 `TestCheckpointWriteFailureAndRetry` 核对撤销和提交顺序。
+- [x] P1 使用候选窗口验证归档。`TestArchivedNeighborStagedReplay` 和 `TestRetryFailedReplay` 覆盖提交前不可见、撤销、连续失败与恢复。
+- [x] P1 子节点资源就绪后公布地址，退出前撤回。`TestNestedReadinessAfterBind` 覆盖实际端口冲突和正常启动，`TestGatewayRoutesAdoptedShards` 覆盖网关刷新和地址撤回。
+- [x] P1 关闭时聚合真实错误。`TestSupervisorShutdownError` 覆盖取消与关闭错误同时返回，`TestSupervisorRetryAndStop` 覆盖纯取消。
+
 ### 验证记录
 
-2026-12-22 本地验证通过。改动文件已执行 gofmt，`go build ./...`、`make dependencies` 和 `go test ./...` 均通过，89 个含测试的包通过。下列五个包已运行 go vet，新增回归用例已通过竞态检查。
+2026-12-22 本地验证通过。改动文件已执行 gofmt，`go build ./...`、`make dependencies` 和 `go test ./...` 均通过，89 个含测试的包通过。相关包已运行 go vet，新增回归用例已通过竞态检查。
 
 - P0 由 `TestGroupInternalDeadline`、`TestRequiredNeighborFailure`、`TestRetryFailedReplay` 覆盖内部超时、准备失败和连续归档故障。
 - P1 由 `TestManagedNeighborSubscriptions` 循环装配、启动和关闭邻片服务 100 次，检查两个订阅均被回收。`TestTopologySubscriptionsAndWriters` 并发推进并读取检查点，重启后核对最高进度。`TestNestedParents` 并行验证父级隔离。`TestGraphExactTime` 验证 2⁵³ + 1 经过子图和配置解析后仍精确。
 - P2 由 `TestSupervisorRetryAndStop`、`TestCheckpointWriteFailureAndRetry`、`TestLegacyCheckpointAndView` 覆盖启动退避、取消回收、写盘失败、重启和旧版检查点兼容。运行状态含义见[运行新片](docs/sharding/root-management.md#33-运行新片)。
-- 复跑命令为 `go test -race ./node ./shard ./cmd/gochainkit-shard/platform ./replication/neighbor ./protocol/composed/poa`。范围为本地测试，未进行多进程扩片压测或断电演练。
+- 复跑命令为 `go test -race ./node ./shard ./cmd/gochainkit-shard/gateway ./cmd/gochainkit-shard/platform ./replication/neighbor ./protocol/composed/poa`。范围为本地测试，未进行多进程扩片压测或断电演练。
 
 ## 暂缓与候选方向
 

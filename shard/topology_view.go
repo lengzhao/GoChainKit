@@ -62,11 +62,13 @@ func (x *Expander) View() TopologyView {
 			ts.Runtime, ts.API = "configured", api
 		} else if n := x.children.running[s.ID]; n != nil {
 			switch {
+			case n.err != nil && n.retry.IsZero():
+				ts.Runtime, ts.Error = "stopped", n.err.Error()
 			case n.err != nil:
 				retry := n.retry
 				ts.Runtime, ts.Error, ts.RetryAt = "retrying", n.err.Error(), &retry
 			case n.api != "":
-				ts.Runtime, ts.API = "running", n.api
+				ts.Runtime, ts.API = "ready", n.api
 			default:
 				select {
 				case <-n.stopped:

@@ -404,3 +404,29 @@ type ConsensusHost interface {
 type Consensus interface {
 	Run(context.Context, ConsensusHost) error
 }
+
+// PureCancellation excludes mixed failures and typed committed outcomes.
+func PureCancellation(err error) bool {
+	if err == context.Canceled || err == context.DeadlineExceeded {
+		return true
+	}
+	if _, ok := err.(*CommittedError); ok {
+		return false
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		children := joined.Unwrap()
+		if len(children) == 0 {
+			return false
+		}
+		for _, child := range children {
+			if !PureCancellation(child) {
+				return false
+			}
+		}
+		return true
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		return PureCancellation(wrapped.Unwrap())
+	}
+	return false
+}

@@ -88,7 +88,7 @@ func TestTopologySubscriptionsAndWriters(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 100 {
-		stop, err := topo.Subscribe(func(context.Context, *shardcap.TopologySnapshot, []shardcap.Spec) error { return nil })
+		stop, err := topo.Subscribe(func(context.Context, *shardcap.NeighborUpdate) (func(bool), error) { return nil, nil })
 		if err != nil {
 			t.Fatal(err)
 		}

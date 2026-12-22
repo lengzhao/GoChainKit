@@ -198,3 +198,45 @@ func TestHubRegistrationLifetime(t *testing.T) {
 		t.Fatal("stale release removed new registration", err)
 	}
 }
+
+type candidateOnly struct {
+	Verifier
+	trial Verifier
+}
+
+func (v candidateOnly) CandidateVerifier(*shardcap.NeighborUpdate) (Verifier, error) {
+	return v.trial, nil
+}
+func (v candidateOnly) Verify(context.Context, uint64, []byte, Header) (Header, error) {
+	return Header{}, shardcap.ErrUnavailable
+}
+
+func TestArchivedNeighborStagedReplay(t *testing.T) {
+	f := newFixture(1)
+	f.cfg.Neighbors = nil
+	y := f.sync(t, openBolt(t))
+	id := f.a.canon[1]
+	if err := y.store.putHeader(t.Context(), Header{Shard: nbr, ID: id, Raw: f.a.raws[id]}); err != nil {
+		t.Fatal(err)
+	}
+	v := candidateOnly{Verifier: f.v, trial: f.v}
+	y.v = v
+	svc := Service{cfg: f.cfg, sync: y, v: v}
+	u := &shardcap.NeighborUpdate{Added: []shardcap.Spec{{ID: nbr}}}
+	for _, commit := range []bool{false, true} {
+		finish, err := svc.adopt(t.Context(), u)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(y.Neighbors()) != 0 || len(y.srcs) != 0 {
+			t.Fatal("candidate visible before commit")
+		}
+		finish(commit)
+		if !commit && (len(y.Neighbors()) != 0 || len(y.srcs) != 0) {
+			t.Fatal("aborted candidate visible")
+		}
+	}
+	if _, ok := y.header(nbr, id); !ok || len(y.srcs) != 1 {
+		t.Fatal("archive not replayed")
+	}
+}

@@ -136,8 +136,7 @@ func (x *Expander) Run(ctx context.Context) error {
 		x.step(ctx)
 		select {
 		case <-ctx.Done():
-			x.children.wait()
-			return nil
+			return x.children.wait()
 		case <-t.C:
 		}
 	}
@@ -264,7 +263,14 @@ func (x *Expander) report(e error) {
 	}
 }
 
-func (x *Expander) launch(ctx context.Context, id uint64, ep Endpoint, running func()) error {
+// ReadyNode must report true only after successful resource startup,
+// then false before shutdown. Dynamic routes depend on this capability.
+type ReadyNode interface {
+	core.Node
+	RunReady(context.Context, func(bool)) error
+}
+
+func (x *Expander) launch(ctx context.Context, id uint64, ep Endpoint, ready func(bool)) error {
 	g, e := x.d.Topology.NestedGraph(id, x.cfg.Directory, ep, x.cfg.Member)
 	if e != nil {
 		return e
@@ -273,7 +279,13 @@ func (x *Expander) launch(ctx context.Context, id uint64, ep Endpoint, running f
 	if e != nil {
 		return e
 	}
-	slog.Info("adopted shard started", "shard", id, "p2p", ep.P2P, "api", ep.API)
-	e = rt.Use(ctx, func(node core.Node) error { running(); return node.Run(ctx) })
+	e = rt.Use(ctx, func(node ReadyNode) error {
+		return node.RunReady(ctx, func(ok bool) {
+			ready(ok)
+			if ok {
+				slog.Info("adopted shard ready", "shard", id, "p2p", ep.P2P, "api", ep.API)
+			}
+		})
+	})
 	return errors.Join(e, rt.Close())
 }

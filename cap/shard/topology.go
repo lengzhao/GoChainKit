@@ -43,18 +43,38 @@ func NewTopologySnapshot(chains map[uint64]Chain) *TopologySnapshot {
 }
 func (s *TopologySnapshot) Copy() map[uint64]Chain { return maps.Clone(s.chains) }
 
-// PrepareNeighbors must be idempotent. A later participant or checkpoint
-// may fail. Prepared entries must not authorize slots beyond Snapshot.
-type PrepareNeighbors func(context.Context, *TopologySnapshot, []Spec) error
+// NeighborUpdate is read-only and valid only during one preparation.
+type NeighborUpdate struct {
+	Table   *TopologySnapshot
+	Horizon uint64
+	Added   []Spec
+}
 
-// Topology is a node's adopted activation table. Implementations only grow:
-// entries are never changed or removed and the horizon never decreases.
-type Topology interface {
+func (u *NeighborUpdate) Snapshot(slot uint64) (*TopologySnapshot, error) {
+	if slot > u.Horizon {
+		return nil, ErrBeyondHorizon(slot, u.Horizon)
+	}
+	return u.Table, nil
+}
+
+// PrepareNeighbors stages changes privately. On success, a non-nil finish
+// runs exactly once: true after persistence, false on abort. It must not
+// fail or do I/O. A failing participant cleans up its own partial work.
+type PrepareNeighbors func(context.Context, *NeighborUpdate) (finish func(bool), err error)
+
+// TopologyReader is the slot-bounded view used by verification.
+type TopologyReader interface {
 	// Snapshot returns the activation table certain through slot. The map is
 	// a shared snapshot and must not be modified. Slots beyond the horizon
 	// fail with an error wrapping ErrUnavailable: a block there could see a
 	// shard this node has not adopted yet.
 	Snapshot(slot uint64) (*TopologySnapshot, error)
+}
+
+// Topology is a node's adopted activation table. Implementations only grow:
+// entries are never changed or removed and the horizon never decreases.
+type Topology interface {
+	TopologyReader
 	// Subscribe synchronously prepares existing neighbors, then additions in
 	// subscription order before publication. Treat specs as read-only. Do
 	// not reenter subscription or update methods. The idempotent stop
@@ -78,7 +98,7 @@ func ErrBeyondHorizon(slot, horizon uint64) error {
 
 // At returns l with the activation table of t at slot; a nil t keeps l.
 // The static part (platform, shard, delay, quota) is l's own.
-func At(l *Layout, t Topology, slot uint64) (*Layout, error) {
+func At(l *Layout, t TopologyReader, slot uint64) (*Layout, error) {
 	if t == nil || l == nil {
 		return l, nil
 	}

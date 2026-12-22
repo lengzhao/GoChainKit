@@ -89,8 +89,9 @@
 
 ## 迁移
 
-- 动态拓扑的 `Watch` 改为 `Subscribe(PrepareNeighbors) (func(), error)`。仅必要参与者使用同步订阅。回调首次收到所有已采纳的非初始片，之后收到候选增量，失败时返回错误。允许重试同一增量，回调中不要递归更新或增删订阅。插件在 Close 时调用返回的注销函数，注销会等待正在执行的回调结束。监控和查询使用 `Checkpoint()` 读取已发布的同一版本。
-- `ExpansionTopology` 提供 `Checkpoint()`，其 `NestedGraph` 及包级同名函数去掉进程对象 key 参数。子图通过 `shard.OpenNested` 和类型化 `NestedDeps` 绑定父节点，调用者负责关闭返回的运行时。静态节点配置保持不变。见[自动采纳与运行新片](sharding/root-management.md#32-自动采纳)。
+- 动态拓扑的 `Watch` 改为 `Subscribe(PrepareNeighbors) (func(), error)`。仅必要参与者使用同步订阅。回调签名为 `func(context.Context, *shard.NeighborUpdate) (func(bool), error)`，这里的 shard 指 `cap/shard`。首次收到已采纳的非初始片，之后收到候选增量。准备阶段只能修改私有候选状态，失败方自行清理并返回错误。成功方可返回一次性收尾函数，参数为 true 时提交，为 false 时撤销。收尾函数不得执行 I/O 或失败。回调期间不得递归更新或增删订阅。插件在 Close 时调用返回的注销函数，注销会等待正在执行的回调结束。监控和查询使用 `Checkpoint()` 读取已发布的同一版本。
+- 动态邻片同步要求验证器提供 `CandidateVerifier(*shard.NeighborUpdate) (shard.NeighborVerifier, error)`，仅在同一次更新的准备阶段使用。验证器先订阅，同步服务后订阅。候选验证由更新自带的快照和窗口限定，正常查询继续使用已发布拓扑。
+- `ExpansionTopology` 提供 `Checkpoint()`，其 `NestedGraph` 及包级同名函数去掉进程对象 key 参数。子图通过 `shard.OpenNested` 和类型化 `NestedDeps` 绑定父节点，调用者负责关闭返回的运行时。子图根节点须实现 `shard.ReadyNode`，通过 `RunReady(ctx, notify)` 在资源全部启动后通知 true，停止资源前通知 false。默认 runner 已实现。静态节点配置保持不变。见[自动采纳与运行新片](sharding/root-management.md#32-自动采纳)。
 
 - 配置中的 `use: protocol/composed/pow-protocol` 改为 `use: protocol/composed`。保留 model、rule、choice 依赖。外层规则提供 SealingRule 时暴露 BlockSealer，提供 WorkRule 时还暴露 WorkReader。Go 装配使用 NewComposed 和 ComposedDeps，直接构造具体工作量协议仍可使用 NewPoW。
 - 调用 Genesis 或 Draft 的规则消费方应依赖 HeaderRule。只依赖 Rule 的代码负责验证。使用分片头的规则还需提供 SlotClock。

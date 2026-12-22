@@ -41,7 +41,8 @@ import (
 // Shards the root registers while it runs join the routes once the nodes
 // report them adopted (Refresh, GET /v1/shards/topology).
 type Gateway struct {
-	routes atomic.Pointer[routes]
+	refresh sync.Mutex
+	routes  atomic.Pointer[routes]
 }
 
 // routes is one immutable routing table.
@@ -55,7 +56,8 @@ type routes struct {
 func (g *Gateway) view() *routes { return g.routes.Load() }
 
 type upstream struct {
-	confirmations poa.Confirmations
+	confirmations *poa.Confirmations
+	dynamic       bool
 	id            uint64
 	nodes         []string
 	next          atomic.Uint32 // member to try first
@@ -75,7 +77,7 @@ func NewGateway(mf *shard.Manifest, endpoints [][]string, c *http.Client) (*Gate
 		if len(nodes) == 0 {
 			return nil, fmt.Errorf("shard %d has no endpoints", id)
 		}
-		u := &upstream{id: id, nodes: nodes}
+		u := &upstream{id: id, nodes: nodes, confirmations: new(poa.Confirmations)}
 		r.shards, r.by[id] = append(r.shards, u), u
 	}
 	g.routes.Store(r)
@@ -84,8 +86,10 @@ func NewGateway(mf *shard.Manifest, endpoints [][]string, c *http.Client) (*Gate
 
 // Refresh adds the shards the root's nodes report adopted from finalized
 // root blocks: the gateway adopts their registrations into its manifest and
-// routes to every node that serves them. Existing routes never change.
+// routes to every node that serves them. Only discovered endpoints change; configured routes stay pinned.
 func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
+	g.refresh.Lock()
+	defer g.refresh.Unlock()
 	cur := g.view()
 	root := cur.by[system.RootShard]
 	if root == nil {
@@ -94,6 +98,7 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 	serving := map[uint64][]string{}
 	adopted := map[uint64][]byte{}
 	var errs []error
+	var discoveryRoot string
 	for _, node := range root.nodes {
 		v, e := nodeapi.FetchTopology(ctx, cur.http, node)
 		if e != nil {
@@ -105,11 +110,14 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 		}
 		u, _ := url.Parse(node)
 		for _, s := range v.Shards {
-			if s.Pending || s.Registered == nil || cur.by[s.ID] != nil {
+			if known := cur.by[s.ID]; s.Pending || s.Registered == nil || (known != nil && !known.dynamic) {
 				continue
 			}
 			if old, ok := adopted[s.ID]; ok && !bytes.Equal(old, s.ParentBlock) {
 				return nil, fmt.Errorf("conflicting genesis parents for shard %d", s.ID)
+			}
+			if known, err := cur.mf.Shard(s.ID); err == nil && !bytes.Equal(known.ParentBlock, s.ParentBlock) {
+				return nil, fmt.Errorf("changed genesis parent for shard %d", s.ID)
 			}
 			adopted[s.ID] = s.ParentBlock
 			if s.API == "" {
@@ -123,15 +131,85 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 				host = u.Hostname()
 			}
 			api := "http://" + net.JoinHostPort(host, port)
+			switch s.Runtime {
+			case "ready":
+			case "configured", "running", "":
+				// Static and older nodes lack a startup notification. Only probe the
+				// reporting host, and require a serving ledger before discovery.
+				if host != u.Hostname() || !servesHead(ctx, cur.http, api) {
+					continue
+				}
+			default:
+				continue
+			}
+			if cur.by[s.ID] == nil && discoveryRoot == "" {
+				discoveryRoot = node
+			}
 			if !slices.Contains(serving[s.ID], api) {
 				serving[s.ID] = append(serving[s.ID], api)
 			}
 		}
 	}
-	if len(adopted) == 0 {
+	if len(errs) == len(root.nodes) {
 		return nil, errors.Join(errs...)
 	}
-	regs, e := nodeapi.FetchRegistry(ctx, cur.http, root.nodes[0])
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	mf := cur.mf
+	var discoveryErr error
+	if discoveryRoot != "" {
+		grown, err := discover(ctx, cur, discoveryRoot, serving, adopted)
+		if err == nil {
+			mf = grown
+		} else {
+			discoveryErr = err
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	// A complete poll may withdraw a missing shard after a root restart.
+	// Never interpret missing data from a failed poll as a withdrawal.
+	changed := false
+	next := &routes{http: cur.http, mf: mf, by: map[uint64]*upstream{}}
+	var added []uint64
+	for _, s := range mf.Shards {
+		u := cur.by[s.ID]
+		if u == nil {
+			u = &upstream{id: s.ID, nodes: serving[s.ID], dynamic: true, confirmations: new(poa.Confirmations)}
+			added = append(added, s.ID)
+		} else if _, reported := adopted[s.ID]; (reported || len(errs) == 0) && u.dynamic && !slices.Equal(u.nodes, serving[s.ID]) {
+			u = &upstream{id: s.ID, nodes: serving[s.ID], dynamic: true, confirmations: u.confirmations}
+			changed = true
+		}
+		next.shards, next.by[s.ID] = append(next.shards, u), u
+	}
+	if changed || len(added) > 0 {
+		g.routes.Store(next)
+	}
+	return added, discoveryErr
+}
+
+func servesHead(ctx context.Context, c *http.Client, api string) bool {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, api+"/v1/chain/head", nil)
+	if err != nil {
+		return false
+	}
+	client := *c
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode == http.StatusOK
+}
+
+func discover(ctx context.Context, cur *routes, root string, serving map[uint64][]string, adopted map[uint64][]byte) (*shard.Manifest, error) {
+	regs, e := nodeapi.FetchRegistry(ctx, cur.http, root)
 	if e != nil {
 		return nil, e
 	}
@@ -142,24 +220,7 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 			keep = append(keep, r)
 		}
 	}
-	mf, e := shard.Adopt(cur.mf, keep)
-	if e != nil {
-		return nil, e
-	}
-	next := &routes{http: cur.http, mf: mf, by: map[uint64]*upstream{}}
-	var added []uint64
-	for _, s := range mf.Shards {
-		u := cur.by[s.ID]
-		if u == nil {
-			u = &upstream{id: s.ID, nodes: serving[s.ID]}
-			added = append(added, s.ID)
-		}
-		next.shards, next.by[s.ID] = append(next.shards, u), u
-	}
-	if len(added) > 0 {
-		g.routes.Store(next)
-	}
-	return added, nil
+	return shard.Adopt(cur.mf, keep)
 }
 
 func (g *Gateway) Handler() http.Handler {
@@ -196,6 +257,9 @@ type reply struct {
 
 // do sends to the shard's members in turn until one answers.
 func (g *routes) do(ctx context.Context, u *upstream, method, path string, body []byte) (*reply, error) {
+	if len(u.nodes) == 0 {
+		return nil, fmt.Errorf("shard %d has no ready endpoints", u.id)
+	}
 	start := u.next.Load()
 	var errs []error
 	for i := range uint32(len(u.nodes)) {

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/lengzhao/GoChainKit/api"
 	_ "github.com/lengzhao/GoChainKit/api/http"
@@ -23,6 +25,7 @@ import (
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	gw "github.com/lengzhao/GoChainKit/cmd/gochainkit-shard/gateway"
+	shardkeys "github.com/lengzhao/GoChainKit/cmd/gochainkit-shard/keys"
 	_ "github.com/lengzhao/GoChainKit/consensus"
 	"github.com/lengzhao/GoChainKit/core"
 	_ "github.com/lengzhao/GoChainKit/keystore"
@@ -104,13 +107,17 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "topology.json")
 	topo := newTopology(t, f.mf, file)
 	var seen [][]uint64
-	stop, err := topo.Subscribe(func(_ context.Context, _ *shardcap.TopologySnapshot, added []shardcap.Spec) error {
+	stop, err := topo.Subscribe(func(_ context.Context, u *shardcap.NeighborUpdate) (func(bool), error) {
+		added := u.Added
 		var ids []uint64
 		for _, s := range added {
 			ids = append(ids, s.ID)
 		}
-		seen = append(seen, ids)
-		return nil
+		return func(commit bool) {
+			if commit {
+				seen = append(seen, ids)
+			}
+		}, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -318,8 +325,46 @@ func TestDynamicTopologyConsumers(t *testing.T) {
 	if _, e := f.create(10, 3, false, 150); e != nil {
 		t.Fatal(e)
 	}
-	if _, e := topo.Advance(ctx, registrations(t, f.state), 60); e != nil {
-		t.Fatal(e)
+	regs := registrations(t, f.state)
+	failure := errors.New("later participant failed")
+	stop, err := topo.Subscribe(func(_ context.Context, u *shardcap.NeighborUpdate) (func(bool), error) {
+		if len(u.Added) > 0 {
+			if _, err := topo.Snapshot(151); !errors.Is(err, shardcap.ErrUnavailable) {
+				t.Error("published candidate too soon")
+			}
+			if _, err := u.Snapshot(151); err != nil {
+				t.Error(err)
+			}
+			if _, err := u.Snapshot(161); !errors.Is(err, shardcap.ErrUnavailable) {
+				t.Error("candidate horizon bypassed")
+			}
+			candidate, err := v.CandidateVerifier(u)
+			if err != nil {
+				return nil, err
+			}
+			if _, err = candidate.Genesis(6); err != nil {
+				return nil, err
+			}
+			if _, err = v.Genesis(6); err == nil {
+				t.Error("candidate already live")
+			}
+			return nil, failure
+		}
+		return nil, nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := topo.Advance(ctx, regs, 60); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	stop()
+	if _, err = v.Genesis(6); err == nil || len(svc.Sync().Neighbors()) != 1 || topo.Manifest().Has(6) {
+		t.Error("unpublished neighbor escaped preparation")
+	}
+	regs[0].ParentBlock = bytes.Repeat([]byte{99}, 32)
+	if _, err := topo.Advance(ctx, regs, 60); err != nil {
+		t.Fatalf("retry with new anchor: %v", err)
 	}
 	g, e := v.Genesis(6)
 	if e != nil || g.Height != 0 || g.Shard != 6 {
@@ -358,7 +403,7 @@ func TestNestedGraphAssembles(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if e := build.ValidatePlan(g, "node", reflect.TypeOf((*core.Node)(nil)).Elem()); e != nil {
+	if e := build.ValidatePlan(g, "node", reflect.TypeOf((*shard.ReadyNode)(nil)).Elem()); e != nil {
 		t.Fatal(e)
 	}
 	keys := g["keys"].(map[string]any)["config"].(map[string]any)["directory"]
@@ -390,6 +435,7 @@ func TestGatewayRoutesAdoptedShards(t *testing.T) {
 	}))
 	defer child.Close()
 	served := ""
+	runtime := "starting"
 	started := make(chan struct{}, 1)
 	release := make(chan struct{})
 	root := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -405,9 +451,9 @@ func TestGatewayRoutesAdoptedShards(t *testing.T) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"shards": regs})
 		case "/v1/shards/topology":
 			v := shard.TopologyView{Platform: shard.PlatformHex(f.mf), Shards: []shard.TopologyShard{{ID: 1, Initial: true}}}
-			if served != "" {
+			if served != "" && runtime != "missing" {
 				slot := uint64(10)
-				v.Shards = append(v.Shards, shard.TopologyShard{ID: 6, Activation: 150, ParentBlock: regs[0].ParentBlock, Registered: &slot, API: served})
+				v.Shards = append(v.Shards, shard.TopologyShard{ID: 6, Activation: 150, ParentBlock: regs[0].ParentBlock, Registered: &slot, API: served, Runtime: runtime})
 			}
 			_ = json.NewEncoder(w).Encode(v)
 		default:
@@ -425,6 +471,10 @@ func TestGatewayRoutesAdoptedShards(t *testing.T) {
 		t.Fatalf("route before adoption: %v %v", added, e)
 	}
 	served = "0.0.0.0:" + child.URL[strings.LastIndex(child.URL, ":")+1:]
+	if added, err := g.Refresh(ctx); err != nil || len(added) != 0 {
+		t.Fatalf("starting shard routed: %v %v", added, err)
+	}
+	runtime = "ready"
 	// Pause a list request on the old snapshot while Refresh publishes shard 6.
 	list := httptest.NewRecorder()
 	done := make(chan struct{})
@@ -466,6 +516,17 @@ func TestGatewayRoutesAdoptedShards(t *testing.T) {
 	}
 	if added, e := g.Refresh(ctx); len(added) != 0 || e != nil {
 		t.Fatalf("repeat refresh: %v %v", added, e)
+	}
+	for _, state := range []string{"retrying", "configured", "starting", "ready", "missing", "ready"} {
+		runtime = state
+		if added, err := g.Refresh(ctx); err != nil || len(added) != 0 {
+			t.Fatalf("refresh %s: %v %v", state, added, err)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/shards/6/chain/head", nil))
+		if (rec.Code == 200) != (state == "ready" || state == "configured") {
+			t.Fatalf("runtime %s got %d", state, rec.Code)
+		}
 	}
 }
 
@@ -527,11 +588,12 @@ func TestRequiredNeighborFailure(t *testing.T) {
 	regs := registrations(t, f.state)
 	failure := errors.New("archive unavailable")
 	fail := true
-	cancel, err := topo.Subscribe(func(_ context.Context, _ *shardcap.TopologySnapshot, s []shardcap.Spec) error {
+	cancel, err := topo.Subscribe(func(_ context.Context, u *shardcap.NeighborUpdate) (func(bool), error) {
+		s := u.Added
 		if len(s) > 0 && fail {
-			return failure
+			return nil, failure
 		}
-		return nil
+		return nil, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -562,12 +624,13 @@ func TestCheckpointWriteFailureAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	regs := registrations(t, f.state)
-	calls := 0
-	stop, err := topo.Subscribe(func(_ context.Context, _ *shardcap.TopologySnapshot, s []shardcap.Spec) error {
+	var decisions []bool
+	stop, err := topo.Subscribe(func(_ context.Context, u *shardcap.NeighborUpdate) (func(bool), error) {
+		s := u.Added
 		if len(s) > 0 {
-			calls++
+			return func(commit bool) { decisions = append(decisions, commit) }, nil
 		}
-		return nil
+		return nil, nil
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -592,7 +655,62 @@ func TestCheckpointWriteFailureAndRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	cp := newTopology(t, f.mf, file).Checkpoint()
-	if cp.RootFinal != 50 || cp.Horizon != 150 || !cp.Manifest.Has(6) || calls != 2 {
+	if cp.RootFinal != 50 || cp.Horizon != 150 || !cp.Manifest.Has(6) || !slices.Equal(decisions, []bool{false, true}) {
 		t.Fatal("retry lost adoption")
+	}
+}
+
+func TestNestedReadinessAfterBind(t *testing.T) {
+	t.Setenv(shardkeys.PasswordEnv, "test-password")
+	f := newGrowFixture(t, false)
+	if _, err := f.create(10, 3, false, 150); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if _, _, err := identityOf(t.Context(), dir, true); err != nil {
+		t.Fatal(err)
+	}
+	topo := newTopology(t, f.mf, filepath.Join(dir, "topology"))
+	if _, err := topo.Advance(t.Context(), registrations(t, f.state), 60); err != nil {
+		t.Fatal(err)
+	}
+	hub, _ := neighbor.NewHub(struct{}{}, struct{}{})
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer occupied.Close()
+	for _, addr := range []string{occupied.Addr().String(), "127.0.0.1:0"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+		g, err := topo.NestedGraph(6, dir, shard.Endpoint{P2P: "/ip4/127.0.0.1/tcp/0", API: addr}, "")
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		rt, err := shard.OpenNested(ctx, g, shard.NestedDeps{Hub: hub, Topology: topo})
+		if err != nil {
+			cancel()
+			t.Fatal(err)
+		}
+		var events []bool
+		err = rt.Use(ctx, func(n shard.ReadyNode) error {
+			return n.RunReady(ctx, func(ok bool) {
+				events = append(events, ok)
+				if ok {
+					cancel()
+				}
+			})
+		})
+		cancel()
+		if closeErr := rt.Close(); closeErr != nil {
+			t.Fatal(closeErr)
+		}
+		if addr == occupied.Addr().String() {
+			if err == nil || !strings.Contains(err.Error(), "bind") || len(events) != 0 {
+				t.Fatalf("occupied: %v %v", events, err)
+			}
+		} else if err != nil || !slices.Equal(events, []bool{true, false}) {
+			t.Fatalf("free: %v %v", events, err)
+		}
 	}
 }

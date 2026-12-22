@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"maps"
 	"math/bits"
 	"sync"
 
@@ -50,7 +51,7 @@ type NeighborVerifierDeps struct {
 
 type neighborShard struct {
 	layout  *shardcap.Layout // static part; the table comes from topology
-	topo    shardcap.Topology
+	topo    shardcap.TopologyReader
 	genesis composed.Envelope
 	members []valcap.Member // genesis set
 	head    shardcap.NeighborHeader
@@ -64,7 +65,8 @@ type neighborShard struct {
 type NeighborVerifier struct {
 	cfg         NeighborVerifierConfig
 	verifier    Verifier
-	topo        shardcap.Topology
+	topo        shardcap.TopologyReader
+	pending     *NeighborVerifier
 	mu          sync.RWMutex
 	shards      map[uint64]*neighborShard
 	unsubscribe func()
@@ -103,7 +105,43 @@ func (v *NeighborVerifier) Close(context.Context) error {
 	return nil
 }
 
-func (v *NeighborVerifier) adopt(_ context.Context, snapshot *shardcap.TopologySnapshot, added []shardcap.Spec) error {
+// CandidateVerifier exposes only the private verifier for this exact update.
+func (v *NeighborVerifier) CandidateVerifier(u *shardcap.NeighborUpdate) (shardcap.NeighborVerifier, error) {
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	if v.pending == nil || v.pending.topo != u {
+		return nil, fmt.Errorf("neighbor verifier: no matching preparation")
+	}
+	return v.pending, nil
+}
+
+func (v *NeighborVerifier) adopt(_ context.Context, u *shardcap.NeighborUpdate) (func(bool), error) {
+	v.mu.RLock()
+	candidate := &NeighborVerifier{cfg: v.cfg, verifier: v.verifier, topo: u, shards: maps.Clone(v.shards)}
+	v.mu.RUnlock()
+	if err := candidate.addSpecs(u.Table, u.Added); err != nil {
+		return nil, err
+	}
+	v.mu.Lock()
+	v.pending = candidate
+	v.mu.Unlock()
+	return func(commit bool) {
+		v.mu.Lock()
+		defer v.mu.Unlock()
+		v.pending = nil
+		if commit {
+			for id, n := range candidate.shards {
+				if _, known := v.shards[id]; !known {
+					live := *n
+					live.topo = v.topo
+					v.shards[id] = &live
+				}
+			}
+		}
+	}, nil
+}
+
+func (v *NeighborVerifier) addSpecs(snapshot *shardcap.TopologySnapshot, added []shardcap.Spec) error {
 	self := v.cfg.Self.Shard
 	for _, sp := range added {
 		if sp.ID == self || (sp.ID != self>>1 && sp.ID>>1 != self) {

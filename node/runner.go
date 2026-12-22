@@ -92,7 +92,11 @@ func NewRunner(cfg RunnerConfig, d RunnerDeps) (core.Node, error) {
 	}
 	return &runner{shutdown: timeout, resources: resources, workers: workers}, nil
 }
-func (r *runner) Run(ctx context.Context) (out error) {
+func (r *runner) Run(ctx context.Context) error { return r.RunReady(ctx, nil) }
+
+// RunReady signals availability after all resources start and withdraws
+// it before stopping them, including on a worker failure.
+func (r *runner) RunReady(ctx context.Context, ready func(bool)) (out error) {
 	if !r.used.CompareAndSwap(false, true) {
 		return fmt.Errorf("node: runtime is single use")
 	}
@@ -118,6 +122,13 @@ func (r *runner) Run(ctx context.Context) (out error) {
 		}
 		started = append(started, resource)
 	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	if ready != nil {
+		ready(true)
+		defer ready(false)
+	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	results := make(chan error, len(r.workers))
@@ -135,7 +146,7 @@ func (r *runner) Run(ctx context.Context) (out error) {
 				}
 				out = errors.Join(out, err)
 				cancel()
-			} else if err != nil && !pureCancellation(err) {
+			} else if err != nil && !core.PureCancellation(err) {
 				out = errors.Join(out, err)
 			}
 		case <-ctx.Done():
@@ -144,30 +155,4 @@ func (r *runner) Run(ctx context.Context) (out error) {
 		}
 	}
 	return out
-}
-
-// Preserve mixed failures and typed committed outcomes even during cancellation.
-func pureCancellation(err error) bool {
-	if err == context.Canceled || err == context.DeadlineExceeded {
-		return true
-	}
-	if _, ok := err.(*core.CommittedError); ok {
-		return false
-	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		children := joined.Unwrap()
-		if len(children) == 0 {
-			return false
-		}
-		for _, child := range children {
-			if !pureCancellation(child) {
-				return false
-			}
-		}
-		return true
-	}
-	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		return pureCancellation(wrapped.Unwrap())
-	}
-	return false
 }

@@ -139,11 +139,32 @@ func TestExplicitLedgerResourceOrder(t *testing.T) {
 
 func TestJoinedShutdownCancellationIsClean(t *testing.T) {
 	for _, e := range []error{errors.Join(context.Canceled), errors.Join(context.Canceled, context.DeadlineExceeded)} {
-		if !pureCancellation(e) {
+		if !core.PureCancellation(e) {
 			t.Fatalf("pure joined shutdown misclassified: %v", e)
 		}
 	}
-	if pureCancellation(errors.Join(context.Canceled, errors.New("disk"))) {
+	if core.PureCancellation(errors.Join(context.Canceled, errors.New("disk"))) {
 		t.Fatal("mixed fault discarded")
+	}
+}
+
+func TestReadyLifecycle(t *testing.T) {
+	for _, fail := range []bool{true, false} {
+		events := []string{}
+		r := &runner{shutdown: time.Second, resources: []Lifecycle{&testResource{&events, "http", fail}}, workers: []Worker{workerFunc(func(context.Context) error { return errors.New("exit") })}}
+		err := r.RunReady(t.Context(), func(ready bool) {
+			if ready {
+				events = append(events, "ready")
+			} else {
+				events = append(events, "withdraw")
+			}
+		})
+		want := []string{"start http"}
+		if !fail {
+			want = append(want, "ready", "withdraw", "stop http")
+		}
+		if err == nil || !reflect.DeepEqual(events, want) {
+			t.Fatalf("events %v error %v", events, err)
+		}
 	}
 }

@@ -810,6 +810,9 @@ func TestRetryFailedReplay(t *testing.T) {
 		if err := s.AddNeighbor(t.Context(), Peer{Shard: nbr}); err == nil {
 			t.Fatal("ignored failed replay")
 		}
+		if len(s.Neighbors()) != 0 {
+			t.Fatal("failed replay published neighbor")
+		}
 	}
 	db.fail = false
 	if err := s.AddNeighbor(t.Context(), Peer{Shard: nbr}); err != nil {

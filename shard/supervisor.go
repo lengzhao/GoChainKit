@@ -2,29 +2,36 @@ package shard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/core"
 )
 
-type launchChild func(context.Context, uint64, Endpoint, func()) error
+type launchChild func(context.Context, uint64, Endpoint, func(bool)) error
 
 type supervisor struct {
-	mu      sync.Mutex
-	expand  Expand
-	launch  launchChild
-	running map[uint64]*nested
-	workers sync.WaitGroup
+	mu       sync.Mutex
+	expand   Expand
+	launch   launchChild
+	running  map[uint64]*nested
+	workers  sync.WaitGroup
+	shutdown error
 }
 
 func newSupervisor(ex Expand, launch launchChild) *supervisor {
 	return &supervisor{expand: ex, launch: launch, running: make(map[uint64]*nested)}
 }
 
-func (s *supervisor) wait() { s.workers.Wait() }
+func (s *supervisor) wait() error {
+	s.workers.Wait()
+	return s.shutdown
+}
 
 type nested struct {
 	api     string
@@ -56,15 +63,22 @@ func (s *supervisor) ensure(ctx context.Context, id uint64, ordinal int) {
 	s.running[id] = n
 	s.workers.Go(func() {
 		defer close(n.stopped)
-		err := s.launch(ctx, id, ep, func() {
+		err := s.launch(ctx, id, ep, func(ready bool) {
 			s.mu.Lock()
-			n.api = ep.API
+			n.api = ""
+			if ready && ctx.Err() == nil {
+				n.api = ep.API
+			}
 			s.mu.Unlock()
 		})
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		n.api = ""
 		if ctx.Err() != nil {
+			if err != nil && !core.PureCancellation(err) {
+				n.err = err
+				s.shutdown = errors.Join(s.shutdown, fmt.Errorf("shard %d shutdown: %w", id, err))
+			}
 			return
 		}
 		if err == nil {
