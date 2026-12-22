@@ -37,6 +37,7 @@ type KVConfig struct {
 	FullBranchCheck bool `json:"fullBranchCheck,omitempty"`
 }
 type KVDeps struct {
+	Group        chaincap.BranchGroup       `json:"group,omitempty"`
 	Archive      bodycap.TransactionArchive `json:"archive,omitempty"`
 	Materializer bodycap.Materializer       `json:"materializer,omitempty"`
 	Protocol     core.LedgerProtocol        `json:"protocol"`
@@ -48,6 +49,9 @@ type KVDeps struct {
 }
 type TransactionRecord = core.ConfirmedTransaction
 type KVStore struct {
+	group       chaincap.BranchGroup
+	linked      chaincap.LinkedProtocol
+	leave       func()
 	pruneMu     sync.RWMutex
 	pinsMu      sync.Mutex
 	pins        map[statetree.NodeID]int
@@ -106,6 +110,13 @@ func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	policySafety, policyOK := policy.(chaincap.SideBranchPruning)
 	evict := protocolOK && policyOK && protocolSafety.AllowsSideBranchPruning() && policySafety.AllowsSideBranchPruning()
 	s := &KVStore{pins: make(map[statetree.NodeID]int), policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer, side: side, evictSides: evict, fullCheck: c.FullBranchCheck}
+	if d.Group != nil {
+		linked, ok := d.Protocol.(chaincap.LinkedProtocol)
+		if !ok || linked.BranchShard() == 0 || policy == nil {
+			return nil, fmt.Errorf("linked ledger requires shard references and branch policy")
+		}
+		s.group, s.linked = d.Group, linked
+	}
 	if body == nil {
 		s.blocks = newBlockCache()
 	}
@@ -136,7 +147,31 @@ func get(tx capstorage.Reader, b string, k []byte, v any) error {
 	return decodeGob(data, v)
 }
 func decodeGob(data []byte, v any) error { return gob.NewDecoder(bytes.NewReader(data)).Decode(v) }
-func (s *KVStore) Start(ctx context.Context) (err error) {
+func (s *KVStore) Start(ctx context.Context) error {
+	if s.group != nil {
+		ctx = s.group.RecoveryContext(ctx)
+	}
+	if err := s.openLedger(ctx); err != nil {
+		return err
+	}
+	if s.group == nil {
+		return nil
+	}
+	leave, err := s.group.Join(ctx, linkedLedger{s, s.linked})
+	if err != nil {
+		return errors.Join(err, s.Stop(context.Background()))
+	}
+	s.mu.Lock()
+	if s.stopped {
+		s.mu.Unlock()
+		leave()
+		return core.ErrClosed
+	}
+	s.leave = leave
+	s.mu.Unlock()
+	return nil
+}
+func (s *KVStore) openLedger(ctx context.Context) (err error) {
 	s.mu.Lock()
 	if s.stopped {
 		s.mu.Unlock()
@@ -197,6 +232,13 @@ func (s *KVStore) Start(ctx context.Context) (err error) {
 		if exists, e := tx.HasNamespace("meta"); e != nil {
 			return e
 		} else if exists {
+			if s.group == nil {
+				if _, err := tx.Get("meta", rewindKey); err == nil {
+					return fmt.Errorf("pending rewinds require linked ledger recovery")
+				} else if err != capstorage.ErrNotFound {
+					return err
+				}
+			}
 			format, e := tx.Get("meta", []byte("format"))
 			if e != nil {
 				return e
@@ -320,6 +362,13 @@ func (s *KVStore) Stop(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.stopped = true
+	if s.leave != nil {
+		leave := s.leave
+		s.leave = nil
+		s.mu.Unlock()
+		leave()
+		s.mu.Lock()
+	}
 	if s.starting {
 		cancel, done := s.startCancel, s.startDone
 		cancel()
@@ -350,9 +399,19 @@ func (s *KVStore) view(ctx context.Context, fn func(capstorage.Reader) error) er
 	}
 	return s.db.View(ctx, fn)
 }
+func (s *KVStore) canonicalView(ctx context.Context, fn func(capstorage.Reader) error) error {
+	if s.group != nil {
+		done, err := s.group.BeginRead(ctx)
+		if err != nil {
+			return err
+		}
+		defer done()
+	}
+	return s.view(ctx, fn)
+}
 func (s *KVStore) Head(ctx context.Context) (core.ID, error) {
 	var h core.ID
-	e := s.view(ctx, func(tx capstorage.Reader) error { return get(tx, "meta", []byte("head"), &h) })
+	e := s.canonicalView(ctx, func(tx capstorage.Reader) error { return get(tx, "meta", []byte("head"), &h) })
 	return h, e
 }
 func (s *KVStore) Block(ctx context.Context, id core.ID) (core.Block, error) {
@@ -372,12 +431,12 @@ func (s *KVStore) Block(ctx context.Context, id core.ID) (core.Block, error) {
 }
 func (s *KVStore) Receipt(ctx context.Context, id core.ID) (core.Receipt, error) {
 	var r core.Receipt
-	e := s.view(ctx, func(tx capstorage.Reader) error { return get(tx, "receipts", []byte(id), &r) })
+	e := s.canonicalView(ctx, func(tx capstorage.Reader) error { return get(tx, "receipts", []byte(id), &r) })
 	return r, e
 }
 func (s *KVStore) Transaction(ctx context.Context, id core.ID) (TransactionRecord, error) {
 	var r storedTransaction
-	e := s.view(ctx, func(tx capstorage.Reader) error { return get(tx, "transactions", []byte(id), &r) })
+	e := s.canonicalView(ctx, func(tx capstorage.Reader) error { return get(tx, "transactions", []byte(id), &r) })
 	if e != nil {
 		return TransactionRecord{}, e
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/lengzhao/GoChainKit/cap/capability"
+	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"
@@ -30,6 +31,7 @@ type ProductionLedger interface {
 }
 
 type AuthorityDeps struct {
+	Guard       consensuscap.SealGuard       `json:"guard,omitempty"`
 	Protocol    core.ProtocolBound           `json:"protocol"`
 	Ledger      ProductionLedger             `json:"ledger"`
 	Builder     core.BlockBuilder            `json:"builder"`
@@ -132,7 +134,7 @@ func (a *authorityConsensus) produce(ctx context.Context) error {
 	if e != nil {
 		return e
 	}
-	b, e = a.deps.Producer.Seal(ctx, parent, b)
+	b, e = a.seal(ctx, parent, b)
 	if e != nil {
 		return e
 	}
@@ -145,4 +147,15 @@ func (a *authorityConsensus) produce(ctx context.Context) error {
 		return core.ErrConflict
 	}
 	return a.deps.Importer.Import(ctx, b, &r)
+}
+
+func (a *authorityConsensus) seal(ctx context.Context, parent, b core.Block) (core.Block, error) {
+	if a.deps.Guard != nil {
+		release, err := a.deps.Guard.BeginSeal(ctx, a.deps.Ledger.LedgerID(), parent.ID(), b)
+		if err != nil {
+			return nil, err
+		}
+		defer release()
+	}
+	return a.deps.Producer.Seal(ctx, parent, b)
 }

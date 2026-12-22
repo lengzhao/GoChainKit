@@ -80,12 +80,13 @@ type Expander struct {
 	interval time.Duration
 	static   map[uint64]bool
 
-	observe  sync.Mutex
-	mu       sync.Mutex
-	final    uint64 // last root finalized slot adopted
-	adopted  bool
-	lastErr  string
-	children *supervisor
+	observe      sync.Mutex
+	mu           sync.Mutex
+	final        uint64 // last root finalized slot adopted
+	adopted      bool
+	lastErr      string
+	children     *supervisor
+	stopChildren context.CancelFunc
 }
 
 func NewExpander(c ExpanderConfig, d ExpanderDeps) (*Expander, error) {
@@ -127,6 +128,52 @@ func NewExpander(c ExpanderConfig, d ExpanderDeps) (*Expander, error) {
 func (x *Expander) Protocol() core.ProtocolDescriptor { return x.d.Protocol.Protocol() }
 func (x *Expander) LedgerID() *core.LedgerIdentity    { return x.d.Root.LedgerID() }
 
+// Start launches already adopted shards before the root ledger joins.
+// Fresh registrations are still handled by the normal worker loop.
+func (x *Expander) Start(ctx context.Context) error {
+	cp := x.d.Topology.Checkpoint()
+	var ids []uint64
+	for k, r := range cp.Registrations {
+		if x.static[r.ID] || !cp.Manifest.Has(r.ID) {
+			continue
+		}
+		if _, err := x.children.endpoint(k); err != nil {
+			return fmt.Errorf("restore shard %d: %w", r.ID, err)
+		}
+		ids = append(ids, r.ID)
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	hub, ok := x.d.Hub.(interface{ ExpectShards([]uint64) func(error) })
+	if !ok {
+		return errors.New("checkpoint recovery requires a coordinated hub")
+	}
+	abort := hub.ExpectShards(ids)
+	launch := x.children.launch
+	x.children.launch = func(ctx context.Context, id uint64, ep Endpoint, ready func(bool)) error {
+		err := launch(ctx, id, ep, ready)
+		if ctx.Err() == nil {
+			if err == nil {
+				err = errors.New("child stopped during startup")
+			}
+			abort(fmt.Errorf("restore shard %d: %w", id, err))
+		}
+		return err
+	}
+	run, cancel := context.WithCancel(ctx)
+	x.stopChildren = cancel
+	x.ensureChildren(run, cp)
+	return nil
+}
+
+func (x *Expander) Stop(context.Context) error {
+	if x.stopChildren != nil {
+		x.stopChildren()
+	}
+	return x.children.wait()
+}
+
 // Run checks root finality every interval until ctx ends, then waits for
 // the shards it started.
 func (x *Expander) Run(ctx context.Context) error {
@@ -136,7 +183,7 @@ func (x *Expander) Run(ctx context.Context) error {
 		x.step(ctx)
 		select {
 		case <-ctx.Done():
-			return x.children.wait()
+			return x.Stop(ctx)
 		case <-t.C:
 		}
 	}
@@ -238,7 +285,10 @@ func (x *Expander) step(ctx context.Context) {
 		}
 	}
 	x.report(e)
-	cp := x.d.Topology.Checkpoint()
+	x.ensureChildren(ctx, x.d.Topology.Checkpoint())
+}
+
+func (x *Expander) ensureChildren(ctx context.Context, cp Checkpoint) {
 	// Keep unresolved registrations in the ordinal sequence so that resolving
 	// an earlier anchor never shifts the ports of an already running child.
 	for k, r := range cp.Registrations {

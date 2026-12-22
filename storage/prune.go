@@ -136,6 +136,13 @@ func (m markingStore) Node(ctx context.Context, id statetree.NodeID) ([]byte, er
 // Prune removes old state versions and unreachable tree nodes. The caller must
 // explicitly invoke it; retention is the number of canonical edges to keep.
 func (s *KVStore) Prune(ctx context.Context, retain uint64) error {
+	if s.group != nil {
+		done, err := s.group.BeginWrite()
+		if err != nil {
+			return err
+		}
+		defer done()
+	}
 	protocolSafety, protocolOK := s.p.(chaincap.SideBranchPruning)
 	policySafety, policyOK := s.policy.(chaincap.SideBranchPruning)
 	removeSides := protocolOK && policyOK && protocolSafety.AllowsSideBranchPruning() && policySafety.AllowsSideBranchPruning()

@@ -31,7 +31,7 @@ import (
 // branch record, are explicit offline operations (VerifyAll /
 // gochainkit-storage verify), not start-up costs.
 func (s *KVStore) verifyOpened(ctx context.Context, database capstorage.Database, g preparedCommit, wp chaincap.BranchProtocol) error {
-	reader := &KVStore{body: s.body, owner: s.owner, p: s.p, policy: s.policy, db: database, side: s.side}
+	reader := &KVStore{linked: s.linked, group: s.group, body: s.body, owner: s.owner, p: s.p, policy: s.policy, db: database, side: s.side}
 	reader.nodes = newNodeStore(s.nodes.limit, func() (capstorage.Database, error) { return database, nil })
 	head, e := reader.Head(ctx)
 	if e == nil {
@@ -434,6 +434,11 @@ func (s *KVStore) checkBranchRecord(ctx context.Context, p chaincap.BranchProtoc
 			return e
 		}
 		if plan.Head != x.head {
+			// A detached dependent can outrank its retained prefix while its
+			// neighbor references are invalid. Require evidence of that mismatch.
+			if s.group != nil && !x.canonical(id) {
+				return s.group.CheckPreferredSide(ctx, s.linked.BranchShard(), b)
+			}
 			return fmt.Errorf("canonical branch violates policy")
 		}
 	}
@@ -588,12 +593,22 @@ func (s *KVStore) checkConfirmedIndex(ctx context.Context, expectedTx map[core.I
 // commitment, transaction and receipt records) and hash-checks the whole
 // state tree. Cost is O(blocks × state); it is not part of Start.
 func (s *KVStore) VerifyAll(ctx context.Context) error {
+	var sides map[core.ID]core.ID
+	if s.group != nil {
+		done, err := s.group.BeginWrite()
+		if err != nil {
+			return err
+		}
+		defer done()
+	}
 	if s.policy != nil {
 		p, ok := s.p.(chaincap.BranchProtocol)
 		if !ok {
 			return fmt.Errorf("branch protocol required")
 		}
-		if _, e := s.validateBranches(ctx, p, s.genesis, true); e != nil {
+		var e error
+		sides, e = s.validateBranches(ctx, p, s.genesis, true)
+		if e != nil {
 			return fmt.Errorf("branch graph: %w", e)
 		}
 	}
@@ -635,7 +650,12 @@ func (s *KVStore) VerifyAll(ctx context.Context) error {
 		if e != nil {
 			return e
 		}
-		prepared, e := prepareCommit(ctx, s.p, s, s.nodes, result.Parent, b, result, s.body)
+		check := ctx
+		if _, side := sides[id]; side && s.group != nil {
+			// Replay archived branches against their own verified references.
+			check = s.group.RecoveryContext(ctx)
+		}
+		prepared, e := prepareCommit(check, s.p, s, s.nodes, result.Parent, b, result, s.body)
 		if e != nil {
 			return fmt.Errorf("block %x: %w", []byte(id), e)
 		}

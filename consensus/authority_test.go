@@ -183,3 +183,35 @@ func (p *crossingProducer) Ready(ctx context.Context, parent core.Block) error {
 type descriptorOnly struct{ descriptor core.ProtocolDescriptor }
 
 func (p descriptorOnly) Protocol() core.ProtocolDescriptor { return p.descriptor }
+
+type guardedProducer struct {
+	held, signed, reject bool
+}
+
+func (p *guardedProducer) BeginSeal(_ context.Context, _ *core.LedgerIdentity, parent core.ID, b core.Block) (func(), error) {
+	if p.reject || parent != "test" || b == nil {
+		return nil, core.ErrConflict
+	}
+	p.held = true
+	return func() { p.held = false }, nil
+}
+func (*guardedProducer) Ready(context.Context, core.Block) error { return nil }
+func (p *guardedProducer) Seal(_ context.Context, _, b core.Block) (core.Block, error) {
+	p.signed = true
+	if !p.held {
+		return nil, errors.New("unguarded signature")
+	}
+	return b, nil
+}
+
+func TestAuthoritySealGuard(t *testing.T) {
+	p := &guardedProducer{reject: true}
+	a := authorityConsensus{deps: AuthorityDeps{Ledger: identityLedger{owner: core.NewLedgerIdentity()}, Producer: p, Guard: p}}
+	if _, err := a.seal(t.Context(), testBlock{}, testBlock{}); !errors.Is(err, core.ErrConflict) || p.signed {
+		t.Fatal("signed displaced proposal", err)
+	}
+	p.reject = false
+	if _, err := a.seal(t.Context(), testBlock{}, testBlock{}); err != nil || !p.signed || p.held {
+		t.Fatal("guard must span only signing", err)
+	}
+}

@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 
 	"github.com/lengzhao/pluginkit/build"
@@ -33,7 +35,11 @@ func OpenNested(ctx context.Context, graph map[string]any, d NestedDeps) (*build
 	return build.Open[ReadyNode](d.context(ctx), graph, "node")
 }
 
-type parentHub struct{ shardcap.NeighborHub }
+type parentHub struct {
+	shardcap.NeighborHub
+	chaincap.BranchGroup
+	consensuscap.SealGuard
+}
 type parentTopology struct{ shardcap.Topology }
 
 func attachedHub(struct{}, struct{}) (*parentHub, error)           { return new(parentHub), nil }
@@ -45,6 +51,16 @@ func (h *parentHub) Prepare(ctx context.Context) error {
 		return errors.New("nested shard needs parent hub")
 	}
 	h.NeighborHub = d.Hub
+	group, ok := d.Hub.(chaincap.BranchGroup)
+	if !ok {
+		return errors.New("nested shard needs linked branch coordination")
+	}
+	h.BranchGroup = group
+	guard, ok := d.Hub.(consensuscap.SealGuard)
+	if !ok {
+		return errors.New("nested shard needs proposal guard")
+	}
+	h.SealGuard = guard
 	return nil
 }
 

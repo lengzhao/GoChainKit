@@ -426,6 +426,10 @@ func putIndex(tx capstorage.Writer, id core.ID, l branchLink, plan branchPlan, s
 	if !switched {
 		return nil
 	}
+	return putCanonicalHeights(tx, plan)
+}
+
+func putCanonicalHeights(tx capstorage.Writer, plan branchPlan) error {
 	for _, h := range plan.Uncanonical {
 		if e := tx.Delete(canonicalNS, heightKey(h)); e != nil {
 			return e

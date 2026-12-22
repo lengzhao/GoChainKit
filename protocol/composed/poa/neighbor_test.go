@@ -184,6 +184,9 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		net.shards[s].refs = net.syncs[s]
 	}
 	for s, c := range net.shards {
+		if spec.full {
+			c.linked = hub
+		}
 		c.boot()
 		if spec.full {
 			n := c.nodes[0]
@@ -528,6 +531,170 @@ func TestNeighborEmptyAndRecovery(t *testing.T) {
 		b := s1.block(s1.nodes[0], n.atHeight(1, h))
 		if core.ID(string(b.Header.NeighborRefs[shardcap.Parent][:])) != n.atHeight(0, h-nbrK) {
 			t.Fatalf("shard 2@%d references a non-canonical shard 1 block", h)
+		}
+	}
+}
+
+// A second independently executed history is the oracle for both state
+// roots. Same signed message, but in slot 56 instead of 55.
+func TestLinkedReorg57(t *testing.T) {
+	spec := neighborSpec{k: 2, full: true, balances: [2]uint64{0, 1000000}}
+	n := newNeighborNetWith(t, spec)
+	alt := newNeighborNetWith(t, spec)
+	tx := xfer(1, 0, 1, 100, 1, n.user.addr)
+	var txID core.ID
+	for slot := 1; slot <= 58; slot++ {
+		if slot == 55 {
+			txID = n.submit(1, tx).ID()
+		}
+		if slot == 56 {
+			if alt.submit(1, tx).ID() != txID {
+				t.Fatal("message origin changed")
+			}
+		}
+		if slot <= 57 {
+			n.step()
+		}
+		alt.step()
+	}
+	ctx := n.ctx
+	message := shardcap.MessageID(n.layouts[1].Platform, 2, [32]byte([]byte(txID)), 0)
+	checkMessage := func(height uint64, want bool) {
+		t.Helper()
+		snap, err := n.shards[0].nodes[0].store.Snapshot(ctx, n.atHeight(0, height))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer snap.Close()
+		if _, got, err := account.ReadMessageResult(ctx, snap, message); err != nil || got != want {
+			t.Fatalf("message at %d: %v %v", height, got, err)
+		}
+	}
+	checkMessage(57, true)
+	if n.atHeight(0, 56) != alt.atHeight(0, 56) || n.atHeight(1, 55) == alt.atHeight(1, 55) {
+		t.Fatal("unexpected fork")
+	}
+	if u64(n.supply(0, n.atHeight(0, 57)).In) != 100 {
+		t.Fatal("old credit missing")
+	}
+	for s, c := range n.shards {
+		c.now = alt.shards[s].now
+	}
+	importAt := func(s int, height uint64) {
+		c := n.shards[s]
+		b, e := alt.shards[s].nodes[0].store.Block(ctx, alt.atHeight(s, height))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = c.deliver(c.nodes[0], b); e != nil {
+			t.Fatalf("shard %d slot %d: %v", s+1, height, e)
+		}
+	}
+	for slot := uint64(55); slot <= 58; slot++ {
+		importAt(1, slot)
+	}
+	head, e := n.shards[0].nodes[0].store.Head(ctx)
+	if e != nil || head != alt.atHeight(0, 56) || u64(n.supply(0, head).In) != 0 {
+		t.Fatalf("dependent head not rewound to 56: %x %v", head, e)
+	}
+	checkMessage(56, false)
+	if record, err := n.shards[1].nodes[0].store.Transaction(ctx, txID); err != nil || record.BlockID != alt.atHeight(1, 56) {
+		t.Fatalf("transaction index: %v %v", record, err)
+	}
+	n.conserved(1000000, n.user.addr)
+	importAt(0, 57)
+	if u64(n.supply(0, n.atHeight(0, 57)).In) != 0 {
+		t.Fatal("old credit survived")
+	}
+	checkMessage(57, false)
+	importAt(0, 58)
+	importAt(0, 58)
+	checkMessage(58, true)
+	for s, c := range n.shards {
+		got, err := c.nodes[0].store.Head(ctx)
+		if err != nil || got != alt.atHeight(s, 58) {
+			t.Fatalf("shard %d replay divergence: %x %v", s+1, got, err)
+		}
+		if err = c.nodes[0].store.VerifyAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if u64(n.supply(0, n.atHeight(0, 58)).In) != 100 {
+		t.Fatal("replayed credit missing or duplicated")
+	}
+	n.conserved(1000000, n.user.addr)
+}
+
+// A1 pays B, A1' removes that payment, then a longer chain on A1 wins.
+// B5 is already on disk: no peer re-delivers it and no member signs again.
+func TestLinkedPoAReturn(t *testing.T) {
+	spec := neighborSpec{k: 4, full: true, balances: [2]uint64{0, 1000000}}
+	n, alt, original := newNeighborNetWith(t, spec), newNeighborNetWith(t, spec), newNeighborNetWith(t, spec)
+	tx := xfer(1, 0, 1, 100, 1, n.user.addr)
+	txID := n.submit(1, tx).ID()
+	original.submit(1, tx)
+	n.step()
+	for range 4 {
+		if err := n.syncs[0].Prefetch(n.ctx); err != nil {
+			t.Fatal(err)
+		}
+		n.shards[0].step()
+	}
+	for range 2 {
+		alt.step()
+	}
+	for range 3 {
+		original.step()
+	}
+	ctx := n.ctx
+	dst := n.shards[0].nodes[0].store
+	old := n.atHeight(0, 5)
+	prefix := n.atHeight(0, 4)
+	if n.atHeight(1, 1) != original.atHeight(1, 1) {
+		t.Fatal("different transfer histories")
+	}
+	message := shardcap.MessageID(n.layouts[1].Platform, 2, [32]byte([]byte(txID)), 0)
+	check := func(want core.ID, amount uint64) {
+		t.Helper()
+		got, err := dst.Head(ctx)
+		if err != nil || got != want {
+			t.Fatalf("destination head %x, want %x: %v", got, want, err)
+		}
+		snap, err := dst.Snapshot(ctx, got)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer snap.Close()
+		if _, exists, err := account.ReadMessageResult(ctx, snap, message); err != nil || exists != (amount != 0) {
+			t.Fatalf("message consumed %v: %v", exists, err)
+		}
+		if u64(n.account(0, got, n.user.addr).Balance) != amount || u64(n.supply(0, got).In) != amount {
+			t.Fatal("incorrect credit")
+		}
+		n.conserved(1000000, n.user.addr)
+	}
+	deliver := func(from *neighborNet, slot uint64) {
+		t.Helper()
+		src := n.shards[1]
+		src.now = from.shards[1].now
+		b, err := from.shards[1].nodes[0].store.Block(ctx, from.atHeight(1, slot))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = src.deliver(src.nodes[0], b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(old, 100)
+	deliver(alt, 1)
+	deliver(alt, 2)
+	check(prefix, 0)
+	deliver(original, 2)
+	deliver(original, 3)
+	check(old, 100)
+	for _, c := range n.shards {
+		if err := c.nodes[0].store.VerifyAll(ctx); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

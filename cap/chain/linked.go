@@ -1,0 +1,54 @@
+package chain
+
+import (
+	"context"
+
+	"github.com/lengzhao/GoChainKit/core"
+)
+
+// BranchReference names an exact dependency. Height is relative to the
+// referenced ledger's genesis, even when the two activations differ.
+type BranchReference struct {
+	Shard, Height uint64
+	ID            core.ID
+}
+
+type LinkedProtocol interface {
+	BranchShard() uint64
+	BranchReferences(core.Block) ([]BranchReference, error)
+}
+
+type Rewind struct {
+	Shard       uint64
+	Old, Target core.ID
+}
+
+// PublishStored applies a previously verified candidate only after the group
+// has checked every newly attached block against the projected neighbor heads.
+type PublishStored func(BranchChange, func([]Rewind) error) error
+
+// LinkedLedger is lent only to the coordinator. A rewind may only remove
+// an unfinalized suffix. CheckRewind performs the same checks without writing.
+type LinkedLedger interface {
+	core.LedgerBound
+	core.ChainStore
+	AncestorIndex
+	LinkedProtocol
+	CheckRewind(context.Context, Rewind) error
+	Rewind(context.Context, Rewind) error
+	SideIDs(context.Context) ([]core.ID, error)
+	Reconsider(context.Context, core.ID, PublishStored) error
+	PendingRewinds(context.Context) ([]Rewind, error)
+	ClearRewinds(context.Context) error
+}
+
+// BranchGroup serializes imports and pruning. Publish calls write exactly
+// once on acceptance; write commits the source head and intent atomically.
+type BranchGroup interface {
+	RecoveryContext(context.Context) context.Context
+	CheckPreferredSide(context.Context, uint64, core.Block) error
+	Join(context.Context, LinkedLedger) (func(), error)
+	BeginWrite() (func(), error)
+	BeginRead(context.Context) (func(), error)
+	Publish(context.Context, uint64, BranchChange, func([]Rewind) error) error
+}

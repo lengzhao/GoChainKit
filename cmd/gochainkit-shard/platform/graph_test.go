@@ -42,6 +42,10 @@ func TestGraphVerificationModes(t *testing.T) {
 	}
 	// A root-only platform verifies fully too: it follows the adopted
 	// topology and starts the children the root registers (no group yet).
+	resources := g["s1-node"].(map[string]any)["deps"].(map[string]any)["resources"].([]string)
+	if len(resources) < 2 || resources[0] != "expander" || resources[1] != "s1-ledger" {
+		t.Fatalf("checkpoint restore must precede ledger startup: %v", resources)
+	}
 	got := uses(g)
 	if got["shard-registry"] != "model/account/shard-registry" || g["expander"].(map[string]any)["deps"].(map[string]string)["registry"] != "shard-registry" {
 		t.Fatal("expander missing registry plugin")

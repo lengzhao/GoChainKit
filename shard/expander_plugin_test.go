@@ -6,6 +6,8 @@ import (
 	"os"
 	"testing"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
@@ -13,7 +15,11 @@ import (
 )
 
 // Only identity is needed here. Any calls into the hub during assembly fail.
-type borrowedHub struct{ shardcap.NeighborHub }
+type borrowedHub struct {
+	shardcap.NeighborHub
+	chaincap.BranchGroup
+	consensuscap.SealGuard
+}
 
 type testRoot struct {
 	core.LedgerReader
@@ -224,5 +230,51 @@ func TestManagedNeighborSubscriptions(t *testing.T) {
 		if len(topo.watchers) != 0 {
 			t.Fatal("child leaked subscriptions")
 		}
+	}
+}
+
+type checkpointTopology struct {
+	ExpansionTopology
+	cp Checkpoint
+}
+
+func (t checkpointTopology) Checkpoint() Checkpoint { return t.cp }
+
+type startupHub struct {
+	shardcap.NeighborHub
+	expected []uint64
+	failed   chan error
+}
+
+func (h *startupHub) ExpectShards(ids []uint64) func(error) {
+	h.expected = ids
+	return func(err error) { h.failed <- err }
+}
+
+func TestExpanderRestoresBeforeRoot(t *testing.T) {
+	cp := Checkpoint{Manifest: sample(3, 4), Registrations: []shardcap.Registration{{ID: 2}, {ID: 3}, {ID: 4}}}
+	h := &startupHub{failed: make(chan error, 1)}
+	failure := errors.New("child open failed")
+	children := newSupervisor(Expand{P2P: "/ip4/127.0.0.1/tcp/8000", API: "127.0.0.1:9000"}, func(ctx context.Context, id uint64, ep Endpoint, ready func(bool)) error {
+		if len(h.expected) != 1 || h.expected[0] != 3 || id != 3 || ep.API != "127.0.0.1:9001" {
+			return errors.New("wrong checkpoint or ordinal")
+		}
+		return failure
+	})
+	x := &Expander{d: ExpanderDeps{Topology: checkpointTopology{cp: cp}, Hub: h}, static: map[uint64]bool{1: true, 2: true}, children: children}
+	if err := x.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer x.Stop(t.Context())
+	if err := children.wait(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-h.failed:
+		if !errors.Is(err, failure) {
+			t.Fatal(err)
+		}
+	default:
+		t.Fatal("root ledger was not notified about failed child")
 	}
 }

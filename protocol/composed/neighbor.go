@@ -7,6 +7,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	querycap "github.com/lengzhao/GoChainKit/cap/query"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -97,3 +98,42 @@ func (p *Protocol) NeighborList(ctx context.Context, chain core.ChainStore, b co
 }
 
 var _ shardcap.NeighborCodec = (*Protocol)(nil)
+
+func (p *Protocol) BranchShard() uint64 {
+	if p.cfg.Shard == nil {
+		return 0
+	}
+	return p.cfg.Shard.Shard
+}
+
+// BranchReferences uses signed header fields, including a dynamic genesis
+// anchor. Empty blocks and blocks with no outgoing messages still bind peers.
+func (p *Protocol) BranchReferences(b core.Block) ([]chaincap.BranchReference, error) {
+	source, ok := b.(*block)
+	if !ok || source == nil {
+		return nil, fmt.Errorf("not a composed block")
+	}
+	header := source.value.Header
+	if p.cfg.Shard == nil {
+		return nil, fmt.Errorf("missing shard layout")
+	}
+	l, slot, err := p.layoutAt(header.Height)
+	if err != nil {
+		return nil, err
+	}
+	var refs []chaincap.BranchReference
+	for d, id := range header.NeighborRefs {
+		edge := l.Edge(slot, d)
+		if edge.State != shardcap.Referencing {
+			if id != ([32]byte{}) {
+				return nil, fmt.Errorf("unexpected reference at slot %d", slot)
+			}
+			continue
+		}
+		if id == ([32]byte{}) {
+			return nil, fmt.Errorf("missing reference at slot %d", slot)
+		}
+		refs = append(refs, chaincap.BranchReference{Shard: edge.Neighbor, Height: edge.Target - l.Start(edge.Neighbor), ID: core.ID(id[:])})
+	}
+	return refs, nil
+}

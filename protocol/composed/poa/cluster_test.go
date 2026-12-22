@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/message"
 	cmodel "github.com/lengzhao/GoChainKit/cap/model"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -52,6 +53,7 @@ type nopRegistration struct{}
 func (nopRegistration) Close() error { return nil }
 
 type clusterNode struct {
+	linked chaincap.BranchGroup
 	index  int
 	dir    string
 	p      *composed.Protocol
@@ -77,6 +79,7 @@ type clusterNode struct {
 }
 
 type cluster struct {
+	linked  chaincap.BranchGroup
 	t       *testing.T
 	ctx     context.Context
 	now     int64
@@ -210,6 +213,9 @@ func (c *cluster) boot() {
 	for i := range n {
 		node := &clusterNode{index: i, dir: filepath.Join(root, fmt.Sprintf("node%02d", i))}
 		c.nodes = append(c.nodes, node)
+		if i == 0 {
+			node.linked = c.linked
+		}
 		c.start(node)
 	}
 	g, _, e := c.nodes[0].p.Genesis(c.ctx)
@@ -243,7 +249,7 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	n.store, e = storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: testbackend.Bolt(t, filepath.Join(n.dir, "chain.db")), Protocol: n.p})
+	n.store, e = storage.NewKV(storage.KVConfig{}, storage.KVDeps{Group: n.linked, Backend: testbackend.Bolt(t, filepath.Join(n.dir, "chain.db")), Protocol: n.p})
 	if e != nil {
 		t.Fatal(e)
 	}

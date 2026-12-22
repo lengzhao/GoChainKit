@@ -201,6 +201,13 @@ func (s *KVStore) Import(ctx context.Context, parent core.ID, b core.Block, r co
 	return s.importBlock(ctx, parent, b, r, false)
 }
 func (s *KVStore) importBlock(ctx context.Context, parent core.ID, b core.Block, r core.ExecutionResult, linear bool) (chaincap.BranchChange, error) {
+	if s.group != nil {
+		done, err := s.group.BeginWrite()
+		if err != nil {
+			return chaincap.BranchChange{}, err
+		}
+		defer done()
+	}
 	s.pruneMu.RLock()
 	defer s.pruneMu.RUnlock()
 	p, ok := s.p.(chaincap.BranchProtocol)
@@ -227,17 +234,27 @@ func (s *KVStore) importBlock(ctx context.Context, parent core.ID, b core.Block,
 	if e != nil {
 		return chaincap.BranchChange{}, e
 	}
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	if s.db == nil {
-		return change, core.ErrClosed
-	}
-	e = s.db.Update(ctx, func(tx capstorage.Writer) error {
-		if e := evictSideRecords(tx, evict); e != nil {
-			return e
+	write := func(pending []chaincap.Rewind) error {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
+		if s.db == nil {
+			return core.ErrClosed
 		}
-		return s.commitBranch(ctx, tx, head, n, link, plan)
-	})
+		return s.db.Update(ctx, func(tx capstorage.Writer) error {
+			if e := evictSideRecords(tx, evict); e != nil {
+				return e
+			}
+			if err := putRewinds(tx, plan.Head, pending); err != nil {
+				return err
+			}
+			return s.commitBranch(ctx, tx, head, n, link, plan)
+		})
+	}
+	if s.group != nil && plan.Head != head {
+		e = s.group.Publish(ctx, s.linked.BranchShard(), change, write)
+	} else {
+		e = write(nil)
+	}
 	if errors.Is(e, capstorage.ErrCommitUnknown) {
 		s.sides.stale = true
 		return change, errors.Join(core.ErrCommitUnknown, e)
@@ -280,24 +297,7 @@ func (s *KVStore) commitBranch(ctx context.Context, tx capstorage.Writer, expect
 		}
 	}
 	if plan.Head != expected {
-		for _, id := range plan.Removed {
-			for _, name := range []string{"transactions", "receipts"} {
-				if e := tx.Delete(name, []byte(id)); e != nil {
-					return e
-				}
-			}
-		}
-		for id, r := range plan.Transactions {
-			if e := put(tx, "transactions", []byte(id), r); e != nil {
-				return e
-			}
-		}
-		for id, r := range plan.Receipts {
-			if e := put(tx, "receipts", []byte(id), r); e != nil {
-				return e
-			}
-		}
-		if e := put(tx, "meta", []byte("head"), plan.Head); e != nil {
+		if e := applyCanonical(tx, plan); e != nil {
 			return e
 		}
 	}
@@ -307,4 +307,28 @@ func (s *KVStore) commitBranch(ctx context.Context, tx capstorage.Writer, expect
 		}
 	}
 	return ctx.Err()
+}
+
+func applyCanonical(tx capstorage.Writer, plan branchPlan) error {
+	for _, id := range plan.Removed {
+		for _, name := range []string{"transactions", "receipts"} {
+			if e := tx.Delete(name, []byte(id)); e != nil {
+				return e
+			}
+		}
+	}
+	for id, r := range plan.Transactions {
+		if e := put(tx, "transactions", []byte(id), r); e != nil {
+			return e
+		}
+	}
+	for id, r := range plan.Receipts {
+		if e := put(tx, "receipts", []byte(id), r); e != nil {
+			return e
+		}
+	}
+	if e := put(tx, "meta", []byte("head"), plan.Head); e != nil {
+		return e
+	}
+	return nil
 }

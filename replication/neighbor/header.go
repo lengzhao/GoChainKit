@@ -195,6 +195,15 @@ func (s *Sync) Discover(ctx context.Context, shard uint64, height uint64) error 
 				return e
 			}
 		}
+		if s.c.hub != nil {
+			// Header score alone cannot account for an induced rewind.
+			s.mu.Lock()
+			c := s.set().chains[shard]
+			if head, known := c.headers[cand.Head]; known && c.descends(head.ID, c.final) && c.best != head.ID {
+				c.best, c.canon = head.ID, nil
+			}
+			s.mu.Unlock()
+		}
 		if !ok {
 			return first
 		}

@@ -235,6 +235,7 @@ func (s *Service) adopt(ctx context.Context, u *shardcap.NeighborUpdate) (func(b
 // directly (a protocol needs its references at construction), so lookups
 // happen per request.
 type Hub struct {
+	branchGroup
 	mu     sync.RWMutex
 	shards map[uint64]shardcap.LocalChain
 }

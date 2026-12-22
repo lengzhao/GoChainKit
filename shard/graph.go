@@ -185,6 +185,8 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 	rootAPI := p[root+"api"].(map[string]any)["deps"].(map[string]any)
 	rootAPI["modules"] = append(rootAPI["modules"].([]string), "expander")
 	rootNode := p[root+"node"].(map[string]any)["deps"].(map[string]any)
+	// Register checkpoint children before the root participates in recovery.
+	rootNode["resources"] = append([]string{"expander", root + "ledger"}, rootNode["resources"].([]string)...)
 	rootNode["workers"] = append(rootNode["workers"].([]string), "expander")
 	if len(n.Follow) != len(mf.Shards)-1 {
 		return nil, fmt.Errorf("full verification: follow endpoints for %d shards, platform has %d others", len(n.Follow), len(mf.Shards)-1)
@@ -392,6 +394,10 @@ func (g GraphScope) neighborGraph(p map[string]any, plan *PlatformPlan, id uint6
 	cfg := map[string]any{"layout": self, "endpoints": urls}
 	deps := map[string]any{"verifier": "neighbor-verifier", "backend": "neighbor-backend"}
 	if local {
+		p["ledger"].(map[string]any)["deps"].(map[string]string)["group"] = "neighbor-hub"
+		if deps := p["consensus"].(map[string]any)["deps"].(map[string]string); deps["producer"] != "" {
+			deps["guard"] = "neighbor-hub"
+		}
 		deps["hub"], deps["topology"] = "neighbor-hub", "topology"
 	} else {
 		cfg["trusted"] = trust

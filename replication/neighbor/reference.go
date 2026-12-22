@@ -18,6 +18,25 @@ var ErrNotCanonical = fmt.Errorf("neighbor block is not canonical: %w", chaincap
 // local view (cap/shard ReferenceSource). Above the local head it is
 // ErrUnavailable; the caller waits or prefetches.
 func (s *Sync) Reference(ctx context.Context, shard uint64, slot uint64) (core.ID, error) {
+	if s.c.hub != nil {
+		_, peer, e := s.chain(shard)
+		if e != nil {
+			return "", e
+		}
+		if slot < peer.Activation {
+			return "", ErrUnavailable
+		}
+		c, e := (hubProvider{s.c.hub, shard}).Height(ctx, shard, slot-peer.Activation)
+		if e != nil || len(c.IDs) != 1 {
+			return "", ErrUnavailable
+		}
+		id := c.IDs[0]
+		h, e := s.Header(ctx, shard, id)
+		if e != nil {
+			return "", e
+		}
+		return id, s.canonicalAt(shard, slot, h, "")
+	}
 	id, e := s.reference(shard, slot)
 	if e != nil {
 		return "", e
@@ -70,6 +89,21 @@ func (s *Sync) VerifyReference(ctx context.Context, shard uint64, slot uint64, i
 	if e := s.canonicalAt(shard, slot, h, prev); e != nil {
 		return e
 	}
+	if s.c.hub != nil {
+		// On restart the group checks all persisted heads together before
+		// publishing any of them. Their archives can contain displaced forks.
+		if ctx.Value(recovering{}) != nil {
+			return nil
+		}
+		c, err := (hubProvider{s.c.hub, shard}).Height(ctx, shard, h.Height)
+		if err != nil || len(c.IDs) != 1 {
+			return ErrUnavailable
+		}
+		if c.IDs[0] != id {
+			return ErrNotCanonical
+		}
+		return nil
+	}
 	return s.confirm(ctx, shard, h.Height, id)
 }
 
@@ -86,6 +120,9 @@ func (s *Sync) canonicalAt(shard, slot uint64, h Header, prev core.ID) error {
 	}
 	if prev != "" && h.Parent != prev {
 		return fmt.Errorf("shard %d block %x does not extend the previous reference %x: %w", shard, id, prev, chaincap.ErrDependency)
+	}
+	if s.c.hub != nil {
+		return nil
 	}
 	if got, ok := c.canonical(h.Height); !ok || got != id {
 		return fmt.Errorf("%w: shard %d slot %d", ErrNotCanonical, shard, slot)

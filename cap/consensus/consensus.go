@@ -43,3 +43,9 @@ type SealValidator interface {
 type BlockSealer interface {
 	Seal(context.Context, core.Block) (core.Block, error)
 }
+
+// SealGuard checks the proposal's parent and dependencies immediately
+// before signing. Release before import, which must recheck independently.
+type SealGuard interface {
+	BeginSeal(context.Context, *core.LedgerIdentity, core.ID, core.Block) (func(), error)
+}
