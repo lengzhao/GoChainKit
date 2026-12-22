@@ -62,12 +62,12 @@ type neighborShard struct {
 // Whether a neighbor's own references are canonical on its neighbors is that
 // shard's quorum's responsibility; finality evidence covers it (§7).
 type NeighborVerifier struct {
-	cfg      NeighborVerifierConfig
-	verifier Verifier
-	topo     shardcap.Topology
-	mu       sync.RWMutex
-	shards   map[uint64]*neighborShard
-	failed   error // first dynamic addition that failed
+	cfg         NeighborVerifierConfig
+	verifier    Verifier
+	topo        shardcap.Topology
+	mu          sync.RWMutex
+	shards      map[uint64]*neighborShard
+	unsubscribe func()
 }
 
 // NewNeighborVerifier builds the verifier for the listed neighbors. With a
@@ -87,36 +87,44 @@ func NewNeighborVerifier(c NeighborVerifierConfig, d NeighborVerifierDeps) (*Nei
 		}
 	}
 	if d.Topology != nil {
-		d.Topology.Watch(out.adopt)
+		stop, err := d.Topology.Subscribe(out.adopt)
+		if err != nil {
+			return nil, err
+		}
+		out.unsubscribe = stop
 	}
 	return out, nil
 }
 
-// adopt adds every newly adopted neighbor of Self. Failures are kept and
-// reported by every later query of that shard, which therefore stays
-// unverifiable rather than being judged on a partial identity.
-func (v *NeighborVerifier) adopt(snapshot *shardcap.TopologySnapshot, added []shardcap.Spec) {
+func (v *NeighborVerifier) Close(context.Context) error {
+	if v.unsubscribe != nil {
+		v.unsubscribe()
+	}
+	return nil
+}
+
+func (v *NeighborVerifier) adopt(_ context.Context, snapshot *shardcap.TopologySnapshot, added []shardcap.Spec) error {
 	self := v.cfg.Self.Shard
 	for _, sp := range added {
 		if sp.ID == self || (sp.ID != self>>1 && sp.ID>>1 != self) {
 			continue
 		}
 		v.mu.RLock()
-		_, known := v.shards[sp.ID]
+		existing, known := v.shards[sp.ID]
 		v.mu.RUnlock()
 		if known {
+			if existing.head.ID != v.cfg.Self.WithSnapshot(snapshot).Genesis(sp.ID) {
+				return fmt.Errorf("conflicting prepared genesis %d", sp.ID)
+			}
 			continue
 		}
 		l := v.cfg.Self.WithSnapshot(snapshot)
 		l.Shard = sp.ID
 		if e := v.add(NeighborShard{Layout: l, Members: sp.Members, Genesis: sp.Genesis, EmptyBlocks: true}); e != nil {
-			v.mu.Lock()
-			if v.failed == nil {
-				v.failed = fmt.Errorf("neighbor verifier: adopting shard %d: %w", sp.ID, e)
-			}
-			v.mu.Unlock()
+			return fmt.Errorf("neighbor verifier: adopting shard %d: %w", sp.ID, e)
 		}
 	}
+	return nil
 }
 
 func (v *NeighborVerifier) add(s NeighborShard) error {
@@ -179,9 +187,6 @@ func (v *NeighborVerifier) shard(id uint64) (*neighborShard, error) {
 	defer v.mu.RUnlock()
 	n, ok := v.shards[id]
 	if !ok {
-		if v.failed != nil {
-			return nil, v.failed
-		}
 		return nil, fmt.Errorf("neighbor verifier: unknown shard %d", id)
 	}
 	return n, nil

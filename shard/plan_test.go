@@ -2,6 +2,7 @@ package shard
 
 import (
 	"bytes"
+	"encoding/json"
 	"testing"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -77,7 +78,7 @@ func TestProfileSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nested, err := plan.nestedGraph(1, "node", Endpoint{}, "test", "")
+	nested, err := plan.nestedGraph(1, "node", Endpoint{}, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestProfileSelection(t *testing.T) {
 			t.Fatal("selector ignored")
 		}
 		pool := tc.graph[tc.prefix+"pool"].(map[string]any)["config"].(map[string]any)
-		if pool["maxPerSender"] != 19 && pool["maxPerSender"] != float64(19) {
+		if pool["maxPerSender"] != 19 && pool["maxPerSender"] != json.Number("19") {
 			t.Fatal("policy ignored")
 		}
 	}

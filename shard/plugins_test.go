@@ -1,8 +1,10 @@
 package shard_test
 
 import (
+	_ "github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/shard"
 	"github.com/lengzhao/GoChainKit/shard/accountpoa"
+	_ "github.com/lengzhao/GoChainKit/storage/backend"
 	"github.com/lengzhao/pluginkit"
 )
 

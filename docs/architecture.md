@@ -89,6 +89,9 @@
 
 ## 迁移
 
+- 动态拓扑的 `Watch` 改为 `Subscribe(PrepareNeighbors) (func(), error)`。仅必要参与者使用同步订阅。回调首次收到所有已采纳的非初始片，之后收到候选增量，失败时返回错误。允许重试同一增量，回调中不要递归更新或增删订阅。插件在 Close 时调用返回的注销函数，注销会等待正在执行的回调结束。监控和查询使用 `Checkpoint()` 读取已发布的同一版本。
+- `ExpansionTopology` 提供 `Checkpoint()`，其 `NestedGraph` 及包级同名函数去掉进程对象 key 参数。子图通过 `shard.OpenNested` 和类型化 `NestedDeps` 绑定父节点，调用者负责关闭返回的运行时。静态节点配置保持不变。见[自动采纳与运行新片](sharding/root-management.md#32-自动采纳)。
+
 - 配置中的 `use: protocol/composed/pow-protocol` 改为 `use: protocol/composed`。保留 model、rule、choice 依赖。外层规则提供 SealingRule 时暴露 BlockSealer，提供 WorkRule 时还暴露 WorkReader。Go 装配使用 NewComposed 和 ComposedDeps，直接构造具体工作量协议仍可使用 NewPoW。
 - 调用 Genesis 或 Draft 的规则消费方应依赖 HeaderRule。只依赖 Rule 的代码负责验证。使用分片头的规则还需提供 SlotClock。
 - 外部协议可实现 ExecuteWithHistory 接入现有 composed 执行器。HTTP 查询服务改用 [api 的行为接口](../api/interfaces.go)。PoA 调度、邻片服务和拓扑扩展的依赖见各自公开的 Deps。

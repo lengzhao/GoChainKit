@@ -101,10 +101,11 @@ type Sync struct {
 	mu    sync.Mutex
 	// ns is the neighbor set, replaced whole when a neighbor is adopted
 	// at run time (AddNeighbor, serialized by adding).
-	ns     atomic.Pointer[neighborSet]
-	adding sync.Mutex
-	srcs   []source
-	stats  Stats
+	ns            atomic.Pointer[neighborSet]
+	adding        sync.Mutex
+	pendingReplay map[uint64]bool
+	srcs          []source
+	stats         Stats
 	// Derived lists have no independent out root. Rebuild from the executing
 	// ledger on restart instead of accepting an unverified archive entry.
 	derived    listCache
@@ -157,6 +158,9 @@ func (s *Sync) AddNeighbor(ctx context.Context, p Peer, providers ...Provider) e
 		if q != p {
 			return fmt.Errorf("neighbor sync: shard %d already follows activation %d", p.Shard, q.Activation)
 		}
+		if s.pendingReplay[p.Shard] {
+			return s.finishReplay(ctx, p.Shard)
+		}
 		return nil
 	}
 	if p.Shard == 0 || p.Shard == s.c.Self {
@@ -178,7 +182,19 @@ func (s *Sync) AddNeighbor(ctx context.Context, p Peer, providers ...Provider) e
 	}
 	s.mu.Unlock()
 	s.ns.Store(next)
-	return s.replay(ctx, p.Shard)
+	if s.pendingReplay == nil {
+		s.pendingReplay = map[uint64]bool{}
+	}
+	s.pendingReplay[p.Shard] = true
+	return s.finishReplay(ctx, p.Shard)
+}
+
+func (s *Sync) finishReplay(ctx context.Context, id uint64) error {
+	if err := s.replay(ctx, id); err != nil {
+		return err
+	}
+	delete(s.pendingReplay, id)
+	return nil
 }
 
 // Neighbors returns the followed neighbors, ascending by shard.

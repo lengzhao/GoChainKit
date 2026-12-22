@@ -1,6 +1,7 @@
 package shard
 
 import (
+	"context"
 	"fmt"
 	"maps"
 
@@ -42,6 +43,10 @@ func NewTopologySnapshot(chains map[uint64]Chain) *TopologySnapshot {
 }
 func (s *TopologySnapshot) Copy() map[uint64]Chain { return maps.Clone(s.chains) }
 
+// PrepareNeighbors must be idempotent. A later participant or checkpoint
+// may fail. Prepared entries must not authorize slots beyond Snapshot.
+type PrepareNeighbors func(context.Context, *TopologySnapshot, []Spec) error
+
 // Topology is a node's adopted activation table. Implementations only grow:
 // entries are never changed or removed and the horizon never decreases.
 type Topology interface {
@@ -50,11 +55,11 @@ type Topology interface {
 	// fail with an error wrapping ErrUnavailable: a block there could see a
 	// shard this node has not adopted yet.
 	Snapshot(slot uint64) (*TopologySnapshot, error)
-	// Watch calls fn with the full adopted table (horizon ignored) and every
-	// registered shard already adopted, then once per adoption with the
-	// grown table and the shards it added, before the horizon moves past
-	// their activation. fn must not call back into the Topology.
-	Watch(fn func(snapshot *TopologySnapshot, added []Spec))
+	// Subscribe synchronously prepares existing neighbors, then additions in
+	// subscription order before publication. Treat specs as read-only. Do
+	// not reenter subscription or update methods. The idempotent stop
+	// waits for an active callback.
+	Subscribe(PrepareNeighbors) (stop func(), err error)
 }
 
 // Spec is the identity of an adopted shard that neighbors verify against:

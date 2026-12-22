@@ -39,20 +39,24 @@ type TopologyConfig struct {
 // stored heads with the table it had (the root, which moves the horizon,
 // may itself be among those heads).
 type Topology struct {
-	file      string
-	platform  string
-	publicity uint64
-	mu        sync.RWMutex
-	plan      *PlatformPlan
-	regs      []shardcap.Registration // registration order: (Slot, ID)
-	snapshot  *shardcap.TopologySnapshot
-	specs     map[uint64]shardcap.Spec
-	horizon   uint64
-	watchers  []func(*shardcap.TopologySnapshot, []shardcap.Spec)
+	file           string
+	platform       string
+	publicity      uint64
+	mu             sync.RWMutex
+	plan           *PlatformPlan
+	regs           []shardcap.Registration // registration order: (Slot, ID)
+	snapshot       *shardcap.TopologySnapshot
+	specs          map[uint64]shardcap.Spec
+	horizon        uint64
+	version, final uint64
+	update         sync.Mutex
+	watchers       []*shardcap.PrepareNeighbors
 }
 
 // topologyFile is the persisted adoption state.
 type topologyFile struct {
+	Version       uint64                  `json:"version" cbor:"version,omitempty"`
+	RootFinal     uint64                  `json:"rootFinal" cbor:"rootFinal,omitempty"`
 	Platform      string                  `json:"platform"`
 	Horizon       uint64                  `json:"horizon"`
 	Registrations []shardcap.Registration `json:"registrations"`
@@ -88,6 +92,7 @@ func NewTopology(c TopologyConfig, _ struct{}) (*Topology, error) {
 			return nil, fmt.Errorf("topology %s: %w", c.File, e)
 		}
 		t.regs = f.Registrations
+		t.version, t.final = f.Version, f.RootFinal
 	}
 	t.plan, e = BuildPlatformPlan(mf)
 	if e != nil {
@@ -134,18 +139,27 @@ func (t *Topology) Snapshot(slot uint64) (*shardcap.TopologySnapshot, error) {
 	return t.snapshot, nil
 }
 
-// Watch implements cap/shard.Topology.
-func (t *Topology) Watch(fn func(*shardcap.TopologySnapshot, []shardcap.Spec)) {
-	t.mu.Lock()
-	t.watchers = append(t.watchers, fn)
-	table, specs := t.snapshot, t.sortedSpecs(nil)
-	t.mu.Unlock()
-	fn(table, specs)
+// Subscribe serializes initial delivery and removal with adoption.
+func (t *Topology) Subscribe(fn shardcap.PrepareNeighbors) (func(), error) {
+	t.update.Lock()
+	defer t.update.Unlock()
+	if fn == nil {
+		return nil, errors.New("nil topology participant")
+	}
+	if err := fn(context.Background(), t.snapshot, sortedSpecs(t.specs, nil)); err != nil {
+		return nil, err
+	}
+	t.watchers = append(t.watchers, &fn)
+	return func() {
+		t.update.Lock()
+		defer t.update.Unlock()
+		t.watchers = slices.DeleteFunc(t.watchers, func(p *shardcap.PrepareNeighbors) bool { return p == &fn })
+	}, nil
 }
 
-func (t *Topology) sortedSpecs(only []uint64) []shardcap.Spec {
+func sortedSpecs(specs map[uint64]shardcap.Spec, only []uint64) []shardcap.Spec {
 	var out []shardcap.Spec
-	for id, s := range t.specs {
+	for id, s := range specs {
 		if only == nil || slices.Contains(only, id) {
 			out = append(out, s)
 		}
@@ -174,6 +188,10 @@ func (t *Topology) platformPlan() *PlatformPlan {
 func (t *Topology) Registrations() []shardcap.Registration {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
+	return t.registrations()
+}
+
+func (t *Topology) registrations() []shardcap.Registration {
 	regs := slices.Clone(t.regs)
 	for i := range regs {
 		regs[i].ParentBlock = bytes.Clone(regs[i].ParentBlock)
@@ -199,6 +217,8 @@ func (t *Topology) Ordinal(id uint64) (int, bool) {
 // the topology (and so every shard's progress past the horizon) unchanged.
 // It returns the shards it added. Repeating a notification is a no-op.
 func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, final uint64) ([]uint64, error) {
+	t.update.Lock()
+	defer t.update.Unlock()
 	t.mu.RLock()
 	plan, old, oldHorizon, specs := t.plan, t.regs, t.horizon, t.specs
 	mf := plan.mf
@@ -245,7 +265,7 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 			added = append(added, s.ID)
 		}
 	}
-	if len(added) == 0 && len(ordered) == len(old) && next <= oldHorizon {
+	if len(added) == 0 && len(ordered) == len(old) && next <= oldHorizon && final <= t.final {
 		return nil, ctx.Err()
 	}
 	if len(added) > 0 {
@@ -265,27 +285,29 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 		return nil, e
 	}
 	h := max(next, oldHorizon)
-	if e := t.save(topologyFile{Platform: t.platform, Horizon: h, Registrations: ordered}); e != nil {
-		return nil, e
-	}
-	// Watchers (neighbor verifiers and syncs) learn the new shards before
-	// the horizon admits their activation slots.
-	t.mu.Lock()
-	t.plan, t.regs, t.specs = plan, ordered, specs
-	if len(added) > 0 || len(ordered) != len(old) {
-		t.snapshot = shardcap.NewTopologySnapshot(t.plan.base.Chains).WithScheduled(t.regs)
-	}
 	snap := t.snapshot
-	watchers := slices.Clone(t.watchers)
-	newSpecs := t.sortedSpecs(added)
-	t.mu.Unlock()
+	if len(added) > 0 || len(ordered) != len(old) {
+		snap = shardcap.NewTopologySnapshot(plan.base.Chains).WithScheduled(ordered)
+	}
 	if len(added) > 0 {
-		for _, w := range watchers {
-			w(snap, newSpecs)
+		changes := sortedSpecs(specs, added)
+		for _, w := range t.watchers {
+			if err := (*w)(ctx, snap, changes); err != nil {
+				return nil, fmt.Errorf("prepare neighbors: %w", err)
+			}
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	final = max(final, t.final)
+	if e := t.save(topologyFile{Version: t.version + 1, RootFinal: final, Platform: t.platform, Horizon: h, Registrations: ordered}); e != nil {
+		return nil, e
+	}
 	t.mu.Lock()
-	t.horizon = max(t.horizon, h)
+	t.plan, t.regs, t.specs, t.snapshot = plan, ordered, specs, snap
+	t.horizon, t.final = h, final
+	t.version++
 	t.mu.Unlock()
 	return added, nil
 }
@@ -317,3 +339,17 @@ func (t *Topology) save(f topologyFile) error {
 }
 
 var _ shardcap.Topology = (*Topology)(nil)
+
+// Checkpoint contains one published generation. Manifest and Snapshot are immutable.
+type Checkpoint struct {
+	Manifest                    *Manifest
+	Snapshot                    *shardcap.TopologySnapshot
+	Registrations               []shardcap.Registration
+	Version, RootFinal, Horizon uint64
+}
+
+func (t *Topology) Checkpoint() Checkpoint {
+	t.mu.RLock()
+	defer t.mu.RUnlock()
+	return Checkpoint{Manifest: t.plan.mf, Snapshot: t.snapshot, Registrations: t.registrations(), Version: t.version, RootFinal: t.final, Horizon: t.horizon}
+}

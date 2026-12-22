@@ -1,8 +1,11 @@
 package shard
 
 import (
+	"bytes"
 	"encoding/json"
 	"testing"
+
+	"github.com/lengzhao/pluginkit/app/configio"
 )
 
 func TestGraphDependenciesResolve(t *testing.T) {
@@ -15,7 +18,7 @@ func TestGraphDependenciesResolve(t *testing.T) {
 			var g map[string]any
 			var err error
 			if mode == "nested" {
-				g, err = NestedGraph(mf, 2, "node", Endpoint{}, "key")
+				g, err = NestedGraph(mf, 2, "node", Endpoint{})
 			} else {
 				var trust map[uint64][]string
 				if mode == VerifyLocal {
@@ -49,5 +52,36 @@ func TestGraphDependenciesResolve(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestGraphExactTime(t *testing.T) {
+	mf := sample(2, 4)
+	mf.GenesisTime = 9007199254740993
+	g, err := NestedGraph(mf, 2, "node", Endpoint{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(g)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte("9007199254740993")) {
+		t.Error("nested graph lost precision")
+	}
+	data, err := GraphYAML(mf, 2, "s1-v00", Node{Directory: "node", Verify: VerifyLocal, Trusted: map[uint64][]string{1: {"http://localhost:9999"}}, Neighbors: map[uint64][]string{1: {"http://localhost:9999"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	decoded, err := configio.Decode(configio.Document{Data: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err = json.Marshal(decoded)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(data, []byte("9007199254740993")) {
+		t.Error("yaml lost precision")
 	}
 }

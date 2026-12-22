@@ -104,13 +104,18 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "topology.json")
 	topo := newTopology(t, f.mf, file)
 	var seen [][]uint64
-	topo.Watch(func(_ *shardcap.TopologySnapshot, added []shardcap.Spec) {
+	stop, err := topo.Subscribe(func(_ context.Context, _ *shardcap.TopologySnapshot, added []shardcap.Spec) error {
 		var ids []uint64
 		for _, s := range added {
 			ids = append(ids, s.ID)
 		}
 		seen = append(seen, ids)
+		return nil
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
 	if topo.Horizon() != 100 {
 		t.Fatalf("fresh horizon %d, want publicity 100 (root final at genesis)", topo.Horizon())
 	}
@@ -349,7 +354,7 @@ func TestNestedGraphAssembles(t *testing.T) {
 		t.Fatal(e)
 	}
 	dir := t.TempDir()
-	g, e := shard.NestedGraph(f.adopt(), 6, dir, shard.Endpoint{P2P: "/ip4/127.0.0.1/tcp/1", API: "127.0.0.1:2", Seeds: []string{}}, "k")
+	g, e := shard.NestedGraph(f.adopt(), 6, dir, shard.Endpoint{P2P: "/ip4/127.0.0.1/tcp/1", API: "127.0.0.1:2", Seeds: []string{}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -509,5 +514,85 @@ func TestPendingGenesisLaunchSurvivesRestart(t *testing.T) {
 	l, err := shardcap.At(layouts[1], again, 150)
 	if err != nil || l.Genesis(6) == "" || l.ParentBlock(6) != core.ID(anchor) {
 		t.Fatalf("restored genesis: %v", err)
+	}
+}
+
+func TestRequiredNeighborFailure(t *testing.T) {
+	f := newGrowFixture(t, false)
+	file := filepath.Join(t.TempDir(), "topology")
+	topo := newTopology(t, f.mf, file)
+	if _, err := f.create(10, 3, false, 150); err != nil {
+		t.Fatal(err)
+	}
+	regs := registrations(t, f.state)
+	failure := errors.New("archive unavailable")
+	fail := true
+	cancel, err := topo.Subscribe(func(_ context.Context, _ *shardcap.TopologySnapshot, s []shardcap.Spec) error {
+		if len(s) > 0 && fail {
+			return failure
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cancel()
+	if _, err = topo.Advance(t.Context(), regs, 50); !errors.Is(err, failure) {
+		t.Fatal(err)
+	}
+	for _, v := range []*shard.Topology{topo, newTopology(t, f.mf, file)} {
+		if v.Horizon() != 100 || v.Manifest().Has(6) {
+			t.Fatal("published failed adoption")
+		}
+	}
+	fail = false
+	if _, err = topo.Advance(t.Context(), regs, 50); err != nil || topo.Horizon() != 150 {
+		t.Fatal(err)
+	}
+}
+
+func TestCheckpointWriteFailureAndRetry(t *testing.T) {
+	f := newGrowFixture(t, false)
+	file := filepath.Join(t.TempDir(), "topology")
+	topo := newTopology(t, f.mf, file)
+	if _, err := topo.Advance(t.Context(), nil, 9); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.create(10, 3, false, 150); err != nil {
+		t.Fatal(err)
+	}
+	regs := registrations(t, f.state)
+	calls := 0
+	stop, err := topo.Subscribe(func(_ context.Context, _ *shardcap.TopologySnapshot, s []shardcap.Spec) error {
+		if len(s) > 0 {
+			calls++
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stop()
+	if err := os.Mkdir(file+".tmp", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := topo.Advance(t.Context(), regs, 50); err == nil {
+		t.Fatal("expected write failure")
+	}
+	for _, v := range []*shard.Topology{topo, newTopology(t, f.mf, file)} {
+		cp := v.Checkpoint()
+		if cp.RootFinal != 9 || cp.Horizon != 109 || cp.Manifest.Has(6) {
+			t.Fatal("failed checkpoint visible")
+		}
+	}
+	if err := os.Remove(file + ".tmp"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := topo.Advance(t.Context(), regs, 50); err != nil {
+		t.Fatal(err)
+	}
+	cp := newTopology(t, f.mf, file).Checkpoint()
+	if cp.RootFinal != 50 || cp.Horizon != 150 || !cp.Manifest.Has(6) || calls != 2 {
+		t.Fatal("retry lost adoption")
 	}
 }

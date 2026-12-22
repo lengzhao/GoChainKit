@@ -788,3 +788,31 @@ func TestConfigValidation(t *testing.T) {
 		t.Fatal("nil verifier accepted")
 	}
 }
+
+type replayFault struct {
+	storagecap.Database
+	fail bool
+}
+
+func (f *replayFault) View(ctx context.Context, fn func(storagecap.Reader) error) error {
+	if f.fail {
+		return errors.New("archive read failed")
+	}
+	return f.Database.View(ctx, fn)
+}
+func TestRetryFailedReplay(t *testing.T) {
+	f := newFixture(1)
+	f.cfg.Neighbors = nil
+	db := &replayFault{Database: openBolt(t)}
+	s := f.sync(t, db)
+	db.fail = true
+	for range 2 {
+		if err := s.AddNeighbor(t.Context(), Peer{Shard: nbr}); err == nil {
+			t.Fatal("ignored failed replay")
+		}
+	}
+	db.fail = false
+	if err := s.AddNeighbor(t.Context(), Peer{Shard: nbr}); err != nil {
+		t.Fatal(err)
+	}
+}

@@ -48,3 +48,10 @@ func TestGroupStopsEveryNodeWithTheFirst(t *testing.T) {
 		t.Fatal("empty group")
 	}
 }
+
+func TestGroupInternalDeadline(t *testing.T) {
+	g, _ := NewGroup(struct{}{}, GroupDeps{Nodes: []core.Node{fnNode(func(context.Context) error { return context.DeadlineExceeded }), fnNode(waitDone)}})
+	if err := g.Run(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("lost deadline: %v", err)
+	}
+}

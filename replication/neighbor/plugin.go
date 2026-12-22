@@ -59,15 +59,16 @@ type ServiceDeps struct {
 // prefetches in Run and answers the protocol's ReferenceSource queries.
 // Before Start every query is ErrUnavailable.
 type Service struct {
-	hub       shardcap.NeighborHub
-	cfg       Config
-	v         shardcap.NeighborVerifier
-	backend   storagecap.Backend
-	providers []Provider
-	mu        sync.Mutex
-	sync      *Sync
-	db        storagecap.Database
-	started   chan struct{}
+	unsubscribe func()
+	hub         shardcap.NeighborHub
+	cfg         Config
+	v           shardcap.NeighborVerifier
+	backend     storagecap.Backend
+	providers   []Provider
+	mu          sync.Mutex
+	sync        *Sync
+	db          storagecap.Database
+	started     chan struct{}
 }
 
 func duration(s string, def time.Duration) (time.Duration, error) {
@@ -158,14 +159,18 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 		if d.Hub == nil {
 			return nil, fmt.Errorf("neighbor service: a dynamic topology needs full verification (hub)")
 		}
-		d.Topology.Watch(s.adopt)
+		stop, err := d.Topology.Subscribe(s.adopt)
+		if err != nil {
+			return nil, err
+		}
+		s.unsubscribe = stop
 	}
 	return s, nil
 }
 
 // adopt follows every newly adopted neighbor of Self through the hub. Before
 // Start it only extends the configuration; afterwards the running Sync.
-func (s *Service) adopt(_ *shardcap.TopologySnapshot, added []shardcap.Spec) {
+func (s *Service) adopt(ctx context.Context, _ *shardcap.TopologySnapshot, added []shardcap.Spec) error {
 	self := s.cfg.Self
 	for _, sp := range added {
 		if sp.ID == self || (sp.ID != self>>1 && sp.ID>>1 != self) {
@@ -180,11 +185,12 @@ func (s *Service) adopt(_ *shardcap.TopologySnapshot, added []shardcap.Spec) {
 		}
 		s.mu.Unlock()
 		if y != nil {
-			// A failure leaves the shard unknown: its references stay
-			// unavailable (wait), never judged without its identity.
-			_ = y.AddNeighbor(context.Background(), p, src)
+			if err := y.AddNeighbor(ctx, p, src); err != nil {
+				return fmt.Errorf("prepare neighbor %d: %w", sp.ID, err)
+			}
 		}
 	}
+	return nil
 }
 
 // Hub collects the ledgers of every shard a full-verification process
@@ -334,8 +340,13 @@ func (s *Service) open(ctx context.Context) (*Sync, error) {
 	return y, nil
 }
 
+func (s *Service) Close(ctx context.Context) error { return s.Stop(ctx) }
+
 // Stop closes the archive; the service cannot be restarted.
 func (s *Service) Stop(context.Context) error {
+	if s.unsubscribe != nil {
+		s.unsubscribe()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db == nil {

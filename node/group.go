@@ -44,6 +44,8 @@ func (g *group) Run(ctx context.Context) (out error) {
 				e = fmt.Errorf("node group: a node stopped unexpectedly")
 			}
 			cancel()
+			out = errors.Join(out, e)
+			continue
 		}
 		if e != nil && !pureCancellation(e) {
 			out = errors.Join(out, e)
