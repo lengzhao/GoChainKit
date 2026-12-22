@@ -1,6 +1,6 @@
 # Go 原生系统合约
 
-账户交易 v10 统一调用合约。见[设计与实施记录](../plans/2026-12-20-account-contracts.md)。
+账户交易 v1 统一调用合约。见[设计与实施记录](../plans/2026-12-20-account-contracts.md)。
 
 ## 入口与职责
 
@@ -8,7 +8,7 @@
 
 | 编号 | 合约与位置 | 可写方法或内部入口 | 只读方法 |
 |---|---|---|---|
-| 01 | [ShardManager](../../model/system/management.go)，根片 | CreateShard 校验费用、公示期、父片、成员和容量，写入登记 | GetShard、ListShards、GetCreateFee |
+| 01 | [ShardManager](../../model/system/management.go)，根片 | CreateShard 校验费用、公示期、父片、编号和容量，写入登记 | GetShard、ListShards、GetCreateFee |
 | 02 | [Election](../../model/system/vault.go)，各片按配置启用 | Register、Delegate、Unbond、Redeem、Resign | GetElection、GetTopN，限启用选举的链 |
 | 03 | [Treasury](../../model/system/native_treasury.go)，各片 | 区块执行自动计入手续费、建片销毁额和出块奖励。 | GetSupply |
 | 04 | [Governance](../../model/system/native_governance.go)，根片 | SetCreateFee 调整平台最低建片费 | GetParameters |
@@ -36,7 +36,7 @@ Asset 统一执行余额操作。系统方法消费本金时，由调度器按�
 
 | 合约编号 | 方法 | 调用范围 | Gas |
 |---|---|---|---|
-| 01 | CreateShard | 交易、子调用 | 4 + 成员数 |
+| 01 | CreateShard | 交易、子调用 | 4 |
 | 01 | GetCreateFee | 交易、子调用、查询 | 1 |
 | 01 | GetShard | 交易、子调用、查询 | 2 + 遍历 |
 | 01 | ListShards | 交易、子调用、查询 | 3 + 遍历 |
@@ -99,7 +99,7 @@ sequenceDiagram
 
 ```go
 call, err := system.ShardManager.Call("CreateShard", system.CreatePayload{
-    ID: 5, Activation: 100, Members: members, Burn: createFee,
+    ID: 5, Burn: createFee,
 })
 if err != nil {
     return err
@@ -112,7 +112,7 @@ tx.Allowance = createFee
 return tx.Sign(ctx, signer, rootChainID)
 ```
 
-这里的最后一步只签名。完整提交路径见[建片命令](../../cmd/gochainkit-shard/platform/create.go)。根片合约从 5 推导父片 2 和右侧方向。登记块达到普通签名确认门槛后，[节点扩片器](../../shard/expander.go)采纳注册表、准备新片并在槽 100 激活。已有链的签名域不变。
+这里的最后一步只签名。完整提交路径见[建片命令](../../cmd/gochainkit-shard/platform/create.go)。根片合约从 5 推导父片 2 和右侧方向。登记块达到普通签名确认门槛后，[节点扩片器](../../shard/expander.go)采纳注册表。公示期满后指令逐跳传递，子片以 [2K 个空块](root-management.md) 启动并继承父片名单。已有链的签名域不变。
 
 ## 治理与查询
 

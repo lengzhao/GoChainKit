@@ -12,14 +12,14 @@ import (
 func TestIncrementalConfirmation(t *testing.T) {
 	ctx := context.Background()
 	chain := map[core.ID]composed.Envelope{}
-	gen := composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Binding: make([]byte, 32)}}
+	gen := composed.Envelope{Header: composed.Header{Type: composed.ShardBlockType, Version: composed.ShardHeaderVersion, Binding: make([]byte, 32)}}
 	chain[gen.ID()] = gen
 	child := func(b composed.Envelope, set byte, empty bool) composed.Envelope {
 		h := b.Header.Height + 1
 		committee := make([]byte, 34)
 		committee[1] = 4
 		committee[2] = set
-		v := composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Height: h, Parent: []byte(b.ID()), Binding: gen.Header.Binding, Consensus: committee}}
+		v := composed.Envelope{Header: composed.Header{Type: composed.ShardBlockType, Version: composed.ShardHeaderVersion, Height: h, Parent: []byte(b.ID()), Binding: gen.Header.Binding, Consensus: committee}}
 		if !empty {
 			v.Header.Producer = binary.BigEndian.AppendUint16(nil, uint16(Proposer(h, 0, 4)))
 			v.Proof = []byte{1}
@@ -93,9 +93,9 @@ func (s *confirmationStore) Block(_ context.Context, id core.ID) (core.Block, er
 
 func TestChoiceConfirmationReader(t *testing.T) {
 	ctx := context.Background()
-	gen := composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Binding: make([]byte, 32)}}
+	gen := composed.Envelope{Header: composed.Header{Type: composed.ShardBlockType, Version: composed.ShardHeaderVersion, Binding: make([]byte, 32)}}
 	plain := gen
-	plain.Header.Version = 1
+	plain.Header.Type = composed.GenericBlockType
 	store := &confirmationStore{blocks: map[core.ID]composed.Envelope{gen.ID(): gen, plain.ID(): plain}}
 	var c Choice
 	read, err := c.NewConfirmationReader(store)

@@ -31,7 +31,7 @@ func DecodeNeighbor(raw []byte) (Envelope, error) {
 	if e := wirecodec.Unmarshal(raw, &n); e != nil {
 		return Envelope{}, fmt.Errorf("neighbor header: %w", e)
 	}
-	if n.Header.Version != ShardHeaderVersion || len(n.Header.Binding) != 32 {
+	if n.Header.Type != ShardBlockType || !n.Header.ValidFormat() || len(n.Header.Binding) != 32 {
 		return Envelope{}, fmt.Errorf("neighbor header: invalid composed header")
 	}
 	return clone(Envelope{Header: n.Header, Proof: n.Proof}), nil

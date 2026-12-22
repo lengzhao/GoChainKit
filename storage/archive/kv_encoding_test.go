@@ -91,7 +91,7 @@ func TestKVEmptyEncoding(t *testing.T) {
 				if e != nil {
 					t.Fatal(e)
 				}
-				h := kv.BlockHeader{Version: 1, ChainID: chain, TransactionRoot: root}
+				h := kv.BlockHeader{StateScheme: 1, Version: 1, ChainID: chain, TransactionRoot: root}
 				if p == pow {
 					return marshal(powkv.Block{Header: h, Transactions: txs, Nonce: 7})
 				}

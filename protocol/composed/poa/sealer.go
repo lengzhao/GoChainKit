@@ -120,12 +120,19 @@ func (s *Sealer) expired(ts int64) bool {
 // clock. The next height on parent is due once the clock reaches its exact
 // timestamp; without empty blocks a node behind the clock produces
 // consecutive heights at once, with them only the current slot is signed.
+func (s *Sealer) startup(height uint64) bool {
+	r, ok := s.deps.Rule.(interface{ StartupEmpty(uint64) bool })
+	return ok && r.StartupEmpty(height)
+}
 func (s *Sealer) Ready(ctx context.Context, parent core.Block) error {
 	p, e := composed.Unwrap(parent)
 	if e != nil {
 		return e
 	}
 	h := composed.Header{Height: p.Header.Height + 1}
+	if s.startup(h.Height) {
+		return core.ErrNoProposal
+	}
 	if e = s.deps.Rule.Position(ctx, p, &h); e != nil {
 		return e
 	}
@@ -160,6 +167,9 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 	if e != nil {
 		return nil, e
 	}
+	if s.startup(v.Header.Height) {
+		return nil, core.ErrNoProposal
+	}
 	if v.Header.Timestamp > s.clock().Unix() || s.expired(v.Header.Timestamp) {
 		return nil, core.ErrNoProposal // never sign a future or expired height
 	}
@@ -181,7 +191,7 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 	if e != nil {
 		return nil, e
 	}
-	if len(v.Header.Producer) == 0 || (v.Header.Version != composed.ShardHeaderVersion && !bytes.Equal(v.Header.Producer, []byte(m.ID))) || !bytes.Equal(consensus, v.Header.Consensus) || key.Algorithm != m.Key.Algorithm || !bytes.Equal(key.Bytes, m.Key.Bytes) {
+	if len(v.Header.Producer) == 0 || (v.Header.Type != composed.ShardBlockType && !bytes.Equal(v.Header.Producer, []byte(m.ID))) || !bytes.Equal(consensus, v.Header.Consensus) || key.Algorithm != m.Key.Algorithm || !bytes.Equal(key.Bytes, m.Key.Bytes) {
 		return nil, core.ErrNoProposal
 	}
 	if len(v.Header.Timeout) != 0 && (len(v.Transactions) != 0 || len(v.References) != 0) {

@@ -31,7 +31,7 @@ const KeyAlgorithm = "ed25519/gck-domain-v1"
 // shardCount and bound every shard into the platform ID; version 4 used
 // 64-bit amounts. Version 5 amounts (allocations, fees, stakes) are uint128
 // counts of the smallest unit, 10^18 per coin (docs/sharding/asset-amount.md).
-const Version = 5
+const Version = 1
 
 // TopologyBinaryTree: parent floor(i/2), children 2i and 2i+1.
 const TopologyBinaryTree = shardcap.TopologyBinaryTree
@@ -139,6 +139,7 @@ type Shard struct {
 	// Activation is the global slot of the shard's genesis (local height
 	// 0); initial shards use 0. It is bound into the shard's own genesis.
 	Activation  uint64       `yaml:"activation,omitempty" json:"activation"`
+	ParentBlock Bytes        `yaml:"parentBlock,omitempty" json:"parentBlock,omitempty"`
 	Members     []Member     `yaml:"members" json:"members"`
 	Allocations []Allocation `yaml:"allocations,omitempty" json:"allocations"`
 	// Fees is the chain's initial fee table entry, effective from height 0.
@@ -252,7 +253,7 @@ func (m *Manifest) Normalize() {
 		m.Management.CreateFee = assetcap.Units(DefaultCreateFee)
 	}
 	if m.Management.PublicitySlots == 0 && m.SlotSeconds > 0 {
-		m.Management.PublicitySlots = uint64(DefaultPublicitySeconds / m.SlotSeconds)
+		m.Management.PublicitySlots = uint64(1 + (DefaultPublicitySeconds-1)/m.SlotSeconds)
 	}
 	if m.Quorum == 0 && len(m.Shards) > 0 {
 		m.Quorum = 2*len(m.Shards[0].Members)/3 + 1
@@ -331,6 +332,24 @@ func (m *Manifest) Validate() error {
 		if len(s.Members) != n {
 			return fail("shard %d has %d members, every shard needs %d", s.ID, len(s.Members), n)
 		}
+		if s.Initial() && len(s.ParentBlock) > 0 {
+			return fail("initial shard %d has a parent reference", s.ID)
+		}
+		if !s.Initial() {
+			if len(s.ParentBlock) != 32 || bytes.Equal(s.ParentBlock, make([]byte, 32)) {
+				return fail("shard %d needs a genesis parent block", s.ID)
+			}
+			parent, err := m.Shard(s.ID >> 1)
+			if err != nil || s.Activation-parent.Activation < m.Delay() {
+				return fail("shard %d lacks parent history", s.ID)
+			}
+			if !slices.EqualFunc(parent.Members, s.Members, func(a, b Member) bool {
+				return a.ID == b.ID && a.Key.Algorithm == b.Key.Algorithm && bytes.Equal(a.Key.Bytes, b.Key.Bytes)
+			}) {
+				return fail("shard %d must inherit parent members", s.ID)
+			}
+			continue
+		}
 		for _, v := range s.Members {
 			if v.ID == "" || len(v.ID) > 64 || ids[v.ID] {
 				return fail("member ID %q empty, too long or duplicated", v.ID)
@@ -365,7 +384,7 @@ func (m *Manifest) Validate() error {
 	return nil
 }
 
-// PlatformID = sha256("gochainkit/shard/platform/v5\0" ‖ canonical CBOR of
+// PlatformID = sha256("gochainkit/shard/platform/v1\0" ‖ canonical CBOR of
 // the stable parameters). Every consensus constant (clock, delay, topology,
 // capacity, contracts, management, profile) is included; the shard list is not: each
 // shard's genesis binds its own members, allocations, fees and activation
@@ -380,7 +399,7 @@ func (m *Manifest) PlatformID() [32]byte {
 	if e != nil {
 		panic(e) // only plain fields
 	}
-	return sha256.Sum256(append([]byte("gochainkit/shard/platform/v5\x00"), data...))
+	return sha256.Sum256(append([]byte("gochainkit/shard/platform/v1\x00"), data...))
 }
 
 // Network is the shard's composed network name (D2), also the VM ChainID.
@@ -417,7 +436,7 @@ func (m *Manifest) IDs() []uint64 {
 func (m *Manifest) table() map[uint64]shardcap.Chain {
 	t := make(map[uint64]shardcap.Chain, len(m.Shards))
 	for _, s := range m.Shards {
-		t[s.ID] = shardcap.Chain{Activation: s.Activation}
+		t[s.ID] = shardcap.Chain{Activation: s.Activation, ParentBlock: core.ID(s.ParentBlock)}
 	}
 	return t
 }
@@ -559,7 +578,7 @@ func (s *Shard) Initial() bool { return s.Activation == 0 }
 // genesis, signing domains and transaction IDs, are untouched.
 func (m *Manifest) Register(s Shard) (*Manifest, error) {
 	if old, e := m.Shard(s.ID); e == nil {
-		if old.Activation != s.Activation || !slices.EqualFunc(old.Members, s.Members, func(a, b Member) bool {
+		if old.Activation != s.Activation || !bytes.Equal(old.ParentBlock, s.ParentBlock) || !slices.EqualFunc(old.Members, s.Members, func(a, b Member) bool {
 			return a.ID == b.ID && a.Key.Algorithm == b.Key.Algorithm && bytes.Equal(a.Key.Bytes, b.Key.Bytes)
 		}) {
 			return nil, fmt.Errorf("platform manifest: shard %d already registered differently", s.ID)

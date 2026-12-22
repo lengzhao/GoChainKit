@@ -29,7 +29,7 @@ import urllib.request
 
 from shard_confirmation import confirmed
 
-TX_PREFIX = b"gochainkit/account/tx/v10\x00"
+TX_PREFIX = b"gochainkit/account/tx/v1\x00"
 
 
 def get(url):

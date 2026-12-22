@@ -44,7 +44,7 @@ func registerGo(list []GoContract) (map[asset.Address]map[string]GoMethod, map[u
 	system.VisitMethods(func(id system.SystemContract, name string, gas uint64, policy system.Policy) {
 		d := builtins[id]
 		if d.Methods == nil {
-			d = GoContract{ID: id, Version: "3", Methods: map[string]GoMethod{}}
+			d = GoContract{ID: id, Version: "1", Methods: map[string]GoMethod{}}
 		}
 		m := builtinMethod(name, gas, policy)
 		m.signature = fmt.Sprintf("system/%d", policy)

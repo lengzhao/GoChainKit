@@ -13,7 +13,7 @@
 #      a second request for CHILD is rejected as a duplicate;
 #   4. `gochainkit-shard expand --rewrite` adopts the registry: platform ID
 #      unchanged,
-#      new members added to network.json, every graph rewritten;
+#      expansion listeners added to network.json, every graph rewritten;
 #   5. every member restarts (root restart recovery): all root members serve
 #      the same registry and the same chain binding; the transfer signed in
 #      step 1 is accepted and confirmed after the restart;
@@ -71,7 +71,11 @@ for k in sys.argv[1].split("."): v=v[int(k)] if isinstance(v,list) else v[k]
 print(v)' "$2" <<<"$1"; }
 json_of() { curl -fsS --max-time 3 "$1"; }
 root_api() { shard_api 1 "$1"; }
-shard_api() { python3 -c 'import json,sys; s=[x for x in json.load(open(sys.argv[1]))["shards"] if x["id"]==int(sys.argv[2])][0]; print(s["nodes"][int(sys.argv[3])]["api"])' "$NETDIR/network.json" "$1" "$2"; }
+shard_api() { python3 -c 'import json,sys
+ss=json.load(open(sys.argv[1]))["shards"]
+sid=int(sys.argv[2])
+nodes=next(s["nodes"] for s in ss if s["id"]==sid) or [f for s in ss for n in s["nodes"] for f in n.get("follow",[]) if f["shard"]==sid]
+print(nodes[int(sys.argv[3])]["api"])' "$NETDIR/network.json" "$1" "$2"; }
 members_of() { python3 -c 'import json,sys; s=[x for x in json.load(open(sys.argv[1]))["shards"] if x["id"]==int(sys.argv[2])][0]; print(len(s["nodes"]))' "$NETDIR/network.json" "$1"; }
 row_of() { python3 -c 'import json,sys; print([r for r in json.load(sys.stdin) if r["shard"]==int(sys.argv[1])][0][sys.argv[2]])' "$1" "$2"; }
 account_of() { python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["shards"][0]["faucet"]["accounts"][int(sys.argv[2])][sys.argv[3]])' "$NETDIR/network.json" "$1" "$2"; }
@@ -178,7 +182,7 @@ for s in l["shards"]:
         assert follows == ([x for x in ids if x != s["id"]] if full and len(ids) > 1 else []), (n["member"], follows)
         print(n["member"], want, follows)
 PY
-pass "registry adopted; platform ID $PLATFORM unchanged; full members of every shard now also execute shard $CHILD, the new members follow every shard; local members stay local"
+pass "registry adopted; platform ID $PLATFORM unchanged; full members of every shard now also execute shard $CHILD, parent members inherit signing duties; local members stay local"
 
 echo; echo "== 5. restart every member (root recovery) before slot $ACT"
 "$NET" stop

@@ -81,7 +81,7 @@ func (e *WrongShardError) WrongShard() uint64 { return e.Expected }
 
 // Domain is the signing domain of account transactions on chain.
 func Domain(chain core.ID) signcap.Domain {
-	return signcap.Domain{Chain: chain, Purpose: "account/tx", Version: "10"}
+	return signcap.Domain{Chain: chain, Purpose: "account/tx", Version: "1"}
 }
 
 func (t *transaction) Sender() assetcap.Address { return t.sender }
@@ -133,7 +133,7 @@ func (t *Transaction) Sign(ctx context.Context, s signcap.Signer, chain core.ID)
 }
 
 // Wrap checks the structure and derives the chain-bound transaction ID:
-// sha256("gochainkit/account/tx/v10\0" ‖ chain ‖ canonical CBOR). It does not
+// sha256("gochainkit/account/tx/v1\0" ‖ chain ‖ canonical CBOR). It does not
 // verify the signature; the engine does on decode and validation.
 func Wrap(t Transaction, chain core.ID) (core.Transaction, error) {
 	if chain == "" {
@@ -168,7 +168,7 @@ func prepare(t Transaction, chain core.ID, raw []byte) (*transaction, error) {
 	p.encoded = data
 	p.chain = chain
 	h := sha256.New()
-	h.Write([]byte("gochainkit/account/tx/v10\x00"))
+	h.Write([]byte("gochainkit/account/tx/v1\x00"))
 	h.Write([]byte(chain))
 	h.Write(data)
 	p.id = core.ID(h.Sum(nil))
@@ -308,7 +308,7 @@ func (e *Engine) check(ctx context.Context, p *transaction) error {
 // Protocol binds contract support: the runtime identity and gas schedule are
 // consensus rules, so they enter the version and thereby the genesis binding.
 func (e *Engine) Protocol() core.ProtocolDescriptor {
-	version := "13" // unified message state and signed transactions
+	version := "1" // unified message state and signed transactions
 	if e.contracts != nil {
 		version += "+contract/" + e.contracts.binding
 	}

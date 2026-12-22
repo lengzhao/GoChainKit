@@ -57,6 +57,8 @@ type Config struct {
 	// slot without a normal block is filled by any node, unsigned. Part of
 	// the rule identity.
 	EmptyBlocks bool `json:"emptyBlocks,omitempty"`
+	// Startup counts mandatory empty blocks following genesis.
+	Startup uint64 `json:"startup,omitempty"`
 }
 
 // MaxFutureDrift bounds FutureDrift so clock arithmetic cannot overflow.
@@ -64,9 +66,10 @@ const MaxFutureDrift = 86400
 
 // identityConfig keeps the rule identity independent of local policy.
 type identityConfig struct {
-	GenesisTime int64 `json:"genesisTime"`
-	SlotSeconds int64 `json:"slotSeconds"`
-	EmptyBlocks bool  `json:"emptyBlocks,omitempty"`
+	GenesisTime int64  `json:"genesisTime"`
+	SlotSeconds int64  `json:"slotSeconds"`
+	Startup     uint64 `json:"startup,omitempty"`
+	EmptyBlocks bool   `json:"emptyBlocks,omitempty"`
 }
 type Verifier interface {
 	signcap.Verifier
@@ -117,6 +120,9 @@ func New(c Config, d Deps) (*Rules, error) {
 	if c.GenesisTime <= 0 || c.SlotSeconds <= 0 || capability.IsNil(d.Members) || capability.IsNil(d.Verifier) || d.Members.Identity() == "" {
 		return nil, fmt.Errorf("PoA configuration and dependencies required")
 	}
+	if c.Startup > 0 && !c.EmptyBlocks {
+		return nil, fmt.Errorf("startup requires empty blocks")
+	}
 	if c.FutureDrift == 0 {
 		c.FutureDrift = max(15, 2*min(c.SlotSeconds, MaxFutureDrift))
 	}
@@ -130,11 +136,12 @@ func New(c Config, d Deps) (*Rules, error) {
 	data, _ := wirecodec.Marshal(struct {
 		Config  identityConfig
 		Members []byte
-	}{identityConfig{c.GenesisTime, c.SlotSeconds, c.EmptyBlocks}, []byte(d.Members.Identity())})
-	r.id = "rotating-poa/v2/" + hex.EncodeToString(composed.DoubleHash(data))
+	}{identityConfig{c.GenesisTime, c.SlotSeconds, c.Startup, c.EmptyBlocks}, []byte(d.Members.Identity())})
+	r.id = "rotating-poa/v1/" + hex.EncodeToString(composed.DoubleHash(data))
 	return r, nil
 }
-func (r *Rules) ID() string { return r.id }
+func (r *Rules) StartupEmpty(height uint64) bool { return height > 0 && height <= r.cfg.Startup }
+func (r *Rules) ID() string                      { return r.id }
 
 // SlotSeconds is the slot length S.
 func (r *Rules) SlotSeconds() int64 { return r.cfg.SlotSeconds }
@@ -187,7 +194,7 @@ func (r *Rules) members(ctx context.Context, parent core.Block) (valcap.Set, err
 	return s, nil
 }
 
-// setID is the 32-byte member set identity committed in ConsensusV2.
+// setID is the 32-byte member set identity committed in ConsensusV1.
 func setID(id core.ID) [32]byte {
 	if len(id) == 32 {
 		return [32]byte([]byte(id))
@@ -209,7 +216,7 @@ func (r *Rules) Genesis(h composed.Header) ([]byte, error) {
 	if e != nil {
 		return nil, e
 	}
-	return ConsensusV2{MemberSet: setID(s.ID)}.forHeader(h, len(s.Members)), nil
+	return ConsensusV1{MemberSet: setID(s.ID)}.forHeader(h, len(s.Members)), nil
 }
 
 // Position sets the timestamp, view and timeout certificate of the next
@@ -225,7 +232,7 @@ func (r *Rules) Position(ctx context.Context, parent composed.Envelope, h *compo
 		return e
 	}
 	h.Timestamp, h.View, h.Timeout = ts, parent.Header.View, nil
-	if h.Version == composed.ShardHeaderVersion && len(h.Producer) > 0 {
+	if h.Type == composed.ShardBlockType && len(h.Producer) > 0 {
 		pb, err := composed.Wrap(parent)
 		if err != nil {
 			return err
@@ -320,13 +327,13 @@ func (r *Rules) Expected(ctx context.Context, parent composed.Envelope, h compos
 		return valcap.Member{}, nil, e
 	}
 	idx := Proposer(h.Height, h.View, len(s.Members))
-	if h.Version == composed.ShardHeaderVersion && len(h.Producer) > 0 && (len(h.Producer) != 2 || int(binary.BigEndian.Uint16(h.Producer)) != idx) {
+	if h.Type == composed.ShardBlockType && len(h.Producer) > 0 && (len(h.Producer) != 2 || int(binary.BigEndian.Uint16(h.Producer)) != idx) {
 		return valcap.Member{}, nil, &ScheduleError{Reason: "incorrect producer index"}
 	}
 	m := s.Members[idx]
-	c := ConsensusV2{Height: h.Height, View: h.View, MemberSet: setID(s.ID)}
+	c := ConsensusV1{Height: h.Height, View: h.View, MemberSet: setID(s.ID)}
 	// The first block of a new set announces it (governed.go). Validated
-	// parents always carry a v2 field; bare fixtures announce nothing.
+	// parents always carry a v1 field; bare fixtures announce nothing.
 	if pc, e := HeaderCommittee(parent.Header); e == nil && pc.MemberSet != c.MemberSet {
 		c.Announce = s.Members
 	}
@@ -395,7 +402,10 @@ func (r *Rules) ValidateCandidate(ctx context.Context, _ core.ChainStore, parent
 	if composed.IsEmpty(b) {
 		return r.validateEmpty(b, expected)
 	}
-	if !bytes.Equal(expected, b.Header.Consensus) || (b.Header.Version != composed.ShardHeaderVersion && !bytes.Equal(b.Header.Producer, []byte(m.ID))) {
+	if r.StartupEmpty(b.Header.Height) {
+		return &ScheduleError{Reason: "startup requires an empty block"}
+	}
+	if !bytes.Equal(expected, b.Header.Consensus) || (b.Header.Type != composed.ShardBlockType && !bytes.Equal(b.Header.Producer, []byte(m.ID))) {
 		return &ScheduleError{Reason: "invalid member/position/set"}
 	}
 	if len(b.Header.Timeout) != 0 && (len(b.Transactions) != 0 || len(b.References) != 0) {

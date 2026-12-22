@@ -46,7 +46,7 @@ func testShardRoundtrip(t *testing.T, full bool) {
 					func(h *composed.ShardHeader) { h.NeighborRefs = append(h.NeighborRefs, nil) },
 					func(h *composed.ShardHeader) { i := *h.ProducerIndex + 1; h.ProducerIndex = &i },
 					func(h *composed.ShardHeader) { h.Height++ },
-					func(h *composed.ShardHeader) { h.Version = 1 },
+					func(h *composed.ShardHeader) { h.Type = composed.GenericBlockType },
 				} {
 					modified := body
 					change(&modified.Header)
@@ -72,7 +72,7 @@ func testShardRoundtrip(t *testing.T, full bool) {
 					t.Fatalf("roundtrip %v %s", e, raw)
 				}
 				env, _ := composed.Unwrap(decoded)
-				if env.Header.Timestamp != c.now || env.Header.Version != composed.ShardHeaderVersion {
+				if env.Header.Timestamp != c.now || env.Header.Type != composed.ShardBlockType {
 					t.Fatalf("restored header %+v", env.Header)
 				}
 				if e = c.deliver(node, decoded); e != nil {

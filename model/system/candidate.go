@@ -32,7 +32,7 @@ const MaxCandidateProof = 512
 // verifies on another shard or platform; the purpose keeps it apart from
 // blocks, votes and account transactions signed by the same key.
 func CandidateDomain(chain core.ID) signcap.Domain {
-	return signcap.Domain{Chain: chain, Purpose: "account/candidate", Version: "2"}
+	return signcap.Domain{Chain: chain, Purpose: "account/candidate", Version: "1"}
 }
 
 // CandidatePayload is what the member key signs: the executing and target shards, the
@@ -48,7 +48,7 @@ func (t Invocation) CandidatePayload() ([]byte, error) {
 		shard = *t.Shard
 	}
 	sender := t.Sender()
-	out := append([]byte("gochainkit/candidate/v2\x00"), binary.BigEndian.AppendUint64(nil, shard)...)
+	out := append([]byte("gochainkit/candidate/v1\x00"), binary.BigEndian.AppendUint64(nil, shard)...)
 	// A remote authorization is specific to the destination. The signing
 	// domain and nonce still belong to the paying chain.
 	target := shard

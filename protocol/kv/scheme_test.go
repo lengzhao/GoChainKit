@@ -10,15 +10,14 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
-// Flat chains must keep their identity forever; these values were produced
-// before state-tree/v1 existed.
+// Pin the v1 header including its state scheme.
 func TestFlatGenesisIsStable(t *testing.T) {
 	p, _ := New(Config{ChainID: "golden"})
 	g, _, _ := p.Genesis(context.Background())
-	if got := hex.EncodeToString([]byte(g.ID())); got != "2185952d17db2f0106134b0502a0a32c47e0f5bfb5a48a3dc56033360fc9ac4d" {
+	if got := hex.EncodeToString([]byte(g.ID())); got != "973d7b7bf418e5f052330cdecb464b371190df0014c3b9a51d409c75d24c8c78" {
 		t.Fatal("flat genesis changed:", got)
 	}
-	if p.Protocol().Version != "1" {
+	if p.Protocol().Version != "1/flat/v1" {
 		t.Fatal(p.Protocol())
 	}
 }
@@ -33,7 +32,7 @@ func TestStateTreeScheme(t *testing.T) {
 	if _, err := New(Config{ChainID: "scheme", StateCommitment: "bogus"}); err == nil {
 		t.Fatal("unknown scheme accepted")
 	}
-	if tree.Protocol().Version != "2" || tree.Protocol() == flat.Protocol() {
+	if tree.Protocol().Version != "1/state-tree/v1" || tree.Protocol() == flat.Protocol() {
 		t.Fatal("scheme not bound into descriptor", tree.Protocol())
 	}
 	fg, _, _ := flat.Genesis(ctx)
@@ -42,7 +41,7 @@ func TestStateTreeScheme(t *testing.T) {
 		t.Fatal("schemes share a genesis")
 	}
 	tb, _ := UnwrapBlock(tg)
-	if tb.Header.Version != 2 || tb.Header.StateRoot != Hash(statetree.EmptyRoot) {
+	if tb.Header.Version != 1 || tb.Header.StateScheme != 2 || tb.Header.StateRoot != Hash(statetree.EmptyRoot) {
 		t.Fatalf("tree genesis header %+v", tb.Header)
 	}
 	// The commitment is the state-tree root, whatever reader the base is.

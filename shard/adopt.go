@@ -1,6 +1,7 @@
 package shard
 
 import (
+	"bytes"
 	"fmt"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -22,10 +23,22 @@ func Adopt(mf *Manifest, regs []shardcap.Registration) (*Manifest, error) {
 func AdoptThrough(mf *Manifest, regs []shardcap.Registration, horizon uint64) (*Manifest, error) {
 	out := mf
 	for _, r := range regs {
-		s := Shard{ID: r.ID, Activation: r.Activation}
-		for _, m := range r.Members {
-			s.Members = append(s.Members, Member{ID: m.ID, Key: Key{Algorithm: KeyAlgorithm, Bytes: m.Key}})
+		s := Shard{ID: r.ID, Activation: r.Activation, ParentBlock: bytes.Clone(r.ParentBlock)}
+		if len(s.ParentBlock) == 0 {
+			if existing, err := out.Shard(r.ID); err == nil {
+				s.ParentBlock = existing.ParentBlock
+			} else if r.Activation > horizon {
+				continue
+			}
 		}
+		if len(r.Members) != 0 {
+			return nil, fmt.Errorf("shard %d cannot override inherited members", r.ID)
+		}
+		parent, err := out.Shard(r.ID >> 1)
+		if err != nil {
+			return nil, err
+		}
+		s.Members = append([]Member(nil), parent.Members...)
 		var e error
 		if out, e = out.Register(s); e != nil {
 			return nil, e

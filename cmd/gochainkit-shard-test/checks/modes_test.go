@@ -14,7 +14,7 @@ func TestModesSignerCheckRejectsMissingProof(t *testing.T) {
 	idx := string([]byte{0, 0})
 	members := map[string]bool{idx: true}
 	makeHeader := func(producer, proof []byte) nodeapi.Header {
-		env := composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Height: 1, Producer: producer}, Proof: proof}
+		env := composed.Envelope{Header: composed.Header{Type: composed.ShardBlockType, Version: composed.ShardHeaderVersion, Height: 1, Producer: producer}, Proof: proof}
 		raw, err := wirecodec.Marshal(env)
 		if err != nil {
 			t.Fatal(err)

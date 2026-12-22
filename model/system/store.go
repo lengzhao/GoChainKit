@@ -24,7 +24,7 @@ func owns(owner SystemContract, key string) bool {
 	case Election:
 		return strings.HasPrefix(key, "shard/elect/")
 	case ShardManager:
-		return key == topologyKey || strings.HasPrefix(key, registryPrefix) || strings.HasPrefix(key, memberKeyIndex)
+		return key == topologyKey || strings.HasPrefix(key, registryPrefix)
 	case Governance:
 		return key == createFeeKey
 	}

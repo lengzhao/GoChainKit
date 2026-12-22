@@ -36,10 +36,10 @@ Protocol 由一组较小能力组成，开发者可以组合实现：
 
 | 方案 | 状态根 | 每块开销 | 身份绑定 |
 |---|---|---|---|
-| `flat/v1`（默认） | 全量排序状态的域分离哈希 | O(状态) | kv/powkv 协议版本 `1`、区块头版本 1；composed 绑定不变 |
-| `state-tree/v1` | `storage/statetree` 根节点 ID（空状态为全零） | O(变更 × 深度) | kv/powkv 协议版本 `2`、区块头版本 2；composed 创世绑定追加 `/state-tree/v1` |
+| `flat/v1`（默认） | 全量排序状态的域分离哈希 | O(状态) | kv/powkv 描述符 `1/flat/v1`，区块头 Version=1、StateScheme=1；composed 绑定不变 |
+| `state-tree/v1` | `storage/statetree` 根节点 ID（空状态为全零） | O(变更 × 深度) | kv/powkv 描述符 `1/state-tree/v1`，区块头 Version=1、StateScheme=2；composed 创世绑定追加 `/state-tree/v1` |
 
-两种方案的创世和协议描述符不同，存储与网络会拒绝混用。`state-tree/v1` 下账本保存的状态树根与协议承诺逐字节相同；当 `CommitState` 的 base 是账本快照（实现 `statetree.Source`）时只重建变更路径，其他 reader 会被物化后重建，结果相同。节点编码与哈希规格见 `storage/statetree` 包注释，属于共识规则。已有 `flat/v1` 链不受影响，不能原地切换方案。
+两种方案的创世和协议描述符不同，存储与网络会拒绝混用。`state-tree/v1` 下账本保存的状态树根与协议承诺逐字节相同；当 `CommitState` 的 base 是账本快照（实现 `statetree.Source`）时只重建变更路径，其他 reader 会被物化后重建，结果相同。节点编码与哈希规格见 `storage/statetree` 包注释，属于共识规则。StateScheme 参与区块哈希。旧网络须重新初始化，不能原地切换方案。
 - ProtocolBound：返回协议名称、版本、网络描述符。
 
 编码必须确定；解码结果重新编码后必须得到相同的规范字节，ID 也必须保持不变。返回对象与字节由调用方拥有，不能引用可变的全局对象。具体协议负责输入大小、字段、签名域和算法约束。

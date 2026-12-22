@@ -13,6 +13,11 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
+// ParentHeaderSource reads the verified roster and reverse link for bootstrap.
+type ParentHeaderSource interface {
+	Header(context.Context, uint64, core.ID) (shardcap.NeighborHeader, error)
+}
+
 // Outputs returns the complete per-direction lists block height emits given
 // its receipts. Models without shardcap.Outbound emit nothing.
 func (p *Protocol) Outputs(height uint64, receipts []core.Receipt) ([shardcap.Directions][]shardcap.Envelope, error) {
@@ -72,6 +77,9 @@ func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64
 		return NeighborRefs{}, e
 	}
 	var links NeighborRefs
+	if height == 0 && slot != 0 && l.Edge(slot, shardcap.Parent).State != shardcap.Referencing {
+		return links, fmt.Errorf("genesis precedes parent history")
+	}
 	for d := range shardcap.Directions {
 		edge := l.Edge(slot, d)
 		if edge.State == shardcap.Absent {
@@ -79,6 +87,17 @@ func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64
 		}
 
 		if edge.State != shardcap.Referencing {
+			continue
+		}
+		if height == 0 && d == shardcap.Parent {
+			anchor := l.ParentBlock(l.Shard)
+			if len(anchor) != shardcap.HashSize || anchor == core.ID(make([]byte, shardcap.HashSize)) {
+				return NeighborRefs{}, fmt.Errorf("shard %d genesis missing parent at slot %d", l.Shard, edge.Target)
+			}
+			if edge.Target == l.Start(edge.Neighbor) && anchor != l.Genesis(edge.Neighbor) {
+				return NeighborRefs{}, fmt.Errorf("genesis parent mismatch")
+			}
+			copy(links[d][:], anchor)
 			continue
 		}
 		if a, _ := l.Activation(edge.Neighbor); edge.Target == a {
@@ -117,6 +136,7 @@ func copyInput(b *shardcap.Block, l *shardcap.Layout, h Header) *shardcap.Block 
 	out := *b
 	out.Layout = l
 	out.Inputs = slices.Clone(b.Inputs)
+	out.ParentSnapshot = bytes.Clone(b.ParentSnapshot)
 	out.Producer = bytes.Clone(h.Producer)
 	out.View = h.View
 	out.Empty = IsEmpty(Envelope{Header: h})
@@ -155,7 +175,7 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 	for d, link := range h.NeighborRefs {
 		edge := l.Edge(slot, d)
 		// Genesis blocks send nothing; validateLinks checked the structure.
-		if edge.State != shardcap.Referencing || edge.Target == l.Start(edge.Neighbor) {
+		if edge.State != shardcap.Referencing || edge.Target == l.Start(edge.Neighbor) || edge.Target < edge.Start {
 			continue
 		}
 		if p.cfg.References == nil {
@@ -184,9 +204,24 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 		return nil, fmt.Errorf("slot %d: %d messages need forwarding, which this protocol version does not perform", slot, len(in.Forwards))
 	}
 	inputs, err := shardcap.PrepareMessages(in.Credits)
-	b := &shardcap.Block{Layout: l.Clone(), Slot: slot, Inputs: inputs}
 	if err != nil {
 		return nil, err
+	}
+	b := &shardcap.Block{Layout: l.Clone(), Slot: slot, Inputs: inputs, ParentRef: core.ID(refs[shardcap.Parent][:])}
+	if l.Start(l.Shard) > 0 && h.Height == 2*l.Delay {
+		source, ok := p.cfg.References.(ParentHeaderSource)
+		if !ok {
+			return nil, fmt.Errorf("startup requires verified parent header: %w", shardcap.ErrUnavailable)
+		}
+		parent := l.Shard >> 1
+		ph, err := source.Header(ctx, parent, b.ParentRef)
+		if err != nil {
+			return nil, err
+		}
+		if ph.ID != b.ParentRef || ph.Shard != parent || ph.Height != slot-l.Delay-l.Start(parent) || ph.Refs[l.Shard] != l.Genesis(l.Shard) || len(ph.Members) == 0 {
+			return nil, fmt.Errorf("invalid parent startup snapshot")
+		}
+		b.ParentSnapshot = bytes.Clone(ph.Members)
 	}
 	cache.Lock()
 	cache.refs, cache.block = refs, b
@@ -256,6 +291,22 @@ func (p *Protocol) validateLinks(ctx context.Context, history core.ChainStore, p
 			if string(link[:]) != string(l.Genesis(edge.Neighbor)) {
 				return fmt.Errorf("link %d must reference the genesis of shard %d", d, edge.Neighbor)
 			}
+			if d != shardcap.Parent && edge.Target > 0 {
+				anchor := l.ParentBlock(edge.Neighbor)
+				if anchor == "" {
+					return fmt.Errorf("missing child genesis parent reference")
+				}
+				if edge.Target < l.Delay || edge.Target-l.Delay < l.Start(l.Shard) {
+					return fmt.Errorf("genesis parent slot precedes history")
+				}
+				want, err := ancestorAt(ctx, history, core.ID(h.Parent), h.Height-1, edge.Target-l.Delay-l.Start(l.Shard))
+				if err != nil {
+					return err
+				}
+				if anchor != want {
+					return fmt.Errorf("child genesis references a different parent branch: %w", chaincap.ErrDependency)
+				}
+			}
 			continue
 		}
 		// The first reference of an edge has no predecessor; every later one
@@ -264,7 +315,7 @@ func (p *Protocol) validateLinks(ctx context.Context, history core.ChainStore, p
 		if prior := parent.NeighborRefs[d]; prior != zero {
 			prev = core.ID(prior[:])
 		}
-		if (prev == "") != (edge.Target == edge.Start) {
+		if (prev == "") != l.FirstReference(d, edge) {
 			return fmt.Errorf("link %d reference continuity broken", d)
 		}
 		if p.cfg.References == nil {
@@ -292,8 +343,8 @@ func (p *Protocol) validateLinks(ctx context.Context, history core.ChainStore, p
 // It is a consistency check only, never evidence of finality.
 func (p *Protocol) validateBackReference(ctx context.Context, history core.ChainStore, h Header, d int, edge shardcap.Edge, ref core.ID) error {
 	l := p.cfg.Shard
-	if edge.Target-edge.Start < l.Delay {
-		return nil // the neighbor references this shard only from Start+K on
+	if edge.Target < l.Delay || edge.Target-l.Delay < l.Start(l.Shard) {
+		return nil // This shard did not exist at the reverse target.
 	}
 	back, e := p.cfg.References.BackReference(ctx, edge.Neighbor, edge.Target, ref, l.Shard)
 	if e != nil {
@@ -302,7 +353,7 @@ func (p *Protocol) validateBackReference(ctx context.Context, history core.Chain
 		}
 		return fmt.Errorf("link %d back reference %d@%d invalid: %w", d, edge.Neighbor, edge.Target, e)
 	}
-	// Target−K ≥ Start ≥ own activation, so the local height is defined and,
+	// Target−K ≥ own activation, so the local height is defined and,
 	// as K ≥ 1, strictly below h.
 	want, e := ancestorAt(ctx, history, core.ID(string(h.Parent)), h.Height-1, edge.Target-l.Delay-l.Start(l.Shard))
 	if e != nil {

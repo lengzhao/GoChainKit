@@ -94,6 +94,8 @@ Go 没有内置的 `uint128`。建议由统一资产类型封装高低两个 `ui
 | HTTP | `balance` 已是字符串 | 余额、转账跟踪 `amount`、费表和 bench `transferFee` 均为十进制字符串 |
 | 钱包与 CLI | `--amount`、`--fee`、`--balance`、`--create-fee` 为 `uint64` | 纯数字仍表示最小单位，所以数值单位不变。带 `coin` 后缀表示整币，例如 `1.25coin`；无后缀的小数直接拒绝。`balance` 输出同时给出 `balanceCoins`。`--election` 和 `--fee` 中的金额按同一规则解析 |
 
+以上版本对照记录 uint128 引入时的历史变更。当前费用效果为 `asset/fees/v1`（16 字节），平台清单与交易均为 v1。
+
 保持原样：分片 ID、高度、槽位、届次、nonce 和 Gas 数量仍为 `uint64`。现有默认值不乘 10¹⁸，例如 `DefaultCreateFee` 仍为 1,000,000 个最小单位，测试账户余额仍为 10¹² 个最小单位。
 
 ### 6.3 范围说明

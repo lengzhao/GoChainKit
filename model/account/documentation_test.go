@@ -53,8 +53,6 @@ func TestAccountDocumentation(t *testing.T) {
 			cost = "部署费表"
 		case p.Has(system.Traversal):
 			cost += " + 遍历"
-		case p.Has(system.CreationCheck):
-			cost += " + 成员数"
 		}
 		rows = append(rows, fmt.Sprintf("| %02d | %s | %s | %s |", id, name, mode, cost))
 	})

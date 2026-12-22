@@ -450,9 +450,7 @@ func writeConfigs(mf *shard.Manifest, layout *workspace.Layout, mode writeMode) 
 	}
 	apis := map[uint64][]string{}
 	for _, sl := range layout.Shards {
-		for _, n := range sl.Nodes {
-			apis[sl.ID] = append(apis[sl.ID], n.API)
-		}
+		apis[sl.ID] = layout.APIs(sl.ID)
 	}
 	multi := len(mf.Shards) > 1
 	full := func(i, members int) bool { return i < members-layout.Locals }
@@ -563,6 +561,13 @@ func writeConfigs(mf *shard.Manifest, layout *workspace.Layout, mode writeMode) 
 					if other := layout.Shard(f.Shard); other != nil {
 						for _, peer := range other.Nodes {
 							fs = append(fs, peer.P2P+"/p2p/"+peer.PeerID)
+						}
+					}
+					if len(fs) == 0 {
+						for _, addr := range followers[f.Shard] {
+							if !strings.HasSuffix(addr, "/p2p/"+n.PeerID) && len(fs) < 64 {
+								fs = append(fs, addr)
+							}
 						}
 					}
 					node.Follow[f.Shard] = shard.Endpoint{P2P: f.P2P, API: strings.TrimPrefix(f.API, "http://"), Seeds: fs}

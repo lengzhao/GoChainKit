@@ -22,11 +22,11 @@ func benchmarkWireDecode[T any](b *testing.B, value T) {
 }
 
 func BenchmarkWireBlock(b *testing.B) {
-	for _, version := range []uint32{1, ShardHeaderVersion} {
+	for _, kind := range []BlockType{GenericBlockType, ShardBlockType} {
 		name := "Generic"
 		hash := make([]byte, 32)
-		h := Header{Version: version, Binding: hash, Parent: hash, Height: 42, TransactionsRoot: hash, StateRoot: hash, ReceiptsRoot: hash, Producer: hash, Consensus: hash}
-		if version == ShardHeaderVersion {
+		h := Header{Type: kind, Version: 1, Binding: hash, Parent: hash, Height: 42, TransactionsRoot: hash, StateRoot: hash, ReceiptsRoot: hash, Producer: hash, Consensus: hash}
+		if kind == ShardBlockType {
 			name = "Shard"
 			h.Producer = []byte{0, 1}
 		}

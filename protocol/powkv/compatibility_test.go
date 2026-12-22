@@ -12,10 +12,10 @@ import (
 
 func TestKVCompatibility(t *testing.T) {
 	want := map[string][2]string{
-		"kv/flat/v1":          {"120d67eb055ef5cd84dba6d6abbf9310e56a1cf154ff3c0a6a77467ec3fc66d1", "63a2c8fcbb866c656e26f9cc0ee3c3a2a3a0812f3f420894d42fb104bc966e46"},
-		"powkv/flat/v1":       {"32804db58771834f7953f7a190b79be6a1c3ebb468fed74c7f638e44b0ba3de5", "d67e78bd114b25946ef9866dc09148dc3035689f7b54a450728a2c2e1c2d550d"},
-		"kv/state-tree/v1":    {"c332936f8439be57aa17ccf9659e952c75157a9af80d5b54709d67d8cd86ee24", "362c28799bb3e8271f4614065240092838d8671d74d643fe40f15f90ce7e812e"},
-		"powkv/state-tree/v1": {"ccf07166eb20179ab7dc3938146223a33becec838d37fc1e3e8de64b86a97640", "647ec2007301d10d1ff45bb14ff96e8e2743078e4882b3f50d245a825ffe0849"},
+		"kv/flat/v1":          {"e95586cb8dd3a0d829fdf0477c25b2995f9aca34c93875a32e74e98f2d061e7e", "81d933277ea42b4761b4a7e3afc4b3e25a3f9305d5952685e841a2cb7980eb08"},
+		"powkv/flat/v1":       {"b368dff80d9416d21cb508073ae4e8675669d4a95b778744996b6dc9eb5c821f", "870f7fedc73892aa819ba635b42de05d6f0c7a720148b179baf75db9067a97e5"},
+		"kv/state-tree/v1":    {"08a74f7f3f9491f110c39649d11089e1d8569e419d7c2485248ec1833966c1d4", "69aefb51cb00e0ab2365d7ab899ff8d6eb3509f81951884877bfa9451ce89d10"},
+		"powkv/state-tree/v1": {"cefd8ff4890efa5f0bc07890a87fad8f55185334af6aec8606a63c2789b48947", "a70d281ea3d2f810214d939815890e5989f7542675da5e4e5ea29baffbccb925"},
 	}
 	ctx := t.Context()
 	tx := kv.Transaction{ChainID: "compat", Nonce: 1, Key: []byte("key"), Value: []byte("value")}
@@ -46,7 +46,7 @@ func TestKVCompatibility(t *testing.T) {
 				t.Fatal(err)
 			}
 			if ids := [2]string{fmt.Sprintf("%x", g.ID()), fmt.Sprintf("%x", d.ID())}; ids != want[name] {
-				t.Fatalf("%s genesis/draft IDs %v", name, ids)
+				t.Errorf("%s genesis/draft IDs %v", name, ids)
 			}
 			raw, err := p.EncodeTransaction(wrapped)
 			if err != nil {

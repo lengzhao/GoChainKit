@@ -58,7 +58,7 @@ func createReq(parent uint64, right bool, activation uint64, nonce uint64) Trans
 	if right {
 		child++
 	}
-	return Transaction{Shard: ShardID(system.RootShard), Nonce: nonce, MaxFee: assetcap.Units(8), Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: child, Activation: activation, Members: creationMembers(child, 4), Burn: assetcap.Units(testCreateFee)})}
+	return Transaction{Shard: ShardID(system.RootShard), Nonce: nonce, MaxFee: assetcap.Units(8), Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: child, Activation: activation, Burn: assetcap.Units(testCreateFee)})}
 }
 
 type mgmtFixture struct {
@@ -128,15 +128,15 @@ func TestCreateShardRegisters(t *testing.T) {
 	}
 	ctx := context.Background()
 	state := modeltest.Reader(f.state)
-	if a, _ := ReadAccount(ctx, state, f.addr); a.Balance != assetcap.Units(100*testCreateFee-testCreateFee-8) || a.Nonce != 1 {
+	if a, _ := ReadAccount(ctx, state, f.addr); a.Balance != assetcap.Units(100*testCreateFee-testCreateFee-4) || a.Nonce != 1 {
 		t.Fatalf("requester %+v", a)
 	}
-	if s, _ := ReadSupply(ctx, state); s.Burned != assetcap.Units(testCreateFee+8) || s.Out != assetcap.Units(0) {
+	if s, _ := ReadSupply(ctx, state); s.Burned != assetcap.Units(testCreateFee+4) || s.Out != assetcap.Units(0) {
 		t.Fatalf("supply %+v", s)
 	}
 	regs := f.registrations()
-	if len(regs) != 1 || regs[0].ID != 6 || regs[0].Parent != 3 || regs[0].Activation != 150 || regs[0].Slot != 100 || regs[0].Burned != assetcap.Units(testCreateFee) ||
-		regs[0].Requester != f.addr || len(regs[0].Members) != 4 || !bytes.Equal(regs[0].Members[2].Key, memberKey(6, 2)) {
+	if len(regs) != 1 || regs[0].ID != 6 || regs[0].Parent != 3 || regs[0].Activation != 153 || regs[0].Slot != 100 || regs[0].Burned != assetcap.Units(testCreateFee) ||
+		regs[0].Requester != f.addr || len(regs[0].Members) != 0 {
 		t.Fatalf("registrations %+v", regs)
 	}
 }
@@ -149,19 +149,17 @@ func TestCreateShardRejects(t *testing.T) {
 		req    func(*system.CreatePayload)
 		want   string
 	}{
-		"zero parent":          {req: func(r *system.CreatePayload) { r.ID = 0 }, want: "shard 0 has no children"},
-		"missing parent":       {req: func(r *system.CreatePayload) { r.ID = 10 }, want: "parent shard 5 is not active"},
-		"initial duplicate":    {req: func(r *system.CreatePayload) { r.ID = 2 }, want: "already exists"},
-		"root duplicate":       {req: func(r *system.CreatePayload) { r.ID = 1 }, want: "shard 0 has no children"},
-		"publicity":            {req: func(r *system.CreatePayload) { r.Activation = 100 + testPublicity - 1 }, want: "publicity"},
-		"publicity overflow":   {change: func(m *system.Management) { m.PublicitySlots = ^uint64(0) }, want: "publicity"},
-		"low fee":              {req: func(r *system.CreatePayload) { r.Burn = assetcap.Units(testCreateFee - 1) }, want: "creation amount"},
-		"member count":         {req: func(r *system.CreatePayload) { r.Members = r.Members[:3] }, want: "need 4 members"},
-		"initial key":          {req: func(r *system.CreatePayload) { r.Members[1].Key = memberKey(1, 0) }, want: "already used"},
-		"capacity":             {change: func(m *system.Management) { m.MaxInbound = 10 }, want: "inbound capacity"},
-		"max shards":           {change: func(m *system.Management) { m.MaxShards = 3 }, want: "already has 3 shards"},
-		"zero activation":      {req: func(r *system.CreatePayload) { r.Activation = 0 }, want: "activate after slot 0"},
-		"duplicate member key": {req: func(r *system.CreatePayload) { r.Members[1].Key = r.Members[0].Key }, want: "unique 32-byte key"},
+		"zero parent":        {req: func(r *system.CreatePayload) { r.ID = 0 }, want: "shard 0 has no children"},
+		"missing parent":     {req: func(r *system.CreatePayload) { r.ID = 10 }, want: "parent shard 5 is not active"},
+		"initial duplicate":  {req: func(r *system.CreatePayload) { r.ID = 2 }, want: "already exists"},
+		"root duplicate":     {req: func(r *system.CreatePayload) { r.ID = 1 }, want: "shard 0 has no children"},
+		"publicity":          {req: func(r *system.CreatePayload) { r.Activation = 100 + testPublicity - 1 }, want: "publicity"},
+		"publicity overflow": {change: func(m *system.Management) { m.PublicitySlots = ^uint64(0) }, want: "publicity"},
+		"low fee":            {req: func(r *system.CreatePayload) { r.Burn = assetcap.Units(testCreateFee - 1) }, want: "creation amount"},
+		"roster override":    {req: func(r *system.CreatePayload) { r.Members = creationMembers(6, 4) }, want: "inherit"},
+		"clock overflow":     {change: func(m *system.Management) { m.LastSlot = 159 }, want: "startup slot overflows"},
+		"capacity":           {change: func(m *system.Management) { m.MaxInbound = 10 }, want: "inbound capacity"},
+		"max shards":         {change: func(m *system.Management) { m.MaxShards = 3 }, want: "already has 3 shards"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newMgmt(t, c.change)
@@ -183,9 +181,7 @@ func TestCreateShardRejects(t *testing.T) {
 	}
 }
 
-// TestCreateShardBoundaries: the first allowed activation slot is exactly
-// slot+publicity; a registered ID is taken while pending and after; a child
-// of a pending shard waits for its activation; keys stay unique.
+// An approved parent may still be awaiting launch. Reservation is immediate.
 func TestCreateShardBoundaries(t *testing.T) {
 	f := newMgmt(t, nil)
 	if _, err := f.try(100, createReq(3, true, 100+testPublicity, 0)); err != nil {
@@ -194,14 +190,9 @@ func TestCreateShardBoundaries(t *testing.T) {
 	if _, err := f.try(101, createReq(3, true, 500, 0)); !errors.Is(err, system.ErrShardExists) {
 		t.Fatalf("pending duplicate: %v", err)
 	}
-	// Shard 7 activates at 150: its child 15 can be requested from slot 150.
+	// Shard 7 completes notice at 150: its child 15 can be requested from slot 150.
 	if _, err := f.try(149, createReq(7, true, 1000, 0)); err == nil || !strings.Contains(err.Error(), "not active at slot 149") {
 		t.Fatalf("child of a pending shard: %v", err)
-	}
-	reused := createReq(3, false, 1000, 0)
-	editArgs(&reused, func(p *system.CreatePayload) { p.Members[3].Key = memberKey(7, 0) })
-	if _, err := f.try(149, reused); err == nil || !strings.Contains(err.Error(), "already used") {
-		t.Fatalf("registered key reused: %v", err)
 	}
 	if _, err := f.try(150, createReq(7, true, 150+testPublicity, 0)); err != nil {
 		t.Fatal("child of an active registered shard:", err)
@@ -321,5 +312,21 @@ func TestParentOverflowBeforeEncoding(t *testing.T) {
 		if _, err := (system.CreateShard{Parent: parent, Right: true}).Child(); err == nil {
 			t.Fatal("accepted overflowing parent")
 		}
+	}
+}
+
+func TestParentNoticeBeforeLaunch(t *testing.T) {
+	f := newMgmt(t, nil)
+	if _, err := f.try(100, createReq(3, true, 500, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.try(149, createReq(7, true, 501, 0)); err == nil || !strings.Contains(err.Error(), "notice") {
+		t.Fatalf("during notice: %v", err)
+	}
+	if _, err := f.try(150, createReq(7, true, 499, 0)); err == nil || !strings.Contains(err.Error(), "precedes parent") {
+		t.Fatalf("early launch: %v", err)
+	}
+	if _, err := f.try(150, createReq(7, true, 501, 0)); err != nil {
+		t.Fatal(err)
 	}
 }

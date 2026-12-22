@@ -33,7 +33,7 @@ type HeightCurrency interface {
 	CreditAtHeight(context.Context, core.StateReader, Mint, uint64) (model.Transition, error)
 }
 
-const FeeEffect = "asset/fees/v2"
+const FeeEffect = "asset/fees/v1"
 
 // Escrow is an optional asset adapter for custody/locking rules such as staking.
 // Callers must authenticate ownership and authorize release before invoking it;

@@ -73,7 +73,7 @@ func (p *Protocol) admissionContext(head core.Block, history core.ChainStore) (e
 		return executionContext{}, err
 	}
 	p.localPosition(parent.Header, &next.Header)
-	if next.Header.Version == ShardHeaderVersion {
+	if next.Header.Type == ShardBlockType {
 		next.Header.Producer = nil
 		if err := p.restoreShard(&next.Header); err != nil {
 			return executionContext{}, err

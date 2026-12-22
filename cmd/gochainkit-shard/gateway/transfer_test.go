@@ -38,7 +38,7 @@ func TestAdjacentTransferQuery(t *testing.T) {
 				m.OriginTx[0] = 0
 			}
 			block := func(height uint64) composed.Envelope {
-				return composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Binding: make([]byte, 32), Height: height, Producer: []byte{0, 0}, Parent: make([]byte, 32), Consensus: append([]byte{0, 1}, make([]byte, 32)...)}}
+				return composed.Envelope{Header: composed.Header{Type: composed.ShardBlockType, Version: composed.ShardHeaderVersion, Binding: make([]byte, 32), Height: height, Producer: []byte{0, 0}, Parent: make([]byte, 32), Consensus: append([]byte{0, 1}, make([]byte, 32)...)}}
 			}
 			src := block(3)
 			list := []sc.Envelope{m}

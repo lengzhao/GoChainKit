@@ -16,10 +16,29 @@ import (
 
 // TopologySnapshot owns an activation table. Pointer identity is the version:
 // equal heights on different branches never alias by accident.
-type TopologySnapshot struct{ chains map[uint64]Chain }
+type TopologySnapshot struct {
+	chains    map[uint64]Chain
+	scheduled map[uint64]Chain
+}
+
+// WithScheduled keeps unresolved launches visible to relays without publishing
+// incomplete chains to reference validation or neighbor discovery.
+func (s *TopologySnapshot) WithScheduled(regs []Registration) *TopologySnapshot {
+	out := *s
+	for _, r := range regs {
+		if _, ok := s.chains[r.ID]; ok {
+			continue
+		}
+		if out.scheduled == nil {
+			out.scheduled = maps.Clone(s.chains)
+		}
+		out.scheduled[r.ID] = Chain{Activation: r.Activation}
+	}
+	return &out
+}
 
 func NewTopologySnapshot(chains map[uint64]Chain) *TopologySnapshot {
-	return &TopologySnapshot{maps.Clone(chains)}
+	return &TopologySnapshot{chains: maps.Clone(chains)}
 }
 func (s *TopologySnapshot) Copy() map[uint64]Chain { return maps.Clone(s.chains) }
 

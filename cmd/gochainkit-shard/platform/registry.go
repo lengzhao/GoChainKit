@@ -31,6 +31,21 @@ func runRegistry(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
+	v, err := nodeapi.FetchTopology(ctx, &http.Client{Timeout: 10 * time.Second}, *root)
+	if err != nil {
+		return err
+	}
+	if v.Platform != shard.PlatformHex(mf) {
+		return fmt.Errorf("root platform mismatch")
+	}
+	for i, r := range regs {
+		for _, s := range v.Shards {
+			if r.ID == s.ID && r.Activation == s.Activation && !s.Pending {
+				regs[i].ParentBlock = s.ParentBlock
+				break
+			}
+		}
+	}
 	grown, e := shard.Adopt(mf, regs)
 	if e != nil {
 		return e

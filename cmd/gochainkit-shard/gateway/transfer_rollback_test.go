@@ -44,7 +44,7 @@ type simWorld struct {
 }
 
 func simBlock(height uint64, salt byte) composed.Envelope {
-	b := composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Binding: make([]byte, 32), Height: height, Producer: []byte{0, 0}, Parent: make([]byte, 32), Consensus: append([]byte{0, 1}, make([]byte, 32)...)}}
+	b := composed.Envelope{Header: composed.Header{Type: composed.ShardBlockType, Version: composed.ShardHeaderVersion, Binding: make([]byte, 32), Height: height, Producer: []byte{0, 0}, Parent: make([]byte, 32), Consensus: append([]byte{0, 1}, make([]byte, 32)...)}}
 	b.Header.StateRoot = []byte{salt}
 	b.Proof = []byte{1}
 	return b

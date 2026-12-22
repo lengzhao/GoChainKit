@@ -92,7 +92,7 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 		return nil, fmt.Errorf("gateway has no root shard")
 	}
 	serving := map[uint64][]string{}
-	adopted := map[uint64]bool{}
+	adopted := map[uint64][]byte{}
 	var errs []error
 	for _, node := range root.nodes {
 		v, e := nodeapi.FetchTopology(ctx, cur.http, node)
@@ -105,10 +105,13 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 		}
 		u, _ := url.Parse(node)
 		for _, s := range v.Shards {
-			if s.Registered == nil || cur.by[s.ID] != nil {
+			if s.Pending || s.Registered == nil || cur.by[s.ID] != nil {
 				continue
 			}
-			adopted[s.ID] = true
+			if old, ok := adopted[s.ID]; ok && !bytes.Equal(old, s.ParentBlock) {
+				return nil, fmt.Errorf("conflicting genesis parents for shard %d", s.ID)
+			}
+			adopted[s.ID] = s.ParentBlock
 			if s.API == "" {
 				continue
 			}
@@ -134,7 +137,8 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 	}
 	var keep []shardcap.Registration
 	for _, r := range regs {
-		if cur.mf.Has(r.ID) || (adopted[r.ID] && len(serving[r.ID]) > 0) {
+		if cur.mf.Has(r.ID) || len(serving[r.ID]) > 0 {
+			r.ParentBlock = adopted[r.ID]
 			keep = append(keep, r)
 		}
 	}
@@ -471,9 +475,7 @@ func runGateway(ctx context.Context, args []string) error {
 		if s.ID != mf.Shards[i].ID {
 			return fmt.Errorf("unexpected shard %d at index %d", s.ID, i)
 		}
-		for _, n := range s.Nodes {
-			endpoints[i] = append(endpoints[i], n.API)
-		}
+		endpoints[i] = layout.APIs(s.ID)
 	}
 	g, e := NewGateway(mf, endpoints, &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{MaxIdleConnsPerHost: 16, DialContext: (&net.Dialer{Timeout: time.Second}).DialContext}})
 	if e != nil {

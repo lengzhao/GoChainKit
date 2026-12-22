@@ -138,6 +138,7 @@ func StateRoot(state map[string][]byte) Hash {
 }
 
 type BlockHeader struct {
+	StateScheme     uint8 // 1 = flat, 2 = state tree, independent of the header version.
 	Version         uint32
 	ChainID         string
 	Height          uint64

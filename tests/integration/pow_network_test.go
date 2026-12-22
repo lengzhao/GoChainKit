@@ -81,9 +81,9 @@ func startPoWNodeMode(t *testing.T, p consensuscap.WorkProtocol, path string, mi
 		t.Fatal(e)
 	}
 	// The inner KV protocol must share the PoW protocol's commitment scheme
-	// (protocol version 1 = flat/v1, 2 = state-tree/v1).
+	// (v1 binds the state commitment separately).
 	commitment := ""
-	if p.Protocol().Version == "2" {
+	if p.Protocol().Version == "1/state-tree/v1" {
 		commitment = "state-tree/v1"
 	}
 	baseProtocol, _ := kv.New(kv.Config{ChainID: p.Protocol().Network, StateCommitment: commitment})

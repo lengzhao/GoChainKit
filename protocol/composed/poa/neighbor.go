@@ -138,11 +138,26 @@ func (v *NeighborVerifier) add(s NeighborShard) error {
 	// A shard created later starts at its activation slot: its local
 	// height h is global slot Activation+h.
 	act := s.Layout.Start(id)
+	var refs composed.NeighborRefs
+	if act > 0 {
+		anchor := s.Layout.ParentBlock(id)
+		if len(anchor) != 32 || anchor == core.ID(make([]byte, 32)) {
+			return fmt.Errorf("missing genesis anchor for shard %d", id)
+		}
+		copy(refs[shardcap.Parent][:], anchor)
+	}
+	if g.Header.NeighborRefs != refs {
+		return fmt.Errorf("wrong genesis links for shard %d", id)
+	}
 	hi, off := bits.Mul64(act, uint64(c.SlotSeconds))
 	if c.SlotSeconds <= 0 || hi != 0 || off > uint64(1<<63-1-c.GenesisTime) {
 		return fmt.Errorf("neighbor verifier: shard %d activation overflows the clock", id)
 	}
-	rule, e := New(Config{GenesisTime: c.GenesisTime + int64(off), SlotSeconds: c.SlotSeconds, EmptyBlocks: s.EmptyBlocks}, Deps{Members: members, Verifier: v.verifier})
+	var startup uint64
+	if s.Layout.Start(s.Layout.Shard) > 0 {
+		startup = 2 * s.Layout.Delay
+	}
+	rule, e := New(Config{Startup: startup, GenesisTime: c.GenesisTime + int64(off), SlotSeconds: c.SlotSeconds, EmptyBlocks: s.EmptyBlocks}, Deps{Members: members, Verifier: v.verifier})
 	if e != nil {
 		return e
 	}
@@ -245,8 +260,8 @@ func (v *NeighborVerifier) Verify(ctx context.Context, shard uint64, raw []byte,
 			return shardcap.NeighborHeader{}, e
 		}
 	}
-	if env.Header.Version != n.genesis.Header.Version {
-		return shardcap.NeighborHeader{}, fmt.Errorf("wrong neighbor version")
+	if env.Header.Type != n.genesis.Header.Type || env.Header.Version != n.genesis.Header.Version {
+		return shardcap.NeighborHeader{}, fmt.Errorf("wrong neighbor type or version")
 	}
 	if e := env.Header.RestoreTime(n.rule); e != nil {
 		return shardcap.NeighborHeader{}, e
@@ -329,7 +344,7 @@ func (n *neighborShard) links(parent, h composed.Header) error {
 			continue
 		}
 		hasPrev := parent.NeighborRefs[d] != zero
-		if hasPrev == (edge.Target == edge.Start) {
+		if hasPrev == l.FirstReference(d, edge) {
 			return fmt.Errorf("link %d reference continuity broken", d)
 		}
 	}

@@ -20,8 +20,8 @@ import (
 func TestCanonicalSeals(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	members := []validator.Member{{ID: "member", Key: signer.PublicKey{Algorithm: gcked.Algorithm, Bytes: key.Public().(ed25519.PublicKey)}}}
-	gen := composed.Envelope{Header: composed.Header{Version: composed.ShardHeaderVersion, Binding: make([]byte, 32)}}
-	b := composed.Envelope{Header: composed.Header{Version: gen.Header.Version, Binding: gen.Header.Binding, Height: 1, Parent: []byte(gen.ID()), Producer: []byte{0, 0}, Consensus: append([]byte{0, 1}, []byte(shardcap.SetID(members))...)}}
+	gen := composed.Envelope{Header: composed.Header{Type: composed.ShardBlockType, Version: composed.ShardHeaderVersion, Binding: make([]byte, 32)}}
+	b := composed.Envelope{Header: composed.Header{Type: gen.Header.Type, Version: gen.Header.Version, Binding: gen.Header.Binding, Height: 1, Parent: []byte(gen.ID()), Producer: []byte{0, 0}, Consensus: append([]byte{0, 1}, []byte(shardcap.SetID(members))...)}}
 	domain, msg, err := poa.Signing(b.Header)
 	if err != nil {
 		t.Fatal(err)

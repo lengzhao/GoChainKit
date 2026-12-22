@@ -155,6 +155,15 @@ type timedPow struct{ *pow.Rules }
 
 func (timedPow) Timestamp(h uint64) (int64, error) { return neighborGenesis + int64(h), nil }
 func neighborProtocol(t *testing.T, l *shardcap.Layout, refs shardcap.ReferenceSource) *composed.WorkProtocol {
+	t.Helper()
+	p, err := buildNeighborProtocol(l, refs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func buildNeighborProtocol(l *shardcap.Layout, refs shardcap.ReferenceSource) (*composed.WorkProtocol, error) {
 	name, m := "neighbor", outboundCounter{counterModel: counterModel{testprotocol.New("neighbor")}}
 	if l != nil {
 		name = fmt.Sprintf("neighbor/%d", l.Shard)
@@ -162,11 +171,7 @@ func neighborProtocol(t *testing.T, l *shardcap.Layout, refs shardcap.ReferenceS
 	}
 	r, _ := pow.New(pow.Config{})
 	clock := func() time.Time { return time.Unix(neighborGenesis, 0) }
-	p, e := composed.NewPoW(composed.Config{Network: name, GenesisTime: neighborGenesis, Clock: clock, Shard: l, References: refs}, m, timedPow{r}, r)
-	if e != nil {
-		t.Fatal(e)
-	}
-	return p
+	return composed.NewPoW(composed.Config{Network: name, GenesisTime: neighborGenesis, Clock: clock, Shard: l, References: refs}, m, timedPow{r}, r)
 }
 
 type neighborChain struct {
@@ -400,16 +405,34 @@ func TestDerivedNeighborOutputs(t *testing.T) {
 
 }
 
-// TestActivationLinks: shard 7 joins as the left child of 3 at slot E. Shard
-// 3 keeps its identity; the edge appears at E on both sides, references start
-// at E+K (3 → genesis of 7, 7 → 3's block at E) and continue at E+K+1.
+// Shard 8 anchors its genesis in shard 4 at E-K. The reverse edge
+// references genesis only at E+K.
 func TestActivationLinks(t *testing.T) {
 	const e, k = 4, 3
-	act := append(make([]uint64, 7), e)
 	before := treeLayout(t, 0xaa, 4, k, nil)
-	grown := treeLayout(t, 0xaa, 4, k, act)
+	prefix := newNeighborChain(t, neighborProtocol(t, before, nil))
+	anchor := prefix.extend().ID()
+	grown := before.Clone()
+	grown.Chains[8] = shardcap.Chain{Activation: e, ParentBlock: anchor}
+	childLayout := grown.Clone()
+	childLayout.Shard = 8
+	for _, bad := range []core.ID{"", core.ID(make([]byte, shardcap.HashSize))} {
+		invalid := childLayout.Clone()
+		invalid.Chains[8] = shardcap.Chain{Activation: e, ParentBlock: bad}
+		if _, err := buildNeighborProtocol(invalid, nil); err == nil {
+			t.Fatal("accepted dynamic genesis without a parent block")
+		}
+	}
+	genesis, _, err := neighborProtocol(t, childLayout, nil).Genesis(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := grown.Chains[8]
+	entry.Genesis = genesis.ID()
+	grown.Chains[8] = entry
+	childLayout.Chains[8] = entry
 	if before.Genesis(4) != grown.Genesis(4) {
-		t.Fatal("appending shard 7 changed shard 3's genesis")
+		t.Fatal("appending shard 8 changed shard 4's genesis")
 	}
 	src := &refSource{upTo: 100, prevs: map[string]core.ID{}, k: k, act: map[uint64]uint64{8: e}}
 	old := newNeighborChain(t, neighborProtocol(t, grown, src))
@@ -418,7 +441,7 @@ func TestActivationLinks(t *testing.T) {
 		old.extend()
 	}
 	if ref(old.blocks[e-1], shardcap.Left) != nil {
-		t.Fatal("link to shard 7 before E")
+		t.Fatal("link to shard 8 before E")
 	}
 	if l := links(old.blocks[e])[1]; l != ([32]byte{}) {
 		t.Fatalf("slot E link %+v", l)
@@ -427,7 +450,7 @@ func TestActivationLinks(t *testing.T) {
 		t.Fatal("reference before E+K")
 	}
 	if string(ref(old.blocks[e+k], shardcap.Left)) != string(grown.Genesis(8)) {
-		t.Fatal("slot E+K must reference shard 7's genesis")
+		t.Fatal("slot E+K must reference shard 8's genesis")
 	}
 	if string(ref(old.blocks[e+k+1], shardcap.Left)) != string(fakeRef(8, e+1)) || src.prevs[fmt.Sprint(8, "@", e+1)] != grown.Genesis(8) {
 		t.Fatal("slot E+K+1 must continue from the genesis reference")
@@ -441,18 +464,17 @@ func TestActivationLinks(t *testing.T) {
 	if e := old.candidate(e-1, func(h *composed.Header) { h.NeighborRefs[1] = [32]byte{1} }); e == nil {
 		t.Fatal("link to a shard that does not exist yet accepted")
 	}
-	// The new chain: local height h is slot E+h; its first reference (slot
-	// E+K) is shard 3's ordinary block at slot E, with no predecessor.
-	child := newNeighborChain(t, neighborProtocol(t, treeLayout(t, 0xaa, 8, k, act), src))
+	// The first post-genesis block continues the genesis parent reference.
+	child := newNeighborChain(t, neighborProtocol(t, childLayout, src))
 	src.chains[8] = child
 	g := links(child.blocks[0])
-	if g != (composed.NeighborRefs{}) {
+	if g != (composed.NeighborRefs{shardcap.Parent: [32]byte([]byte(anchor))}) {
 		t.Fatalf("new chain genesis links %+v", g)
 	}
 	for len(child.blocks) <= k+1 {
 		child.extend()
 	}
-	if string(ref(child.blocks[k], shardcap.Parent)) != string(fakeRef(4, e)) || src.prevs[fmt.Sprint(4, "@", e)] != "" {
+	if string(ref(child.blocks[k], shardcap.Parent)) != string(fakeRef(4, e)) || src.prevs[fmt.Sprint(4, "@", e)] != fakeRef(4, e-1) || src.prevs[fmt.Sprint(4, "@", e+1-k)] != anchor {
 		t.Fatal("first reference of the new chain")
 	}
 	if src.prevs[fmt.Sprint(4, "@", e+1)] != fakeRef(4, e) {

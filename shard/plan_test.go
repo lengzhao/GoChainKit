@@ -77,7 +77,7 @@ func TestProfileSelection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	nested, err := plan.nestedGraph(1, "node", Endpoint{}, "test")
+	nested, err := plan.nestedGraph(1, "node", Endpoint{}, "test", "")
 	if err != nil {
 		t.Fatal(err)
 	}

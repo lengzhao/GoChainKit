@@ -1,6 +1,7 @@
 package shard
 
 import (
+	"cmp"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -33,6 +34,7 @@ func init() {
 // ExpanderConfig: the node directory, the API address of every shard the
 // configured graph runs (decimal ID → host:port) and the expansion ports.
 type ExpanderConfig struct {
+	Member    string            `json:"member,omitempty"`
 	Directory string            `json:"directory"`
 	Endpoints map[string]string `json:"endpoints"`
 	Expand    Expand            `json:"expand"`
@@ -56,11 +58,11 @@ type ExpansionTopology interface {
 	Ordinal(uint64) (int, bool)
 	Registrations() []shardcap.Registration
 	Table(uint64) (map[uint64]shardcap.Chain, error)
-	NestedGraph(uint64, string, Endpoint, string) (map[string]any, error)
+	NestedGraph(uint64, string, Endpoint, string, string) (map[string]any, error)
 }
 
-func (t *Topology) NestedGraph(id uint64, dir string, ep Endpoint, key string) (map[string]any, error) {
-	return t.platformPlan().nestedGraph(id, dir, ep, key)
+func (t *Topology) NestedGraph(id uint64, dir string, ep Endpoint, key, member string) (map[string]any, error) {
+	return t.platformPlan().nestedGraph(id, dir, ep, key, member)
 }
 
 // ExpanderDeps: the topology it grows, the root chain it reads finality and
@@ -189,10 +191,16 @@ func (x *Expander) rootFinal(ctx context.Context) (uint64, core.ID, error) {
 // (id) into the topology. Repeated or older notifications are no-ops.
 func (x *Expander) Observe(ctx context.Context, final uint64, id core.ID) ([]uint64, error) {
 	x.mu.Lock()
-	done := x.adopted && final <= x.final
+	last := x.final
+	done := x.adopted && final <= last
 	x.mu.Unlock()
 	if done {
-		return nil, nil
+		// Parent execution can catch up without a new root confirmation.
+		regs := x.d.Topology.Registrations()
+		if !slices.ContainsFunc(regs, func(r shardcap.Registration) bool { return len(r.ParentBlock) == 0 }) {
+			return nil, nil
+		}
+		return x.resolve(ctx, regs, last)
 	}
 	snap, e := x.d.Root.Snapshot(ctx, id)
 	if e != nil {
@@ -205,7 +213,7 @@ func (x *Expander) Observe(ctx context.Context, final uint64, id core.ID) ([]uin
 	if e != nil {
 		return nil, e
 	}
-	added, e := x.d.Topology.Advance(ctx, regs, final)
+	added, e := x.resolve(ctx, regs, final)
 	if e != nil {
 		return nil, e
 	}
@@ -213,6 +221,50 @@ func (x *Expander) Observe(ctx context.Context, final uint64, id core.ID) ([]uin
 	x.final, x.adopted = final, true
 	x.mu.Unlock()
 	return added, nil
+}
+
+// resolve uses only the fully executed local canonical chain. Slot H-K
+// is global, whereas LocalCandidate takes a height relative to the parent.
+func (x *Expander) resolve(ctx context.Context, regs []shardcap.Registration, final uint64) ([]uint64, error) {
+	mf := x.d.Topology.Manifest()
+	k := mf.Delay()
+	for i, r := range regs {
+		if known, err := mf.Shard(r.ID); err == nil {
+			regs[i].ParentBlock = slices.Clone([]byte(known.ParentBlock))
+			continue
+		}
+		regs[i].ParentBlock = nil
+		parent, err := mf.Shard(r.ID >> 1)
+		if err != nil {
+			continue
+		}
+		if r.Activation < k || r.Activation-k < parent.Activation {
+			return nil, fmt.Errorf("invalid parent slot of shard %d", r.ID)
+		}
+		height := r.Activation - k - parent.Activation
+		chain, err := x.d.Hub.Lookup(parent.ID)
+		if errors.Is(err, shardcap.ErrUnavailable) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		c, err := chain.LocalCandidate(ctx, height)
+		if errors.Is(err, shardcap.ErrUnavailable) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		if len(c.IDs) == 0 || c.HeadHeight < height {
+			continue
+		}
+		if c.Height != height || len(c.IDs[0]) != shardcap.HashSize {
+			return nil, fmt.Errorf("invalid canonical parent at %d/%d", parent.ID, height)
+		}
+		regs[i].ParentBlock = []byte(c.IDs[0])
+	}
+	return x.d.Topology.Advance(ctx, regs, final)
 }
 
 func (x *Expander) step(ctx context.Context) {
@@ -277,7 +329,7 @@ func (x *Expander) ensure(ctx context.Context, id uint64) {
 func (x *Expander) run(ctx context.Context, id uint64, ep Endpoint, n *nested) {
 	defer close(n.stopped)
 	e := func() error {
-		g, e := x.d.Topology.NestedGraph(id, x.cfg.Directory, ep, x.key)
+		g, e := x.d.Topology.NestedGraph(id, x.cfg.Directory, ep, x.key, x.cfg.Member)
 		if e != nil {
 			return e
 		}
@@ -359,20 +411,27 @@ func NestedGraph(mf *Manifest, id uint64, dir string, ep Endpoint, key string) (
 	if e != nil {
 		return nil, e
 	}
-	return plan.nestedGraph(id, dir, ep, key)
+	return plan.nestedGraph(id, dir, ep, key, "")
 }
 
-func (plan *PlatformPlan) nestedGraph(id uint64, dir string, ep Endpoint, key string) (map[string]any, error) {
+func (plan *PlatformPlan) nestedGraph(id uint64, dir string, ep Endpoint, key, member string) (map[string]any, error) {
 	sdir := filepath.Join(dir, "shards", fmt.Sprint(id))
 	scope := GraphScope{profile: plan.profile}
-	p, e := scope.shardGraph(plan.mf, id, "", sdir, ep)
+	s, err := plan.mf.Shard(id)
+	if err != nil {
+		return nil, err
+	}
+	if !Governed(plan.mf) && !listed(s, member) {
+		member = ""
+	}
+	p, e := scope.shardGraph(plan.mf, id, member, sdir, ep)
 	if e != nil {
 		return nil, e
 	}
 	if e := scope.neighborGraph(p, plan, id, sdir, nil, nil, true); e != nil {
 		return nil, e
 	}
-	for name, v := range plan.profile.Plugins.processPlugins(dir, false) {
+	for name, v := range plan.profile.Plugins.processPlugins(dir, member != "") {
 		p[name] = v
 	}
 	p["neighbor-hub"] = plugin("shard/attached-hub", map[string]any{"key": key}, nil)
@@ -416,10 +475,12 @@ func attachedTopology(c attachConfig, _ struct{}) (shardcap.Topology, error) {
 
 // TopologyShard is one shard of GET /v1/shards/topology.
 type TopologyShard struct {
-	ID         uint64 `json:"id"`
-	Activation uint64 `json:"activation"`
-	Genesis    string `json:"genesis"`
-	Initial    bool   `json:"initial"`
+	ID          uint64 `json:"id"`
+	Activation  uint64 `json:"activation"`
+	Genesis     string `json:"genesis,omitempty"`
+	ParentBlock []byte `json:"parentBlock,omitempty"`
+	Pending     bool   `json:"pending,omitempty"`
+	Initial     bool   `json:"initial"`
 	// Registered is the root slot of the registering block (created shards).
 	Registered *uint64 `json:"registered,omitempty"`
 	// API is where this node serves the shard; empty while it does not.
@@ -444,7 +505,7 @@ func (x *Expander) View() TopologyView {
 	defer x.mu.Unlock()
 	out := TopologyView{Platform: PlatformHex(mf), RootFinal: x.final, Horizon: horizon, Shards: []TopologyShard{}}
 	for _, s := range mf.Shards {
-		ts := TopologyShard{ID: s.ID, Activation: s.Activation, Genesis: hex.EncodeToString([]byte(table[s.ID].Genesis)), Initial: s.Initial()}
+		ts := TopologyShard{ParentBlock: s.ParentBlock, ID: s.ID, Activation: s.Activation, Genesis: hex.EncodeToString([]byte(table[s.ID].Genesis)), Initial: s.Initial()}
 		if i := slices.IndexFunc(regs, func(r shardcap.Registration) bool { return r.ID == s.ID }); i >= 0 {
 			slot := regs[i].Slot
 			ts.Registered = &slot
@@ -460,6 +521,13 @@ func (x *Expander) View() TopologyView {
 		}
 		out.Shards = append(out.Shards, ts)
 	}
+	for _, r := range regs {
+		if !mf.Has(r.ID) {
+			slot := r.Slot
+			out.Shards = append(out.Shards, TopologyShard{ID: r.ID, Activation: r.Activation, Registered: &slot, Pending: true})
+		}
+	}
+	slices.SortFunc(out.Shards, func(a, b TopologyShard) int { return cmp.Compare(a.ID, b.ID) })
 	return out
 }
 

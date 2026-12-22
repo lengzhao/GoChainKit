@@ -61,7 +61,7 @@ func (p *Protocol) Empty(ctx context.Context, parent core.Block) (core.Block, er
 	if e = p.draftBody(ctx, &old.Header, &b); e != nil {
 		return nil, e
 	}
-	if b.Header.Version != ShardHeaderVersion {
+	if b.Header.Type != ShardBlockType {
 		if b.Header.Finality, e = ec.EmptyFinality(ctx, old); e != nil {
 			return nil, e
 		}

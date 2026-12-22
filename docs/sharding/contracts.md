@@ -23,7 +23,7 @@
 | `SourceContract() string` | 来源合约地址，仅跨片入站帧可见 |
 | `Send(target, contract, gas, function, args...) (string, error)` | 指定邻片目标 VM 合约，空字符串使用同地址。成功入队立即返回十六进制 MessageID |
 
-实现方式是：库函数通过跨合约调用访问保留地址 `crosschain`，该地址永远不会是可部署地址。包装后的 runner（`contract/vm/runner`）在本地应答这些调用，依据是链为本次调用绑定的可信上下文（`cap/contract.CrossChainHost`）。vm 本身不了解分片拓扑。RuntimeID 中增加 `crosschain=v4`。
+实现方式是：库函数通过跨合约调用访问保留地址 `crosschain`，该地址永远不会是可部署地址。包装后的 runner（`contract/vm/runner`）在本地应答这些调用，依据是链为本次调用绑定的可信上下文（`cap/contract.CrossChainHost`）。vm 本身不了解分片拓扑。RuntimeID 中增加 `crosschain=v1`。
 
 - `Send` 立即向发送调用收取 `20,000 + gas`；`gas` 是目标调用的预算，未用完的部分不退。编码后的输入最多 768 字节，单笔交易最多 16 条消息。
 - 目标为非邻片、超出预算或没有上下文时，`Send` 失败会使**整个调用树**失败，即使合约忽略了返回的错误。失败交易不产生任何消息。
@@ -41,7 +41,7 @@ func PingTo(target uint64, remote string, n int64) (string, error) {
 
 ## 3. 消息
 
-- 分片布局 v5 使用 `Seq u32`。消息 ID = `sha256("gochainkit/shard/msg/v1\0" ‖ platform ‖ u64 origin ‖ originTx ‖ u32 seq)`。顶层单笔转账 Seq 为 0。嵌套调用共用交易内序号 0～15，系统消息也可以使用非零序号。
+- 分片布局 v1 使用 `Seq u32`。消息 ID = `sha256("gochainkit/shard/msg/v1\0" ‖ platform ‖ u64 origin ‖ originTx ‖ u32 seq)`。顶层单笔转账 Seq 为 0。嵌套调用共用交易内序号 0～15，系统消息也可以使用非零序号。
 - [统一消息体](data-structures.md)为 `From[32] ‖ Contract[32] ‖ u64 Gas ‖ Input`。VM 使用 contract.EncodeCall，跨片转账、委托和候选人登记使用[原生接收方法](system-contracts.md#跨片转账与消息分发)。
 - 成功的合约交易把信封放入回执 `Receipt.Messages`，按 Seq 排序。出站列表由回执按执行顺序推导，区块头通过 ReceiptsRoot 绑定回执。
 

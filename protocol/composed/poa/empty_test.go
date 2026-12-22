@@ -773,3 +773,29 @@ func TestMiddleOutageWithoutNodesWaits(t *testing.T) {
 		t.Fatalf("credits %v, want 10 at %d", cr, src+k)
 	}
 }
+
+func TestStartupRejectsOtherwiseValidNormalBlock(t *testing.T) {
+	c := emptyCluster(t, 4)
+	c.steps(2)
+	n := c.nodes[0]
+	blocks := c.canonical(n)
+	parent, b := blocks[0], blocks[1]
+	if composed.IsEmpty(b) {
+		t.Fatal("expected signed fixture")
+	}
+	if err := n.rule.Validate(c.ctx, n.store, parent, b, true); err != nil {
+		t.Fatal(err)
+	}
+	cfg := n.rule.cfg
+	cfg.Startup = b.Header.Height
+	rule, err := New(cfg, n.rule.deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rule.ID() == n.rule.ID() {
+		t.Fatal("startup not bound")
+	}
+	if rule.ValidateCandidate(c.ctx, n.store, parent, b) == nil || rule.Validate(c.ctx, n.store, parent, b, true) == nil {
+		t.Fatal("signed startup block accepted")
+	}
+}

@@ -13,8 +13,8 @@ import (
 )
 
 const (
-	nsHeaders = "neighbor/headers/v3"
-	nsLists   = "neighbor/derived/v3"
+	nsHeaders = "neighbor/headers/v1"
+	nsLists   = "neighbor/derived/v1"
 	// maxCachedLists bounds the in-memory list cache in front of an archive.
 	maxCachedLists = 4096
 )

@@ -75,16 +75,16 @@ func TestTimeoutCertificateEncoding(t *testing.T) {
 	}
 }
 
-func TestConsensusV2AndProposer(t *testing.T) {
-	c := ConsensusV2{Height: 130, View: 1, MemberSet: [32]byte{9}}
+func TestConsensusV1AndProposer(t *testing.T) {
+	c := ConsensusV1{Height: 130, View: 1, MemberSet: [32]byte{9}}
 	enc := c.Encode()
-	if hex.EncodeToString(enc[:11]) != hex.EncodeToString([]byte("gck-poa/v2\x00")) || len(enc) != 59 {
+	if hex.EncodeToString(enc[:11]) != hex.EncodeToString([]byte("gck-poa/v1\x00")) || len(enc) != 59 {
 		t.Fatalf("encoding %x", enc)
 	}
-	if back, e := DecodeConsensusV2(enc); e != nil || !reflect.DeepEqual(back, c) {
+	if back, e := DecodeConsensusV1(enc); e != nil || !reflect.DeepEqual(back, c) {
 		t.Fatal("round trip", e)
 	}
-	if _, e := DecodeConsensusV2(enc[1:]); e == nil {
+	if _, e := DecodeConsensusV1(enc[1:]); e == nil {
 		t.Fatal("accepted a truncated encoding")
 	}
 	// v=0 matches the slot rotation (slot−1) mod n; each view shifts by one.

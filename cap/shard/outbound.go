@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"math/bits"
+	"slices"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 
@@ -33,7 +34,7 @@ const (
 )
 
 // TopologyBinaryTree uses one-based heap numbering. ID zero is single-chain only.
-const TopologyBinaryTree = "binary-tree/v2"
+const TopologyBinaryTree = "binary-tree/v1"
 
 // Adjacent reports whether two nonzero IDs share a parent-child edge.
 // Active membership is checked separately by the caller.
@@ -89,6 +90,8 @@ type Chain struct {
 	// Genesis is the shard's genesis block ID; required for the neighbors
 	// of Shard, whose first references may point at it.
 	Genesis core.ID
+	// ParentBlock is the parent chain's canonical block at Activation-K.
+	ParentBlock core.ID
 }
 
 // Clone copies mutable configuration and shares only frozen snapshots.
@@ -119,7 +122,8 @@ func (l *Layout) SameTopology(other *Layout) bool {
 	}
 	return maps.Equal(l.Chains, other.Chains)
 }
-func (l *Layout) Start(id uint64) uint64 { return l.table()[id].Activation }
+func (l *Layout) ParentBlock(id uint64) core.ID { return l.table()[id].ParentBlock }
+func (l *Layout) Start(id uint64) uint64        { return l.table()[id].Activation }
 
 // Activation returns the activation slot of shard id.
 func (l *Layout) Activation(id uint64) (uint64, bool) {
@@ -175,7 +179,7 @@ func (l *Layout) Validate() error {
 
 // Binding is the canonical encoding of the consensus part of the layout.
 func (l *Layout) Binding() []byte {
-	out := []byte("gochainkit/shard/layout/v5\x00" + TopologyBinaryTree + "\x00")
+	out := []byte("gochainkit/shard/layout/v1\x00" + TopologyBinaryTree + "\x00")
 	out = append(out, l.Platform[:]...)
 	out = binary.BigEndian.AppendUint32(out, HeaderVersion)
 	out = binary.BigEndian.AppendUint64(out, l.Shard)
@@ -236,14 +240,18 @@ func (l *Layout) Edge(slot uint64, d int) Edge {
 		return Edge{}
 	}
 	e := Edge{State: Early, Neighbor: n, Start: max(self, other)}
-	if slot-e.Start >= l.Delay {
+	if slot-e.Start >= l.Delay || d == Parent && slot-other >= l.Delay {
 		e.State, e.Target = Referencing, slot-l.Delay
 	}
 	e.Limit = l.limit(slot, d, n)
 	return e
 }
 
-// active reports whether shard i exists at slot.
+// FirstReference identifies references without a predecessor on this edge.
+func (l *Layout) FirstReference(d int, e Edge) bool {
+	return e.Target == e.Start && (d != Parent || l.Start(l.Shard) == 0)
+}
+
 func (l *Layout) active(i uint64, slot uint64) bool {
 	c, ok := l.table()[i]
 	return ok && i != 0 && c.Activation <= slot
@@ -335,10 +343,12 @@ func (p PreparedMessage) Unpack() (Envelope, Call) {
 
 type Block struct {
 	// Output is private to this execution, never shared by input cache entries.
-	Output *OutputBuilder
-	Layout *Layout
-	Slot   uint64
-	Inputs []PreparedMessage
+	Output         *OutputBuilder
+	Layout         *Layout
+	Slot           uint64
+	Inputs         []PreparedMessage
+	ParentSnapshot []byte
+	ParentRef      core.ID
 	// Producer is the member ID that signed the block, nil for an empty
 	// block (Empty) and for drafts that are not built yet; View is the
 	// header's view. Elections reward producers and count the slots an
@@ -359,9 +369,9 @@ type BlockContext interface {
 // Message envelope (cross-shard.md D9).
 
 // EnvelopeVersion identifies the execution context, not a wire field.
-const EnvelopeVersion = 5
+const EnvelopeVersion = 1
 
-const HeaderVersion = 3
+const HeaderVersion = 1
 
 // MaxPayload bounds the payload of any envelope.
 const MaxPayload = 1024
@@ -417,7 +427,7 @@ func (m Envelope) Validate() error {
 	return validateCall(m.Payload)
 }
 
-// WireMessage is invariant across hops. Layout v5 fixes the codec; platform
+// WireMessage is invariant across hops. Layout v1 fixes the codec; platform
 // comes from the chain and routing depends on the current sending shard.
 type WireMessage struct {
 	Origin   uint64
@@ -657,4 +667,41 @@ func WorstInbound(t map[uint64]Chain, pairs uint64, id uint64) uint64 {
 		}
 	}
 	return total
+}
+
+func (l *Layout) launchTable() map[uint64]Chain {
+	if l.snapshot != nil && l.snapshot.scheduled != nil {
+		return l.snapshot.scheduled
+	}
+	return l.table()
+}
+
+// LaunchSlot includes registrations still waiting for their genesis parent.
+func (l *Layout) LaunchSlot(id uint64) uint64 { return l.launchTable()[id].Activation }
+
+// Launches returns the ordered creation instructions committed at this
+// slot. The finalized registry fixes the route and schedule. Each hop
+// consumes the preceding hop's block through its mandatory parent link.
+func (l *Layout) Launches(slot uint64) []uint64 {
+	var ids []uint64
+	for id, c := range l.launchTable() {
+		if c.Activation == 0 || slot > c.Activation {
+			continue
+		}
+		at := c.Activation
+		for node := id >> 1; node != 0; node >>= 1 {
+			if node == l.Shard {
+				if slot == at {
+					ids = append(ids, id)
+				}
+				break
+			}
+			if at < l.Delay || at-slot < l.Delay {
+				break
+			}
+			at -= l.Delay
+		}
+	}
+	slices.Sort(ids)
+	return ids
 }

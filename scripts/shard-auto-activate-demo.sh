@@ -7,10 +7,10 @@
 #      every root node's GET /v1/shards/topology lists it only once its
 #      registering root block is final on that node (sampled throughout);
 #   2. member OFFLINE stops before the activation slot;
-#   3. `gochainkit-shard expand` only configures the new members, which
-#      start; the running nodes already execute CHILD on their expansion
+#   3. `gochainkit-shard expand` records the new listeners. The running
+#      nodes already execute CHILD on their expansion
 #      ports, and the gateway routes to it after its next refresh;
-#   4. CHILD produces from its activation slot; a PARENT -> CHILD transfer is
+#   4. CHILD starts with 2K mandatory empty blocks; a PARENT -> CHILD transfer is
 #      credited and tracked by the gateway; PARENT's links reference CHILD;
 #   5. OFFLINE restarts after the activation slot and catches up on both
 #      shards with the same topology;
@@ -202,18 +202,18 @@ NOW=$(height "$API")
 [ "$NOW" -lt "$ACT" ] || die "stopped after the activation slot ($NOW >= $ACT): raise EXTRA"
 pass "$OFFLINE stopped at root height $NOW < $ACT"
 
-echo; echo "== 3. configure and start only the new members"
+echo; echo "== 3. record expansion endpoints"
 "$SHARD" expand --network "$NETDIR/network.json" | tee "$R/expand.txt"
 for m in $ORIGINAL; do
 	[ "$m" = "$OFFLINE" ] && continue
 	[ "$(pid_of "$m")" = "$(cat "$R/pid-$m")" ] || die "$m restarted"
 done
-"$NET" start $(members_of "$CHILD")
-pass "expand wrote configs only for $(members_of "$CHILD"); running members untouched"
+pass "parent members retained their original processes"
 
 echo; echo "== 4. shard $CHILD activates at slot $ACT"
 wait_height "$API" $((ACT + 2 * (DELAY_SECONDS / 2) + 4)) $(( (ACT - NOW) * 3 + 90 ))
-for m in $(members_of "$CHILD"); do wait_height "$(api_of "$m")" 3 90; done
+CHILD_API=$(wait_served "$API" "$CHILD" 60)
+wait_height "$CHILD_API" 3 90
 for m in $ORIGINAL; do
 	[ "$m" = "$OFFLINE" ] && continue
 	u=$(wait_served "$(root_of "$m")" "$CHILD" 60)
@@ -223,7 +223,7 @@ for _ in $(seq 30); do curl -fsS "$GATEWAY/v1/shards/$CHILD/chain/head" >/dev/nu
 curl -fsS "$GATEWAY/v1/shards/$CHILD/chain/head" >"$R/gateway-child-head.json" || die "gateway has no route to shard $CHILD"
 # Parent links: PARENT's block at slot ACT+K references CHILD's genesis and
 # later ones CHILD's blocks (header NeighborRefs[Right]).
-python3 - "$PAPI" "$ACT" "$((DELAY_SECONDS / 2))" "$(height "$PAPI")" "$PARENT" "$(shard_api "$CHILD" 0)" "$CHILD" >"$R/links.txt" <<'PY' || die "shard $PARENT links to shard $CHILD"
+python3 - "$PAPI" "$ACT" "$((DELAY_SECONDS / 2))" "$(height "$PAPI")" "$PARENT" "$CHILD_API" "$CHILD" >"$R/links.txt" <<'PY' || die "shard $PARENT links to shard $CHILD"
 import json, sys, base64, urllib.request, shard_wire
 api, act, k, top, parent = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
 child_api, child = sys.argv[6:]
@@ -255,7 +255,7 @@ echo; echo "== 5. $OFFLINE restarts after the activation slot"
 OAPI=$(api_of "$OFFLINE")
 wait_height "$OAPI" "$(height "$API")" 180
 OU=$(wait_served "$(root_of "$OFFLINE")" "$CHILD" 180)
-wait_height "$OU" "$(( $(height "$(api_of "$(members_of "$CHILD" | cut -d' ' -f1)")") - 2 ))" 180
+wait_height "$OU" "$(( $(height "$CHILD_API") - 2 ))" 180
 pass "$OFFLINE caught up on root ($(height "$OAPI")) and adopted shard $CHILD after restart (height $(height "$OU") at $OU)"
 
 if [ "$SECOND" = 1 ]; then
@@ -263,9 +263,8 @@ if [ "$SECOND" = 1 ]; then
 	"$SHARD" create --network "$NETDIR/network.json" --parent "$CHILD" --right --account 1 --extra-slots "$EXTRA" | tee "$R/create2.txt"
 	ACT2=$(sed -n 's/.*activation slot \([0-9]*\).*/\1/p' "$R/create2.txt" | head -1)
 	"$SHARD" expand --network "$NETDIR/network.json" | tee "$R/expand2.txt"
-	"$NET" start $(members_of "$GRANDCHILD")
 	wait_height "$API" $((ACT2 + 2 * (DELAY_SECONDS / 2) + 4)) $(( PUBLICITY * 3 + EXTRA * 3 + 120 ))
-	for m in $(members_of "$GRANDCHILD"); do wait_height "$(api_of "$m")" 3 90; done
+	wait_height "$(wait_served "$API" "$GRANDCHILD" 60)" 3 90
 	for m in $ORIGINAL; do
 		u=$(wait_served "$(root_of "$m")" "$GRANDCHILD" 60)
 		echo "$m serves shard $GRANDCHILD at $u (height $(height "$u"))"

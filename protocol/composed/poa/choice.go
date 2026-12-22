@@ -193,8 +193,8 @@ func NewChoice(_ ChoiceConfig, d ChoiceDeps) (*Choice, error) {
 	if capability.IsNil(d.Members) || capability.IsNil(d.Verifier) || d.Members.Identity() == "" {
 		return nil, fmt.Errorf("PoA choice: members and verifier required")
 	}
-	h := sha256.Sum256(append([]byte("gochainkit/poa/finality-choice/v3\x00"), []byte(d.Members.Identity())...))
-	return &Choice{deps: d, id: "justified-view-height-signed-id/authority-finality/v3/" + hex.EncodeToString(h[:]), certs: map[string]map[string]Certificate{}}, nil
+	h := sha256.Sum256(append([]byte("gochainkit/poa/finality-choice/v1\x00"), []byte(d.Members.Identity())...))
+	return &Choice{deps: d, id: "justified-view-height-signed-id/authority-finality/v1/" + hex.EncodeToString(h[:]), certs: map[string]map[string]Certificate{}}, nil
 }
 
 func (c *Choice) ID() string { return c.id }
@@ -248,7 +248,7 @@ func (c *Choice) Score(ctx context.Context, _ core.ChainStore, b composed.Envelo
 	}
 	var f Finality
 	var e error
-	if b.Header.Version != composed.ShardHeaderVersion {
+	if b.Header.Type != composed.ShardBlockType {
 		f, e = HeaderFinality(b)
 		if e != nil {
 			return nil, e
@@ -265,7 +265,7 @@ func (c *Choice) Score(ctx context.Context, _ core.ChainStore, b composed.Envelo
 			signed++
 		}
 	}
-	if b.Header.Version == composed.ShardHeaderVersion {
+	if b.Header.Type == composed.ShardBlockType {
 		c.confirmations.observe(b)
 	}
 	return encodeScore(f.Justified.Height, b.Header.View, b.Header.Height, signed), nil
@@ -305,7 +305,7 @@ func (c *Choice) Finalized(ctx context.Context, _ core.ChainStore, b composed.En
 	if e := ctx.Err(); e != nil {
 		return "", e
 	}
-	if b.Header.Height == 0 || b.Header.Version == composed.ShardHeaderVersion {
+	if b.Header.Height == 0 || b.Header.Type == composed.ShardBlockType {
 		return "", nil
 	}
 	f, e := HeaderFinality(b)

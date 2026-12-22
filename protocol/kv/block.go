@@ -40,7 +40,7 @@ func ReceiptRoot(receipts []Receipt) Hash {
 // and consensus validation of state/receipts remain the caller's responsibility.
 func (b Block) ID() (Hash, error) {
 	h := b.Header
-	if (h.Version != 1 && h.Version != 2) || h.ChainID == "" || len(h.ChainID) > MaxChainIDBytes {
+	if h.Version != 1 || (h.StateScheme != 1 && h.StateScheme != 2) || h.ChainID == "" || len(h.ChainID) > MaxChainIDBytes {
 		return Hash{}, errors.New("invalid block header")
 	}
 	root, err := TransactionRoot(b.Transactions)
@@ -53,6 +53,7 @@ func (b Block) ID() (Hash, error) {
 	var out bytes.Buffer
 	out.WriteString("gochainkit/block/v1\x00")
 	_ = binary.Write(&out, binary.BigEndian, h.Version)
+	out.WriteByte(h.StateScheme)
 	field(&out, []byte(h.ChainID))
 	_ = binary.Write(&out, binary.BigEndian, h.Height)
 	out.Write(h.Parent[:])

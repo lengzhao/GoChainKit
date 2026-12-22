@@ -1,6 +1,6 @@
-# 分片账户钱包（分片 07，账户 v10）
+# 分片账户钱包（分片 07，账户 v1）
 
-`gochainkit-wallet account` 是分片平台的账户钱包。使用[账户交易 v10](data-structures.md)。每个分片都是独立的链，同一密钥在每条链上各有一个独立账户，余额、nonce 和合约状态互不相干。
+`gochainkit-wallet account` 是分片平台的账户钱包。使用[账户交易 v1](data-structures.md)。每个分片都是独立的链，同一密钥在每条链上各有一个独立账户，余额、nonce 和合约状态互不相干。
 
 - 每笔交易都由用户显式指定执行链（`--shard`），跨片转账另外指定目的链（`--dst-shard`）。
 - 费用按执行链的费表报价。
@@ -20,7 +20,7 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 ## 安全约束
 
 - **私钥不离开钱包**：密钥保存在加密 keystore 中，口令通过 `GOCHAINKIT_KEYSTORE_PASSWORD` 提供。签名经 `keystore/signer` 完成：每次签名时临时解密，签完即清除。CLI 不提供导出私钥的命令，输出中也不含私钥。
-- **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "10"}`（v4 起金额为 uint128 带引号十进制）。签名覆盖 `Shard`、`DstShard`、`Amount` 和费用、授权上限。签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，链都会拒绝。
+- **签名域**：`Domain{Chain: ShardChainID(--shard), Purpose: "account/tx", Version: "1"}`（金额为 uint128 带引号十进制）。签名覆盖 `Shard`、`DstShard`、`Amount` 和费用、授权上限。签名后修改任一片号、删除 `Shard`，或用其他链的 ID 签名，链都会拒绝。
 - **片号必须显式给出**：`balance`、`fees`、`transfer`、`deploy`、`call`、`receipt` 缺少 `--shard` 时直接报错，从不默认为 0；超出平台范围的片号同样报错。
 - 不给 `--dst-shard` 就是链内转账。跨片转账必须指定相邻目的片，例如 `--shard 1 --dst-shard 2`。分片编号使用 uint64，从 1 开始，0 专用于纯单链。
 - **非法片号提前拒绝**：显式负值（如 `--shard -1`、`--dst-shard -2`）一律拒绝，`deploy`、`call` 带 `--dst-shard` 也拒绝。这些检查都在任何请求、签名或广播之前完成。`--dst-shard` 必须不同于 `--shard`，目的地址可以是自己。

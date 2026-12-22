@@ -48,6 +48,11 @@ func NewComposed(c ComposedConfig, d ComposedDeps) (core.Protocol, error) {
 	if d.Topology != nil && cfg.Shard == nil {
 		return nil, fmt.Errorf("a dynamic topology needs a shard layout")
 	}
+	if cfg.Shard != nil && cfg.Shard.Start(cfg.Shard.Shard) > 0 {
+		if _, ok := d.References.(ParentHeaderSource); !ok {
+			return nil, fmt.Errorf("dynamic shard startup requires verified parent headers")
+		}
+	}
 	cfg.References, cfg.Topology = d.References, d.Topology
 	// Preserve the capabilities of the outer rule, including a wrapper.
 	if work, ok := d.Rule.(WorkRule); ok {

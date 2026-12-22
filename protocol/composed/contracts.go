@@ -11,7 +11,17 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
+// BlockType selects the header and body format independently of its version.
+type BlockType uint8
+
+const (
+	GenericBlockType     BlockType = 0
+	ShardBlockType       BlockType = 1
+	GenericHeaderVersion           = 1
+)
+
 type Header struct {
+	Type                                      BlockType
 	Version                                   uint32
 	Binding                                   []byte
 	Parent                                    []byte

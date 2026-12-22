@@ -218,7 +218,7 @@ func auditChain(ctx context.Context, genesis []valcap.Member, ids []core.ID, blo
 	sets := [][]valcap.Member{genesis}
 	setIDs := [][32]byte{[32]byte([]byte(shardcap.SetID(genesis)))}
 	a := &chainAudit{Sets: []*setInfo{{ID: shortID(setIDs[0][:]), Members: memberIDs(genesis), From: 1}}, setAt: []int{0}}
-	if blocks[0].Header.Version != composed.ShardHeaderVersion {
+	if blocks[0].Header.Type != composed.ShardBlockType {
 		return a, fmt.Errorf("expected shard genesis")
 	}
 	a.finalAt = []poa.Finality{{Finalized: poa.Checkpoint{ID: []byte(ids[0])}}}
@@ -229,7 +229,7 @@ func auditChain(ctx context.Context, genesis []valcap.Member, ids []core.ID, blo
 		fail := func(f string, x ...any) (*chainAudit, error) {
 			return a, fmt.Errorf("height %d: %s", h, fmt.Sprintf(f, x...))
 		}
-		if b.Header.Version != composed.ShardHeaderVersion {
+		if b.Header.Type != composed.ShardBlockType {
 			return fail("expected shard header")
 		}
 		if b.Header.Height != uint64(h) || !bytes.Equal(b.Header.Parent, []byte(ids[h-1])) {

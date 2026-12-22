@@ -159,7 +159,7 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 		endpoints[fmt.Sprint(j)] = ep.API
 		// The member signs its own shard (a candidate once elected) and
 		// any other shard whose genesis set lists it.
-		if sj, _ := mf.Shard(j); j == id || sj != nil && listed(sj, member) {
+		if sj, _ := mf.Shard(j); j == id || sj != nil && (listed(sj, member) || !sj.Initial() && Governed(mf)) {
 			signer = member
 		}
 		pre := ShardPrefix(j)
@@ -180,7 +180,7 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 	}
 	root := ShardPrefix(1)
 	p["shard-registry"] = plugin(plan.profile.Plugins.Registry, nil, nil)
-	p["expander"] = plugin(plan.profile.Plugins.Expander, map[string]any{"directory": n.Directory, "endpoints": endpoints, "expand": n.Expand},
+	p["expander"] = plugin(plan.profile.Plugins.Expander, map[string]any{"member": member, "directory": n.Directory, "endpoints": endpoints, "expand": n.Expand},
 		m("registry", "shard-registry", "topology", "topology", "root", root+"ledger", "protocol", root+"protocol", "hub", "neighbor-hub"))
 	rootAPI := p[root+"api"].(map[string]any)["deps"].(map[string]any)
 	rootAPI["modules"] = append(rootAPI["modules"].([]string), "expander")

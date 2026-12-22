@@ -105,7 +105,6 @@ func (f *growFixture) create(slot, parent uint64, right bool, activation uint64)
 	if e != nil {
 		return 0, e
 	}
-	req.Members = []shardcap.ShardMember{{ID: fmt.Sprint("n", id), Key: bytes.Repeat([]byte{byte(id) + 100}, 32)}}
 	raw := account.Transaction{MaxFee: assetcap.Units(uint64(4 + len(req.Members))), Shard: account.ShardID(1), Nonce: f.nonce + 1, Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: id, Activation: activation, Members: req.Members, Burn: f.mf.Management.CreateFee})}
 	if v, ok := raw.Native(); ok {
 		raw.Allowance = v.Principal()
@@ -133,10 +132,7 @@ func (f *growFixture) create(slot, parent uint64, right bool, activation uint64)
 
 func (f *growFixture) adopt() *shard.Manifest {
 	f.t.Helper()
-	regs, e := system.ReadRegistrations(context.Background(), modeltest.Reader(f.state))
-	if e != nil {
-		f.t.Fatal(e)
-	}
+	regs := registrations(f.t, f.state)
 	grown, e := shard.Adopt(f.mf, regs)
 	if e != nil {
 		f.t.Fatal(e)
@@ -175,12 +171,12 @@ func checkGrowth(t *testing.T, governed bool) {
 	}
 	oldTx, _ := account.Wrap(old, shard2.Chain())
 
-	const a6 = 200
+	a6 := uint64(200) + f.mf.Delay()
 	if id, e := f.create(100, 3, false, a6); e != nil || id != 6 {
 		t.Fatalf("create 6: %d %v", id, e)
 	}
 	// 13 is the right child of 6: allowed once 6 is active.
-	if _, e = f.create(a6-1, 6, true, 400); e == nil || !strings.Contains(e.Error(), "not active") {
+	if _, e = f.create(199, 6, true, 400); e == nil || !strings.Contains(e.Error(), "not active") {
 		t.Fatalf("child of an inactive parent: %v", e)
 	}
 	if id, e := f.create(a6, 6, true, a6+100); e != nil || id != 13 {
@@ -223,7 +219,7 @@ func checkGrowth(t *testing.T, governed bool) {
 	if s, _ := l6.Slot(0); s != a6 {
 		t.Fatalf("shard 6 height 0 at slot %d", s)
 	}
-	if gt, _ := grown.ChainGenesisTime(mustShard(t, grown, 6)); gt != grown.GenesisTime+a6*grown.SlotSeconds {
+	if gt, _ := grown.ChainGenesisTime(mustShard(t, grown, 6)); gt != grown.GenesisTime+int64(a6)*grown.SlotSeconds {
 		t.Fatal("shard 6 genesis time")
 	}
 	k := grown.Delay()
@@ -235,7 +231,7 @@ func checkGrowth(t *testing.T, governed bool) {
 	if e := l3.Edge(a6+k, shardcap.Left); e.Target != a6 || l3.Genesis(6) != l6.Genesis(6) || l3.Genesis(6) == "" {
 		t.Fatal("first reference of 3 must be 6's genesis")
 	}
-	if e := l13.Edge(a6+100, shardcap.Parent); e.State != shardcap.Early || e.Neighbor != 6 {
+	if e := l13.Edge(l13.Start(13), shardcap.Parent); e.State != shardcap.Referencing || e.Neighbor != 6 {
 		t.Fatalf("13→6 %+v", e)
 	}
 	// Node graphs build for the new chains and the parent's graph gains the
@@ -282,7 +278,7 @@ func checkGrowth(t *testing.T, governed bool) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if env, err := composed.DecodeNeighbor(g6.Neighbor); err != nil || env.ID() != l3.Genesis(6) || g6.Timestamp != grown.GenesisTime+a6*grown.SlotSeconds {
+	if env, err := composed.DecodeNeighbor(g6.Neighbor); err != nil || env.ID() != l3.Genesis(6) || g6.Timestamp != grown.GenesisTime+int64(a6)*grown.SlotSeconds {
 		t.Fatal("shard 6 genesis")
 	}
 }
@@ -297,7 +293,7 @@ func TestAdoptRules(t *testing.T) {
 	if _, e := f.create(100, 2, true, 300); e != nil {
 		t.Fatal(e)
 	}
-	regs, _ := system.ReadRegistrations(context.Background(), modeltest.Reader(f.state))
+	regs := registrations(t, f.state)
 	grown, e := shard.Adopt(f.mf, regs)
 	if e != nil {
 		t.Fatal(e)

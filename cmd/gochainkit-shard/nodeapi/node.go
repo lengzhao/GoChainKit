@@ -32,7 +32,7 @@ func DecodeHeader(id string, data []byte) (Header, error) {
 		return Header{}, e
 	}
 	h := env.Header
-	if h.Version != composed.ShardHeaderVersion {
+	if h.Type != composed.ShardBlockType {
 		return Header{}, fmt.Errorf("expected shard header")
 	}
 	return Header{ID: id, Height: h.Height, Parent: hex.EncodeToString(h.Parent), Timestamp: h.Timestamp, Producer: string(h.Producer), StateRoot: hex.EncodeToString(h.StateRoot), Empty: composed.IsEmpty(env), Signed: len(env.Proof) > 0}, nil

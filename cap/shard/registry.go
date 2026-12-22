@@ -25,4 +25,6 @@ type Registration struct {
 	// Slot is the root slot of the registering block; Tx its transaction.
 	Slot uint64
 	Tx   []byte
+	// ParentBlock is resolved by full nodes after registration, never by the applicant.
+	ParentBlock []byte `json:",omitempty" cbor:",omitempty"`
 }

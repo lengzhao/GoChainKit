@@ -20,7 +20,7 @@ Transition 返回 Writes、Deletes、Receipts 与模型自定 Effects。Apply �
 
 ## 当前参考实现
 
-- model/account 使用账户模型 v13、[账户交易 v10](sharding/data-structures.md) 和统一 CBOR 回执。签名域为 `{Chain: 链创世绑定, Purpose: account/tx, Version: 10}`。交易 ID 也绑定链。系统、Go 扩展和 VM 使用相同的合约地址、方法名与参数结构。
+- model/account 使用账户模型 v1、[账户交易 v1](sharding/data-structures.md) 和统一 CBOR 回执。签名域为 `{Chain: 链创世绑定, Purpose: account/tx, Version: 1}`。交易 ID 也绑定链。系统、Go 扩展和 VM 使用相同的合约地址、方法名与参数结构。
 - model/utxo：全输入签名、花费授权、输出金额与守恒、手续费、显式消费、确定性删除及同批交易依赖；缺失输入暂缓，已知同批双花拒绝。
 
 两者都是具体资产模型，不代表框架要求所有交易都是支付，或金额必须使用同一种类型。交易包装不可变；返回对象和状态变更均由调用方持有。

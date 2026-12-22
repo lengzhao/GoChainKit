@@ -14,7 +14,7 @@ func TestBlockCommitments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := Block{Header: BlockHeader{Version: 1, ChainID: "dev", Height: 1, TransactionRoot: root}, Transactions: []Transaction{tx}}
+	b := Block{Header: BlockHeader{StateScheme: 1, Version: 1, ChainID: "dev", Height: 1, TransactionRoot: root}, Transactions: []Transaction{tx}}
 	first, err := b.ID()
 	if err != nil {
 		t.Fatal(err)

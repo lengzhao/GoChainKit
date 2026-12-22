@@ -2,6 +2,7 @@ package composed
 
 import (
 	"bytes"
+	"encoding/json"
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
@@ -15,7 +16,7 @@ func TestWireVariants(t *testing.T) {
 		extraHeader, extraBody string
 	}{
 		{"generic", Header{Version: 1, Height: 42, View: 3, Timeout: []byte{4}, Finality: []byte{5}}, "ChainID", "Signature"},
-		{"shard", Header{Version: ShardHeaderVersion, Height: 42, Producer: []byte{0, 0}, Consensus: []byte{9}}, "Binding", "Proof"},
+		{"shard", Header{Type: ShardBlockType, Version: ShardHeaderVersion, Height: 42, Producer: []byte{0, 0}, Consensus: []byte{9}}, "Binding", "Proof"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := tc.h
@@ -70,11 +71,52 @@ func TestWireReferenceAndShardIsolation(t *testing.T) {
 	if err = wirecodec.Unmarshal(raw, &got); err != nil || len(got.References) != 1 || got.Transactions != nil {
 		t.Fatal("reference body lost", err)
 	}
-	mixed, err := wirecodec.Marshal(genericEnvelope{Header: Header{Version: ShardHeaderVersion}, References: refs})
+	mixed, err := wirecodec.Marshal(genericEnvelope{Header: Header{Type: ShardBlockType, Version: ShardHeaderVersion}, References: refs})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if wirecodec.Unmarshal(mixed, &got) == nil {
 		t.Fatal("accepted shard with references")
+	}
+}
+
+func TestBlockFormatV1(t *testing.T) {
+	for _, kind := range []BlockType{GenericBlockType, ShardBlockType} {
+		h := Header{Type: kind, Version: 1, Binding: make([]byte, 32)}
+		raw, err := wirecodec.Marshal(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		enc, err := json.Marshal(h)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var decoded Header
+		if err = json.Unmarshal(enc, &decoded); err != nil || decoded.Type != kind || decoded.Version != 1 {
+			t.Fatalf("json round trip: %v", err)
+		}
+		for key, bad := range map[string]int{"Type": 99, "Version": 2} {
+			if wirecodec.Unmarshal(wiretest.Edit(t, raw, bad, key), &decoded) == nil {
+				t.Fatalf("accepted invalid CBOR %s", key)
+			}
+			var fields map[string]any
+			if err = json.Unmarshal(enc, &fields); err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range []any{bad, nil} {
+				if value == nil {
+					delete(fields, key)
+				} else {
+					fields[key] = value
+				}
+				data, err := json.Marshal(fields)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if json.Unmarshal(data, &decoded) == nil {
+					t.Fatalf("accepted invalid JSON %s=%v", key, value)
+				}
+			}
+		}
 	}
 }

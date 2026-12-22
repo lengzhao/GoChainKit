@@ -178,9 +178,9 @@ func New(c Config) (*Engine, error) {
 	return &Engine{c.Network, append([]assetcap.Allocation(nil), c.Allocations...), id, c.CoinbaseMaturity}, nil
 }
 func (e *Engine) Protocol() core.ProtocolDescriptor {
-	version := "3/owner-index"
+	version := "1/owner-index"
 	if e.maturity != 0 {
-		version = fmt.Sprintf("3/owner-index/maturity/%d", e.maturity)
+		version = fmt.Sprintf("1/owner-index/maturity/%d", e.maturity)
 	}
 	return core.ProtocolDescriptor{Name: "utxo", Version: version, Network: e.network}
 }

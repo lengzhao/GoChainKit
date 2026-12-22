@@ -12,10 +12,10 @@
 
 ### 出块密钥同意书
 
-出块密钥按自己的签名套件（与账户相同的 ed25519/gck-domain-v1）签名，签名域为 `CandidateDomain(chain)`，即 `{Chain: 付款片创世绑定, Purpose: "account/candidate", Version: "2"}`。签名内容为：
+出块密钥按自己的签名套件（与账户相同的 ed25519/gck-domain-v1）签名，签名域为 `CandidateDomain(chain)`，即 `{Chain: 付款片创世绑定, Purpose: "account/candidate", Version: "1"}`。签名内容为：
 
 ```
-"gochainkit/candidate/v2\0" ‖ 付款片(u64 BE) ‖ 目标片(u64 BE) ‖ 账户地址(32 B) ‖ nonce(u64 BE) ‖ AppendMembers([成员 ID, 密钥套件, 公钥])
+"gochainkit/candidate/v1\0" ‖ 付款片(u64 BE) ‖ 目标片(u64 BE) ‖ 账户地址(32 B) ‖ nonce(u64 BE) ‖ AppendMembers([成员 ID, 密钥套件, 公钥])
 ```
 
 - 链和分片：Chain 绑定平台与分片的创世，跨片、跨平台重放不能通过验证；本片注册时两个分片编号相同。修改目标片需要重新签名。
@@ -78,9 +78,9 @@ gochainkit-wallet account candidate --api "$GATEWAY" --keystore "$WALLET" --key 
 
 本变更不向后兼容，与 GoChainKit 的一贯做法相同：
 
-- 选举协议标识升级为 `+election/v5/…`，进入创世绑定，新旧节点无法组成同一网络；
-- 登记同意书升级到 v2，旧钱包签出的登记交易会被拒绝；
-- 当前使用 [Election 原生合约](system-contracts.md) 的 Call，账户交易 ID 前缀为 tx/v10，账户签名域版本为 10。
+- 选举协议标识升级为 `+election/v1/…`，进入创世绑定，新旧节点无法组成同一网络；
+- 登记同意书使用 v1，旧钱包签出的登记交易会被拒绝；
+- 当前使用 [Election 原生合约](system-contracts.md) 的 Call，账户交易 ID 前缀为 tx/v1，账户签名域版本为 1。
 - 现有网络需要重新初始化才能启用。
 
 ## 实时排名与候补

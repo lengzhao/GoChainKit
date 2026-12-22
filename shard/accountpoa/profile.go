@@ -41,7 +41,7 @@ func ChainConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
 	pid := mf.PlatformID()
 	c := &account.ShardConfig{Platform: pid[:], ID: id}
 	if id == system.RootShard {
-		mg := &system.Management{Governor: assetcap.Address(mf.Management.Governor), CreateFee: mf.Management.CreateFee, PublicitySlots: mf.Management.PublicitySlots, Members: len(mf.Shards[0].Members),
+		mg := &system.Management{LastSlot: uint64((1<<63 - 1 - mf.GenesisTime) / mf.SlotSeconds), Governor: assetcap.Address(mf.Management.Governor), CreateFee: mf.Management.CreateFee, PublicitySlots: mf.Management.PublicitySlots, Members: len(mf.Shards[0].Members),
 			PairMessages: uint64(mf.Limits.PairMessages), MaxInbound: uint64(mf.Limits.MaxInboundMessages), MaxShards: shard.MaxShards, Initial: map[uint64]uint64{}}
 		for _, s := range mf.Shards {
 			if !s.Initial() {
@@ -68,7 +68,7 @@ func ChainConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
 // membersPlugin is the PoA membership a shard node assembles: governed by
 // chain state under term elections, else the static genesis set.
 func membersPlugin(g shard.GraphScope, mf *shard.Manifest, s *shard.Shard) map[string]any {
-	if shard.Governed(mf) {
+	if shard.Governed(mf) || !s.Initial() {
 		return g.Plugin("protocol/composed/poa/governed-members", map[string]any{"members": s.Validators()}, nil)
 	}
 	return g.Plugin("protocol/composed/poa/members", map[string]any{"members": s.Validators()}, nil)
@@ -76,7 +76,7 @@ func membersPlugin(g shard.GraphScope, mf *shard.Manifest, s *shard.Shard) map[s
 
 // membersProvider builds the provider membersPlugin configures.
 func membersProvider(mf *shard.Manifest, s *shard.Shard) (valcap.Provider, error) {
-	if shard.Governed(mf) {
+	if shard.Governed(mf) || !s.Initial() {
 		return poa.NewGoverned(poa.GovernedConfig{Members: s.Validators()})
 	}
 	return poa.NewMembers(poa.MembersConfig{Members: s.Validators()})
@@ -115,7 +115,11 @@ func chainSettings(mf *shard.Manifest, s *shard.Shard) (account.Config, poa.Conf
 	if e != nil {
 		return account.Config{}, poa.Config{}, e
 	}
-	return account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Shard: ChainConfig(mf, s.ID), Fees: ModelFees(s)}, poa.Config{GenesisTime: gt, SlotSeconds: mf.SlotSeconds, EmptyBlocks: true}, nil
+	var startup uint64
+	if !s.Initial() {
+		startup = 2 * mf.Delay()
+	}
+	return account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Shard: ChainConfig(mf, s.ID), Fees: ModelFees(s)}, poa.Config{GenesisTime: gt, SlotSeconds: mf.SlotSeconds, EmptyBlocks: true, Startup: startup}, nil
 }
 
 func openAccountGenesis(mf *shard.Manifest) (shard.GenesisBuilder, func(), error) {
@@ -179,7 +183,7 @@ func configureAccountChain(g shard.GraphScope, p map[string]any, mf *shard.Manif
 	gt, network := rc.GenesisTime, modelCfg.Network
 
 	p["members"] = membersPlugin(g, mf, s)
-	p["rule"] = g.Plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": gt, "slotSeconds": rc.SlotSeconds, "emptyBlocks": rc.EmptyBlocks, "evidenceFile": filepath.Join(dir, "block-evidence.cborseq")}, map[string]string{"members": "members", "verifier": "verifier"})
+	p["rule"] = g.Plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": gt, "slotSeconds": rc.SlotSeconds, "emptyBlocks": rc.EmptyBlocks, "startup": rc.Startup, "evidenceFile": filepath.Join(dir, "block-evidence.cborseq")}, map[string]string{"members": "members", "verifier": "verifier"})
 	p["choice"] = g.Plugin("protocol/composed/poa/choice", nil, map[string]string{"members": "members", "verifier": "verifier"})
 	p["protocol"] = g.Plugin("protocol/composed", map[string]any{"network": network, "genesisTime": gt, "producer": hex.EncodeToString([]byte(member)), "stateCommitment": mf.StateCommitment}, map[string]string{"model": "model", "rule": "rule", "choice": "choice"})
 	// Signing is separate from verification: only the shard's own members
@@ -199,7 +203,7 @@ func configureAccountChain(g shard.GraphScope, p map[string]any, mf *shard.Manif
 	// governed members read the state after each block's parent from the
 	// ledger, which itself depends on the protocol: a node resource binds
 	// them once both exist.
-	if shard.Governed(mf) {
+	if shard.Governed(mf) || !s.Initial() {
 		p["members-binding"] = g.Plugin("protocol/composed/poa/members-binding", nil, map[string]string{"members": "members", "ledger": "ledger"})
 		node := p["node"].(map[string]any)["deps"].(map[string]any)
 		node["resources"] = append([]string{g.Name("members-binding")}, node["resources"].([]string)...)

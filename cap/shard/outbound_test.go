@@ -155,7 +155,11 @@ func TestActivationWindow(t *testing.T) {
 	}{{e - 1, Absent, 0}, {e, Early, 0}, {e + k - 1, Early, 0}, {e + k, Referencing, e}, {e + k + 1, Referencing, e + 1}, {e + 2*k, Referencing, e + k}}
 	for _, c := range cases {
 		down, up := grown.Edge(c.slot, Left), child.Edge(c.slot, Parent)
-		if down.State != c.state || up.State != c.state || c.state == Referencing && (down.Target != c.target || up.Target != c.target) {
+		wantUp := c.state
+		if c.slot >= e {
+			wantUp = Referencing
+		}
+		if down.State != c.state || up.State != wantUp || c.state == Referencing && down.Target != c.target || wantUp == Referencing && up.Target != c.slot-k {
 			t.Fatalf("slot %d: parent side %+v, child side %+v", c.slot, down, up)
 		}
 		if c.state != Absent && (down.Neighbor != 8 || up.Neighbor != 4 || down.Start != e || up.Start != e) {
@@ -356,5 +360,20 @@ func TestFrozenTopologyAndOutput(t *testing.T) {
 	}
 	if _, err := out.Append(l, 1, m); err == nil || len(out.Lists[Left]) != 2 {
 		t.Fatal("exceeded quota")
+	}
+}
+
+func TestLaunchRoute(t *testing.T) {
+	l := Layout{Delay: 3, Chains: map[uint64]Chain{1: {}, 2: {}, 3: {}, 7: {Activation: 100}, 14: {Activation: 130}, 15: {Activation: 130}}}
+	for _, step := range []struct{ node, slot uint64 }{{1, 124}, {3, 127}, {7, 130}} {
+		l.Shard = step.node
+		got := l.Launches(step.slot)
+		if len(got) != 2 || got[0] != 14 || got[1] != 15 || len(l.Launches(step.slot-1)) != 0 || len(l.Launches(step.slot+1)) != 0 {
+			t.Fatalf("%+v: %v", step, got)
+		}
+	}
+	l.Shard = 2
+	if len(l.Launches(127)) != 0 {
+		t.Fatal("sibling received launch")
 	}
 }

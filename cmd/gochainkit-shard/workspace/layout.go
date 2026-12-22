@@ -51,7 +51,7 @@ type NodeLayout struct {
 	Directory string `json:"directory"`
 	Config    string `json:"config"`
 	// Verify is the node's verification mode; Follow lists where a full
-	// node serves the shards it executes without signing.
+	// node serves the other shards it executes, including inherited signing duties.
 	Verify string         `json:"verify,omitempty"`
 	Follow []FollowLayout `json:"follow,omitempty"`
 	// Expand holds a full node's expansion bases (P2P multiaddr, API URL).
@@ -72,4 +72,27 @@ func (l *Layout) Shard(id uint64) *ShardLayout {
 		}
 	}
 	return nil
+}
+
+// APIs includes expansion listeners when a shard has no dedicated processes.
+func (l *Layout) APIs(id uint64) []string {
+	var urls []string
+	if s := l.Shard(id); s != nil {
+		for _, n := range s.Nodes {
+			urls = append(urls, n.API)
+		}
+	}
+	if len(urls) > 0 {
+		return urls
+	}
+	for _, s := range l.Shards {
+		for _, n := range s.Nodes {
+			for _, f := range n.Follow {
+				if f.Shard == id {
+					urls = append(urls, f.API)
+				}
+			}
+		}
+	}
+	return urls
 }

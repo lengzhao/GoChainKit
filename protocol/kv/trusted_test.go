@@ -22,7 +22,7 @@ func badSignatureBlock(t *testing.T, chain string) ([]byte, []byte, Block) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := Block{Header: BlockHeader{Version: 1, ChainID: chain, TransactionRoot: root}, Transactions: []Transaction{tx}}
+	b := Block{Header: BlockHeader{StateScheme: 1, Version: 1, ChainID: chain, TransactionRoot: root}, Transactions: []Transaction{tx}}
 	data, _ := wirecodec.Marshal(b)
 	txData, _ := wirecodec.Marshal(tx)
 	return data, txData, b

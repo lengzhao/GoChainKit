@@ -94,7 +94,7 @@ func NewTopology(c TopologyConfig, _ struct{}) (*Topology, error) {
 		return nil, e
 	}
 	t.specs = t.plan.specs()
-	t.snapshot = shardcap.NewTopologySnapshot(t.plan.base.Chains)
+	t.snapshot = shardcap.NewTopologySnapshot(t.plan.base.Chains).WithScheduled(t.regs)
 	return t, nil
 }
 
@@ -174,7 +174,11 @@ func (t *Topology) platformPlan() *PlatformPlan {
 func (t *Topology) Registrations() []shardcap.Registration {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
-	return slices.Clone(t.regs)
+	regs := slices.Clone(t.regs)
+	for i := range regs {
+		regs[i].ParentBlock = bytes.Clone(regs[i].ParentBlock)
+	}
+	return regs
 }
 
 // Ordinal is shard id's position in registration order, from 0; false for
@@ -187,7 +191,8 @@ func (t *Topology) Ordinal(id uint64) (int, bool) {
 }
 
 // Advance adopts regs, the complete registry in the state of the root block
-// finalized at slot final, and moves the horizon to final + publicity. The
+// finalized at slot final, and moves the horizon up to final + publicity,
+// capped before the first unresolved genesis. The
 // registry only grows; a registration that contradicts an adopted one, or a
 // configured shard the finalized root does not list by the time the horizon
 // reaches its activation, is an error and leaves
@@ -199,11 +204,29 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 	mf := plan.mf
 	t.mu.RUnlock()
 	next := horizon(final, t.publicity)
+	// A confirmed registration schedules relays immediately, even while
+	// its parent block is still in the future. No shard crosses H before
+	// the anchored genesis and the neighbor watchers are ready.
+	for _, r := range regs {
+		if !mf.Has(r.ID) && len(r.ParentBlock) == 0 {
+			if r.Activation <= oldHorizon {
+				return nil, fmt.Errorf("missing parent block for shard %d inside published horizon", r.ID)
+			}
+			next = min(next, r.Activation-1)
+		}
+	}
 	grown, e := AdoptThrough(mf, regs, max(next, oldHorizon))
 	if e != nil {
 		return nil, e
 	}
 	ordered := slices.Clone(regs)
+	// Raw registry reads omit the locally resolved parent. Keep the anchor
+	// in the checkpoint even when no new genesis was built this round.
+	for i, r := range ordered {
+		if s, err := grown.Shard(r.ID); err == nil {
+			ordered[i].ParentBlock = bytes.Clone(s.ParentBlock)
+		}
+	}
 	slices.SortFunc(ordered, func(a, b shardcap.Registration) int {
 		return cmp.Or(cmp.Compare(a.Slot, b.Slot), cmp.Compare(a.ID, b.ID))
 	})
@@ -249,8 +272,8 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 	// the horizon admits their activation slots.
 	t.mu.Lock()
 	t.plan, t.regs, t.specs = plan, ordered, specs
-	if len(added) > 0 {
-		t.snapshot = shardcap.NewTopologySnapshot(t.plan.base.Chains)
+	if len(added) > 0 || len(ordered) != len(old) {
+		t.snapshot = shardcap.NewTopologySnapshot(t.plan.base.Chains).WithScheduled(t.regs)
 	}
 	snap := t.snapshot
 	watchers := slices.Clone(t.watchers)

@@ -2,7 +2,7 @@
 
 ## 当前实现
 
-账户交易 v10 将相邻分片之间的转账编码为 **Call → CrossShard.Transfer**。本片 Transfer 只含 To、Amount。源、目标分片都部署固定地址 05 的 Go 原生合约。完整字段见[数据结构](data-structures.md)，参与者和执行顺序见[流程图](flows.md)。
+账户交易 v1 将相邻分片之间的转账编码为 **Call → CrossShard.Transfer**。本片 Transfer 只含 To、Amount。源、目标分片都部署固定地址 05 的 Go 原生合约。完整字段见[数据结构](data-structures.md)，参与者和执行顺序见[流程图](flows.md)。
 
 1. 钱包用源片的链身份、账户 nonce 和费率构建 Call。Args 包含 DstShard、To、Amount，目标分片必须是活跃邻片。付款人来自验签公钥。
 2. 源片校验余额与可用配额，扣款并收手续费。CrossShard 使用[统一发送入口](../../model/execution/send.go)生成发往目标片 05 的 Receive 调用，付款人、收款人与金额由源合约写入。源片出账计入 Supply.Out。

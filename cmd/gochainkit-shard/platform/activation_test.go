@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -69,6 +70,9 @@ func registrations(t *testing.T, state map[string][]byte) []shardcap.Registratio
 	regs, e := system.ReadRegistrations(context.Background(), modeltest.Reader(state))
 	if e != nil {
 		t.Fatal(e)
+	}
+	for i := range regs {
+		regs[i].ParentBlock = bytes.Repeat([]byte{byte(regs[i].ID)}, 32)
 	}
 	return regs
 }
@@ -398,7 +402,7 @@ func TestGatewayRoutesAdoptedShards(t *testing.T) {
 			v := shard.TopologyView{Platform: shard.PlatformHex(f.mf), Shards: []shard.TopologyShard{{ID: 1, Initial: true}}}
 			if served != "" {
 				slot := uint64(10)
-				v.Shards = append(v.Shards, shard.TopologyShard{ID: 6, Activation: 150, Registered: &slot, API: served})
+				v.Shards = append(v.Shards, shard.TopologyShard{ID: 6, Activation: 150, ParentBlock: regs[0].ParentBlock, Registered: &slot, API: served})
 			}
 			_ = json.NewEncoder(w).Encode(v)
 		default:
@@ -457,5 +461,53 @@ func TestGatewayRoutesAdoptedShards(t *testing.T) {
 	}
 	if added, e := g.Refresh(ctx); len(added) != 0 || e != nil {
 		t.Fatalf("repeat refresh: %v %v", added, e)
+	}
+}
+
+func TestPendingGenesisLaunchSurvivesRestart(t *testing.T) {
+	f := newGrowFixture(t, false)
+	if _, err := f.create(10, 3, false, 150); err != nil {
+		t.Fatal(err)
+	}
+	regs := registrations(t, f.state)
+	anchor := regs[0].ParentBlock
+	regs[0].ParentBlock = nil
+	file := filepath.Join(t.TempDir(), "topology.cbor")
+	topo := newTopology(t, f.mf, file)
+	ctx := context.Background()
+	if added, err := topo.Advance(ctx, regs, 60); err != nil || len(added) != 0 {
+		t.Fatalf("pending %v %v", added, err)
+	}
+	layouts, err := shard.Layouts(f.mf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	slot := 150 - f.mf.Delay()
+	for i := 0; i < 2; i++ {
+		if topo.Horizon() != 149 {
+			t.Fatalf("horizon %d", topo.Horizon())
+		}
+		beyond(t, topo, 150)
+		l, err := shardcap.At(layouts[1], topo, slot)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(l.Launches(slot), uint64(6)) || l.LaunchSlot(6) != 150 || l.Genesis(6) != "" {
+			t.Fatal("missing relay or premature genesis")
+		}
+		topo = newTopology(t, f.mf, file)
+	}
+	regs[0].ParentBlock = anchor
+	if added, err := topo.Advance(ctx, regs, 60); err != nil || !slices.Equal(added, []uint64{6}) {
+		t.Fatalf("resolve %v %v", added, err)
+	}
+	regs[0].ParentBlock = nil
+	if _, err := topo.Advance(ctx, regs, 61); err != nil {
+		t.Fatal(err)
+	}
+	again := newTopology(t, f.mf, file)
+	l, err := shardcap.At(layouts[1], again, 150)
+	if err != nil || l.Genesis(6) == "" || l.ParentBlock(6) != core.ID(anchor) {
+		t.Fatalf("restored genesis: %v", err)
 	}
 }

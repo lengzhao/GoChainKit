@@ -93,7 +93,7 @@ func TestPlatformIdentity(t *testing.T) {
 		"pairs":    func(m *Manifest) { m.Limits.PairMessages = 1 },
 		"inbound":  func(m *Manifest) { m.Limits.MaxInboundMessages = 100 },
 		"topology": func(m *Manifest) { m.Topology = "" },
-		"version":  func(m *Manifest) { m.Version = 1 },
+		"version":  func(m *Manifest) { m.Version = 5 },
 	} {
 		m := sample(2, 4)
 		change(m)
@@ -129,7 +129,7 @@ func TestValidateRejects(t *testing.T) {
 		change func(*Manifest)
 		want   string
 	}{
-		"version 1":   {func(m *Manifest) { m.Version = 1 }, "version 1 unsupported"},
+		"version 5":   {func(m *Manifest) { m.Version = 5 }, "version 5 unsupported"},
 		"version 2":   {func(m *Manifest) { m.Version = 2 }, "version 2 unsupported"},
 		"delay":       {func(m *Manifest) { m.DelaySeconds = 61 }, "delaySeconds"},
 		"neg delay":   {func(m *Manifest) { m.DelaySeconds = -2 }, "delaySeconds"},
@@ -376,7 +376,7 @@ func treeDistance(a, b uint64) int {
 	return d
 }
 
-const platformVector = "4b6cd919dc60f72f001fc0608783c8bca933cd949e0342ba0f9e37bc02b2798d"
+const platformVector = "ab60f4b01e80d45bb5d3c48e17737e1260b6dc437ced188926399b1d7ab7c4d4"
 
 // TestPerChainAllocationsAndFees: one address funded on every chain, each
 // allocation counted toward the supply; fees per chain and height.
@@ -413,5 +413,13 @@ func TestElectionSeatCount(t *testing.T) {
 	m.Election.Seats = 0
 	if err := m.Validate(); err == nil {
 		t.Fatal("accepted zero seats")
+	}
+}
+
+func TestNoticeRoundsUpToFullDay(t *testing.T) {
+	m := Manifest{SlotSeconds: 7}
+	m.Normalize()
+	if m.Management.PublicitySlots != 12343 {
+		t.Fatal(m.Management.PublicitySlots)
 	}
 }

@@ -1,6 +1,6 @@
 # Go 合约运行时（contract/vm）
 
-[账户模型 v13](sharding/data-structures.md) 允许同一代码地址在各片独立持有状态。账户交易 v10 通过签名指定执行片，各片独立计费。
+[账户模型 v1](sharding/data-structures.md) 允许同一代码地址在各片独立持有状态。账户交易 v1 通过签名指定执行片，各片独立计费。
 
 `contract` 包把 [github.com/lengzhao/vm](https://github.com/lengzhao/vm) 的 Go 合约虚拟机接成 `cap/contract.Runtime`。合约代码、部署记录和合约状态都写在调用方传入的 `cap/state.Journal` 里，是否提交、何时回滚只由链决定。
 
@@ -16,7 +16,7 @@
 | github.com/lengzhao/pluginkit | v0.2.1 | vm 声明 v0.1.6，按 MVS 统一到 v0.2.1；vm 在 v0.2.1 下 build/vet/全量测试通过 |
 | github.com/tetratelabs/wazero | v1.12.0 | 由 vm 引入 |
 
-`RuntimeID` = `vm/wasip1/<ArtifactRuntimeVersion>/<ArtifactGasVersion>`。升级 vm 时如果运行时或计费规则版本变了，RuntimeID 也会变，链必须在配置里明确选用新版本。`Runtime.Identity()` 在其后追加共识参数 `/crosschain=v4/maxGas=…/memoryMB=…/maxCallDepth=…`，模型把它写进创世 binding，配置不同的节点无法互连。
+`RuntimeID` = `vm/wasip1/<ArtifactRuntimeVersion>/<ArtifactGasVersion>`。升级 vm 时如果运行时或计费规则版本变了，RuntimeID 也会变，链必须在配置里明确选用新版本。`Runtime.Identity()` 在其后追加共识参数 `/crosschain=v1/maxGas=…/memoryMB=…/maxCallDepth=…`，模型把它写进创世 binding，配置不同的节点无法互连。
 
 `Open` 只装配 vm 的执行图：
 
@@ -99,7 +99,7 @@ api:       {config: {maxRequestBytes: 5242880}}
 
 ### 交易格式
 
-[账户交易 v10](sharding/data-structures.md) 显式携带 Contract、Method 和 Args。调用使用钱包 Call 构造参数，部署使用 ContractManager.Deploy，Args 为 DEFLATE 压缩包。每笔交易均要求正数 GasLimit 且 MaxFee 至少覆盖 GasLimit × GasPrice。
+[账户交易 v1](sharding/data-structures.md) 显式携带 Contract、Method 和 Args。调用使用钱包 Call 构造参数，部署使用 ContractManager.Deploy，Args 为 DEFLATE 压缩包。每笔交易均要求正数 GasLimit 且 MaxFee 至少覆盖 GasLimit × GasPrice。
 
 ### 执行与结算
 

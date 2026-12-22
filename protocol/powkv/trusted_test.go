@@ -18,7 +18,7 @@ func TestTrustedDecodeSkipsOnlySignatures(t *testing.T) {
 	}
 	tx.Signature[0] ^= 1
 	root, _ := TransactionRoot([]Transaction{tx})
-	raw := Block{Header: BlockHeader{Version: 1, ChainID: "test", TransactionRoot: root}, Transactions: []Transaction{tx}, Nonce: 7}
+	raw := Block{Header: BlockHeader{StateScheme: 1, Version: 1, ChainID: "test", TransactionRoot: root}, Transactions: []Transaction{tx}, Nonce: 7}
 	data, _ := wirecodec.Marshal(raw)
 	txData, _ := wirecodec.Marshal(tx)
 	if _, err := pr.DecodeBlock(data); err == nil {

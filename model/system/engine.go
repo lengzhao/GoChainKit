@@ -75,7 +75,7 @@ func ReadSupply(ctx context.Context, s core.StateReader) (Supply, error) {
 func (e *Engine) Binding() string {
 	var version string
 	if c := e.election(); c != nil {
-		version += "+election/v5/" + c.Binding()
+		version += "+election/v1/" + c.Binding()
 	}
 	if e.shard != nil && e.shard.Management != nil {
 		version += "+management/" + e.shard.Management.Binding()

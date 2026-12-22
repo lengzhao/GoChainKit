@@ -344,7 +344,7 @@ func (v dryStore) Set(_ context.Context, k string, b []byte) error { v.View.Set(
 func (e *Engine) Preflight(ctx context.Context, s core.StateReader, tx core.Transaction, t Invocation, b *shardcap.Block, next bool) error {
 	st := dryStore{view.New(s)}
 	if t.spec.policy.Has(CreationCheck) {
-		if err := e.checkCreate(ctx, e.scope(st, ShardManager), t.Amount(), t.Creation(), b.Slot); err != nil {
+		if err := e.checkCreate(ctx, e.scope(st, ShardManager), t.Amount(), t.Creation(), b); err != nil {
 			return &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: err}
 		}
 	}
@@ -367,6 +367,22 @@ func (e *Engine) Preflight(ctx context.Context, s core.StateReader, tx core.Tran
 	return nil
 }
 func (e *Engine) BeginBlock(ctx context.Context, st store, b *shardcap.Block) error {
+	if err := e.applyLaunches(ctx, st, b); err != nil {
+		return err
+	}
+	if activation(b) > 0 && b.Slot > activation(b) && b.Slot-activation(b) <= 2*b.Layout.Delay {
+		if !b.Empty {
+			return fmt.Errorf("startup requires an empty block")
+		}
+		if b.Slot-activation(b) == 2*b.Layout.Delay {
+			ms, rest, err := shardcap.ReadMembers(b.ParentSnapshot)
+			if err != nil || len(rest) != 0 {
+				return fmt.Errorf("invalid inherited members")
+			}
+			return st.Set(ctx, shardcap.MembersKey, shardcap.EncodeActive(0, ms))
+		}
+		return nil
+	}
 	if err := e.promoteMembers(ctx, st, b.Slot-activation(b)); err != nil {
 		return err
 	}

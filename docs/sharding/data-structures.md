@@ -2,7 +2,9 @@
 
 2026-12-19 · [正常路径设计](2026-12-19-normal-path.md) · [流程图](flows.md)
 
-本文描述由分片清单组装的节点使用的格式。**区块头 v3、账户模型 v13、账户交易 v10、分片布局 v5 一起启用。** 相对账户模型 v12，模型版本和共识绑定发生变化，交易格式与签名域版本仍为 v10。新网络的 ChainID 发生变化，交易需要重新签名。节点和钱包需要同步更新，使用新网络和新数据目录。没有旧数据迁移或双读逻辑。通用单链、PoW 和其他独立的共识插件不使用分片头 v3。
+当前协议以 v1 为基线。平台清单、布局、PoA 共识、选举、账户模型 v1、账户交易 v1 和跨片消息各自独立编号。节点与钱包须同步更新，重新生成创世和数据目录，交易需重新签名。旧格式不提供双读或迁移。
+
+普通块和分片块的 JSON 与规范 CBOR 都必须携带 Type 和 Version。Type 选择区块头和区块体格式，Version 只在该类型内解释。两者都计入区块 ID 和签名。普通块使用 Type=0、Version=1，包含 Proof。分片块使用 Type=1、Version=1，包含 Signature。解码拒绝未知组合和混用两种格式的字段。
 
 下面把“写入”和“可推导”分开。交易根等承诺可以重算，仍要写入块头，以便不同节点比较执行结果。时间、下一跳等字段只需要在执行视图中出现。
 
@@ -24,7 +26,8 @@
 
 | Header 字段 | 类型 | 用途及推导 |
 |---|---|---|
-| Version | uint32 | 写入 3。由平台的布局版本约束，解码时核对 |
+| Type | uint8 | 分片块写入 1，普通块写入 0 |
+| Version | uint32 | 写入 1。由平台的布局版本约束，解码时核对 |
 | ChainID | 32 字节 | 写入本片创世绑定，对应 Binding。由网络、创世状态、规则和布局等推导，用于链隔离。不同于分片编号和创世块哈希 |
 | Height | uint64 | 本地高度。可由父块高度加一得到，保留便于索引与校验，创世为 0 |
 | ParentHash | 32 字节 | 指向本片父块，创世为 null。高度无法指定具体父块 |
@@ -32,7 +35,7 @@
 | StateRoot | 32 字节 | 从父状态执行强制输入和本地交易后重算，绑定完整状态 |
 | ReceiptsRoot | 32 字节 | 按顺序绑定每条回执的交易 ID 与数据，覆盖回执内的跨片消息。节点重建出站列表前核对该根 |
 | ProducerIndex | uint16 或 null | 普通块写入当届有序成员表的零基索引，首个出块人是 0。按 (Height − 1) mod N 校验。null 表示创世或无签名补块，不能用交易数量代替 |
-| NeighborRefs | 3 × 32 字节 | 按父、左、右固定排列。不存在和预热中的边均填全零，由拓扑、激活槽和 K 区分。有效引用只写源块哈希 |
+| NeighborRefs | 3 × 32 字节 | 按父、左、右固定排列。未建立引用的方向填全零。动态新片的创世块即引用父片 H−K 的区块，父片等待 K 槽才引用新片创世。有效引用只写源块哈希 |
 | Committee | 字节串 | 大端 uint16 成员数、32 字节成员集 ID，成员集切换时追加有序成员公告。普通块占 34 字节。全验证者可从父状态重算，保留该字段供只跟踪邻片头的校验器取得换届公钥并核对轮值 |
 
 成员公告沿用 [AppendMembers](../../cap/shard/governance.go)，先写成员数，再为每名成员写 ID、密钥算法和公钥，各段使用单字节长度前缀。普通签名覆盖完整 Committee。具体装配见 [PoA 规则](../../protocol/composed/poa/rules.go)和[分片节点图](../../shard/graph.go)。
@@ -57,7 +60,7 @@
 
 | 字段 | 含义 |
 |---|---|
-| Version、Shard、Nonce | 版本 10、执行片与账户序号。非分片链省略 Shard |
+| Version、Shard、Nonce | 版本 1、执行片与账户序号。非分片链省略 Shard |
 | Contract、Method、Args | 32 字节目标、1～16 个 ASCII 字母且首字母大写的方法名、二进制参数 |
 | GasLimit、MaxFee | 声明用量上限和总费用上限 |
 | Allowance | 仅本次直接目标可用的累计收款限额，默认零 |
@@ -65,7 +68,7 @@
 
 Asset.Transfer 的 Args 依次为 32 字节地址与 16 字节大端金额。ContractManager.Deploy 使用压缩代码包。其他系统方法使用类型化 CBOR 参数，VM 调用按 [ABI](../../common/contractabi/input.go) 编码参数。方法名只在交易中出现一次。
 
-签名域为本链 ChainID、account/tx 和版本 10。交易 ID 为带零结束符的 `gochainkit/account/tx/v10`、ChainID 和完整签名交易的 SHA-256。
+签名域为本链 ChainID、account/tx 和版本 1。交易 ID 为带零结束符的 `gochainkit/account/tx/v1`、ChainID 和完整签名交易的 SHA-256。
 
 ## 3. 跨片消息
 
@@ -85,7 +88,7 @@ Asset.Transfer 的 Args 依次为 32 字节地址与 16 字节大端金额。Con
 
 消息没有业务 Kind。CrossShard.Receive 和 Election.ReceiveStake 都使用两个 32 字节地址及 16 字节金额。Election.ReceiveCandidate 在相同格式后追加 AppendMembers 编码的单个成员，两个地址必须同为付款人。各接收方法和来源约束见[系统合约](system-contracts.md#跨片转账与消息分发)。
 
-平台 ID 从布局恢复，消息版本由布局 v5 规定。下一跳为 NextHop(本跳发送片, Dst)。源回执使用 Origin 作为发送片，邻片输入使用被引用块所属的直接邻片。MessageID 沿用 gochainkit/shard/msg/v1 域，将平台 ID、Origin、OriginTx 和 Seq 绑定为 32 字节标识。改变下一跳不会改变消息编码或身份。MessageID 不替代内容校验。
+平台 ID 从布局恢复，消息版本由布局 v1 规定。下一跳为 NextHop(本跳发送片, Dst)。源回执使用 Origin 作为发送片，邻片输入使用被引用块所属的直接邻片。MessageID 沿用 gochainkit/shard/msg/v1 域，将平台 ID、Origin、OriginTx 和 Seq 绑定为 32 字节标识。改变下一跳不会改变消息编码或身份。MessageID 不替代内容校验。
 
 ### 一笔交易如何贯穿三种结构
 
@@ -147,7 +150,7 @@ Asset.Transfer 的 Args 依次为 32 字节地址与 16 字节大端金额。Con
 
 ## 5. 范围与验证
 
-多跳消息编码可复用，实际执行仍限直接邻片。Send 在入队时返回 MessageID。[Election v4](validator-election.md#实时排名与候补)的前 2N 名保存在合约状态，届中仅锁定前 N 名。区块、交易和消息均不追加排名字段。
+多跳消息编码可复用，实际执行仍限直接邻片。Send 在入队时返回 MessageID。[Election v1](validator-election.md#实时排名与候补)的前 2N 名保存在合约状态，届中仅锁定前 N 名。区块、交易和消息均不追加排名字段。
 
 - [输出与拓扑测试](../../cap/shard/outbound_test.go)验证回执和方向列表共享信封编码、发送配额及冻结快照隔离。
 - [批量重建测试](../../protocol/composed/neighbor_test.go)验证三个方向复用同一次读取，拒绝错误父块与回执根。[Hub 直读测试](../../replication/neighbor/plugin_test.go)验证命中时无需读取完整区块。

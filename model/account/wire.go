@@ -14,7 +14,7 @@ import (
 	"github.com/lengzhao/GoChainKit/model/system"
 )
 
-const TransactionVersion = 10
+const TransactionVersion = 1
 
 type Call = execution.Call
 type Transaction struct {

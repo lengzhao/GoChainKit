@@ -703,7 +703,7 @@ func TestCodecAndBinding(t *testing.T) {
 	plain, _ := newBoundEngine(account.Config{Network: network})
 	other := newEngine(t, account.GasSchedule{CallGas: 30_000})
 	versions := map[string]bool{plain.Protocol().Version: true, c.engine.Protocol().Version: true, other.Protocol().Version: true}
-	if len(versions) != 3 || plain.Protocol().Version != "13" {
+	if len(versions) != 3 || plain.Protocol().Version != "1" {
 		t.Fatalf("versions %v", versions)
 	}
 }

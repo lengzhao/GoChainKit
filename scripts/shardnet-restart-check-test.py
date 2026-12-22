@@ -39,7 +39,7 @@ class Net:
     def envelope(self, m, h):
         fh, br = self.fin[m]
         parent = bid(fh, br) if h == fh + 1 else self.block_id(m, h - 1)
-        hd = {"Version": 3, "NeighborRefs": [bytes(32)] * 3, "Height": h, "ParentHash": bytes.fromhex(parent) if h else b"",
+        hd = {"Type": 1, "Version": 1, "NeighborRefs": [bytes(32)] * 3, "Height": h, "ParentHash": bytes.fromhex(parent) if h else b"",
               "Committee": bytes([0, 1]) + bytes(32), "ChainID": BINDING,
               "ProducerIndex": 0 if h == fh + 1 else None}
         block = {"Header": hd, "Transactions": [base64.b64decode(x) for x in self.tx[h]], "Signature": b"\x01" if h == fh + 1 else None}
@@ -179,10 +179,10 @@ class RestartCheck(unittest.TestCase):
             self.assertIn("before", out)
 
     def test_tx_id_matches_go(self):
-        # model/account.Wrap: sha256("gochainkit/account/tx/v10\\x00" || chain || CBOR)
+        # model/account.Wrap: sha256("gochainkit/account/tx/v1\\x00" || chain || CBOR)
         import hashlib
         raw = bytes.fromhex("a1654e6f6e636501")
-        self.assertEqual(rc.tx_id(BINDING, b64(raw)), hashlib.sha256(b"gochainkit/account/tx/v10\x00" + BINDING + raw).hexdigest())
+        self.assertEqual(rc.tx_id(BINDING, b64(raw)), hashlib.sha256(b"gochainkit/account/tx/v1\x00" + BINDING + raw).hexdigest())
 
 
 class WireTest(unittest.TestCase):

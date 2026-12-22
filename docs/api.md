@@ -6,7 +6,7 @@ API 分为领域服务、HTTP 传输和可选模型路由。`core` 不增加外�
 
 账户读取器提供 CallReader、查询服务可读区块且协议提供查询上下文和解码时，使用 `POST /v1/contracts/query?at=<区块ID>`。省略 at 时锚定当前链头。请求为 [Call](../cap/query/account/call.go) 的严格 JSON，包含 Contract、Method、Args 与 GasLimit。Args 为 Base64，整个请求最多 256 KiB。接口不需要私钥、签名、Nonce 或授权。
 
-返回 at 和 result，业务结果按回执 Status 判断。查询不收取手续费，写入会导致调用失败。Asset.BalanceOf 的参数为 CBOR 编码的账户地址，输出为 16 字节大端金额。VM 输出使用合约 ABI 解码。签名交易的字段参见[账户交易 v10](sharding/data-structures.md)。
+返回 at 和 result，业务结果按回执 Status 判断。查询不收取手续费，写入会导致调用失败。Asset.BalanceOf 的参数为 CBOR 编码的账户地址，输出为 16 字节大端金额。VM 输出使用合约 ABI 解码。签名交易的字段参见[账户交易 v1](sharding/data-structures.md)。
 
 ## 领域服务
 

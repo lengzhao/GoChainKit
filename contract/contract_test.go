@@ -402,7 +402,7 @@ func TestPluginAssembly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rt.Identity() != contract.RuntimeID+"/crosschain=v4/maxGas=1000000/memoryMB=64/maxCallDepth=8" || len(result.Instances) != 1 {
+	if rt.Identity() != contract.RuntimeID+"/crosschain=v1/maxGas=1000000/memoryMB=64/maxCallDepth=8" || len(result.Instances) != 1 {
 		t.Fatalf("identity %q", rt.Identity())
 	}
 	if err := rt.(*contract.Runtime).Stop(context.Background()); err != nil {

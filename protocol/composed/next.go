@@ -31,7 +31,7 @@ func (p *Protocol) nextBlock(parent core.Block) (Envelope, Envelope, error) {
 	if err != nil {
 		return Envelope{}, Envelope{}, err
 	}
-	h := Header{Version: p.genesis.Header.Version, Binding: bytes.Clone(p.binding), Parent: []byte(parent.ID()), Height: old.Header.Height + 1}
+	h := Header{Type: p.genesis.Header.Type, Version: p.genesis.Header.Version, Binding: bytes.Clone(p.binding), Parent: []byte(parent.ID()), Height: old.Header.Height + 1}
 	return old, Envelope{Header: h}, nil
 }
 

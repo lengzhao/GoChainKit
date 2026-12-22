@@ -30,13 +30,13 @@ func NewRules(c Config) (Rules, error) {
 
 func (p *Rules) ChainID() string { return p.network }
 func (p *Rules) Descriptor(name string) core.ProtocolDescriptor {
-	return core.ProtocolDescriptor{Name: name, Version: fmt.Sprint(uint32(p.scheme)), Network: p.network}
+	return core.ProtocolDescriptor{Name: name, Version: "1/" + p.scheme.String(), Network: p.network}
 }
 
 // CheckBlockEncoding rejects nulls before wrapping normalizes the block.
 // Trusted storage reads must enforce the same representation as network reads.
 func (p *Rules) CheckBlockEncoding(h BlockHeader, txs []Transaction) error {
-	if h.ChainID != p.network {
+	if h.Version != 1 || h.StateScheme != uint8(p.scheme) || h.ChainID != p.network {
 		return fmt.Errorf("wrong chain")
 	}
 	if txs == nil {
@@ -89,7 +89,7 @@ func (p *Rules) GenesisHeader(ctx context.Context) (BlockHeader, error) {
 		return BlockHeader{}, err
 	}
 	txs, _ := TransactionRoot(nil)
-	return BlockHeader{Version: uint32(p.scheme), ChainID: p.network, TransactionRoot: txs, StateRoot: root, ReceiptRoot: ReceiptRoot(nil)}, nil
+	return BlockHeader{StateScheme: uint8(p.scheme), Version: 1, ChainID: p.network, TransactionRoot: txs, StateRoot: root, ReceiptRoot: ReceiptRoot(nil)}, nil
 }
 
 // DraftBody uses the parent ID from the enclosing protocol, including its seal.
@@ -97,7 +97,7 @@ func (p *Rules) DraftBody(ctx context.Context, parent BlockHeader, id core.ID, t
 	if parent.ChainID != p.network || parent.Height == math.MaxUint64 || len(id) != 32 {
 		return Block{}, fmt.Errorf("invalid parent")
 	}
-	b := Block{Header: BlockHeader{Version: uint32(p.scheme), ChainID: p.network, Height: parent.Height + 1, Parent: Hash([]byte(id))}}
+	b := Block{Header: BlockHeader{StateScheme: uint8(p.scheme), Version: 1, ChainID: p.network, Height: parent.Height + 1, Parent: Hash([]byte(id))}}
 	for _, tx := range txs {
 		if err := ctx.Err(); err != nil {
 			return Block{}, err
@@ -153,7 +153,7 @@ func (p *Rules) BindResult(h *BlockHeader, txs []Transaction, id core.ID, r core
 }
 
 func (p *Rules) CheckAncestry(parentID core.ID, parent, child BlockHeader) error {
-	if parent.Height == math.MaxUint64 || child.Height != parent.Height+1 || child.Version != uint32(p.scheme) || child.ChainID != p.network || parent.ChainID != p.network || core.ID(string(child.Parent[:])) != parentID {
+	if parent.Height == math.MaxUint64 || child.Height != parent.Height+1 || child.Version != 1 || child.StateScheme != uint8(p.scheme) || child.ChainID != p.network || parent.ChainID != p.network || core.ID(string(child.Parent[:])) != parentID {
 		return fmt.Errorf("invalid ancestry")
 	}
 
@@ -161,7 +161,7 @@ func (p *Rules) CheckAncestry(parentID core.ID, parent, child BlockHeader) error
 }
 
 func (p *Rules) CheckCandidate(parentID core.ID, parent, child BlockHeader) error {
-	if parent.Version != uint32(p.scheme) || child.Version != uint32(p.scheme) || parent.ChainID != p.network || child.ChainID != p.network {
+	if parent.Version != 1 || parent.StateScheme != uint8(p.scheme) || child.Version != 1 || child.StateScheme != uint8(p.scheme) || parent.ChainID != p.network || child.ChainID != p.network {
 		return fmt.Errorf("invalid candidate protocol")
 	}
 	if core.ID(string(child.Parent[:])) != parentID {

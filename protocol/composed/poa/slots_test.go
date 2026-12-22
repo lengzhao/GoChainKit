@@ -82,7 +82,7 @@ func (s *slotChain) block(parent composed.Envelope, tc *TimeoutCertificate, muta
 	idx := Proposer(b.Header.Height, b.Header.View, len(s.c.members))
 	b.Header.Producer = []byte(s.c.members[idx].ID)
 	set, _ := s.rule.deps.Members.Members(s.ctx, func() core.Block { x, _ := composed.Wrap(parent); return x }())
-	b.Header.Consensus = ConsensusV2{Height: b.Header.Height, View: b.Header.View, MemberSet: setID(set.ID)}.Encode()
+	b.Header.Consensus = ConsensusV1{Height: b.Header.Height, View: b.Header.View, MemberSet: setID(set.ID)}.Encode()
 	domain, payload, e := Signing(b.Header)
 	if e != nil {
 		s.t.Fatal(e)

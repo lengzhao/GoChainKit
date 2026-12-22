@@ -376,7 +376,7 @@ func runBench(ctx context.Context, args []string) error {
 		if e = wirecodec.Unmarshal(cur.Data, &env); e != nil {
 			return e
 		}
-		if env.Header.Version != composed.ShardHeaderVersion {
+		if env.Header.Type != composed.ShardBlockType {
 			return fmt.Errorf("expected shard header")
 		}
 		env.Header.Timestamp, e = mf.SlotTime(sh.Activation + env.Header.Height)

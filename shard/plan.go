@@ -27,6 +27,7 @@ func (m *Manifest) clone() *Manifest {
 	out.Shards = slices.Clone(m.Shards)
 	for i := range out.Shards {
 		s := &out.Shards[i]
+		s.ParentBlock = bytes.Clone(s.ParentBlock)
 		s.Allocations = slices.Clone(s.Allocations)
 		s.Members = slices.Clone(s.Members)
 		for j := range s.Members {
@@ -69,6 +70,11 @@ func BuildPlatformPlan(mf *Manifest) (*PlatformPlan, error) {
 		s := &mf.Shards[i]
 		l := *template
 		l.Shard = s.ID
+		if !s.Initial() && s.Activation-mf.Delay() == base.Start(s.ID>>1) {
+			// H-K may itself be the parent's genesis. The parent has a lower ID.
+			l = *base.Freeze()
+			l.Shard = s.ID
+		}
 		g, err := genesis(s, &l)
 		if err != nil {
 			return nil, err

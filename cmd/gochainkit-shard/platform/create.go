@@ -12,7 +12,7 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"path/filepath"
+
 	"slices"
 	"strconv"
 	"strings"
@@ -33,17 +33,8 @@ import (
 	"github.com/lengzhao/GoChainKit/shard"
 )
 
-// Dynamic shard creation on a local network (2026-12-16-architecture.md §4):
-//
-//	create  provisions the new shard's member directories (keys only) and
-//	        submits a root management request naming them;
-//	registry/expand adopt the root's registrations: expand also adds the new
-//	        members to network.json and rewrites every member's graph, after
-//	        which all members restart before the activation slot.
-//
-// Existing chains keep their genesis, signing domain and transaction IDs:
-// only the topology (manifest shard list, neighbor endpoints) changes.
-
+// Create submits a root request. Expand exports the adopted topology and
+// records the existing processes' expansion listeners.
 func loadLayout(path string) (*workspace.Layout, *shard.Manifest, error) {
 	raw, e := os.ReadFile(path)
 	if e != nil {
@@ -131,15 +122,14 @@ func waitReceipt(ctx context.Context, c nodeapi.Client, api, id string, timeout 
 func runCreate(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("create", flag.ContinueOnError)
 	network := f.String("network", "data/shardnet/network.json", "network.json from init")
-	parent := f.Uint64("parent", 1, "active parent shard")
+	parent := f.Uint64("parent", 1, "initial or approved parent shard")
 	right := f.Bool("right", false, "create the right child 2·parent+1 (default left 2·parent)")
 	extra := f.Uint64("extra-slots", 0, "activation slots beyond the minimum notice")
-	activation := f.Uint64("activation", 0, "explicit activation slot (default: root head + 1 + publicity + extra)")
+	activation := f.Uint64("activation", 0, "earliest activation slot (default: calculated by the root at execution)")
 	var amount, fee amountcli.Flag
 	f.Var(&amount, "amount", "amount to burn in smallest units or with the \"coin\" suffix (default: the platform create fee)")
 	f.Var(&fee, "fee", "transaction fee in smallest units or with the \"coin\" suffix")
 	faucetIndex := f.Int("account", -1, "root faucet account index (default: the last one)")
-	provision := f.Bool("provision", true, "create missing member directories and keys (existing ones are reused)")
 	wait := f.Duration("wait", time.Minute, "wait for the root receipt (0: do not wait)")
 	via := f.Uint64("shard", system.RootShard, "chain the request is signed for and submitted to; only the root (1) accepts it (others: negative tests)")
 	if e := f.Parse(args); e != nil {
@@ -167,32 +157,16 @@ func runCreate(ctx context.Context, args []string) error {
 	}
 	c := nodeapi.Client{HTTP: &http.Client{Timeout: 5 * time.Second}}
 	api := root.Nodes[0].API
-	// New members: s<ID>-vNN under nodes/, keys generated here; their public
-	// keys enter the request, so the shard's genesis is fixed by the root.
-	nodes := filepath.Dir(root.Nodes[0].Directory)
-	for i := range len(mf.Shards[0].Members) {
-		member := fmt.Sprintf("s%d-v%02d", id, i)
-		dir := filepath.Join(nodes, member)
-		create := false
-		if _, err := os.Stat(dir); os.IsNotExist(err) && *provision {
-			if e = newDir(dir); e != nil {
-				return fmt.Errorf("%s: %w", member, e)
-			}
-			create = true
-		}
-		key, _, e := identityOf(ctx, dir, create)
-		if e != nil {
-			return fmt.Errorf("%s: %w", member, e)
-		}
-		req.Members = append(req.Members, shardcap.ShardMember{ID: member, Key: key.Bytes})
-	}
 	req.Activation = *activation
-	if req.Activation == 0 {
-		h, e := rootHead(ctx, c, api)
-		if e != nil {
-			return e
+	if req.Activation == 0 && *extra != 0 {
+		h, err := rootHead(ctx, c, api)
+		if err != nil {
+			return err
 		}
 		req.Activation = h + 1 + mf.Management.PublicitySlots + *extra
+		if req.Activation <= h || req.Activation <= *extra {
+			return fmt.Errorf("activation overflow")
+		}
 	}
 	if amount.IsZero() {
 		amount.Amount = mf.Management.CreateFee
@@ -237,7 +211,7 @@ func runCreate(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	call, e := system.ShardManager.Call("CreateShard", system.CreatePayload{ID: id, Activation: req.Activation, Members: req.Members, Burn: amount.Amount})
+	call, e := system.ShardManager.Call("CreateShard", system.CreatePayload{ID: id, Activation: req.Activation, Burn: amount.Amount})
 	if e != nil {
 		return e
 	}
@@ -267,7 +241,7 @@ func runCreate(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	fmt.Printf("shard %d: requested child of %d, activation slot %d, tx %s\n", id, *parent, req.Activation, txID)
+	fmt.Printf("shard %d: requested child of %d, requested earliest slot %d (0 = automatic), tx %s\n", id, *parent, req.Activation, txID)
 	if *wait == 0 {
 		return nil
 	}
@@ -279,15 +253,24 @@ func runCreate(ctx context.Context, args []string) error {
 	if !ok || got != id {
 		return fmt.Errorf("root receipt %x does not register shard %d", rec, id)
 	}
-	fmt.Printf("shard %d registered on the root; running full nodes adopt it once the root block is final and start it at slot %d; run `gochainkit-shard expand` to configure its members\n", id, req.Activation)
-	return nil
+	regs, err := nodeapi.FetchRegistry(ctx, c.HTTP, root.Nodes[0].API)
+	if err != nil {
+		return fmt.Errorf("creation included, reading activation: %w", err)
+	}
+	for _, reg := range regs {
+		if reg.ID == id {
+			fmt.Printf("shard %d registered on the root; activation slot %d; parent members sign automatically\n", id, reg.Activation)
+			return nil
+		}
+	}
+	return fmt.Errorf("shard %d creation included but absent from current registry", id)
 }
 
 func runExpand(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("expand", flag.ContinueOnError)
 	network := f.String("network", "data/shardnet/network.json", "network.json from init")
 	rootAPI := f.String("root", "", "root member API (default: the first root member of network.json)")
-	wait := f.Duration("wait", 2*time.Minute, "wait this long for the root node to adopt every registration from a finalized root block")
+	wait := f.Duration("wait", 2*time.Minute, "wait for all registrations and their H-K parent blocks")
 	rewrite := f.Bool("rewrite", false, "rewrite every member's config (needed only by full nodes without expansion ports, which must then restart)")
 	if e := f.Parse(args); e != nil {
 		return e
@@ -321,6 +304,12 @@ func runExpand(ctx context.Context, args []string) error {
 	var adopted []shardcap.Registration
 	for _, r := range regs {
 		if slices.Contains(order, r.ID) {
+			for _, s := range view.Shards {
+				if s.ID == r.ID {
+					r.ParentBlock = s.ParentBlock
+					break
+				}
+			}
 			adopted = append(adopted, r)
 		}
 	}
@@ -331,31 +320,12 @@ func runExpand(ctx context.Context, args []string) error {
 	if shard.PlatformHex(grown) != layout.PlatformID {
 		return fmt.Errorf("adopting registrations changed the platform ID")
 	}
-	p2pBase, apiBase, host, e := portBases(layout)
-	if e != nil {
-		return e
-	}
-	nodes := filepath.Dir(layout.Shards[0].Nodes[0].Directory)
 	var added []uint64
 	for _, s := range grown.Shards {
 		if layout.Shard(s.ID) != nil {
 			continue
 		}
-		sl := workspace.ShardLayout{ID: s.ID}
-		slotIndex := len(layout.Shards)
-		for i, m := range s.Members {
-			dir := filepath.Join(nodes, m.ID)
-			key, pid, e := identityOf(ctx, dir, false)
-			if e != nil {
-				return fmt.Errorf("%s: member directory from `create` required: %w", m.ID, e)
-			}
-			if !bytes.Equal(key.Bytes, m.Key.Bytes) {
-				return fmt.Errorf("%s: keystore does not match the registered key", m.ID)
-			}
-			port := 100*slotIndex + i
-			sl.Nodes = append(sl.Nodes, workspace.NodeLayout{Member: m.ID, PeerID: pid, Directory: dir, Config: filepath.Join(dir, "node.yaml"),
-				P2P: fmt.Sprintf("/ip4/%s/tcp/%d", host, p2pBase+port), API: fmt.Sprintf("http://%s:%d", host, apiBase+port)})
-		}
+		sl := workspace.ShardLayout{ID: s.ID, Nodes: []workspace.NodeLayout{}}
 		// Running full nodes already execute the new shard on their
 		// expansion ports + its registration ordinal.
 		k := slices.Index(order, s.ID)
@@ -418,7 +388,7 @@ func runExpand(ctx context.Context, args []string) error {
 	if *rewrite {
 		fmt.Printf("platform %s unchanged; shards %v (added %v); every config rewritten: restart members without expansion ports\n", layout.PlatformID, grown.IDs(), added)
 	} else {
-		fmt.Printf("platform %s unchanged; shards %v (added %v); running nodes adopted them already, start the new members\n", layout.PlatformID, grown.IDs(), added)
+		fmt.Printf("platform %s unchanged; shards %v (added %v); running nodes adopted them already, parent members sign automatically\n", layout.PlatformID, grown.IDs(), added)
 	}
 	return nil
 }
@@ -432,7 +402,7 @@ func waitAdopted(ctx context.Context, c *http.Client, api string, regs []shardca
 			order := adoptedOrder(v)
 			missing := []uint64{}
 			for _, r := range regs {
-				if !slices.Contains(order, r.ID) {
+				if !slices.Contains(order, r.ID) || slices.ContainsFunc(v.Shards, func(s shard.TopologyShard) bool { return s.ID == r.ID && s.Pending }) {
 					missing = append(missing, r.ID)
 				}
 			}

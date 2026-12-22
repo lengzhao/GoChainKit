@@ -15,8 +15,8 @@ import (
 
 // Shard committees omit the duplicated height and view. Count allows a reader
 // to interpret a producer index even when a term changes the number of seats.
-func (c ConsensusV2) forHeader(h composed.Header, n int) []byte {
-	if h.Version != composed.ShardHeaderVersion {
+func (c ConsensusV1) forHeader(h composed.Header, n int) []byte {
+	if h.Type != composed.ShardBlockType {
 		return c.Encode()
 	}
 	out := binary.BigEndian.AppendUint16(nil, uint16(n))
@@ -27,11 +27,11 @@ func (c ConsensusV2) forHeader(h composed.Header, n int) []byte {
 	return out
 }
 
-func HeaderCommittee(h composed.Header) (ConsensusV2, error) {
-	if h.Version != composed.ShardHeaderVersion {
-		return DecodeConsensusV2(h.Consensus)
+func HeaderCommittee(h composed.Header) (ConsensusV1, error) {
+	if h.Type != composed.ShardBlockType {
+		return DecodeConsensusV1(h.Consensus)
 	}
-	c := ConsensusV2{Height: h.Height}
+	c := ConsensusV1{Height: h.Height}
 	if len(h.Consensus) < 34 {
 		return c, fmt.Errorf("missing shard committee")
 	}
@@ -95,7 +95,7 @@ func (w *signatureWindow) add(v slotVote, newest bool) {
 
 func voteAt(b composed.Envelope) ([32]byte, int, *slotVote, error) {
 	h := b.Header
-	if h.Version != composed.ShardHeaderVersion || len(h.Parent) != 32 {
+	if h.Type != composed.ShardBlockType || len(h.Parent) != 32 {
 		return [32]byte{}, 0, nil, fmt.Errorf("expected shard header with parent")
 	}
 	c, err := HeaderCommittee(h)
@@ -265,7 +265,7 @@ func (c *Choice) NewConfirmationReader(chain core.ChainStore) (shardcap.Confirma
 		if err != nil {
 			return 0, "", err
 		}
-		if env.Header.Version != composed.ShardHeaderVersion {
+		if env.Header.Type != composed.ShardBlockType {
 			return 0, "", fmt.Errorf("expected shard header")
 		}
 		cp, err := replay.Update(ctx, env, load)

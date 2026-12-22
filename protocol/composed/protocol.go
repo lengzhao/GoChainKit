@@ -109,7 +109,7 @@ func clone(e Envelope) Envelope {
 }
 
 func Wrap(e Envelope) (core.Block, error) {
-	if (e.Header.Version != 1 && e.Header.Version != ShardHeaderVersion) || len(e.Header.Binding) != 32 {
+	if !e.Header.ValidFormat() || len(e.Header.Binding) != 32 {
 		return nil, fmt.Errorf("invalid composed envelope")
 	}
 	e = clone(e)
@@ -218,8 +218,9 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 		}
 	}
 	p := &Protocol{cfg: c, engine: engine, economics: economics, currency: currency, rule: rule, choice: choice, binding: binding, scheme: sc, state: state, descriptor: core.ProtocolDescriptor{Name: "composed", Version: "1/" + hex.EncodeToString(binding), Network: c.Network}}
-	p.genesis = Envelope{Header: Header{Version: 1, Binding: bytes.Clone(binding), Timestamp: c.GenesisTime, StateRoot: root, TransactionsRoot: transactionRoot(nil), ReceiptsRoot: receiptRoot(nil)}}
+	p.genesis = Envelope{Header: Header{Type: GenericBlockType, Version: GenericHeaderVersion, Binding: bytes.Clone(binding), Timestamp: c.GenesisTime, StateRoot: root, TransactionsRoot: transactionRoot(nil), ReceiptsRoot: receiptRoot(nil)}}
 	if c.Shard != nil {
+		p.genesis.Header.Type = ShardBlockType
 		p.genesis.Header.Version = ShardHeaderVersion
 	}
 	// Genesis sends nothing but commits an empty list on each live edge.
@@ -355,7 +356,7 @@ func (p *Protocol) Draft(ctx context.Context, parent core.Block, txs []core.Tran
 	if e = p.draftBody(ctx, &old.Header, &b); e != nil {
 		return nil, e
 	}
-	if f, ok := p.choice.(FinalityChoice); ok && p.genesis.Header.Version != ShardHeaderVersion {
+	if f, ok := p.choice.(FinalityChoice); ok && p.genesis.Header.Type != ShardBlockType {
 		if b.Header.Finality, e = f.Certificate(ctx, old); e != nil {
 			return nil, e
 		}
@@ -436,7 +437,7 @@ func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, pa
 	if old.Header.Height == math.MaxUint64 || v.Header.Height != old.Header.Height+1 || core.ID(string(v.Header.Parent)) != parent.ID() {
 		return core.ErrConflict
 	}
-	if v.Header.Version != p.genesis.Header.Version || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) {
+	if v.Header.Type != p.genesis.Header.Type || v.Header.Version != p.genesis.Header.Version || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) {
 		return fmt.Errorf("invalid composed header")
 	}
 	if e = p.validateFinality(ctx, old, v); e != nil {
@@ -472,7 +473,7 @@ func (p *Protocol) common(ctx context.Context, history core.ChainStore, parent, 
 	if old.Header.Height == math.MaxUint64 || v.Header.Height != old.Header.Height+1 || core.ID(string(v.Header.Parent)) != parent.ID() {
 		return core.ErrConflict
 	}
-	if v.Header.Version != p.genesis.Header.Version || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) || !bytes.Equal(p.bodyRoot(v), v.Header.TransactionsRoot) {
+	if v.Header.Type != p.genesis.Header.Type || v.Header.Version != p.genesis.Header.Version || !bytes.Equal(v.Header.Binding, p.binding) || !bytes.Equal(old.Header.Binding, p.binding) || !bytes.Equal(p.bodyRoot(v), v.Header.TransactionsRoot) {
 		return fmt.Errorf("invalid composed header")
 	}
 	if e = p.validateFinality(ctx, old, v); e != nil {
@@ -499,7 +500,7 @@ func (p *Protocol) common(ctx context.Context, history core.ChainStore, parent, 
 // validateFinality delegates Header.Finality to a FinalityChoice; any other
 // choice requires it empty so the field can never carry unchecked bytes.
 func (p *Protocol) validateFinality(ctx context.Context, parent, b Envelope) error {
-	if f, ok := p.choice.(FinalityChoice); ok && p.genesis.Header.Version != ShardHeaderVersion {
+	if f, ok := p.choice.(FinalityChoice); ok && p.genesis.Header.Type != ShardBlockType {
 		return f.ValidateFinality(ctx, parent, b)
 	}
 	if len(b.Header.Finality) != 0 {

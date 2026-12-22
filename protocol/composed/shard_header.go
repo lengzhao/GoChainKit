@@ -16,6 +16,7 @@ const ShardHeaderVersion = shard.HeaderVersion
 // ShardHeader is the public JSON representation used by rotating shard producers.
 // Zero hashes denote absent and warming edges.
 type ShardHeader struct {
+	Type                                      BlockType
 	Version                                   uint32
 	ChainID                                   []byte
 	Height                                    uint64
@@ -29,8 +30,15 @@ type ShardHeader struct {
 
 type genericHeader Header
 
+func (h Header) ValidFormat() bool {
+	return h.Type == GenericBlockType && h.Version == GenericHeaderVersion || h.Type == ShardBlockType && h.Version == ShardHeaderVersion
+}
+
 func (h Header) MarshalJSON() ([]byte, error) {
-	if h.Version != ShardHeaderVersion {
+	if !h.ValidFormat() {
+		return nil, fmt.Errorf("unsupported block type %d version %d", h.Type, h.Version)
+	}
+	if h.Type != ShardBlockType {
 		return json.Marshal(genericHeader(h))
 	}
 	w, err := h.shardWire()
@@ -41,7 +49,7 @@ func (h Header) MarshalJSON() ([]byte, error) {
 }
 
 func (h Header) shardWire() (ShardHeader, error) {
-	w := ShardHeader{Version: h.Version, ChainID: h.Binding, Height: h.Height, ParentHash: h.Parent, TransactionsRoot: h.TransactionsRoot, StateRoot: h.StateRoot, ReceiptsRoot: h.ReceiptsRoot, Committee: h.Consensus}
+	w := ShardHeader{Type: h.Type, Version: h.Version, ChainID: h.Binding, Height: h.Height, ParentHash: h.Parent, TransactionsRoot: h.TransactionsRoot, StateRoot: h.StateRoot, ReceiptsRoot: h.ReceiptsRoot, Committee: h.Consensus}
 	if len(h.Producer) != 0 {
 		if len(h.Producer) != 2 {
 			return ShardHeader{}, fmt.Errorf("invalid shard producer index")
@@ -59,12 +67,18 @@ func (h Header) shardWire() (ShardHeader, error) {
 }
 
 func (h *Header) UnmarshalJSON(data []byte) error {
-	var tag struct{ Version uint32 }
+	var tag struct {
+		Type    *BlockType
+		Version uint32
+	}
 	if e := json.Unmarshal(data, &tag); e != nil {
 		return e
 	}
-	if tag.Version != ShardHeaderVersion {
-		if tag.Version != 1 {
+	if tag.Type == nil {
+		return fmt.Errorf("missing block type")
+	}
+	if *tag.Type != ShardBlockType {
+		if *tag.Type != GenericBlockType || tag.Version != GenericHeaderVersion {
 			return fmt.Errorf("unknown block version %d", tag.Version)
 		}
 		return jsoncodec.Strict(data, (*genericHeader)(h))
@@ -77,10 +91,10 @@ func (h *Header) UnmarshalJSON(data []byte) error {
 }
 
 func (h *Header) fromShardWire(w ShardHeader) error {
-	if w.Version != ShardHeaderVersion {
+	if w.Type != ShardBlockType || w.Version != ShardHeaderVersion {
 		return fmt.Errorf("unexpected shard header version %d", w.Version)
 	}
-	v := Header{Version: w.Version, Binding: w.ChainID, Height: w.Height, Parent: w.ParentHash, TransactionsRoot: w.TransactionsRoot, StateRoot: w.StateRoot, ReceiptsRoot: w.ReceiptsRoot, Consensus: w.Committee}
+	v := Header{Type: w.Type, Version: w.Version, Binding: w.ChainID, Height: w.Height, Parent: w.ParentHash, TransactionsRoot: w.TransactionsRoot, StateRoot: w.StateRoot, ReceiptsRoot: w.ReceiptsRoot, Consensus: w.Committee}
 	if w.ProducerIndex != nil {
 		v.Producer = binary.BigEndian.AppendUint16(nil, *w.ProducerIndex)
 	}
@@ -102,7 +116,7 @@ type SlotClock interface{ Timestamp(uint64) (int64, error) }
 
 // RestoreTime fills the execution view only. The fixed-slot rule validates it.
 func (h *Header) RestoreTime(clock SlotClock) error {
-	if h.Version != ShardHeaderVersion {
+	if h.Type != ShardBlockType {
 		return nil
 	}
 	ts, e := clock.Timestamp(h.Height)
@@ -111,10 +125,10 @@ func (h *Header) RestoreTime(clock SlotClock) error {
 }
 
 func (p *Protocol) restoreShard(h *Header) error {
-	if h.Version != p.genesis.Header.Version {
+	if h.Type != p.genesis.Header.Type || h.Version != p.genesis.Header.Version {
 		return fmt.Errorf("unexpected header version %d", h.Version)
 	}
-	if h.Version != ShardHeaderVersion {
+	if h.Type != ShardBlockType {
 		return nil
 	}
 	clock, ok := p.rule.(SlotClock)
@@ -135,7 +149,7 @@ type ShardBlock struct {
 type genericEnvelope Envelope
 
 func (e Envelope) MarshalJSON() ([]byte, error) {
-	if e.Header.Version != ShardHeaderVersion {
+	if e.Header.Type != ShardBlockType {
 		return json.Marshal(genericEnvelope(e))
 	}
 	if e.References != nil {
@@ -145,11 +159,11 @@ func (e Envelope) MarshalJSON() ([]byte, error) {
 }
 
 func (e *Envelope) UnmarshalJSON(data []byte) error {
-	var tag struct{ Header struct{ Version uint32 } }
+	var tag struct{ Header struct{ Type BlockType } }
 	if err := json.Unmarshal(data, &tag); err != nil {
 		return err
 	}
-	if tag.Header.Version != ShardHeaderVersion {
+	if tag.Header.Type != ShardBlockType {
 		return jsoncodec.Strict(data, (*genericEnvelope)(e))
 	}
 	var block ShardBlock
@@ -163,8 +177,11 @@ func (e *Envelope) UnmarshalJSON(data []byte) error {
 // Shard time is derived from the slot, never chosen by a producer. Keep the
 // execution-only timestamp out of the bytes used for IDs and signatures.
 func (h Header) MarshalCBOR() ([]byte, error) {
-	if h.Version != ShardHeaderVersion {
-		if h.Version != 1 || h.NeighborRefs != (NeighborRefs{}) {
+	if !h.ValidFormat() {
+		return nil, fmt.Errorf("unsupported block type %d version %d", h.Type, h.Version)
+	}
+	if h.Type != ShardBlockType {
+		if h.NeighborRefs != (NeighborRefs{}) {
 			return nil, fmt.Errorf("invalid generic header")
 		}
 		return wirecodec.Marshal(genericHeader(h))
@@ -186,19 +203,22 @@ type headerFields struct {
 }
 
 func (f *headerFields) header() (Header, error) {
-	switch f.Version {
-	case 1:
+	switch f.Type {
+	case GenericBlockType:
+		if f.Version != GenericHeaderVersion {
+			return Header{}, fmt.Errorf("unknown generic version %d", f.Version)
+		}
 		return Header(f.genericHeader), nil
-	case ShardHeaderVersion:
+	case ShardBlockType:
 		var h Header
 		err := h.fromShardWire(ShardHeader{
-			Version: f.Version, ChainID: f.ChainID, Height: f.Height, ParentHash: f.ParentHash,
+			Type: f.Type, Version: f.Version, ChainID: f.ChainID, Height: f.Height, ParentHash: f.ParentHash,
 			TransactionsRoot: f.TransactionsRoot, StateRoot: f.StateRoot, ReceiptsRoot: f.ReceiptsRoot,
 			ProducerIndex: f.ProducerIndex, NeighborRefs: f.NeighborRefs, Committee: f.Committee,
 		})
 		return h, err
 	default:
-		return Header{}, fmt.Errorf("unknown block version %d", f.Version)
+		return Header{}, fmt.Errorf("unknown block type %d", f.Type)
 	}
 }
 
@@ -210,7 +230,7 @@ func (h *Header) UnmarshalCanonicalCBOR(data []byte) error {
 }
 
 func (e Envelope) MarshalCBOR() ([]byte, error) {
-	if e.Header.Version != ShardHeaderVersion {
+	if e.Header.Type != ShardBlockType {
 		return wirecodec.Marshal(genericEnvelope(e))
 	}
 	if e.References != nil {
@@ -233,7 +253,7 @@ func (e *Envelope) UnmarshalCanonicalCBOR(data []byte) error {
 			return Envelope{}, err
 		}
 		proof := fields.Proof
-		if h.Version == ShardHeaderVersion {
+		if h.Type == ShardBlockType {
 			proof = fields.Signature
 		}
 		return Envelope{Header: h, Transactions: fields.Transactions, References: fields.References, Proof: proof}, nil

@@ -21,15 +21,8 @@ import (
 
 // Root shard management contract (2026-12-16-architecture.md §4 创建分片).
 //
-// A "CreateShard" transaction asks the root shard to register a new child
-// of an active parent. The root alone executes it: it burns Amount (at least
-// CreateFee), checks that the target ID is free and representable, that the
-// parent is active at the current slot, that the activation slot leaves at
-// least PublicitySlots of notice, that the members are well formed and that
-// the grown topology stays within capacity. The registration is written to
-// root state; nodes adopt it from there into their topology (shard.Manifest
-// Register). The topology never enters a signing domain: existing chains keep
-// their genesis, signatures and transaction IDs.
+// The root reserves an ID and schedules a launch after notice and relay.
+// Only the parent supplies the live roster, via its verified header.
 
 // RootShard is the only shard that executes management transactions.
 const RootShard = 1
@@ -39,13 +32,13 @@ const MaxShardMembers = 64
 
 // CreateShard is the payload of "CreateShard".
 type CreateShard struct {
-	// Parent is the active shard that receives the new child.
+	// Parent is the eligible shard that receives the new child.
 	Parent uint64
 	// Right selects the right child 2·Parent+1, else the left 2·Parent.
 	Right bool `json:",omitempty"`
 	// Activation is the global slot of the new shard's genesis.
 	Activation uint64
-	// Members is the new shard's PoA roster in schedule order.
+	// Members must be empty. Reject legacy requests with explicit keys.
 	Members []shardcap.ShardMember
 }
 
@@ -66,20 +59,6 @@ func (c CreateShard) Child() (uint64, error) {
 	return id, nil
 }
 
-func (c *CreateShard) clone() *CreateShard {
-	if c == nil {
-		return nil
-	}
-	out := *c
-	out.Members = make([]shardcap.ShardMember, len(c.Members))
-	for i, m := range c.Members {
-		out.Members[i] = shardcap.ShardMember{ID: m.ID, Key: bytes.Clone(m.Key)}
-	}
-	return &out
-}
-
-// checkShape is the stateless part: membership format and a representable
-// child. Platform rules (member count, key reuse) are checked on execution.
 func (c *CreateShard) checkShape() error {
 	if c == nil {
 		return fmt.Errorf("shard creation payload required")
@@ -87,29 +66,15 @@ func (c *CreateShard) checkShape() error {
 	if _, err := c.Child(); err != nil {
 		return err
 	}
-	if c.Activation == 0 {
-		return fmt.Errorf("created shards activate after slot 0")
-	}
-	if len(c.Members) == 0 || len(c.Members) > MaxShardMembers {
-		return fmt.Errorf("shard creation needs 1..%d members", MaxShardMembers)
-	}
-	ids, keys := map[string]bool{}, map[string]bool{}
-	for _, m := range c.Members {
-		if m.ID == "" || len(m.ID) > 64 || ids[m.ID] {
-			return fmt.Errorf("member ID %q empty, too long or duplicated", m.ID)
-		}
-		if len(m.Key) != 32 || keys[string(m.Key)] {
-			return fmt.Errorf("member %s needs a unique 32-byte key", m.ID)
-		}
-		ids[m.ID], keys[string(m.Key)] = true, true
+	if len(c.Members) != 0 {
+		return fmt.Errorf("created shards inherit members from their parent")
 	}
 	return nil
 }
 
 // Management configures the root management contract. It is consensus: the
 // binding enters the root genesis. Initial lists the shards of the platform
-// genesis (activation slot per ID) and Keys every initial member key, so
-// that created shards never reuse one.
+// genesis (activation slot per ID) and Keys binds the original keys.
 type Management struct {
 	Governor       assetcap.Address
 	CreateFee      assetcap.Amount
@@ -119,8 +84,10 @@ type Management struct {
 	// PairMessages and MaxInbound bound the grown topology like the manifest.
 	PairMessages, MaxInbound uint64
 	MaxShards                uint64
-	Initial                  map[uint64]uint64
-	Keys                     [][]byte
+	// LastSlot is the largest slot representable by the platform clock.
+	LastSlot uint64 `json:",string"`
+	Initial  map[uint64]uint64
+	Keys     [][]byte
 }
 
 func (m *Management) Validate() error {
@@ -143,6 +110,8 @@ func (m *Management) Binding() string {
 	keys := slices.Clone(m.Keys)
 	slices.SortFunc(keys, bytes.Compare)
 	h := sha256.New()
+	h.Write([]byte("parent-notice/v1\x00"))
+	h.Write(binary.BigEndian.AppendUint64(nil, m.LastSlot))
 	h.Write(m.Governor[:])
 	fmt.Fprintf(h, "%s/%d/%d/%d/%d/%d/", m.CreateFee, m.PublicitySlots, m.Members, m.PairMessages, m.MaxInbound, m.MaxShards)
 	for _, id := range ids {
@@ -157,7 +126,6 @@ func (m *Management) Binding() string {
 const (
 	registryPrefix = "shard/registry/"
 	topologyKey    = "shard/topology"
-	memberKeyIndex = "shard/member-key/"
 )
 
 func registryKey(id uint64) string {
@@ -232,25 +200,22 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 		return reject(core.TransactionRejected, "shard creation outside a sharded root block")
 	}
 	sender := t.Sender()
-	if err := e.checkCreate(ctx, st, t.Amount(), t.Creation(), b.Slot); err != nil {
+	c := t.Creation()
+	if err := e.checkCreate(ctx, st, t.Amount(), c, b); err != nil {
 		return reject(core.TransactionRejected, "%w", err)
 	}
-	c := t.Creation()
 	id, _ := c.Child()
 	topo, err := readTopology(ctx, st)
 	if err != nil {
 		return nil, assetcap.Amount{}, err
 	}
 	topo[id] = c.Activation
-	r := shardcap.Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Members: c.clone().Members, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
+	r := shardcap.Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
 	data, err := wirecodec.Marshal(r)
 	if err != nil {
 		return nil, assetcap.Amount{}, err
 	}
 	writes := map[string][]byte{registryKey(id): data, topologyKey: encodeTopology(topo)}
-	for _, mem := range c.Members {
-		writes[memberKeyIndex+string(mem.Key)] = binary.BigEndian.AppendUint64(nil, id)
-	}
 	for _, k := range slices.Sorted(maps.Keys(writes)) {
 		if err := st.Set(ctx, k, writes[k]); err != nil {
 			return nil, assetcap.Amount{}, err
@@ -264,7 +229,11 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 var ErrShardExists = errors.New("shard already exists or is scheduled")
 
 // checkCreate applies the stateful creation rules at global slot.
-func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amount, c *CreateShard, slot uint64) error {
+func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amount, c *CreateShard, b *shardcap.Block) error {
+	if b == nil || b.Layout == nil {
+		return fmt.Errorf("root block layout required")
+	}
+	slot := b.Slot
 	m := e.shard.Management
 	if c == nil {
 		return fmt.Errorf("shard creation payload required")
@@ -295,31 +264,61 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 		a, ok := topo[s]
 		return a, ok
 	}
-	if a, ok := activation(c.Parent); !ok || a > slot {
-		return fmt.Errorf("parent shard %d is not active at slot %d", c.Parent, slot)
+	parentSlot, exists := activation(c.Parent)
+	if _, initial := m.Initial[c.Parent]; initial {
+		exists = parentSlot <= slot
+	} else if exists {
+		// Registration reserves the ID immediately. Eligibility depends on
+		// notice at the root, independently of the scheduled launch.
+		raw, found, err := g.Get(ctx, registryKey(c.Parent))
+		if err != nil {
+			return err
+		}
+		var parent shardcap.Registration
+		if !found || wirecodec.Unmarshal(raw, &parent) != nil || parent.ID != c.Parent || parent.Activation != parentSlot {
+			return fmt.Errorf("corrupt registration of shard %d", c.Parent)
+		}
+		exists = slot >= parent.Slot && slot-parent.Slot >= m.PublicitySlots
+	}
+	if !exists {
+		return fmt.Errorf("parent shard %d is not active at slot %d or still under notice", c.Parent, slot)
 	}
 	if _, ok := activation(id); ok {
 		return fmt.Errorf("shard %d: %w", id, ErrShardExists)
 	}
 	least, carry := bits.Add64(slot, m.PublicitySlots, 0)
-	if carry != 0 || c.Activation < least {
+	if carry != 0 || c.Activation != 0 && c.Activation < least {
 		return fmt.Errorf("activation slot %d inside the publicity period (earliest %d)", c.Activation, least)
 	}
 	if uint64(len(m.Initial)+len(topo)) >= m.MaxShards {
 		return fmt.Errorf("platform already has %d shards", m.MaxShards)
 	}
-	if len(c.Members) != m.Members {
-		return fmt.Errorf("created shards need %d members, got %d", m.Members, len(c.Members))
+	// Each hop consumes the preceding shard's block exactly K slots later.
+	// A dynamic parent must have installed its own roster before forwarding.
+	k := b.Layout.Delay
+	if m.Members > shardcap.MaxMembers {
+		return fmt.Errorf("parent roster exceeds snapshot capacity %d", shardcap.MaxMembers)
 	}
-	for _, mem := range c.Members {
-		if slices.ContainsFunc(m.Keys, func(k []byte) bool { return bytes.Equal(k, mem.Key) }) {
-			return fmt.Errorf("member %s key already used on the platform", mem.ID)
+	if k == 0 || k > ^uint64(0)/64 {
+		return fmt.Errorf("invalid creation delay")
+	}
+	if c.Activation != 0 && c.Activation < parentSlot {
+		return fmt.Errorf("child activation precedes parent slot %d", parentSlot)
+	}
+	first, overflow := bits.Add64(least, uint64(bits.Len64(c.Parent)-1)*k, 0)
+	if overflow != 0 {
+		return fmt.Errorf("creation route overflows")
+	}
+	if parentSlot != 0 {
+		ready, overflow := bits.Add64(parentSlot, 3*k, 0)
+		if overflow != 0 {
+			return fmt.Errorf("parent startup overflows")
 		}
-		if _, used, err := g.Get(ctx, memberKeyIndex+string(mem.Key)); err != nil {
-			return err
-		} else if used {
-			return fmt.Errorf("member %s key already used on the platform", mem.ID)
-		}
+		first = max(first, ready)
+	}
+	c.Activation = max(first, c.Activation, k)
+	if c.Activation >= ^uint64(0)-2*k || m.LastSlot != 0 && c.Activation+2*k >= m.LastSlot {
+		return fmt.Errorf("startup slot overflows")
 	}
 	table := map[uint64]shardcap.Chain{id: {Activation: c.Activation}}
 	for s, a := range m.Initial {
@@ -396,7 +395,7 @@ func (e *Engine) ShardRegistry(ctx context.Context, s core.StateReader) ([]shard
 }
 
 var managerMethods = map[string]definition{
-	"CreateShard":  define[CreatePayload](4, runManager, CreationCheck).variable(memberGas),
+	"CreateShard":  define[CreatePayload](4, runManager, CreationCheck),
 	"GetCreateFee": define[noArgs](1, runRead, View),
 	"GetShard":     define[uint64](2, runRead, View|Traversal|Indexed),
 	"ListShards":   define[noArgs](3, runRead, View|Traversal),
@@ -408,14 +407,32 @@ func runManager(ctx context.Context, e *Engine, c *execution.Context, t Invocati
 	return r, err
 }
 
-func memberGas(args any) uint64 {
-	switch a := args.(type) {
-	case *CreatePayload:
-		if a != nil {
-			return uint64(len(a.Members))
+// applyLaunches binds each relay to the actual upstream block. No user
+// call can originate, redirect or replay these scheduled system inputs.
+func (e *Engine) applyLaunches(ctx context.Context, st store, b *shardcap.Block) error {
+	for _, id := range b.Layout.Launches(b.Slot) {
+		h := b.Layout.LaunchSlot(id)
+		var origin []byte
+		if b.Layout.Shard == RootShard {
+			raw, ok, err := st.Get(ctx, registryKey(id))
+			if err != nil {
+				return err
+			}
+			var r shardcap.Registration
+			if !ok || wirecodec.Unmarshal(raw, &r) != nil || r.ID != id || r.Activation != h || r.Slot > b.Slot || e.shard.Management == nil || b.Slot-r.Slot < e.shard.Management.PublicitySlots {
+				return fmt.Errorf("invalid launch of shard %d", id)
+			}
+			origin = r.Tx
+		} else {
+			if len(b.ParentRef) != 32 || b.ParentRef == core.ID(make([]byte, 32)) {
+				return shardcap.ErrUnavailable
+			}
+			origin = []byte(b.ParentRef)
 		}
-	case CreatePayload:
-		return uint64(len(a.Members))
+		key := "shard/launch/" + string(binary.BigEndian.AppendUint64(nil, id))
+		if err := st.Set(ctx, key, append(binary.BigEndian.AppendUint64(nil, h), origin...)); err != nil {
+			return err
+		}
 	}
-	return 0
+	return nil
 }
