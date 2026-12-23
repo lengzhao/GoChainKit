@@ -1,0 +1,42 @@
+=== RUN   TestScores
+=== RUN   TestScores/seven
+    replay_test.go:103: nodes=21 round=0 decision=0 score=0
+    replay_test.go:79: nodes=21 round=1 decision=ffffff score=23
+=== RUN   TestScores/six
+    replay_test.go:108: nodes=21 round=0 decision=fffffe score=22
+=== RUN   TestScores/interleaved
+    replay_test.go:108: nodes=21 round=0 decision=fffffe score=22
+=== RUN   TestScores/placeholder
+    replay_test.go:108: nodes=21 round=0 decision=800000 score=0
+--- PASS: TestScores (0.00s)
+    --- PASS: TestScores/seven (0.00s)
+    --- PASS: TestScores/six (0.00s)
+    --- PASS: TestScores/interleaved (0.00s)
+    --- PASS: TestScores/placeholder (0.00s)
+=== RUN   TestPartition
+    replay_test.go:125: nodes=21 round=0 decision=0 score=0
+    replay_test.go:128: nodes=21 round=0 decision=fffffe score=22
+--- PASS: TestPartition (0.00s)
+=== RUN   TestSilentSixMixed
+    replay_test.go:138: nodes=15 round=0 decision=0 score=0
+    replay_test.go:151: nodes=15 round=1 decision=ffffff score=23
+--- PASS: TestSilentSixMixed (0.00s)
+=== RUN   TestDelayedNinePlusSix
+    replay_test.go:175: nodes=15 round=0 decision=0 score=0
+    replay_test.go:79: nodes=15 round=1 decision=fffffe score=22
+--- PASS: TestDelayedNinePlusSix (0.00s)
+=== RUN   TestDifferentLocks
+    replay_test.go:79: nodes=15 round=2 decision=fffffd score=22
+--- PASS: TestDifferentLocks (0.00s)
+=== RUN   TestOldDecision
+    replay_test.go:224: nodes=1 round=0 decision=fffffe score=22
+    replay_test.go:225: nodes=14 round=1 decision=0 score=0
+    replay_test.go:227: nodes=15 round=0 decision=fffffe score=22
+--- PASS: TestOldDecision (0.00s)
+=== RUN   TestLatePOL
+    replay_test.go:79: nodes=15 round=1 decision=fffffe score=22
+--- PASS: TestLatePOL (0.00s)
+=== RUN   TestRestartHoles
+--- PASS: TestRestartHoles (0.00s)
+PASS
+ok  	github.com/lengzhao/GoChainKit/tests/c1sim	0.699s
