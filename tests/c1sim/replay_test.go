@@ -134,17 +134,23 @@ func TestSilentSixMixed(t *testing.T) {
 	p := g.poll(g[0].offer())
 	g.deliver(p)
 	c := g.finish()
-	g.deliver(c)
+	g[:7].deliver(c)
+	g[7:].deliver(c[:14])
 	g.check(t, 0)
-	g[:7].advance()
+	g.advance()
 	g.learn(full)
 	m := g[1].offer()
 	early := g[:7].poll(m)
 	g[7:].deliver(early)
-	if g[7].round != 0 {
+	for _, n := range g[7:] {
+		if n.round != 0 {
+			t.Fatal("advanced without quorum", n.id)
+		}
+	}
+	if g[1].round != 1 {
 		t.Fatal("seven skipped")
 	}
-	g[7:].deliver(c)
+	g[7:].deliver(c[14:])
 	g[7:].advance()
 	g.deliver(append(early, g[7:].poll(m)...))
 	g.deliver(g.finish())
@@ -209,6 +215,9 @@ func restart(n *node) *node {
 	r.received = maps.Clone(n.received)
 	for s, row := range r.received {
 		r.received[s] = maps.Clone(row)
+		for id, votes := range row {
+			r.received[s][id] = maps.Clone(votes)
+		}
 	}
 	return &r
 }
@@ -295,7 +304,76 @@ func TestRestartHoles(t *testing.T) {
 	rejected(t, n, slot{3, pre})
 	rejected(t, n, slot{3, commit})
 	n.expire()
-	if m := n.prevote(vote{slot{4, propose}, 4, full}); m.round != 4 || m.v != full {
+	group{g[4]}.deliver(c)
+	g[4].expire()
+	if g[4].round != 4 {
+		t.Fatal("leader did not advance")
+	}
+	if m := n.prevote(g[4].offer()); m.round != 4 || m.v != full {
 		t.Fatal(m)
+	}
+}
+
+func TestEquivocationBeforeOldCertificate(t *testing.T) {
+	n := newNode(1)
+	s := slot{0, commit}
+	n.receive(vote{s, 15, 0})
+	for i := 0; i < 13; i++ {
+		n.receive(vote{s, i, a})
+	}
+	n.receive(vote{s, 15, a})
+	n.receive(vote{s, 15, a})
+	n.expire()
+	if n.round != 0 || n.decision.v != 0 {
+		t.Fatal("duplicate participation")
+	}
+	n.receive(vote{s, 16, 0})
+	n.expire()
+	if n.slot != (slot{1, propose}) || n.decision.v != 0 {
+		t.Fatal("duplicate certificate signer")
+	}
+	for i := 0; i < 14; i++ {
+		n.receive(vote{s, i, a})
+	}
+	n.receive(vote{s, 15, a})
+	if n.decision != (proof{0, a}) || n.slot != (slot{1, propose}) || n.installed {
+		t.Fatal("old certificate lost or watermark changed", n.decision, n.slot)
+	}
+	rejected(t, n, n.slot)
+	n.learn(a)
+	if !n.installed {
+		t.Fatal("missing installation")
+	}
+	rejected(t, n, n.slot)
+}
+
+// Charge each attempt the design example's eight slots, not measured time.
+func TestRestartDisclosure(t *testing.T) {
+	g := cluster()[:15]
+	g.learn(placeholder)
+	for r := 0; r < 4; r++ {
+		v := placeholder | value((1<<(r+1))-1)
+		g[14].learn(v)
+		g[14] = restart(g[14])
+		holder := g[14]
+		if holder.best != v || !holder.data[v] {
+			t.Fatal("lost branch", r)
+		}
+		p := g.poll(g[r].offer())
+		if p[14].v != 0 || holder.round != r {
+			t.Fatal("missing veto", r)
+		}
+		g.deliver(p)
+		g.deliver(g.finish())
+		g.check(t, 0)
+		g.advance()
+		g[:14].learn(holder.best)
+	}
+	g.settle(t, placeholder|15)
+	attempts := g[0].round + 1
+	slots := 23 + 2 + 1 + 8*attempts + 3
+	t.Logf("round changes=%d attempts=%d estimated slots=%d K=60", attempts-1, attempts, slots)
+	if attempts != 5 || slots <= 60 {
+		t.Fatal("expected budget overrun")
 	}
 }

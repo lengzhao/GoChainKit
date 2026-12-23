@@ -29,19 +29,23 @@ type proof struct {
 	round int
 	v     value
 }
+
+// One participant per identity, one signature per value even after equivocation.
+type ballots map[int]map[value]bool
+
 type node struct {
 	id int
 	slot
 	proposal, best        value
 	data                  map[value]bool
-	received              map[slot]map[int]value
+	received              map[slot]ballots
 	signed                []vote
 	lock, valid, decision proof
 	installed             bool
 }
 
 func newNode(id int) *node {
-	return &node{id: id, data: map[value]bool{}, received: map[slot]map[int]value{}, lock: proof{-1, 0}, valid: proof{-1, 0}}
+	return &node{id: id, data: map[value]bool{}, received: map[slot]ballots{}, lock: proof{-1, 0}, valid: proof{-1, 0}}
 }
 func (n *node) learn(v value) {
 	if v < placeholder || v >= 2*placeholder {
@@ -108,10 +112,10 @@ func (n *node) prior(v value) bool {
 	}
 	return false
 }
-func count(row map[int]value, v value) int {
+func count(row ballots, v value) int {
 	total := 0
 	for _, x := range row {
-		if x == v {
+		if x[v] {
 			total++
 		}
 	}
@@ -123,13 +127,16 @@ func (n *node) receive(m vote) {
 	}
 	row := n.received[m.slot]
 	if row == nil {
-		row = map[int]value{}
+		row = ballots{}
 		n.received[m.slot] = row
 	}
-	if _, ok := row[m.from]; ok {
+	if row[m.from][m.v] {
 		return
 	}
-	row[m.from] = m.v
+	if row[m.from] == nil {
+		row[m.from] = map[value]bool{}
+	}
+	row[m.from][m.v] = true
 	if len(row) < quorum {
 		return
 	}
