@@ -60,9 +60,14 @@ type Reactor struct {
 	batch               *Batch
 	db                  storage.Database
 	reg                 message.Registration
-	mu                  sync.Mutex // serialize inbound vote application with timer decisions
-	wait                Position
-	deadline            time.Time
+	// One failure signal per registration. It spans recovery and Run and
+	// cannot be overwritten by cancellation of either caller.
+	inbound     context.Context
+	failInbound context.CancelCauseFunc
+	reads       sync.RWMutex // finish recovery-time reads before reporting startup success
+	mu          sync.Mutex   // serialize inbound vote application with timer decisions
+	wait        Position
+	deadline    time.Time
 }
 
 func init() { pluginkit.Register("protocol/composed/c1/reactor", NewReactor) }
@@ -132,10 +137,23 @@ func (r *Reactor) Start(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
+	r.inbound, r.failInbound = context.WithCancelCause(context.Background())
+	ctx, cancel := r.watchInbound(ctx)
+	defer cancel()
 	r.reg, err = d.Router.Register(route, r.serve)
 	if err != nil {
 		return err
 	}
+	if err = r.recover(ctx); err != nil {
+		return err
+	}
+	// No vote or DB lock is held while joining reads already in progress.
+	r.reads.Lock()
+	defer r.reads.Unlock()
+	return r.inbound.Err()
+}
+
+func (r *Reactor) recover(ctx context.Context) error {
 	st, err := r.batch.Status()
 	if err != nil {
 		return err
@@ -146,11 +164,14 @@ func (r *Reactor) Start(ctx context.Context) (err error) {
 	ticker := time.NewTicker(r.poll)
 	defer ticker.Stop()
 	for {
+		if err := r.inbound.Err(); err != nil {
+			return err
+		}
 		done, err := r.publish(ctx)
 		if err != nil || done {
 			return err
 		}
-		for _, peer := range d.Peers.Peers() {
+		for _, peer := range r.deps.Peers.Peers() {
 			if err := r.fetch(ctx, peer, st.Decision.Value, true); err != nil {
 				return err
 			}
@@ -166,12 +187,27 @@ func (r *Reactor) Start(ctx context.Context) (err error) {
 	}
 }
 
-func (r *Reactor) Stop(context.Context) error {
-	var err error
-	if r.reg != nil {
-		err = r.reg.Close()
-		r.reg = nil
+// Cancel the active phase, including blocking outbound requests, on a
+// local serving fault. The registration retains the cause across phases.
+func (r *Reactor) watchInbound(parent context.Context) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(parent)
+	stop := context.AfterFunc(r.inbound, cancel)
+	return ctx, func() { stop(); cancel() }
+}
+
+// Close waits for handlers. Collect the first failure afterwards so a read
+// failing concurrently with shutdown cannot be mistaken for cancellation.
+func (r *Reactor) closeRoute() error {
+	if r.reg == nil {
+		return nil
 	}
+	err := r.reg.Close()
+	r.reg = nil
+	return errors.Join(err, context.Cause(r.inbound))
+}
+
+func (r *Reactor) Stop(context.Context) error {
+	err := r.closeRoute()
 	if r.db != nil {
 		err = errors.Join(err, r.db.Close())
 		r.db = nil
@@ -214,11 +250,15 @@ func (r *Reactor) publish(ctx context.Context) (bool, error) {
 }
 
 // Peer I/O never owns the round timer. The router bounds individual RPCs.
-func (r *Reactor) Run(ctx context.Context) error {
+func (r *Reactor) Run(ctx context.Context) (err error) {
 	if r.reg == nil {
 		return core.ErrClosed
 	}
-	ctx, cancel := context.WithCancel(ctx)
+	defer func() { err = errors.Join(err, r.closeRoute()) }()
+	if r.inbound.Err() != nil {
+		return nil // closeRoute reports the failure between Start and Run
+	}
+	ctx, cancel := r.watchInbound(ctx)
 	defer cancel()
 	done := make(chan error, 1)
 	go func() { done <- r.exchange(ctx) }()

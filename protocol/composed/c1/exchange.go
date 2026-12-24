@@ -57,7 +57,20 @@ func (j *Journal) page(offset uint64) (page, error) {
 	return p, nil
 }
 
-// Pure serving path, also available while Start is recovering. Never hold
+// Only failures of our own ledger reads can stop this node. The handler
+// signals its owner without closing the registration it is running under.
+func (r *Reactor) readFailure(err error) error {
+	if replication.OnlyMissing(err) || replication.OnlyExpected(err, func(e error) bool {
+		return e == context.Canceled || e == context.DeadlineExceeded
+	}) {
+		return err
+	}
+	err = localFailure(err)
+	r.failInbound(err)
+	return err
+}
+
+// Serving is also available while Start is recovering. Never hold
 // a journal or group lock while waiting on another node.
 func (r *Reactor) serve(ctx context.Context, from string, raw []byte) ([]byte, error) {
 	var q query
@@ -77,9 +90,14 @@ func (r *Reactor) serve(ctx context.Context, from string, raw []byte) ([]byte, e
 	if raw := r.batch.journal.candidateBlock(q.Block); raw != nil {
 		return raw, nil
 	}
+	r.reads.RLock()
+	defer r.reads.RUnlock()
+	if r.inbound.Err() != nil {
+		return nil, core.ErrClosed
+	}
 	b, err := r.deps.Ledger.Block(ctx, q.Block)
 	if err != nil {
-		return nil, err
+		return nil, r.readFailure(err)
 	}
 	p := r.batch.Checkpoint()
 	e, err := composed.Unwrap(b)
@@ -88,7 +106,7 @@ func (r *Reactor) serve(ctx context.Context, from string, raw []byte) ([]byte, e
 	}
 	anchor, err := r.deps.Ledger.AncestorAt(ctx, q.Block, p.F)
 	if err != nil {
-		return nil, err
+		return nil, r.readFailure(err)
 	}
 	if anchor != p.Anchor {
 		return nil, core.ErrConflict

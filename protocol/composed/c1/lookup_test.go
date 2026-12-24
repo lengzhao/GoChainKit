@@ -41,7 +41,7 @@ func TestRunnerMixedBlockLookup(t *testing.T) {
 				t.Fatalf("startup failed: %v", err)
 			}
 			if phase == "publish" {
-				must(t, dst.r.batch.Accept(dst.ctx, dst.proof(t, Position{0, Precommit}, high)))
+				must(t, dst.r.receive(dst.ctx, page{Decision: dst.proof(t, Position{0, Precommit}, high)}))
 			}
 			err := <-done
 			db.Database = inj.Database
