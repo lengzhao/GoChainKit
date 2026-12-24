@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/lengzhao/GoChainKit/api/height"
 	"github.com/lengzhao/GoChainKit/cap/chain"
+	querycap "github.com/lengzhao/GoChainKit/cap/query"
 	"github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/cap/shard"
 	dbcap "github.com/lengzhao/GoChainKit/cap/storage"
@@ -17,6 +19,76 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 )
+
+func TestCrossMissingReceipts(t *testing.T) {
+	b := newFullNode(t, 2)[1]
+	must(t, b.server.Close(t.Context()))
+	idx, err := height.New(height.Config{}, height.Deps{Protocol: b.protocols[0], Ledger: b.ledger})
+	must(t, err)
+	for _, hub := range []shard.NeighborHub{nil, b.group} {
+		srv, err := neighbor.NewServer(neighbor.ServerConfig{Shard: 2}, neighbor.ServerDeps{
+			Protocol: struct{ neighbor.ServingProtocol }{b.protocols[0]},
+			Ledger:   struct{ neighbor.Ledger }{b.ledger}, Heights: idx, Hub: hub,
+		})
+		if srv != nil || err == nil || !strings.Contains(err.Error(), "ReceiptBlock") {
+			t.Errorf("missing receipt reader (hub=%t): server=%t err=%v", hub != nil, srv != nil, err)
+		}
+	}
+	if _, err := b.group.Lookup(2); !errors.Is(err, shard.ErrUnavailable) {
+		t.Fatalf("incomplete server registered: %v", err)
+	}
+}
+
+type receiptLedger struct {
+	neighbor.Ledger
+	reader querycap.BlockReceipts
+	reads  []core.ID
+}
+
+func (l *receiptLedger) ReceiptBlock(ctx context.Context, id core.ID) (core.ID, []core.Receipt, error) {
+	l.reads = append(l.reads, id)
+	return l.reader.ReceiptBlock(ctx, id)
+}
+
+func TestCrossColdReceipts(t *testing.T) {
+	ctx := t.Context()
+	node := newFullNode(t, 2)
+	a, b := node[0], node[1]
+	first := b.add(b.genesis, false)
+	final := b.extend(first, 22, false)
+	b.confirm(final)
+	b.create() // Replay the next batch without executing B1 again.
+	base := a.extend(a.genesis, 60, true)
+	node.close()
+	must(t, node.open())
+	a.check(base, a.genesis, false)
+	b.check(final, final, false)
+	bp := b.protocols[0]
+	must(t, b.server.Close(ctx))
+	idx, err := height.New(height.Config{}, height.Deps{Protocol: bp, Ledger: b.ledger})
+	must(t, err)
+	ledger := &receiptLedger{Ledger: b.ledger, reader: b.ledger}
+	b.server, err = neighbor.NewServer(neighbor.ServerConfig{Shard: 2}, neighbor.ServerDeps{
+		Protocol: struct{ neighbor.ServingProtocol }{bp},
+		Ledger:   ledger, Heights: idx, Hub: struct{ shard.NeighborHub }{b.group},
+	})
+	must(t, err)
+	must(t, a.group.CheckReference(ctx, chain.BranchReference{Shard: 2, Height: 1, ID: first}))
+	if _, hit := bp.CachedOutput(first, 1); hit {
+		t.Fatal("B1 output already cached before A61")
+	}
+	p := a.protocols[poa.Proposer(61, 0, Members)]
+	must(t, p.NextReady(ctx, a.block(base)))
+	if _, hit := bp.CachedOutput(first, 1); !hit {
+		t.Fatal("B1 output not reconstructed")
+	}
+	for _, empty := range []bool{true, false} {
+		must(t, a.importer.Import(ctx, a.build(base, empty), nil))
+	}
+	if len(ledger.reads) != 1 || ledger.reads[0] != first {
+		t.Fatalf("expected one receipt read for B1 %x, got %x", first, ledger.reads)
+	}
+}
 
 func TestCrossLocalReads(t *testing.T) {
 	ctx := t.Context()

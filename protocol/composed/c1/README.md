@@ -53,6 +53,7 @@ make dependencies
 按全局槽 s 取布局中的所有直接邻片。s < 60 不引用，s = 60 引用各邻片创世，之后引用 s−60。每条引用先在本机已验证的邻片账本上读取已安装的 F，再核对以 F.ID 为锚的指定高度祖先 ID。账本在发布时验证决定与执行段，重开时从创世复验证书链。执行头 E、已收但未发布的决定和邻片头缓存都不能替代 F。交易池待确认标志只表示本机还有维护工作。
 
 - 在同一全验证节点内，将同一个 `replication/neighbor/hub` 注入各片的 `ChoiceDeps.References`、KV 的 `Group`、邻片服务和服务端的 `Hub`。所有片在启动前注册，账本并行启动。Hub 按来源片将本机读取与已加入账本的终局证明关联。服务端编码器只需实现 `neighbor.ServingProtocol`。包装 `BranchGroup` 时应将 `Join` 收到的账本及其终局读取能力透传给 Hub。composed 的 `References` 仍指向本片邻片服务，负责头、前序、反向引用和消息列表。固定 21 人时为每个 `poa.NeighborShard` 设置 `fixedMembers: true`，名单须与邻片创世匹配。默认治理名单及其上限不变。
+- 包装 `ServerDeps.Ledger` 时同时透传同一账本的 `neighbor.Ledger` 和 `query.BlockReceipts`。缺少 `ReceiptBlock` 时 `NewServer` 在注册前返回错误，避免重启后无法重建邻片输出。服务端可省略祖先索引。
 - 正常块和占位块使用同一规则。缺覆盖时导入返回 `chain.ErrDependency`，构块返回 `core.ErrNoProposal`。由邻片自身的 C1 实例补齐数据和投票证明、发布 F 后重试。已覆盖但 ID 不符时拒绝。即使超过 60 槽也要 15 票。已终局的占位链头可直接引用，无须等后继块。
 - 仅纯缺证或数据未到时等待。本机邻片读取故障保留原错和 `replication.LocalServiceError`，混有缺证的故障也上报，纯取消不标记为本机故障。签名前先核对所有引用的终局，单边缺证不能掩盖另一边的冲突。
 - 启动时各片先检查本地状态与证书，再在 Hub 中一起校验旧链头，随后按原流程处理联动回退与重选。持锁期间只从本机取邻片头。某片从较早备份还原，无法覆盖已有引用时，整组启动失败。须恢复匹配的历史及证书再重启，不能在锁内等待网络。包装 KV 的 `BranchGroup` 时须透传 `RecoveryContext` 的返回值到 `Join`。冷启动在发布锁内按本机规范高度分段补头，每段至多 MaxAncestry 个头，逐个验证后再核对目标 ID。建议持久化邻片归档以减少恢复耗时。

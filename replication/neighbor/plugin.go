@@ -490,7 +490,8 @@ type ServerConfig struct {
 	PageItems int    `json:"pageItems,omitempty"`
 }
 
-// Ledger is the local read side the server needs.
+// Ledger identifies the local chain. NewServer also checks for the block
+// receipt reader needed to serve outputs after a cache miss.
 type Ledger interface {
 	core.ChainStore
 	core.LedgerBound
@@ -524,9 +525,9 @@ type ServingProtocol interface {
 	shardcap.NeighborCodec
 }
 
-// ServerDeps: the protocol (a shardcap.NeighborCodec), the ledger, its
-// height index and, optionally, the neighbor service whose verified archive
-// is served as well.
+// ServerDeps binds the codec to its ledger and height index. Ledger wrappers
+// must forward query.BlockReceipts from the same ledger. The neighbor service
+// optionally supplies a verified archive.
 type ServerDeps struct {
 	Protocol  ServingProtocol      `json:"protocol"`
 	Ledger    Ledger               `json:"ledger"`
@@ -554,6 +555,9 @@ func NewServer(c ServerConfig, d ServerDeps) (*Server, error) {
 	}
 	if owner, ok := d.Heights.(core.LedgerBound); ok && (owner.LedgerID() == nil || owner.LedgerID() != d.Ledger.LedgerID()) {
 		return nil, core.ErrLedgerMismatch
+	}
+	if _, ok := d.Ledger.(querycap.BlockReceipts); !ok {
+		return nil, fmt.Errorf("neighbor server: ledger must implement query.BlockReceipts (ReceiptBlock) to serve uncached outputs")
 	}
 	local, e := NewLocal(d.Ledger, d.Heights, d.Protocol)
 	if e != nil {

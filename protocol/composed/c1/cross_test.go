@@ -10,6 +10,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/api/height"
 	"github.com/lengzhao/GoChainKit/cap/chain"
+	querycap "github.com/lengzhao/GoChainKit/cap/query"
 	"github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
@@ -94,7 +95,17 @@ func (node fullNode) openGroup(wrapped bool) error {
 		must(t, err)
 		idx, err := height.New(height.Config{}, height.Deps{Protocol: p, Ledger: n.ledger})
 		must(t, err)
-		n.server, err = neighbor.NewServer(neighbor.ServerConfig{Shard: n.layout.Shard}, neighbor.ServerDeps{Protocol: p, Ledger: n.ledger, Heights: idx, Hub: hub})
+		deps := neighbor.ServerDeps{Protocol: p, Ledger: n.ledger, Heights: idx, Hub: hub}
+		if wrapped {
+			deps.Protocol = struct{ neighbor.ServingProtocol }{p}
+			deps.Hub = struct{ shard.NeighborHub }{hub}
+			// Keep the branch receipt reader but omit the optional ancestor index.
+			deps.Ledger = struct {
+				neighbor.Ledger
+				querycap.BlockReceipts
+			}{n.ledger, n.ledger}
+		}
+		n.server, err = neighbor.NewServer(neighbor.ServerConfig{Shard: n.layout.Shard}, deps)
 		must(t, err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -284,6 +295,11 @@ func (n *fullShard) catchUp(h uint64) {
 }
 
 func TestCrossRestart(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { testCrossRestart(t, false) })
+	t.Run("wrapped", func(t *testing.T) { testCrossRestart(t, true) })
+}
+
+func testCrossRestart(t *testing.T, wrapped bool) {
 	ctx := t.Context()
 	node := newFullNode(t, 2)
 	a, b := node[0], node[1]
@@ -304,7 +320,7 @@ func TestCrossRestart(t *testing.T) {
 	for _, n := range node {
 		n.now += 84 * 2
 	}
-	must(t, node.open())
+	must(t, node.openGroup(wrapped))
 	a.check(oldA, oldA, false)
 	b.check(oldB, oldB, false)
 	a.create()
@@ -360,7 +376,7 @@ func TestCrossRestart(t *testing.T) {
 		}
 	}
 	node.close()
-	must(t, node.open())
+	must(t, node.openGroup(wrapped))
 	for _, n := range node {
 		f, _, err := n.ledger.Finality(ctx)
 		must(t, err)
