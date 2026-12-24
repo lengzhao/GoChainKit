@@ -20,7 +20,7 @@ type DecisionArchive interface {
 func (r *Reactor) serveArchive(ctx context.Context, q query) ([]byte, error) {
 	l := r.deps.Ledger
 	archive, ok := l.(DecisionArchive)
-	if !ok || q.Offset != 0 || q.H%interval != interval-1 || q.H > r.batch.Checkpoint().F || q.Block != "" && len(q.Block) != sha256.Size {
+	if !ok || q.Offset != 0 || !isCheckpoint(q.H, r.batch.Checkpoint().dynamic()) || q.H > r.batch.Checkpoint().F || q.Block != "" && len(q.Block) != sha256.Size {
 		return nil, core.ErrConflict
 	}
 	r.reads.RLock()

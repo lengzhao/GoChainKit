@@ -12,11 +12,11 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
-// MaxMembers bounds the original member encoding, including child snapshots.
+// MaxMembers bounds the original member encoding for legacy messages.
 const MaxMembers = 16
 
-// MaxCommitteeMembers is the limit for local elections and shard announcements.
-// Snapshot transfers and the legacy member codec retain their own limit.
+// MaxCommitteeMembers is the limit for local elections, child snapshots and shard announcements.
+// The legacy member codec retains their own limit.
 const MaxCommitteeMembers = 21
 
 // CheckMembers validates an ordered member set: 1..MaxMembers members with

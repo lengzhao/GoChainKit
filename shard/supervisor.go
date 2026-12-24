@@ -10,7 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 )
 
 type launchChild func(context.Context, uint64, Endpoint, func(bool)) error
@@ -75,7 +75,7 @@ func (s *supervisor) ensure(ctx context.Context, id uint64, ordinal int) {
 		defer s.mu.Unlock()
 		n.api = ""
 		if ctx.Err() != nil {
-			if err != nil && !core.PureCancellation(err) {
+			if err != nil && !pureChildCancellation(err) {
 				n.err = err
 				s.shutdown = errors.Join(s.shutdown, fmt.Errorf("shard %d shutdown: %w", id, err))
 			}
@@ -136,4 +136,8 @@ func offsetHostPort(a string, k int) (string, error) {
 		return "", fmt.Errorf("expansion API %q: port out of range for offset %d", a, k)
 	}
 	return a[:i+1] + strconv.Itoa(port+k), nil
+}
+
+func pureChildCancellation(err error) bool {
+	return replication.OnlyExpected(err, func(e error) bool { return e == context.Canceled || e == context.DeadlineExceeded })
 }

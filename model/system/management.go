@@ -76,6 +76,8 @@ func (c *CreateShard) checkShape() error {
 // binding enters the root genesis. Initial lists the shards of the platform
 // genesis (activation slot per ID) and Keys binds the original keys.
 type Management struct {
+	// C1Handoff selects the r2 registration and startup rules.
+	C1Handoff      bool `json:",omitempty"`
 	Governor       assetcap.Address
 	CreateFee      assetcap.Amount
 	PublicitySlots uint64
@@ -91,6 +93,9 @@ type Management struct {
 }
 
 func (m *Management) Validate() error {
+	if m.C1Handoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < 24) {
+		return fmt.Errorf("C1 requires 21 members and at least 24 slots of notice")
+	}
 	if m.CreateFee.IsZero() || m.PublicitySlots == 0 || m.Members <= 0 || m.Members > MaxShardMembers || m.PairMessages == 0 || m.MaxInbound == 0 || m.MaxShards == 0 {
 		return fmt.Errorf("invalid shard management configuration")
 	}
@@ -110,7 +115,11 @@ func (m *Management) Binding() string {
 	keys := slices.Clone(m.Keys)
 	slices.SortFunc(keys, bytes.Compare)
 	h := sha256.New()
-	h.Write([]byte("parent-notice/v1\x00"))
+	if m.C1Handoff {
+		h.Write([]byte("parent-notice/v2/21/24/120\x00"))
+	} else {
+		h.Write([]byte("parent-notice/v1\x00"))
+	}
 	h.Write(binary.BigEndian.AppendUint64(nil, m.LastSlot))
 	h.Write(m.Governor[:])
 	fmt.Fprintf(h, "%s/%d/%d/%d/%d/%d/", m.CreateFee, m.PublicitySlots, m.Members, m.PairMessages, m.MaxInbound, m.MaxShards)
@@ -296,8 +305,11 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 	// Each hop consumes the preceding shard's block exactly K slots later.
 	// A dynamic parent must have installed its own roster before forwarding.
 	k := b.Layout.Delay
-	if m.Members > shardcap.MaxMembers {
-		return fmt.Errorf("parent roster exceeds snapshot capacity %d", shardcap.MaxMembers)
+	if !m.C1Handoff && m.Members > shardcap.MaxMembers {
+		return fmt.Errorf("unsupported snapshot size %d", m.Members)
+	}
+	if m.C1Handoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < 24 || k != 60) {
+		return fmt.Errorf("C1 requires 21 members, K=60 and at least 24 slots of notice")
 	}
 	if k == 0 || k > ^uint64(0)/64 {
 		return fmt.Errorf("invalid creation delay")

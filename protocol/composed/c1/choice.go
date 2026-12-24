@@ -80,6 +80,7 @@ type verifier struct {
 	platform [32]byte
 	shard    uint64
 	binding  core.ID
+	dynamic  bool
 }
 
 func (c *Choice) BindDecisions(p composed.DecisionProtocol, r composed.Rule, l *shard.Layout, binding core.ID) (chain.DecisionVerifier, error) {
@@ -96,7 +97,7 @@ func (c *Choice) BindDecisions(p composed.DecisionProtocol, r composed.Rule, l *
 			return nil, fmt.Errorf("C1 requires initial neighbor %d and finality verification", id)
 		}
 	}
-	return &verifier{c, p, rule, c.deps, l.Platform, l.Shard, binding}, nil
+	return &verifier{c, p, rule, c.deps, l.Platform, l.Shard, binding, false}, nil
 }
 
 type authorityLedger interface {
@@ -116,20 +117,20 @@ func (v *verifier) CommitteeAt(ctx context.Context, anchor core.Block) (*Committ
 		return nil, err
 	}
 	f := a.Header.Height
-	if f > math.MaxUint64-interval || core.ID(a.Header.Binding) != v.binding {
+	h, valid := nextCheckpoint(f, v.dynamic)
+	if !valid || core.ID(a.Header.Binding) != v.binding {
 		return nil, errors.New("invalid C1 anchor")
 	}
-	h := f + interval
-	if f == 0 {
-		h--
-	}
+
 	set, err := v.deps.Members.Members(ctx, anchor)
 	if err != nil {
 		return nil, err
 	}
 	term := (f + 1) / termSlots
 	first := uint64(0)
-	if term > 0 {
+	if v.dynamic && term == 0 && f >= handoffHeight {
+		first = handoffHeight
+	} else if term > 0 {
 		first = term*termSlots - 1
 	}
 	// A misaligned election schedule must not silently replace voters in
@@ -152,7 +153,7 @@ func (v *verifier) CommitteeAt(ctx context.Context, anchor core.Block) (*Committ
 			return nil, errors.New("C1 committee changed within a term")
 		}
 	}
-	return NewCommittee(Checkpoint{Version: version, Platform: v.platform, Shard: v.shard, Chain: v.binding, Term: term, F: f, Anchor: anchor.ID(), H: h}, set, v.deps.Verifier)
+	return NewCommittee(Checkpoint{Version: checkpointVersion(f, v.dynamic), Platform: v.platform, Shard: v.shard, Chain: v.binding, Term: term, F: f, Anchor: anchor.ID(), H: h}, set, v.deps.Verifier)
 }
 
 // VerifyDecisionAt resolves authority from the same ledger being verified,

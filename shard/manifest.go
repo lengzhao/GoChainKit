@@ -601,8 +601,8 @@ func (m *Manifest) Register(s Shard) (*Manifest, error) {
 
 // Validate checks election rules before generating keys or loading a platform.
 func (el Election) Validate(k uint64, n int) error {
-	if el.TermSlots/2 <= k || el.Seats == 0 || el.Seats > shardcap.MaxMembers || el.MinSelfStake.IsZero() || el.RootMinSelfStake.Less(el.MinSelfStake) {
-		return fmt.Errorf("election needs termSlots/2 above K=%d, 1..%d seats, positive minSelfStake and rootMinSelfStake >= minSelfStake", k, shardcap.MaxMembers)
+	if el.TermSlots/2 <= k || el.Seats == 0 || el.Seats > shardcap.MaxCommitteeMembers || el.MinSelfStake.IsZero() || el.RootMinSelfStake.Less(el.MinSelfStake) {
+		return fmt.Errorf("election needs termSlots/2 above K=%d, 1..%d seats, positive minSelfStake and rootMinSelfStake >= minSelfStake", k, shardcap.MaxCommitteeMembers)
 	}
 	if el.AbsencePPM > 1_000_000 {
 		return fmt.Errorf("absencePPM exceeds 1000000")
@@ -610,8 +610,9 @@ func (el Election) Validate(k uint64, n int) error {
 	if _, err := el.RootMinSelfStake.MulUint64(assetcap.InitialShareRate); err != nil {
 		return fmt.Errorf("registration bond exceeds share capacity")
 	}
-	if n > shardcap.MaxMembers {
-		return fmt.Errorf("elected shards have at most %d genesis members", shardcap.MaxMembers)
+	if (n > shardcap.MaxMembers || el.Seats > shardcap.MaxMembers) && (n != shardcap.MaxCommitteeMembers || el.Seats != shardcap.MaxCommitteeMembers) {
+		return fmt.Errorf("large committees require 21 genesis members and 21 seats")
 	}
+
 	return nil
 }

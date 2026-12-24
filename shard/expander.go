@@ -301,7 +301,7 @@ func (x *Expander) ensureChildren(ctx context.Context, cp Checkpoint) {
 // report logs an adoption error once per distinct message.
 func (x *Expander) report(e error) {
 	msg := ""
-	if e != nil && !errors.Is(e, context.Canceled) {
+	if e != nil && !pureChildCancellation(e) {
 		msg = e.Error()
 	}
 	x.mu.Lock()

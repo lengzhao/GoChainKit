@@ -375,8 +375,13 @@ func (e *Engine) BeginBlock(ctx context.Context, st store, b *shardcap.Block) er
 			return fmt.Errorf("startup requires an empty block")
 		}
 		if b.Slot-activation(b) == 2*b.Layout.Delay {
-			ms, rest, err := shardcap.ReadMembers(b.ParentSnapshot)
-			if err != nil || len(rest) != 0 {
+			read := shardcap.ReadMembers
+			cfg := e.election()
+			if cfg != nil && cfg.Seats == shardcap.MaxCommitteeMembers {
+				read = shardcap.ReadCommittee
+			}
+			ms, rest, err := read(b.ParentSnapshot)
+			if err != nil || len(rest) != 0 || (cfg != nil && cfg.Seats == shardcap.MaxCommitteeMembers && len(ms) != shardcap.MaxCommitteeMembers) {
 				return fmt.Errorf("invalid inherited members")
 			}
 			return st.Set(ctx, shardcap.MembersKey, shardcap.EncodeActive(0, ms))

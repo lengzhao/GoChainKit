@@ -72,8 +72,10 @@ type Committee struct {
 // NewCommittee takes the trusted At(F+1) set from the executed F state.
 // Neither the peer nor a certificate supplies the authorization snapshot.
 func NewCommittee(p Checkpoint, set validator.Set, v Verifier) (*Committee, error) {
+	dynamic := p.dynamic()
+	h, valid := nextCheckpoint(p.F, dynamic)
 	if p.Version == "" || p.Platform == [32]byte{} || p.Shard == 0 || p.Chain == "" || p.Anchor == "" ||
-		p.H <= p.F || p.H%interval != interval-1 || (p.F == 0 && p.H != interval-1) || (p.F != 0 && p.H-p.F != interval) {
+		!valid || h != p.H || (dynamic && p.Version != checkpointVersion(p.F, true)) {
 		return nil, errors.New("invalid C1 checkpoint")
 	}
 	if v == nil || set.Anchor != p.Anchor || set.ID == "" || len(set.Members) != Members {
