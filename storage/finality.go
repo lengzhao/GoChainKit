@@ -326,6 +326,11 @@ func (s *KVStore) PublishDecision(ctx context.Context, d chaincap.Decision) (cha
 	} else {
 		err = write(nil)
 	}
+	// A lost acknowledgement may also have advanced F. A retry can
+	// always re-derive admission from the journal.
+	if err == nil || errors.Is(err, capstorage.ErrCommitUnknown) || errors.Is(err, core.ErrCommitUnknown) {
+		s.recovery = nil
+	}
 	s.sidesDirty.Store(true)
 	if errors.Is(err, capstorage.ErrCommitUnknown) {
 		err = errors.Join(core.ErrCommitUnknown, err)
@@ -351,4 +356,95 @@ func (s *KVStore) AcknowledgeDecision(ctx context.Context, f chaincap.Point) err
 		p.Old, p.New = "", ""
 		return put(tx, decisionNS, heightKey(f.Height), p)
 	})
+}
+
+// PrepareDecision grants a local admission exception only for exact IDs
+// committed by a verified certificate. The optional ascending suffix proves
+// the path back to a stored ancestor. It grants no execution or publication
+// privileges. Import still validates every block, including its seal.
+func (s *KVStore) PrepareDecision(ctx context.Context, d chaincap.Decision, suffix []core.Block) error {
+	if s.finality == nil || d.To.Height <= d.From.Height || uint64(len(suffix)) > d.To.Height-d.From.Height {
+		return core.ErrConflict
+	}
+	s.sideMu.Lock()
+	defer s.sideMu.Unlock()
+	current, pending, err := s.Finality(ctx)
+	if err != nil {
+		return err
+	}
+	if pending || current.To != d.From {
+		return core.ErrConflict
+	}
+	anchor, err := s.Block(ctx, d.From.ID)
+	if err != nil {
+		return err
+	}
+	if err = s.finality.VerifyDecision(ctx, anchor, d); err != nil {
+		return err
+	}
+	if len(s.recovery) != 0 && s.recovery[d.To.ID] != d.To.Height {
+		return core.ErrConflict
+	}
+	path := map[core.ID]uint64{d.To.ID: d.To.Height}
+	id, height := d.To.ID, d.To.Height
+	protocol := s.p.(chaincap.BranchProtocol)
+	for i := len(suffix) - 1; i >= 0; i-- {
+		b := suffix[i]
+		if b == nil || b.ID() != id {
+			return core.ErrConflict
+		}
+		id, err = protocol.Parent(b)
+		if err != nil {
+			return err
+		}
+		height--
+		if i > 0 {
+			path[id] = height
+		}
+	}
+	if len(suffix) > 0 {
+		if err = s.checkRecoveryParent(ctx, id, height, d.From); err != nil {
+			return err
+		}
+	}
+	if len(path) > len(s.recovery) {
+		s.recovery = path
+	}
+	return nil
+}
+
+func (s *KVStore) checkRecoveryParent(ctx context.Context, parent core.ID, height uint64, f chaincap.Point) error {
+	v := s.storedView(ctx)
+	l, err := v.link(parent)
+	if err != nil {
+		return err
+	}
+	if l.Height != height {
+		return core.ErrConflict
+	}
+	a, err := v.ancestorAt(parent, f.Height)
+	if err != nil {
+		return err
+	}
+	if a != f.ID {
+		return core.ErrConflict
+	}
+	return nil
+}
+
+// Called under sideMu at both admission and commit. Capacity and depth
+// restrictions remain unchanged for every other block.
+func (s *KVStore) recoveryBlock(ctx context.Context, parent, id core.ID) (bool, error) {
+	height, ok := s.recovery[id]
+	if !ok {
+		return false, nil
+	}
+	current, pending, err := s.Finality(ctx)
+	if err != nil {
+		return false, err
+	}
+	if pending || height <= current.To.Height {
+		return false, core.ErrConflict
+	}
+	return true, s.checkRecoveryParent(ctx, parent, height-1, current.To)
 }

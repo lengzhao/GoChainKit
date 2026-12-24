@@ -54,7 +54,8 @@ func (g *testGroup) Join(ctx context.Context, l chain.LinkedLedger) (func(), err
 }
 
 type network struct {
-	group *testGroup
+	config storage.KVConfig
+	group  *testGroup
 	*fixture
 	t         *testing.T
 	ctx       context.Context
@@ -120,7 +121,7 @@ func (n *network) start() {
 	_, err = hub.Register(1, &neighbor.Local{})
 	must(t, err)
 	n.group = &testGroup{Hub: hub}
-	n.ledger, err = storage.NewKV(storage.KVConfig{}, storage.KVDeps{Backend: n.chainDB, Protocol: p, Group: n.group})
+	n.ledger, err = storage.NewKV(n.config, storage.KVDeps{Backend: n.chainDB, Protocol: p, Group: n.group})
 	must(t, err)
 	must(t, n.ledger.Start(n.ctx))
 	n.deps.Ledger = n.ledger
@@ -553,4 +554,181 @@ func TestBatchRefusesIllegalLegacyVote(t *testing.T) {
 	if signed := audit.Signed(); len(signed) != 1 || signed[0] != vote {
 		t.Fatal("original signature lost")
 	}
+}
+
+// Check the proposal against the histories known at its reservation. A
+// later higher score cannot invalidate an already durable intent.
+func TestBatchProposalReplay(t *testing.T) {
+	n := newNetwork(t)
+	ctx := n.ctx
+	parent := n.extend(n.genesis, 22, true)
+	low, high := n.add(parent, true), n.add(parent, false)
+	for _, tc := range []string{"illegal-signed", "illegal-intent", "later-high", "prior-pol", "ignored-pol"} {
+		t.Run(tc, func(t *testing.T) {
+			db, err := backend.NewMemory().Open(ctx)
+			must(t, err)
+			defer db.Close()
+			fault := &faultDB{Database: db}
+			d := n.deps
+			d.DB = fault
+			var round uint64
+			if tc == "prior-pol" || tc == "ignored-pol" {
+				round = 1
+			}
+			key := &countKey{Signer: n.keys[round]}
+			d.Signer = key
+			j, err := Create(ctx, n.Committee, Deps{fault, key, zeroScore{n.batch.history}})
+			must(t, err)
+			save := func(id core.ID) {
+				raw, err := n.batch.history.collect(ctx, n.point, id)
+				must(t, err)
+				must(t, j.SaveHistory(ctx, id, raw))
+			}
+			save(low)
+			if tc != "later-high" {
+				save(high)
+			}
+			if round == 1 {
+				must(t, j.Accept(ctx, n.proof(t, Position{0, Prevote}, low)))
+				must(t, j.Accept(ctx, n.proof(t, Position{1, Prevote}, "")))
+			}
+			pos := Position{round, Proposal}
+			chosen := low
+			if tc == "ignored-pol" {
+				chosen = high
+			}
+			if tc != "illegal-signed" {
+				fault.at = 2
+			}
+			_, err = j.Sign(ctx, pos, chosen)
+			if tc == "illegal-signed" {
+				must(t, err)
+			} else if !errors.Is(err, interrupted) {
+				t.Fatal(err)
+			}
+			j = nil
+			calls := key.calls
+			b, err := RecoverBatch(ctx, d, n.genesis)
+			if tc == "illegal-signed" || tc == "illegal-intent" || tc == "ignored-pol" {
+				if err == nil || !strings.Contains(err.Error(), "proposal violates") || key.calls != calls {
+					t.Fatal(err, key.calls)
+				}
+				return
+			}
+			must(t, err)
+			// Refresh after recovery sees the higher scoring branch, but the
+			// original intent still binds this signing position.
+			must(t, b.Refresh(ctx))
+			b = nil
+			b, err = RecoverBatch(ctx, d, n.genesis)
+			must(t, err)
+			vote, err := b.Sign(ctx, pos)
+			must(t, err)
+			if vote.Value != low || status(t, b.journal).Best != high {
+				t.Fatal("replaced original proposal")
+			}
+		})
+	}
+}
+
+func TestBatchLedgerWithoutRecoveryAdmission(t *testing.T) {
+	n := newNetwork(t)
+	ctx := n.ctx
+	n.deps.Ledger = struct{ BatchLedger }{n.ledger}
+	n.batch = nil
+	var err error
+	n.batch, err = RecoverBatch(ctx, n.deps, n.genesis)
+	must(t, err)
+	b := n.build(n.extend(n.genesis, 22, true), true)
+	n.decide(b.ID())
+	n.batch = nil
+	n.batch, err = RecoverBatch(ctx, n.deps, n.genesis)
+	must(t, err)
+	reject(t, n.batch.PrepareRecovery(ctx, []core.Block{b}))
+	must(t, n.importer.Import(ctx, b, nil))
+	must(t, n.batch.Publish(ctx))
+	n.check(b.ID(), b.ID(), false)
+}
+
+func TestBatchRecoveryAdmission(t *testing.T) {
+	n, source := newNetwork(t), newNetwork(t)
+	ctx := n.ctx
+	prefix := n.extend(n.genesis, 21, true)
+	main := n.add(prefix, false)
+	main = n.add(main, true)
+	main = n.add(main, false)
+	branch, err := n.ledger.AncestorAt(ctx, main, 3)
+	must(t, err)
+	n.add(branch, false) // fill the only side slot
+	n.config.SideBranches.MaxBlocks = 1
+	n.restart()
+	alt := source.extend(source.genesis, 21, true)
+	if alt != prefix {
+		t.Fatal("fixture chain mismatch")
+	}
+	x := source.build(alt, true)
+	must(t, source.importer.Import(ctx, x, nil))
+	y := source.build(x.ID(), false)
+	suffix := []core.Block{x, y}
+	blocked := func(b core.Block) {
+		t.Helper()
+		var e *chain.SideBranchError
+		if err := n.importer.Import(ctx, b, nil); !errors.As(err, &e) || e.Reason != chain.SideLimit {
+			t.Fatal("ordinary admission changed", err)
+		}
+	}
+	blocked(x)
+	reject(t, n.batch.PrepareRecovery(ctx, suffix))
+	reject(t, n.ledger.PrepareDecision(ctx, chain.Decision{From: chain.Point{ID: n.genesis}, To: chain.Point{Height: 23, ID: y.ID()}}, suffix))
+	blocked(x)
+	for _, v := range n.proof(t, Position{0, Precommit}, y.ID()) {
+		must(t, n.batch.Receive(ctx, v))
+	}
+	blocked(x) // a decision for y alone cannot identify an arbitrary sibling
+	reject(t, n.batch.PrepareRecovery(ctx, []core.Block{y, x}))
+	reject(t, n.batch.PrepareRecovery(ctx, []core.Block{x, x, y}))
+	blocked(x)
+	must(t, n.batch.PrepareRecovery(ctx, suffix))
+	other, err := n.ledger.AncestorAt(ctx, main, 23)
+	must(t, err)
+	blocked(n.build(other, true))
+	must(t, n.importer.Import(ctx, x, nil))
+	n.restart()
+	v, err := composed.Unwrap(y)
+	must(t, err)
+	v.Proof[0] ^= 1
+	invalid, err := composed.Wrap(v)
+	must(t, err)
+	if invalid.ID() != y.ID() {
+		t.Fatal("seal must not change ID")
+	}
+	reject(t, n.importer.Import(ctx, invalid, nil))
+	if _, err = n.ledger.Block(ctx, y.ID()); !errors.Is(err, core.ErrNotFound) {
+		t.Fatal("stored invalid block", err)
+	}
+	must(t, n.importer.Import(ctx, y, nil))
+	n.check(main, n.genesis, false)
+	must(t, n.batch.Publish(ctx))
+	n.restart()
+	n.check(y.ID(), y.ID(), false)
+	reject(t, n.batch.PrepareRecovery(ctx, suffix))
+}
+
+func TestBatchCertifiedBeyondDepth(t *testing.T) {
+	n := newNetwork(t)
+	ctx := n.ctx
+	prefix := n.extend(n.genesis, 22, true)
+	missing := n.build(prefix, true)
+	old := n.extend(prefix, storage.DefaultMaxForkDepth+1, false)
+	var limit *chain.SideBranchError
+	if err := n.importer.Import(ctx, missing, nil); !errors.As(err, &limit) || limit.Reason != chain.SideForkDepth {
+		t.Fatal(err)
+	}
+	n.decide(missing.ID())
+	n.restart()
+	must(t, n.importer.Import(ctx, missing, nil))
+	n.check(old, n.genesis, false)
+	must(t, n.batch.Publish(ctx))
+	n.restart()
+	n.check(missing.ID(), missing.ID(), false)
 }

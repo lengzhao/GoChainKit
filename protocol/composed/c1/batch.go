@@ -26,6 +26,11 @@ type BatchLedger interface {
 	Finality(context.Context) (chain.Decision, bool, error)
 }
 
+// DecisionPreparer is optional for ledgers with local fork admission limits.
+type DecisionPreparer interface {
+	PrepareDecision(context.Context, chain.Decision, []core.Block) error
+}
+
 type Installer interface {
 	core.ProtocolBound
 	core.LedgerBound
@@ -113,7 +118,7 @@ func openBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID) (*Batch,
 		return nil, err
 	}
 	b := &Batch{deps: d, start: time.Unix(end, 0).Add(d.Skew), history: historyReader{d.Protocol, d.Ledger}}
-	b.journal, err = open(ctx, c, Deps{d.DB, d.Signer, b.history}, create)
+	b.journal, err = open(ctx, c, Deps{d.DB, d.Signer, b.history}, create, true)
 	if err != nil {
 		return nil, err
 	}
@@ -123,6 +128,11 @@ func openBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID) (*Batch,
 	}
 	if published && (!st.Installed || st.Decision.Value != current.To.ID) {
 		return nil, ErrConflict
+	}
+	if !published && st.Decision.Value != "" && !b.journal.hasHistory(st.Decision.Value) {
+		if err = b.prepareRecovery(ctx, st.Decision, nil); err != nil {
+			return nil, err
+		}
 	}
 	return b, nil
 }
@@ -136,12 +146,18 @@ func (b *Batch) Proof(pos Position, id core.ID) Proof { return b.journal.Proof(p
 func (b *Batch) Receive(ctx context.Context, v Vote) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.journal.Receive(ctx, v)
+	if err := b.journal.Receive(ctx, v); err != nil {
+		return err
+	}
+	return b.afterVote(ctx, v.Phase)
 }
 func (b *Batch) Accept(ctx context.Context, p Proof) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return b.journal.Accept(ctx, p)
+	if err := b.journal.Accept(ctx, p); err != nil {
+		return err
+	}
+	return b.afterVote(ctx, p[0].Phase)
 }
 func (b *Batch) Expire(ctx context.Context, round uint64) error {
 	b.mu.Lock()
@@ -235,16 +251,7 @@ func (j *Journal) selection(pos Position) (core.ID, error) {
 	}
 	switch pos.Phase {
 	case Proposal:
-		if s.Valid.Value != "" {
-			if _, ok := s.histories[s.Valid.Value]; !ok {
-				return "", core.ErrNotFound
-			}
-			return s.Valid.Value, nil
-		}
-		if s.Best == "" {
-			return "", core.ErrNotFound
-		}
-		return s.Best, nil
+		return s.proposalValue()
 	case Prevote:
 		return s.prevote(), nil
 	case Precommit:
@@ -252,6 +259,73 @@ func (j *Journal) selection(pos Position) (core.ID, error) {
 	default:
 		return "", errors.New("invalid C1 phase")
 	}
+}
+
+func (s *state) proposalValue() (core.ID, error) {
+	id := s.Valid.Value
+	if id == "" {
+		id = s.Best
+	}
+	if _, ok := s.histories[id]; !ok {
+		return "", core.ErrNotFound
+	}
+	return id, nil
+}
+
+// A decision can arrive before any of its blocks. Register the exact
+// target for normal importer delivery. Recovery repeats this from the log.
+func (b *Batch) afterVote(ctx context.Context, phase Phase) error {
+	if phase != Precommit {
+		return nil
+	}
+	st, err := b.Status()
+	if err != nil || st.Decision.Value == "" || b.journal.hasHistory(st.Decision.Value) {
+		return err
+	}
+	return b.prepareRecovery(ctx, st.Decision, nil)
+}
+
+func (b *Batch) certificate(e Evidence) (chain.Decision, error) {
+	if e.Value == "" {
+		return chain.Decision{}, errors.New("no C1 decision")
+	}
+	raw, err := wirecodec.Marshal(b.Proof(Position{e.Round, Precommit}, e.Value))
+	if err != nil {
+		return chain.Decision{}, err
+	}
+	p := b.Checkpoint()
+	return chain.Decision{From: chain.Point{Height: p.F, ID: p.Anchor}, To: chain.Point{Height: p.H, ID: e.Value}, Proof: raw}, nil
+}
+
+// PrepareRecovery authorizes a missing suffix in ascending order ending
+// at the decided H. Deliver each block through the ordinary importer after
+// this call. Supply the suffix again after restart if ancestors are missing.
+func (b *Batch) PrepareRecovery(ctx context.Context, suffix []core.Block) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(suffix) == 0 {
+		return errors.New("missing C1 recovery suffix")
+	}
+	st, err := b.Status()
+	if err != nil {
+		return err
+	}
+	return b.prepareRecovery(ctx, st.Decision, suffix)
+}
+
+func (b *Batch) prepareRecovery(ctx context.Context, e Evidence, suffix []core.Block) error {
+	ledger, ok := b.deps.Ledger.(DecisionPreparer)
+	if !ok {
+		if suffix == nil {
+			return nil // automatic registration only applies to participating ledgers
+		}
+		return errors.New("ledger does not support C1 recovery admission")
+	}
+	d, err := b.certificate(e)
+	if err != nil {
+		return err
+	}
+	return ledger.PrepareDecision(ctx, d, suffix)
 }
 
 // Publish first persists matching verified data in the journal. A failure
@@ -273,10 +347,9 @@ func (b *Batch) Publish(ctx context.Context) error {
 	if err = b.journal.Install(ctx, e.Value); err != nil {
 		return err
 	}
-	raw, err := wirecodec.Marshal(b.Proof(Position{e.Round, Precommit}, e.Value))
+	d, err := b.certificate(e)
 	if err != nil {
 		return err
 	}
-	p := b.Checkpoint()
-	return b.deps.Importer.InstallDecision(ctx, chain.Decision{From: chain.Point{Height: p.F, ID: p.Anchor}, To: chain.Point{Height: p.H, ID: e.Value}, Proof: raw})
+	return b.deps.Importer.InstallDecision(ctx, d)
 }

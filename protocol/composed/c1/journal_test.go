@@ -367,17 +367,22 @@ func TestUnknownHistoryAndPriorPOL(t *testing.T) {
 	reject(t, err)
 	_, err = j.Sign(ctx, Position{0, Precommit}, "")
 	must(t, err)
-	must(t, j.SaveHistory(ctx, "A", []byte("body-A")))
+	if status(t, j).Lock.Value != "" {
+		t.Fatal("locked without data")
+	}
 	must(t, j.SaveHistory(ctx, "B", []byte("body-B")))
 	for _, v := range f.proof(t, Position{0, Precommit}, "") {
 		must(t, j.Receive(ctx, v))
 	}
 	must(t, j.Expire(ctx, 0))
+	// Keep A missing through expiry to isolate the prior-POL exemption.
+	// In-round delivery instead requires a lock (TestLateLockOrder).
+	must(t, j.SaveHistory(ctx, "A", []byte("body-A")))
 	j, err = Recover(ctx, f.Committee, j.deps)
 	must(t, err)
 	must(t, j.Receive(ctx, f.vote(t, 1, Position{1, Proposal}, "A")))
-	if status(t, j).Lock.Value != "" {
-		t.Fatal("locked without data")
+	if s := status(t, j); s.Lock.Value != "" || s.Best != "B" || s.Valid != (Evidence{0, "A"}) {
+		t.Fatal("expected prior POL without a retroactive lock", s)
 	}
 	_, err = j.Sign(ctx, Position{1, Prevote}, "A")
 	must(t, err)

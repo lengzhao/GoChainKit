@@ -76,9 +76,10 @@ type KVStore struct {
 	side       sideLimits
 	evictSides bool
 	// sideMu serializes branch imports and admission with the side index.
-	sideMu sync.Mutex
-	sides  sideIndex
-	blocks *blockCache
+	sideMu   sync.Mutex
+	recovery map[core.ID]uint64 // certified missing path, guarded by sideMu
+	sides    sideIndex
+	blocks   *blockCache
 	// sidesDirty asks the next admission to rebuild the side index; set by
 	// Prune without taking sideMu.
 	sidesDirty atomic.Bool

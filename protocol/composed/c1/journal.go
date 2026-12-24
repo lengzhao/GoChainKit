@@ -37,19 +37,20 @@ type Journal struct {
 	head      []byte
 	state     state
 	failed    bool
+	batch     bool // Batch requires complete histories for local proposals
 }
 
 // The head binds the instance, signer and ordered event bytes. Never silently
 // initialize a lost journal. A separate trusted bootstrap calls Create once.
 func Create(ctx context.Context, c *Committee, d Deps) (*Journal, error) {
-	return open(ctx, c, d, true)
+	return open(ctx, c, d, true, false)
 }
 
 func Recover(ctx context.Context, c *Committee, d Deps) (*Journal, error) {
-	return open(ctx, c, d, false)
+	return open(ctx, c, d, false, false)
 }
 
-func open(ctx context.Context, c *Committee, d Deps, create bool) (*Journal, error) {
+func open(ctx context.Context, c *Committee, d Deps, create, batch bool) (*Journal, error) {
 	if c == nil || d.DB == nil || d.Signer == nil || d.History == nil {
 		return nil, errors.New("missing C1 dependency")
 	}
@@ -57,7 +58,7 @@ func open(ctx context.Context, c *Committee, d Deps, create bool) (*Journal, err
 	if err != nil {
 		return nil, err
 	}
-	j := &Journal{deps: d, committee: c, member: Members}
+	j := &Journal{batch: batch, deps: d, committee: c, member: Members}
 	for i, k := range c.keys {
 		if key.Algorithm == k.Algorithm && bytes.Equal(key.Bytes, k.Bytes) {
 			j.member = uint8(i)
@@ -152,6 +153,14 @@ func (j *Journal) apply(ctx context.Context, e event) error {
 		if _, _, err := j.committee.message(v.Ballot); err != nil {
 			return err
 		}
+		// Validate at the original reservation, never against later
+		// histories or POLs when resuming a durable intent.
+		if j.batch && v.Phase == Proposal {
+			expected, err := s.proposalValue()
+			if err != nil || v.Value != expected {
+				return errors.New("proposal violates validated history or POL")
+			}
+		}
 		return s.reserve(v.Ballot)
 	case "signed":
 		if s.Pending != v.Ballot || s.Decision.Value != "" {
@@ -220,6 +229,8 @@ func (j *Journal) apply(ctx context.Context, e event) error {
 	default:
 		return errors.New("unknown C1 event")
 	}
+	// Derive late locks as part of the triggering event, including on replay.
+	s.reconcileLock()
 	return nil
 }
 

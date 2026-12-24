@@ -222,7 +222,14 @@ func (s *KVStore) importBlock(ctx context.Context, parent core.ID, b core.Block,
 	}
 	var fork *sideForkResult
 	if !linear && b != nil {
-		if fork, e = s.sideForkCheck(ctx, head, parent); e != nil {
+		recovering, err := s.recoveryBlock(ctx, parent, b.ID())
+		if err != nil {
+			return chaincap.BranchChange{}, err
+		}
+		if !recovering {
+			fork, e = s.sideForkCheck(ctx, head, parent)
+		}
+		if e != nil {
 			return chaincap.BranchChange{}, e
 		}
 	}

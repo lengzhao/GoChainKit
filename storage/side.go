@@ -322,6 +322,9 @@ func (s *KVStore) AdmitBranch(ctx context.Context, parent core.ID, b core.Block)
 	if e != nil || parent == head {
 		return e
 	}
+	if ok, err := s.recoveryBlock(ctx, parent, b.ID()); ok || err != nil {
+		return err
+	}
 	if s.side.depth < 0 && s.side.blocks < 0 {
 		return nil
 	}

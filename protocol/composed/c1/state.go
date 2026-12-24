@@ -145,11 +145,17 @@ func (s *state) receive(v Vote) {
 	if s.Lock.Value != "" && v.Round > s.Lock.Round && v.Value != s.Lock.Value {
 		s.Lock = Evidence{}
 	}
-	// A durable precommit intent already fixes this round's vote. Apply
-	// a late POL now, even if external votes close the round before retry.
-	fixed := s.Floor.Phase == Closed || s.Pending.Phase == Precommit
-	if v.Round == s.Floor.Round && fixed && s.matches(v.Value) {
-		s.Lock = e
+}
+
+// Once this round's precommit is fixed, any of the proposal, verified
+// history or POL can arrive last. Use the same match as a fresh precommit,
+// but never change the original vote, intent or signing floor.
+func (s *state) reconcileLock() {
+	if s.Decision.Value != "" || (s.Floor.Phase != Closed && s.Pending.Phase != Precommit) {
+		return
+	}
+	if id := s.precommit(s.Floor.Round); id != "" {
+		s.Lock = Evidence{s.Floor.Round, id}
 	}
 }
 
