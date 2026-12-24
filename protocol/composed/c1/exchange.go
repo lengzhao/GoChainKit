@@ -1,0 +1,240 @@
+package c1
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"slices"
+
+	"github.com/lengzhao/GoChainKit/cap/replication"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+)
+
+const (
+	route    = "c1/exchange/v1"
+	pageSize = 64
+	maxPage  = 512 << 10
+)
+
+type query struct {
+	Instance [32]byte
+	Offset   uint64
+	Block    core.ID // empty requests a page of original votes
+}
+
+type page struct {
+	Instance      [32]byte
+	Best          core.ID // hint only, no claimed score
+	Decision, POL Proof
+	Votes         []Vote
+}
+
+// Always include the decision and valid POL, even for a peer still paging
+// through earlier rounds. A cursor is only an optimization, never evidence.
+func (j *Journal) page(offset uint64) (page, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if j.failed {
+		return page{}, ErrRecover
+	}
+	s := &j.state
+	if s.Conflict.Value != "" {
+		return page{}, ErrConflict
+	}
+	p := page{Instance: j.committee.id, Best: s.Best}
+	if e := s.Decision; e.Value != "" {
+		p.Decision = s.rows[Position{e.Round, Precommit}].proof(e.Value)
+	}
+	if e := s.Valid; e.Value != "" {
+		p.POL = s.rows[Position{e.Round, Prevote}].proof(e.Value)
+	}
+	if offset < uint64(len(s.relay)) {
+		p.Votes = slices.Clone(s.relay[offset:min(offset+pageSize, uint64(len(s.relay)))])
+	}
+	return p, nil
+}
+
+// Pure serving path, also available while Start is recovering. Never hold
+// a journal or group lock while waiting on another node.
+func (r *Reactor) serve(ctx context.Context, from string, raw []byte) ([]byte, error) {
+	var q query
+	if from == "" || len(raw) > 256 || wirecodec.Unmarshal(raw, &q) != nil || q.Instance != r.batch.journal.committee.id {
+		return nil, core.ErrConflict
+	}
+	if q.Block == "" {
+		p, err := r.batch.journal.page(q.Offset)
+		if err != nil {
+			return nil, err
+		}
+		return wirecodec.Marshal(p)
+	}
+	if q.Offset != 0 || len(q.Block) != sha256.Size {
+		return nil, core.ErrConflict
+	}
+	b, err := r.deps.Ledger.Block(ctx, q.Block)
+	if err != nil {
+		return nil, err
+	}
+	p := r.batch.Checkpoint()
+	e, err := composed.Unwrap(b)
+	if err != nil || e.Header.Height <= p.F || e.Header.Height > p.H {
+		return nil, core.ErrConflict
+	}
+	anchor, err := r.deps.Ledger.AncestorAt(ctx, q.Block, p.F)
+	if err != nil || anchor != p.Anchor {
+		return nil, core.ErrConflict
+	}
+	return r.deps.Protocol.EncodeBlock(b)
+}
+
+func (r *Reactor) request(ctx context.Context, peer string, q query) ([]byte, error) {
+	q.Instance = r.batch.journal.committee.id
+	raw, err := wirecodec.Marshal(q)
+	if err != nil {
+		return nil, err
+	}
+	return r.deps.Router.Request(ctx, peer, route, raw)
+}
+
+func relayable(v Vote) bool {
+	return v.Member < Members && (v.Value == "" || len(v.Value) == sha256.Size) && len(v.Signature) <= 4096
+}
+
+// Duplicate ballots are already authenticated by local journal replay. Never
+// relay replacement bytes supplied by a peer for a known ballot.
+func (j *Journal) knownVotes(votes []Vote) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, v := range votes {
+		if !j.state.known(v) {
+			return false
+		}
+	}
+	return true
+}
+
+// Discard invalid remote input before mutating the batch. Errors from a
+// verified append (including uncertain commits) belong to the local host.
+func (r *Reactor) receive(ctx context.Context, p page) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	b := r.batch
+	j := b.journal
+	for _, proof := range []Proof{p.Decision, p.POL} {
+		if len(proof) == 0 || len(proof) > Members || slices.ContainsFunc(proof, func(v Vote) bool { return !relayable(v) }) {
+			continue
+		}
+		if !j.knownVotes(proof) && j.committee.VerifyProof(ctx, proof) == nil {
+			if err := b.Accept(ctx, proof); err != nil {
+				return err
+			}
+		}
+	}
+	for _, v := range p.Votes {
+		if !relayable(v) || j.knownVotes([]Vote{v}) || j.committee.Verify(ctx, v) != nil {
+			continue
+		}
+		if err := b.Receive(ctx, v); err != nil {
+			return err
+		}
+	}
+	return ctx.Err()
+}
+
+// Each sweep retries missing histories independently of the vote cursor.
+// Revisit all original votes after reaching the tail (including mixed quorums).
+func (r *Reactor) syncPeer(ctx context.Context, peer string, offset uint64) (uint64, error) {
+	raw, err := r.request(ctx, peer, query{Offset: offset})
+	var p page
+	if err != nil || len(raw) > maxPage || wirecodec.Unmarshal(raw, &p) != nil || p.Instance != r.batch.journal.committee.id || len(p.Votes) > pageSize {
+		return offset, ctx.Err()
+	}
+	if err = r.receive(ctx, p); err != nil {
+		return offset, err
+	}
+	next := uint64(0)
+	if len(p.Votes) == pageSize {
+		next = offset + pageSize
+	}
+	st, err := r.batch.Status()
+	if err != nil {
+		return next, err
+	}
+	if st.Decision.Value != "" {
+		return next, r.fetch(ctx, peer, st.Decision.Value, true)
+	}
+	ids := []core.ID{st.Valid.Value, st.Proposal, st.Lock.Value, p.Best}
+	for i, id := range ids {
+		if len(id) == sha256.Size && !slices.Contains(ids[:i], id) && !r.batch.journal.hasHistory(id) {
+			if err = r.fetch(ctx, peer, id, false); err != nil {
+				return next, err
+			}
+		}
+	}
+	return next, nil
+}
+
+// Follow exact parent IDs backwards, stopping at a local block. Only a
+// certified suffix may use recovery admission. Normal importer execution,
+// seal checks and peer quotas still apply to every delivered block.
+func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bool) error {
+	if r.batch.journal.hasHistory(id) {
+		return nil
+	}
+	p := r.batch.Checkpoint()
+	var suffix []core.Block
+	for height := p.H; height > p.F; height-- {
+		if _, err := r.deps.Ledger.Block(ctx, id); err == nil {
+			break
+		} else if !errors.Is(err, core.ErrNotFound) {
+			return err
+		}
+		raw, err := r.request(ctx, peer, query{Block: id})
+		if err != nil {
+			return ctx.Err()
+		}
+		b, err := r.deps.Protocol.DecodeBlock(raw)
+		if err != nil || b.ID() != id {
+			return nil
+		}
+		e, err := composed.Unwrap(b)
+		if err != nil || e.Header.Height != height || core.ID(e.Header.Binding) != p.Chain {
+			return nil
+		}
+		suffix = append(suffix, b)
+		id, err = r.deps.Protocol.Parent(b)
+		if err != nil {
+			return nil
+		}
+	}
+	anchor, err := r.deps.Ledger.AncestorAt(ctx, id, p.F)
+	if errors.Is(err, core.ErrNotFound) || err == nil && anchor != p.Anchor {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	slices.Reverse(suffix)
+	if decided && len(suffix) > 0 {
+		if _, ok := r.deps.Ledger.(DecisionPreparer); ok {
+			if err = r.batch.PrepareRecovery(ctx, suffix); err != nil {
+				return err
+			}
+		}
+	}
+	for _, b := range suffix {
+		err = r.deps.Importer.Import(replication.WithPeer(ctx, peer), b, nil)
+		if err == nil || errors.Is(err, core.ErrAlreadyCommitted) {
+			continue
+		}
+		var local *replication.LocalServiceError
+		var committed *core.CommittedError
+		if errors.As(err, &local) || errors.As(err, &committed) || errors.Is(err, core.ErrCommitUnknown) {
+			return err
+		}
+		return ctx.Err() // invalid block or temporary admission refusal
+	}
+	return r.batch.Refresh(ctx)
+}

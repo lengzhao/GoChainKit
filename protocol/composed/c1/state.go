@@ -59,6 +59,7 @@ type state struct {
 	rows      map[Position]*row
 	histories map[core.ID]history
 	signed    []Vote
+	relay     []Vote // stable paging order, rebuilt by journal replay
 }
 
 func (s *state) advance(p Position) {
@@ -100,6 +101,7 @@ func (s *state) receive(v Vote) {
 		r.participants++
 	}
 	r.byMember[v.Member][v.Value] = v
+	s.relay = append(s.relay, v)
 	if v.Phase == Proposal {
 		if r.proposal == "" {
 			r.proposal = v.Value
