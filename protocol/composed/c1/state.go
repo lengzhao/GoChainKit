@@ -145,8 +145,10 @@ func (s *state) receive(v Vote) {
 	if s.Lock.Value != "" && v.Round > s.Lock.Round && v.Value != s.Lock.Value {
 		s.Lock = Evidence{}
 	}
-	// A late POL can update the lock but cannot reopen a signed step.
-	if v.Round == s.Floor.Round && s.Floor.Phase == Closed && s.matches(v.Value) {
+	// A durable precommit intent already fixes this round's vote. Apply
+	// a late POL now, even if external votes close the round before retry.
+	fixed := s.Floor.Phase == Closed || s.Pending.Phase == Precommit
+	if v.Round == s.Floor.Round && fixed && s.matches(v.Value) {
 		s.Lock = e
 	}
 }

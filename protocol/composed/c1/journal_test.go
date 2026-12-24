@@ -409,3 +409,134 @@ func TestRetransmissionAndAtomicProof(t *testing.T) {
 		t.Fatal("retransmission appended duplicate records")
 	}
 }
+
+// A durable precommit intent fixes the vote even if the key has not yet
+// returned a signature. A later POL must take effect before any retry.
+func TestLatePOLAfterNilPrecommit(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t)
+	p, c := Position{0, Prevote}, Position{0, Precommit}
+	proof := f.proof(t, p, "A")
+	for _, tc := range []struct {
+		name   string
+		at     int // interrupt the intent (1) or signature (2) transaction
+		resume bool
+	}{
+		{"committed", 0, false},
+		{"before-key/resume", 1, true},
+		{"before-key/external-close", 1, false},
+		{"after-key/resume", 2, true},
+		{"after-key/external-close", 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			j, db, key, restart := f.disk(t)
+			must(t, j.SaveHistory(ctx, "A", []byte("body-A")))
+			_, err := j.Sign(ctx, Position{0, Proposal}, "A")
+			must(t, err)
+			_, err = j.Sign(ctx, p, "A")
+			must(t, err)
+			for _, v := range proof[:13] {
+				must(t, j.Receive(ctx, v))
+			}
+			must(t, j.Receive(ctx, f.vote(t, 16, p, "")))
+			db.at, db.committed = tc.at, tc.at == 1
+			_, err = j.Sign(ctx, c, "")
+			var pending Ballot
+			if tc.at == 0 {
+				must(t, err)
+			} else {
+				pending = Ballot{c, 0, ""}
+				if tc.at == 1 && (!errors.Is(err, storage.ErrCommitUnknown) || key.calls != 2) ||
+					tc.at == 2 && (!errors.Is(err, interrupted) || key.calls != 3) {
+					t.Fatal(err, key.calls)
+				}
+			}
+
+			j = restart()
+			before := status(t, j)
+			if before.Pending != pending || before.Lock.Value != "" || before.Valid.Value != "" {
+				t.Fatal(before)
+			}
+			must(t, j.Receive(ctx, proof[13]))
+			locked := Evidence{0, "A"}
+			after := status(t, j)
+			if after.Lock != locked || after.Valid != locked || after.Pending != pending || after.Floor != before.Floor {
+				t.Errorf("late POL changed intent or missed lock: %+v", after)
+			}
+			j = restart()
+			if status(t, j) != after {
+				t.Fatal("replay diverged from live state")
+			}
+			_, err = j.Sign(ctx, c, "A")
+			reject(t, err)
+			_, err = j.Sign(ctx, p, "A")
+			reject(t, err)
+			if tc.resume {
+				v, err := j.Sign(ctx, c, "")
+				must(t, err)
+				if v.Ballot != pending {
+					t.Fatal(v)
+				}
+			}
+			for _, v := range f.proof(t, c, "") {
+				must(t, j.Receive(ctx, v))
+			}
+			j = restart()
+			s := status(t, j)
+			if s.Floor != (Position{0, Closed}) || s.Pending.Phase != 0 || s.Lock != locked {
+				t.Errorf("after close: %+v", s)
+			}
+			_, err = j.Sign(ctx, c, "")
+			reject(t, err)
+			must(t, j.Expire(ctx, 0))
+			j = restart()
+			next := Position{1, Prevote}
+			_, err = j.Sign(ctx, next, "")
+			reject(t, err)
+			must(t, j.SaveHistory(ctx, "B", []byte("body-B")))
+			must(t, j.Receive(ctx, f.vote(t, 1, Position{1, Proposal}, "B")))
+			_, err = j.Sign(ctx, next, "B")
+			reject(t, err)
+			_, err = j.Sign(ctx, next, "A")
+			must(t, err)
+		})
+	}
+}
+
+func TestPendingPrecommitWithoutHistoryThenDecision(t *testing.T) {
+	ctx := t.Context()
+	f := setup(t)
+	j, db, key, restart := f.disk(t)
+	p, c := Position{0, Prevote}, Position{0, Precommit}
+	_, err := j.Sign(ctx, Position{0, Proposal}, "A")
+	must(t, err)
+	_, err = j.Sign(ctx, p, "")
+	must(t, err)
+	proof := f.proof(t, p, "A")
+	for _, v := range proof[:14] {
+		must(t, j.Receive(ctx, v))
+	}
+	db.at = 2
+	_, err = j.Sign(ctx, c, "")
+	if !errors.Is(err, interrupted) {
+		t.Fatal(err)
+	}
+	j = restart()
+	must(t, j.Accept(ctx, proof))
+	j = restart()
+	s := status(t, j)
+	if s.Lock.Value != "" || s.Valid != (Evidence{0, "A"}) || s.Pending != (Ballot{c, 0, ""}) {
+		t.Fatal(s)
+	}
+	must(t, j.Accept(ctx, f.proof(t, c, "A")))
+	j = restart()
+	s = status(t, j)
+	if s.Decision != (Evidence{0, "A"}) || s.Pending.Phase != 0 || s.Lock.Value != "" {
+		t.Fatal(s)
+	}
+	_, err = j.Sign(ctx, c, "")
+	reject(t, err)
+	if key.calls != 3 {
+		t.Fatal("called key after decision")
+	}
+}
