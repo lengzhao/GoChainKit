@@ -36,10 +36,35 @@ func readPublication(tx capstorage.Reader) (publication, error) {
 	if err := get(tx, decisionNS, heightKey(f.Height), &p); err != nil {
 		return p, err
 	}
-	if p.Decision.To != f {
+	if p.Decision.To != f || (p.Old == "") != (p.New == "") {
 		return p, core.ErrConflict
 	}
+	if p.Old != "" {
+		var head core.ID
+		if err := get(tx, "meta", []byte("head"), &head); err != nil {
+			return p, err
+		}
+		if p.New != head || p.New == p.Old {
+			return p, fmt.Errorf("pending pool delta does not match canonical head: %w", core.ErrConflict)
+		}
+	}
 	return p, nil
+}
+
+// No canonical change may invalidate the delta between publication and ack.
+// Check in the switch transaction too, even after a linked preflight.
+func (s *KVStore) checkSwitch(tx capstorage.Reader) error {
+	if s.finality == nil {
+		return nil
+	}
+	p, err := readPublication(tx)
+	if err != nil {
+		return err
+	}
+	if p.Old != "" {
+		return fmt.Errorf("pending decision pool reconciliation: %w", core.ErrConflict)
+	}
+	return nil
 }
 
 // Finality returns the installed certificate, or genesis with no proof.
@@ -107,7 +132,7 @@ func (s *KVStore) verifyDecisions(ctx context.Context, x branchIndex) error {
 			if err != nil {
 				return err
 			}
-			if d.To != f || !oldOK || !newOK || p.Old == p.New {
+			if d.To != f || p.New != x.head || !oldOK || !newOK || p.Old == p.New {
 				return fmt.Errorf("invalid pending pool delta")
 			}
 		}

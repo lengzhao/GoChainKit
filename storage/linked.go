@@ -91,6 +91,9 @@ func (s linkedLedger) rewind(ctx context.Context, r chaincap.Rewind, apply bool)
 	if head == r.Target {
 		return nil
 	}
+	if err := s.view(ctx, s.checkSwitch); err != nil {
+		return err
+	}
 	plan, err := reorgPlan(v, head, r.Target)
 	if err != nil {
 		return err
@@ -139,6 +142,9 @@ func (s linkedLedger) Reconsider(ctx context.Context, id core.ID, publish chainc
 // The records already exist. Update the same indices and intent as Import.
 func (s linkedLedger) switchStored(ctx context.Context, head core.ID, plan branchPlan, pending []chaincap.Rewind) error {
 	err := s.update(ctx, func(tx capstorage.Writer) error {
+		if err := s.checkSwitch(tx); err != nil {
+			return err
+		}
 		return writeSwitch(tx, head, plan, pending)
 	})
 	s.sidesDirty.Store(true)

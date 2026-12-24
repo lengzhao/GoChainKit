@@ -291,13 +291,9 @@ func (s *KVStore) commitBranch(ctx context.Context, tx capstorage.Writer, expect
 	}
 	// Do not let another canonical switch invalidate the unacknowledged
 	// pool delta after a crash. Side-only data remains admissible.
-	if s.finality != nil && plan.Head != expected {
-		current, err := readPublication(tx)
-		if err != nil {
+	if plan.Head != expected {
+		if err := s.checkSwitch(tx); err != nil {
 			return err
-		}
-		if current.Old != "" {
-			return fmt.Errorf("pending decision pool reconciliation")
 		}
 	}
 	if e := putIndex(tx, id, link, plan, plan.Head != expected); e != nil {
