@@ -31,7 +31,7 @@ import (
 // branch record, are explicit offline operations (VerifyAll /
 // gochainkit-storage verify), not start-up costs.
 func (s *KVStore) verifyOpened(ctx context.Context, database capstorage.Database, g preparedCommit, wp chaincap.BranchProtocol) error {
-	reader := &KVStore{linked: s.linked, group: s.group, body: s.body, owner: s.owner, p: s.p, policy: s.policy, db: database, side: s.side}
+	reader := &KVStore{finality: s.finality, linked: s.linked, group: s.group, body: s.body, owner: s.owner, p: s.p, policy: s.policy, db: database, side: s.side}
 	reader.nodes = newNodeStore(s.nodes.limit, func() (capstorage.Database, error) { return database, nil })
 	head, e := reader.Head(ctx)
 	if e == nil {
@@ -302,6 +302,11 @@ func (s *KVStore) validateBranches(ctx context.Context, p chaincap.BranchProtoco
 	if e != nil {
 		return nil, e
 	}
+	if s.finality != nil {
+		if e = s.verifyDecisions(ctx, x); e != nil {
+			return nil, e
+		}
+	}
 	genesis, _, e := s.assembleBranch(ctx, g.ID, !full)
 	if e != nil {
 		return nil, fmt.Errorf("invalid branch genesis: %w", e)
@@ -448,7 +453,13 @@ func (s *KVStore) checkBranchRecord(ctx context.Context, p chaincap.BranchProtoc
 // checkRecordSets compares key sets with the link index without decoding
 // values (except pruned-state markers, one byte each).
 func (s *KVStore) checkRecordSets(ctx context.Context, x branchIndex) error {
-	eligibleIDs, e := pruneCandidates(ctx, x.lightGraph(), x.head, 1)
+	graph := x.lightGraph()
+	if s.finality != nil {
+		if e := s.view(ctx, func(tx capstorage.Reader) error { return protectFinality(tx, graph, x.head) }); e != nil {
+			return e
+		}
+	}
+	eligibleIDs, e := pruneCandidates(ctx, graph, x.head, 1)
 	if e != nil {
 		return e
 	}

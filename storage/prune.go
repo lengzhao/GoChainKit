@@ -188,6 +188,11 @@ func (s *KVStore) Prune(ctx context.Context, retain uint64) error {
 		}); err != nil {
 			return err
 		}
+		if s.finality != nil {
+			if err := protectFinality(tx, graph, head); err != nil {
+				return err
+			}
+		}
 		candidates, err := pruneCandidates(ctx, graph, head, retain)
 		if err != nil {
 			return err

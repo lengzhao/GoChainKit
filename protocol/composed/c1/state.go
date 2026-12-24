@@ -199,13 +199,7 @@ func (s *state) reserve(b Ballot) error {
 		if r == nil || r.participants < Quorum {
 			return errors.New("insufficient prevote participation")
 		}
-		var expected core.ID
-		for _, id := range []core.ID{s.Lock.Value, s.Proposal} {
-			if s.matches(id) && r.proof(id) != nil {
-				expected = id
-				break
-			}
-		}
+		expected := s.precommit(b.Round)
 		if b.Value != expected {
 			return errors.New("precommit violates POL or history")
 		}
@@ -227,4 +221,14 @@ func (s *state) expire(round uint64) error {
 	}
 	s.advance(Position{round + 1, Proposal})
 	return nil
+}
+
+func (s *state) precommit(round uint64) core.ID {
+	r := s.rows[Position{round, Prevote}]
+	for _, id := range []core.ID{s.Lock.Value, s.Proposal} {
+		if s.matches(id) && r.proof(id) != nil {
+			return id
+		}
+	}
+	return ""
 }

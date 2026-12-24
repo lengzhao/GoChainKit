@@ -48,7 +48,7 @@ func (s linkedLedger) PendingRewinds(ctx context.Context) ([]chaincap.Rewind, er
 	}
 	return intent.Plan, err
 }
-func (s linkedLedger) update(ctx context.Context, fn func(capstorage.Writer) error) error {
+func (s *KVStore) update(ctx context.Context, fn func(capstorage.Writer) error) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.db == nil {
@@ -139,20 +139,7 @@ func (s linkedLedger) Reconsider(ctx context.Context, id core.ID, publish chainc
 // The records already exist. Update the same indices and intent as Import.
 func (s linkedLedger) switchStored(ctx context.Context, head core.ID, plan branchPlan, pending []chaincap.Rewind) error {
 	err := s.update(ctx, func(tx capstorage.Writer) error {
-		var actual core.ID
-		if err := get(tx, "meta", []byte("head"), &actual); err != nil {
-			return err
-		}
-		if actual != head {
-			return core.ErrConflict
-		}
-		if err := putCanonicalHeights(tx, plan); err != nil {
-			return err
-		}
-		if err := putRewinds(tx, plan.Head, pending); err != nil {
-			return err
-		}
-		return applyCanonical(tx, plan)
+		return writeSwitch(tx, head, plan, pending)
 	})
 	s.sidesDirty.Store(true)
 	return err
@@ -162,4 +149,21 @@ func putRewinds(tx capstorage.Writer, head core.ID, plan []chaincap.Rewind) erro
 		return nil
 	}
 	return put(tx, "meta", rewindKey, rewindIntent{Head: head, Plan: plan})
+}
+
+func writeSwitch(tx capstorage.Writer, head core.ID, plan branchPlan, pending []chaincap.Rewind) error {
+	var actual core.ID
+	if err := get(tx, "meta", []byte("head"), &actual); err != nil {
+		return err
+	}
+	if actual != head {
+		return core.ErrConflict
+	}
+	if err := putCanonicalHeights(tx, plan); err != nil {
+		return err
+	}
+	if err := putRewinds(tx, plan.Head, pending); err != nil {
+		return err
+	}
+	return applyCanonical(tx, plan)
 }

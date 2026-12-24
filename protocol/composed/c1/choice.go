@@ -1,0 +1,240 @@
+package c1
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"math"
+
+	"github.com/lengzhao/GoChainKit/cap/capability"
+	"github.com/lengzhao/GoChainKit/cap/chain"
+	"github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+	"github.com/lengzhao/pluginkit"
+)
+
+const version = "c1/v1/21/15/24/240"
+
+type BaseChoice interface {
+	composed.Choice
+	composed.EmptyChoice
+}
+
+// References must prove coverage of the exact ID, not just a height.
+type References interface {
+	CheckReference(context.Context, chain.BranchReference) error
+}
+type ChoiceDeps struct {
+	Base       BaseChoice         `json:"base"`
+	Members    validator.Provider `json:"members"`
+	Verifier   Verifier           `json:"verifier"`
+	References References         `json:"references,omitempty"`
+}
+
+type Choice struct {
+	BaseChoice
+	deps ChoiceDeps
+}
+
+type ChoiceConfig struct{}
+
+func init() { pluginkit.Register("protocol/composed/c1/choice", NewChoice) }
+
+func NewChoice(_ ChoiceConfig, d ChoiceDeps) (*Choice, error) {
+	if capability.IsNil(d.Base) || d.Base.ID() == "" || capability.IsNil(d.Members) || d.Members.Identity() == "" || capability.IsNil(d.Verifier) {
+		return nil, errors.New("missing C1 choice dependency")
+	}
+	return &Choice{d.Base, d}, nil
+}
+
+func (c *Choice) ID() string {
+	return fmt.Sprintf("%s/%x/%x", version, c.deps.Members.Identity(), c.BaseChoice.ID())
+}
+
+func (c *Choice) AllowsSideBranchPruning() bool {
+	p, ok := c.BaseChoice.(chain.SideBranchPruning)
+	return ok && p.AllowsSideBranchPruning()
+}
+func (c *Choice) CheckReference(ctx context.Context, r chain.BranchReference) error {
+	if capability.IsNil(c.deps.References) {
+		return chain.ErrDependency
+	}
+	return c.deps.References.CheckReference(ctx, r)
+}
+
+type slotRule interface {
+	composed.SlotClock
+	EmptyBlocks() bool
+	MembershipID() core.ID
+}
+type verifier struct {
+	p        composed.DecisionProtocol
+	rule     slotRule
+	deps     ChoiceDeps
+	platform [32]byte
+	shard    uint64
+	binding  core.ID
+}
+
+func (c *Choice) BindDecisions(p composed.DecisionProtocol, r composed.Rule, l *shard.Layout, binding core.ID) (chain.DecisionVerifier, error) {
+	rule, ok := r.(slotRule)
+	if !ok || !rule.EmptyBlocks() || rule.MembershipID() != c.deps.Members.Identity() || l == nil || l.Start(l.Shard) != 0 || l.Delay != 60 {
+		return nil, errors.New("C1 requires matching rotating membership, empty blocks and fixed initial shard with K=60")
+	}
+	return &verifier{p, rule, c.deps, l.Platform, l.Shard, binding}, nil
+}
+
+func (v *verifier) CommitteeAt(ctx context.Context, anchor core.Block) (*Committee, error) {
+	a, err := composed.Unwrap(anchor)
+	if err != nil {
+		return nil, err
+	}
+	f := a.Header.Height
+	if f > math.MaxUint64-interval || core.ID(a.Header.Binding) != v.binding {
+		return nil, errors.New("invalid C1 anchor")
+	}
+	h := f + interval
+	if f == 0 {
+		h--
+	}
+	set, err := v.deps.Members.Members(ctx, anchor)
+	if err != nil {
+		return nil, err
+	}
+	return NewCommittee(Checkpoint{Version: version, Platform: v.platform, Shard: v.shard, Chain: v.binding, Term: (f + 1) / 240, F: f, Anchor: anchor.ID(), H: h}, set, v.deps.Verifier)
+}
+
+func (v *verifier) VerifyDecision(ctx context.Context, anchor core.Block, d chain.Decision) error {
+	c, err := v.CommitteeAt(ctx, anchor)
+	if err != nil {
+		return err
+	}
+	if d.From.ID != anchor.ID() || d.From.Height != c.point.F || d.To.Height != c.point.H {
+		return errors.New("unexpected C1 decision boundary")
+	}
+	var proof Proof
+	if err = wirecodec.Unmarshal(d.Proof, &proof); err != nil {
+		return err
+	}
+	if err = c.VerifyProof(ctx, proof); err != nil {
+		return err
+	}
+	if proof[0].Phase != Precommit || proof[0].Value != d.To.ID {
+		return errors.New("wrong C1 decision proof")
+	}
+	return nil
+}
+
+func (v *verifier) SlotEnd(h uint64) (int64, error) {
+	if h == math.MaxUint64 {
+		return 0, errors.New("C1 slot overflow")
+	}
+	return v.rule.Timestamp(h + 1)
+}
+
+func (v *verifier) VerifySegment(ctx context.Context, l core.LedgerReader, d chain.Decision) error {
+	anchor, err := l.Block(ctx, d.From.ID)
+	if err != nil {
+		return err
+	}
+	c, err := v.CommitteeAt(ctx, anchor)
+	if err != nil {
+		return err
+	}
+	h := historyReader{v.p, l}
+	body, err := h.collect(ctx, c.point, d.To.ID)
+	if err != nil {
+		return err
+	}
+	id, _, err := h.VerifyHistory(ctx, c.point, body)
+	if err == nil && id != d.To.ID {
+		return core.ErrConflict
+	}
+	return err
+}
+
+// Journal bodies contain full block bytes in ascending order. An ID supplied
+// by a peer is never a substitute for locally executed, available blocks.
+type historyReader struct {
+	protocol composed.DecisionProtocol
+	ledger   core.LedgerReader
+}
+
+func (h historyReader) collect(ctx context.Context, p Checkpoint, id core.ID) ([]byte, error) {
+	blocks := make([][]byte, p.H-p.F)
+	for i := len(blocks) - 1; i >= 0; i-- {
+		b, err := h.ledger.Block(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		if blocks[i], err = h.protocol.EncodeBlock(b); err != nil {
+			return nil, err
+		}
+		if id, err = h.protocol.Parent(b); err != nil {
+			return nil, err
+		}
+	}
+	if id != p.Anchor {
+		return nil, core.ErrConflict
+	}
+	return wirecodec.Marshal(blocks)
+}
+
+func (h historyReader) VerifyHistory(ctx context.Context, p Checkpoint, body []byte) (core.ID, uint64, error) {
+	var blocks [][]byte
+	if err := wirecodec.Unmarshal(body, &blocks); err != nil {
+		return "", 0, err
+	}
+	if uint64(len(blocks)) != p.H-p.F {
+		return "", 0, errors.New("incomplete C1 history")
+	}
+	parent, err := h.ledger.Block(ctx, p.Anchor)
+	if err != nil {
+		return "", 0, err
+	}
+	var score uint64
+	for i, raw := range blocks {
+		b, err := h.protocol.DecodeBlock(raw)
+		if err != nil {
+			return "", 0, err
+		}
+		stored, err := h.ledger.Block(ctx, b.ID())
+		if err != nil {
+			return "", 0, err
+		}
+		data, err := h.protocol.EncodeBlock(stored)
+		if err != nil {
+			return "", 0, err
+		}
+		if !bytes.Equal(raw, data) {
+			return "", 0, errors.New("C1 history differs from stored block")
+		}
+		snap, err := h.ledger.Snapshot(ctx, parent.ID())
+		if err != nil {
+			return "", 0, err
+		}
+		result, err := h.protocol.ExecuteWithHistory(ctx, h.ledger, snap, b)
+		if err = errors.Join(err, snap.Close()); err != nil {
+			return "", 0, err
+		}
+		if err = h.protocol.ValidateBlock(ctx, h.ledger, parent, b, result); err != nil {
+			return "", 0, err
+		}
+		e, err := composed.Unwrap(b)
+		if err != nil || e.Header.Height != p.F+uint64(i)+1 || core.ID(e.Header.Binding) != p.Chain || len(e.Header.Timeout) != 0 {
+			return "", 0, errors.New("invalid C1 block position")
+		}
+		if !composed.IsEmpty(e) {
+			if len(e.Proof) == 0 {
+				return "", 0, errors.New("unsigned C1 producer")
+			}
+			score++
+		}
+		parent = b
+	}
+	return parent.ID(), score, nil
+}

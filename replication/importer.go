@@ -371,6 +371,37 @@ func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.
 	if change.OldHead == change.NewHead {
 		return p.requeue(ctx, []core.Block{b}, nil)
 	}
+	return p.updatePool(ctx, change)
+}
+
+// InstallDecision serializes the durable switch and pool reconciliation with
+// ordinary imports. Missing acknowledgement is replayable on the same proof.
+func (p *branchImporter) InstallDecision(ctx context.Context, d chaincap.Decision) error {
+	ledger, ok := p.Ledger.(chaincap.DecisionLedger)
+	if !ok {
+		return errors.New("ledger lacks independent finality")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	change, err := ledger.PublishDecision(ctx, d)
+	if err != nil {
+		return err
+	}
+	if change.OldHead == change.NewHead {
+		return nil
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err = p.updatePool(cleanup, change); err == nil {
+		err = ledger.AcknowledgeDecision(cleanup, d.To)
+	}
+	if err != nil {
+		return &core.CommittedError{BlockID: d.To.ID, Cause: err}
+	}
+	return nil
+}
+
+func (p *branchImporter) updatePool(ctx context.Context, change chaincap.BranchChange) error {
 	attached := map[core.ID]bool{}
 	var ids []core.ID
 	for _, block := range change.Attached {
@@ -383,7 +414,7 @@ func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.
 			ids = append(ids, tx.ID())
 		}
 	}
-	if e = p.Pool.Remove(ctx, ids); e != nil {
+	if e := p.Pool.Remove(ctx, ids); e != nil {
 		return e
 	}
 	return p.requeue(ctx, change.Detached, attached)

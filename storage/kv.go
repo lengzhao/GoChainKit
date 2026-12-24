@@ -49,6 +49,7 @@ type KVDeps struct {
 }
 type TransactionRecord = core.ConfirmedTransaction
 type KVStore struct {
+	finality    chaincap.DecisionVerifier
 	group       chaincap.BranchGroup
 	linked      chaincap.LinkedProtocol
 	leave       func()
@@ -110,6 +111,18 @@ func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	policySafety, policyOK := policy.(chaincap.SideBranchPruning)
 	evict := protocolOK && policyOK && protocolSafety.AllowsSideBranchPruning() && policySafety.AllowsSideBranchPruning()
 	s := &KVStore{pins: make(map[statetree.NodeID]int), policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer, side: side, evictSides: evict, fullCheck: c.FullBranchCheck}
+	if source, ok := d.Protocol.(interface {
+		DecisionVerifier() chaincap.DecisionVerifier
+	}); ok {
+		s.finality = source.DecisionVerifier()
+		if s.finality != nil {
+			if policy == nil {
+				return nil, fmt.Errorf("external finality requires branch policy")
+			}
+			// Admission cannot evict an undecided history based on head depth.
+			s.evictSides = false
+		}
+	}
 	if d.Group != nil {
 		linked, ok := d.Protocol.(chaincap.LinkedProtocol)
 		if !ok || linked.BranchShard() == 0 || policy == nil {
@@ -232,6 +245,11 @@ func (s *KVStore) openLedger(ctx context.Context) (err error) {
 		if exists, e := tx.HasNamespace("meta"); e != nil {
 			return e
 		} else if exists {
+			if has, err := tx.HasNamespace(decisionNS); err != nil {
+				return err
+			} else if has != (s.finality != nil) {
+				return fmt.Errorf("database finality capability mismatch")
+			}
 			if s.group == nil {
 				if _, err := tx.Get("meta", rewindKey); err == nil {
 					return fmt.Errorf("pending rewinds require linked ledger recovery")
@@ -317,6 +335,14 @@ func (s *KVStore) openLedger(ctx context.Context) (err error) {
 			}
 		}
 		if isWork {
+			if s.finality != nil {
+				if err := tx.CreateNamespace(decisionNS); err != nil {
+					return err
+				}
+				if err := put(tx, "meta", cursorKey, chaincap.Point{ID: g.ID}); err != nil {
+					return err
+				}
+			}
 			if e := tx.Put("meta", []byte("branchPolicy"), []byte(s.policy.PolicyID())); e != nil {
 				return e
 			}

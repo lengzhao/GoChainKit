@@ -1,5 +1,5 @@
 // Package c1 protects the votes of one fixed-committee checkpoint.
-// It does not run timers, choose ledger branches or publish finality.
+// Batch connects a journal to a validated PoA ledger. The host runs timers.
 package c1
 
 import (
