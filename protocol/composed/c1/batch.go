@@ -313,6 +313,42 @@ func (b *Batch) PrepareRecovery(ctx context.Context, suffix []core.Block) error 
 	return b.prepareRecovery(ctx, st.Decision, suffix)
 }
 
+// prepareDelivery rechecks a downloaded suffix under the same lock as
+// Publish. Another importer may have supplied H while the RPC was in flight.
+// Only a matching, acknowledged publication makes the delivery redundant.
+func (b *Batch) prepareDelivery(ctx context.Context, suffix []core.Block) (complete bool, err error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	st, err := b.Status()
+	if err != nil {
+		return false, err
+	}
+	id := st.Decision.Value
+	if id == "" || len(suffix) == 0 || suffix[len(suffix)-1] == nil || suffix[len(suffix)-1].ID() != id {
+		return false, core.ErrConflict
+	}
+	if st.Installed {
+		d, pending, err := b.deps.Ledger.Finality(ctx)
+		if err != nil {
+			return false, err
+		}
+		if pending {
+			return false, core.ErrConflict
+		}
+		if b.Checkpoint().matchesDecision(d, id) {
+			return true, nil
+		}
+	}
+	// The install marker can precede publication. Storage still checks that
+	// the current finality point is the original anchor before admission.
+	return false, b.prepareRecovery(ctx, st.Decision, suffix)
+}
+
+func (p Checkpoint) matchesDecision(d chain.Decision, id core.ID) bool {
+	return d.From == (chain.Point{Height: p.F, ID: p.Anchor}) &&
+		d.To == (chain.Point{Height: p.H, ID: id}) && len(d.Proof) != 0
+}
+
 func (b *Batch) prepareRecovery(ctx context.Context, e Evidence, suffix []core.Block) error {
 	ledger, ok := b.deps.Ledger.(DecisionPreparer)
 	if !ok {

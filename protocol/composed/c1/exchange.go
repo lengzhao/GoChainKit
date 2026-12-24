@@ -222,7 +222,7 @@ func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bo
 	}
 	slices.Reverse(suffix)
 	if decided && len(suffix) > 0 {
-		if err = r.batch.PrepareRecovery(ctx, suffix); err != nil {
+		if complete, err := r.batch.prepareDelivery(ctx, suffix); err != nil || complete {
 			return err
 		}
 	}

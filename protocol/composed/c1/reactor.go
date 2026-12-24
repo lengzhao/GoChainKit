@@ -189,7 +189,7 @@ func (r *Reactor) publish(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if st.Installed && d.To.ID == st.Decision.Value && !pending {
+	if st.Installed && !pending && r.batch.Checkpoint().matchesDecision(d, st.Decision.Value) {
 		return true, nil
 	}
 	if !r.batch.journal.hasHistory(st.Decision.Value) {
@@ -207,7 +207,7 @@ func (r *Reactor) publish(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if pending || d.To.ID != st.Decision.Value {
+	if pending || !r.batch.Checkpoint().matchesDecision(d, st.Decision.Value) {
 		return false, core.ErrConflict
 	}
 	return true, nil
