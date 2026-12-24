@@ -2,6 +2,7 @@ package c1
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"testing"
 	"time"
@@ -140,4 +141,94 @@ func TestCrossLocalReads(t *testing.T) {
 	must(t, a.importer.Import(ctx, empty, nil))
 	must(t, a.importer.Import(ctx, normal, nil))
 	a.check(normal.ID(), a.genesis, false)
+}
+
+// tipView exposes a new head between the initial read and a missing record's
+// recheck without deleting records or relying on goroutine scheduling.
+type tipView struct {
+	core.ChainStore
+	head, next core.ID
+	recheck    error
+	reads      int
+}
+
+func (v *tipView) Head(context.Context) (core.ID, error) {
+	v.reads++
+	if v.reads == 1 {
+		return v.head, nil
+	}
+	return v.next, v.recheck
+}
+
+func TestCrossAnchoredReads(t *testing.T) {
+	ctx := t.Context()
+	b := newFullNode(t, 2)[1]
+	first := b.add(b.genesis, false)
+	parent := b.extend(first, 22, false)
+	b.confirm(parent)
+	other := b.add(parent, true)
+	head := b.add(parent, false)
+	b.check(head, parent, false)
+	walk := struct{ height.Ledger }{b.ledger}
+	idx, err := height.New(height.Config{}, height.Deps{Protocol: b.protocols[0], Ledger: walk})
+	must(t, err)
+	h := shard.NeighborHeader{ID: first, Height: 1}
+	for _, path := range []struct {
+		name, ns string
+		key      core.ID
+		indexed  bool
+	}{
+		{"tip link", "branchLinks", head, true},
+		{"tip block", "blocks", head, false},
+		{"ancestor ID", "canonical", core.ID(binary.BigEndian.AppendUint64(nil, h.Height)), true},
+		{"ancestor block", "blocks", first, false},
+	} {
+		t.Run(path.name, func(t *testing.T) {
+			db := b.chainDB.db
+			inj := &candidateDB{Database: db.Database, ns: path.ns, key: path.key}
+			db.Database = inj
+			defer func() { db.Database = inj.Database }()
+			mixed := errors.Join(core.ErrNotFound, interrupted)
+			marked := &replication.LocalServiceError{Cause: core.ErrNotFound}
+			for _, tc := range []struct {
+				next                   core.ID
+				failure, recheck, want error
+				local                  bool
+				reads                  int
+			}{
+				{head, dbcap.ErrNotFound, nil, core.ErrNotFound, true, 2},
+				{other, dbcap.ErrNotFound, nil, shard.ErrUnavailable, false, 2},
+				{other, dbcap.ErrNotFound, interrupted, interrupted, true, 2},
+				{other, dbcap.ErrNotFound, context.Canceled, context.Canceled, false, 2},
+				{other, mixed, nil, mixed, true, 1},
+				{other, marked, nil, marked, true, 1},
+				{other, context.DeadlineExceeded, nil, context.DeadlineExceeded, false, 1},
+			} {
+				v := &tipView{ChainStore: b.ledger, head: head, next: tc.next, recheck: tc.recheck}
+				var store core.ChainStore = v
+				if path.indexed {
+					store = struct {
+						core.ChainStore
+						chain.AncestorIndex
+					}{v, b.ledger}
+				}
+				l, err := neighbor.NewLocal(store, idx, b.protocols[0])
+				must(t, err)
+				inj.fail = tc.failure
+				inj.enabled.Store(true)
+				err = l.CheckDraft(ctx, h, 60)
+				var fault *replication.LocalServiceError
+				if v.reads != tc.reads || !errors.Is(err, tc.want) || errors.As(err, &fault) != tc.local ||
+					(tc.want != shard.ErrUnavailable && errors.Is(err, chain.ErrDependency)) {
+					t.Errorf("want %v local=%v reads=%d, got %v reads=%d", tc.want, tc.local, tc.reads, err, v.reads)
+				}
+				inj.enabled.Store(false)
+				v.reads = 0
+				must(t, l.CheckDraft(ctx, h, 60))
+				if v.reads != 1 {
+					t.Fatalf("successful lookup read Head %d times", v.reads)
+				}
+			}
+		})
+	}
 }

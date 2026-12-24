@@ -76,6 +76,24 @@ func notFound(e error) error {
 	return e
 }
 
+// The head and its in-range ancestors must exist. Reads can span multiple
+// transactions, so a reorg may have pruned the old branch in between.
+// Only a pure miss can be explained by that race.
+func (l *Local) anchoredError(ctx context.Context, head core.ID, err error) error {
+	if replication.OnlyExpected(err, func(e error) bool {
+		return e == core.ErrNotFound || e == storagecap.ErrNotFound
+	}) {
+		current, e := l.chain.Head(ctx)
+		if e != nil {
+			return localFailure(e)
+		}
+		if current != head {
+			return fmt.Errorf("%w: local head changed during lookup", ErrUnavailable)
+		}
+	}
+	return localFailure(err)
+}
+
 func (l *Local) Height(ctx context.Context, height uint64) (Candidate, error) {
 	head, e := l.chain.Head(ctx)
 	if e != nil {
@@ -83,7 +101,7 @@ func (l *Local) Height(ctx context.Context, height uint64) (Candidate, error) {
 	}
 	hb, e := l.chain.Block(ctx, head)
 	if e != nil {
-		return Candidate{}, e
+		return Candidate{}, l.anchoredError(ctx, head, e)
 	}
 	_, top, e := l.codec.NeighborHeader(hb)
 	if e != nil {
@@ -93,7 +111,7 @@ func (l *Local) Height(ctx context.Context, height uint64) (Candidate, error) {
 	if height <= top {
 		b, e := l.height.AtHeight(ctx, head, height)
 		if e != nil {
-			return Candidate{}, notFound(e)
+			return Candidate{}, l.anchoredError(ctx, head, e)
 		}
 		out.IDs = []core.ID{b.ID()}
 	}
@@ -138,7 +156,7 @@ func (l *Local) LocalCandidate(ctx context.Context, height uint64) (shardcap.Nei
 		return shardcap.NeighborCandidate(v), err
 	}
 	if e != nil {
-		return shardcap.NeighborCandidate{}, e
+		return shardcap.NeighborCandidate{}, l.anchoredError(ctx, head, e)
 	}
 	out := shardcap.NeighborCandidate{Height: height, Head: head, HeadHeight: top}
 	if height == top {
@@ -146,7 +164,7 @@ func (l *Local) LocalCandidate(ctx context.Context, height uint64) (shardcap.Nei
 	} else if height < top {
 		id, e := idx.AncestorAt(ctx, head, height)
 		if e != nil {
-			return shardcap.NeighborCandidate{}, e
+			return shardcap.NeighborCandidate{}, l.anchoredError(ctx, head, e)
 		}
 		out.IDs = []core.ID{id}
 	}
