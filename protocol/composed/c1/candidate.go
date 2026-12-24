@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
 
 	"github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/replication"
@@ -35,6 +34,12 @@ const (
 )
 
 var errCandidate = errors.New("unusable C1 candidate")
+
+// A validation rejection is one outcome. Keep its cause for journal replay
+// without treating a separate, joined storage error as a rejection.
+type rejectedCandidate struct{ error }
+
+func (e rejectedCandidate) Unwrap() []error { return []error{errCandidate, e.error} }
 
 // Only deep forks use this event. Keep ordinary history replay strict about
 // the presence and exact bytes of every committed block.
@@ -87,7 +92,7 @@ func (j *Journal) applyCandidate(ctx context.Context, e event) error {
 		if deliveryFailure(err) {
 			return err
 		}
-		return fmt.Errorf("%w: %w", errCandidate, err)
+		return rejectedCandidate{err}
 	}
 	if s.trialData == nil {
 		s.trialData = map[core.ID][]byte{}
@@ -196,8 +201,8 @@ func (b *Batch) restoreCandidate(ctx context.Context, e Evidence) error {
 	if !staged {
 		return nil
 	}
-	if _, err := b.deps.Ledger.Block(ctx, e.Value); deliveryFailure(err) || !errors.Is(err, core.ErrNotFound) {
-		return err
+	if _, err := b.deps.Ledger.Block(ctx, e.Value); !replication.OnlyMissing(err) {
+		return localFailure(err)
 	}
 	importer, ok := b.deps.Importer.(replication.BlockImporter)
 	if !ok {
@@ -223,7 +228,7 @@ func (b *Batch) restoreCandidate(ctx context.Context, e Evidence) error {
 		return err
 	}
 	for _, block := range blocks {
-		if err := importer.Import(ctx, block, nil); err != nil && (deliveryFailure(err) || !errors.Is(err, core.ErrAlreadyCommitted)) {
+		if err := importer.Import(ctx, block, nil); err != nil && !onlyDuplicate(err) {
 			return err
 		}
 	}

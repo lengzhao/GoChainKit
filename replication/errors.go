@@ -14,27 +14,9 @@ func localService(e error) error {
 	return &replicationcap.LocalServiceError{Cause: e}
 }
 func pureCancellation(e error) bool {
-	if e == nil {
-		return false
-	}
-	switch v := e.(type) {
-	case *core.CommittedError, *core.TransactionError, *replicationcap.LocalServiceError:
-		return false
-	case interface{ Unwrap() []error }:
-		children := v.Unwrap()
-		if len(children) == 0 {
-			return false
-		}
-		for _, child := range children {
-			if !pureCancellation(child) {
-				return false
-			}
-		}
-		return true
-	case interface{ Unwrap() error }:
-		return pureCancellation(v.Unwrap())
-	}
-	return e == context.Canceled || e == context.DeadlineExceeded
+	return onlyExpected(e, func(err error) bool {
+		return err == context.Canceled || err == context.DeadlineExceeded
+	})
 }
 
 // Preserve local lookup failures propagated through protocol reference checks.
@@ -42,21 +24,21 @@ type supervisedChain struct{ core.ChainStore }
 
 func (s supervisedChain) Head(ctx context.Context) (core.ID, error) {
 	id, e := s.ChainStore.Head(ctx)
-	if e != nil && !onlyExpected(e, func(e error) bool { return e == core.ErrNotFound }) {
+	if e != nil && !replicationcap.OnlyMissing(e) {
 		e = localService(e)
 	}
 	return id, e
 }
 func (s supervisedChain) Block(ctx context.Context, id core.ID) (core.Block, error) {
 	b, e := s.ChainStore.Block(ctx, id)
-	if e != nil && !onlyExpected(e, func(e error) bool { return e == core.ErrNotFound }) {
+	if e != nil && !replicationcap.OnlyMissing(e) {
 		e = localService(e)
 	}
 	return b, e
 }
 func (s supervisedChain) Receipt(ctx context.Context, id core.ID) (core.Receipt, error) {
 	r, e := s.ChainStore.Receipt(ctx, id)
-	if e != nil && !onlyExpected(e, func(e error) bool { return e == core.ErrNotFound }) {
+	if e != nil && !replicationcap.OnlyMissing(e) {
 		e = localService(e)
 	}
 	return r, e
@@ -90,29 +72,7 @@ func expectedAdmissionError(e error) bool {
 	})
 }
 func onlyExpected(e error, leaf func(error) bool) bool {
-	if e == nil {
-		return false
-	}
-	switch v := e.(type) {
-	case *core.CommittedError, *replicationcap.LocalServiceError:
-		return false
-	case *core.TransactionError:
-		return leaf(e)
-	case interface{ Unwrap() []error }:
-		children := v.Unwrap()
-		if len(children) == 0 {
-			return false
-		}
-		for _, child := range children {
-			if !onlyExpected(child, leaf) {
-				return false
-			}
-		}
-		return true
-	case interface{ Unwrap() error }:
-		return onlyExpected(v.Unwrap(), leaf)
-	}
-	return leaf(e)
+	return replicationcap.OnlyExpected(e, leaf)
 }
 
 // Keep indexed ancestry available during seal, candidate and block checks.
@@ -137,7 +97,7 @@ func indexLookupError(e error) error {
 	if onlyExpected(e, func(err error) bool { return err == chaincap.ErrNoHeightIndex }) {
 		return chaincap.ErrNoHeightIndex
 	}
-	if e == nil || onlyExpected(e, func(err error) bool { return err == core.ErrNotFound }) {
+	if e == nil || replicationcap.OnlyMissing(e) {
 		return e
 	}
 	return localService(e)

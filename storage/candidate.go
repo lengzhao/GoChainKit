@@ -24,7 +24,7 @@ func candidateLocal(err error) error {
 // A peer-supplied reference may legitimately be absent. A joined failure
 // containing ErrNotFound still needs to reach the supervisor.
 func candidateLookup(err error) error {
-	if err == core.ErrNotFound {
+	if replication.OnlyMissing(err) {
 		return err
 	}
 	return candidateLocal(err)

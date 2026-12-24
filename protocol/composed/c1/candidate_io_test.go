@@ -19,26 +19,40 @@ import (
 
 type candidateDB struct {
 	storage.Database
-	key     core.ID
-	ns      string
-	enabled atomic.Bool
-	hits    atomic.Int32
-	fail    error
+	key       core.ID
+	ns        string
+	enabled   atomic.Bool
+	hits      atomic.Int32
+	fail      error
+	afterMiss bool
 }
 
 type candidateReader struct {
 	storage.Reader
-	db *candidateDB
+	db      *candidateDB
+	matched bool
 }
 
 func (db *candidateDB) View(ctx context.Context, fn func(storage.Reader) error) error {
-	return db.Database.View(ctx, func(r storage.Reader) error { return fn(candidateReader{r, db}) })
+	return db.Database.View(ctx, func(r storage.Reader) error {
+		v := &candidateReader{Reader: r, db: db}
+		err := fn(v)
+		// A read-only transaction can fail on cleanup after a real miss.
+		if db.afterMiss && v.matched && err == core.ErrNotFound {
+			db.hits.Add(1)
+			return errors.Join(err, db.fail)
+		}
+		return err
+	})
 }
 
-func (r candidateReader) Get(ns string, k []byte) ([]byte, error) {
+func (r *candidateReader) Get(ns string, k []byte) ([]byte, error) {
 	if r.db.enabled.Load() && ns == r.db.ns && core.ID(k) == r.db.key {
-		r.db.hits.Add(1)
-		return nil, r.db.fail
+		r.matched = true
+		if !r.db.afterMiss {
+			r.db.hits.Add(1)
+			return nil, r.db.fail
+		}
 	}
 	return r.Reader.Get(ns, k)
 }

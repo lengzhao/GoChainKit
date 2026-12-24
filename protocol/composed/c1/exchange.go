@@ -87,7 +87,10 @@ func (r *Reactor) serve(ctx context.Context, from string, raw []byte) ([]byte, e
 		return nil, core.ErrConflict
 	}
 	anchor, err := r.deps.Ledger.AncestorAt(ctx, q.Block, p.F)
-	if err != nil || anchor != p.Anchor {
+	if err != nil {
+		return nil, err
+	}
+	if anchor != p.Anchor {
 		return nil, core.ErrConflict
 	}
 	return r.deps.Protocol.EncodeBlock(b)
@@ -191,6 +194,49 @@ func deliveryFailure(err error) bool {
 	return errors.As(err, &local) || errors.As(err, &committed) || errors.Is(err, core.ErrCommitUnknown)
 }
 
+// Preserve cancellation and existing fault markers when annotating a
+// trusted ledger failure. This is never applied to arbitrary peer input.
+func localFailure(err error) error {
+	if err == nil || deliveryFailure(err) || core.PureCancellation(err) {
+		return err
+	}
+	return &replication.LocalServiceError{Cause: err}
+}
+
+func onlyDuplicate(err error) bool {
+	return replication.OnlyExpected(err, func(e error) bool { return e == core.ErrAlreadyCommitted })
+}
+
+func onlySideRefusal(err error, reason string) bool {
+	return replication.OnlyExpected(err, func(e error) bool {
+		side, ok := e.(*chain.SideBranchError)
+		return ok && (reason == "" || side.Reason == reason)
+	})
+}
+
+// The importer verifies untrusted input as well as consulting the ledger.
+// Keep transaction rejections distinct from the errors in their causes.
+func importFailure(err error) error {
+	if deliveryFailure(err) {
+		return err
+	}
+	if replication.OnlyMissing(err) || replication.OnlyExpected(err, func(e error) bool {
+		_, tx := e.(*core.TransactionError)
+		return tx || e == chain.ErrDependency
+	}) {
+		return nil
+	}
+	if core.PureCancellation(err) {
+		return err
+	}
+	var side *chain.SideBranchError
+	if errors.Is(err, core.ErrAlreadyCommitted) || errors.Is(err, core.ErrNotFound) || errors.Is(err, chain.ErrDependency) ||
+		errors.As(err, &side) && !onlySideRefusal(err, "") {
+		return localFailure(err)
+	}
+	return nil
+}
+
 // Follow exact parent IDs backwards, stopping at a local block. Only a
 // certified suffix may use recovery admission. Normal importer execution,
 // seal checks and peer quotas still apply to every delivered block.
@@ -203,8 +249,8 @@ func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bo
 	for height := p.H; height > p.F; height-- {
 		if _, err := r.deps.Ledger.Block(ctx, id); err == nil {
 			break
-		} else if deliveryFailure(err) || !errors.Is(err, core.ErrNotFound) {
-			return err
+		} else if !replication.OnlyMissing(err) {
+			return localFailure(err)
 		}
 		raw, err := r.request(ctx, peer, query{Block: id})
 		if err != nil {
@@ -226,10 +272,10 @@ func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bo
 	}
 	anchor, err := r.deps.Ledger.AncestorAt(ctx, id, p.F)
 	if err != nil {
-		if errors.Is(err, core.ErrNotFound) && !deliveryFailure(err) {
+		if replication.OnlyMissing(err) {
 			return nil
 		}
-		return err
+		return localFailure(err)
 	}
 	if anchor != p.Anchor {
 		return nil
@@ -243,19 +289,15 @@ func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bo
 	ctx = replication.WithPeer(ctx, peer)
 	for i, b := range suffix {
 		err = r.deps.Importer.Import(ctx, b, nil)
-		if deliveryFailure(err) {
-			return err
-		}
-		if err == nil || errors.Is(err, core.ErrAlreadyCommitted) {
+		if err == nil || onlyDuplicate(err) {
 			continue
 		}
-		var side *chain.SideBranchError
-		if !decided && errors.As(err, &side) && side.Reason == chain.SideForkDepth {
+		if failure := importFailure(err); failure != nil {
+			return failure
+		}
+		if !decided && onlySideRefusal(err, chain.SideForkDepth) {
 			err = r.stage(ctx, suffix[i:])
-			if deliveryFailure(err) {
-				return err
-			}
-			if errors.Is(err, errCandidate) || errors.As(err, &side) {
+			if _, rejected := err.(rejectedCandidate); rejected || err == errCandidate || onlySideRefusal(err, "") {
 				return ctx.Err()
 			}
 			return err

@@ -210,7 +210,7 @@ func (p *branchImporter) precheckSeal(ctx context.Context, b core.Block) error {
 	}
 	pb, e := p.Ledger.Block(ctx, parent)
 	if e != nil {
-		if onlyExpected(e, func(e error) bool { return e == core.ErrNotFound }) {
+		if replicationcap.OnlyMissing(e) {
 			return e
 		}
 		return localService(e)
@@ -254,9 +254,13 @@ func rejectReason(e error) (string, bool) {
 func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.ExecutionResult, stored *bool) (returnErr error) {
 	// Every synced peer serves each new block, so most imports are duplicates.
 	// Stored blocks were fully validated; skip the seal check, re-execution and
-	// transaction signature checks for them. Read faults fall through to the
-	// normal path, which reports them.
-	if have, e := p.Ledger.Block(ctx, b.ID()); e == nil && have != nil && have.ID() == b.ID() {
+	// transaction signature checks for them. A failed probe may be the only
+	// read of this ID before import, so only a clean miss permits proceeding.
+	if have, e := p.Ledger.Block(ctx, b.ID()); e != nil {
+		if !replicationcap.OnlyMissing(e) {
+			return localService(e)
+		}
+	} else if have != nil && have.ID() == b.ID() {
 		return core.ErrAlreadyCommitted
 	}
 	if e := p.precheckSeal(ctx, b); e != nil {
@@ -286,7 +290,7 @@ func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.
 	}
 	pb, e := p.Ledger.Block(ctx, parent)
 	if e != nil {
-		if onlyExpected(e, func(e error) bool { return e == core.ErrNotFound }) {
+		if replicationcap.OnlyMissing(e) {
 			return e
 		}
 		return localService(e)
@@ -431,10 +435,10 @@ func (p *branchImporter) requeue(ctx context.Context, blocks []core.Block, attac
 		}
 		for _, tx := range txs {
 			_, confirmedErr := p.Ledger.Transaction(ctx, tx.ID())
-			if confirmedErr != nil && !onlyExpected(confirmedErr, func(e error) bool { return e == core.ErrNotFound }) {
+			if confirmedErr != nil && !replicationcap.OnlyMissing(confirmedErr) {
 				return confirmedErr
 			}
-			if !attached[tx.ID()] && errors.Is(confirmedErr, core.ErrNotFound) {
+			if !attached[tx.ID()] && confirmedErr != nil {
 				if e = p.Pool.Add(ctx, tx); e != nil && !onlyExpected(e, func(e error) bool { return e == core.ErrFull || e == core.ErrInvalidTransaction }) {
 					return e
 				}

@@ -193,11 +193,11 @@ func (r *Reactor) publish(ctx context.Context) (bool, error) {
 		return true, nil
 	}
 	if !r.batch.journal.hasHistory(st.Decision.Value) {
-		if _, err = r.deps.Ledger.Block(ctx, st.Decision.Value); errors.Is(err, core.ErrNotFound) {
+		if _, err = r.deps.Ledger.Block(ctx, st.Decision.Value); replication.OnlyMissing(err) {
 			return false, nil
 		}
 		if err != nil {
-			return false, err
+			return false, localFailure(err)
 		}
 	}
 	if err = r.batch.Publish(ctx); err != nil {
@@ -304,7 +304,7 @@ func (r *Reactor) tick(ctx context.Context, now time.Time) error {
 	case pos.Phase <= Prevote:
 		if pos.Phase == Proposal && j.member == j.committee.Proposer(round) && st.Proposal == "" {
 			_, err = b.Sign(ctx, pos)
-			if !errors.Is(err, core.ErrNotFound) {
+			if !replication.OnlyMissing(err) {
 				return err
 			}
 		}

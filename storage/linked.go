@@ -2,12 +2,12 @@ package storage
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -43,7 +43,7 @@ func (s linkedLedger) PendingRewinds(ctx context.Context) ([]chaincap.Rewind, er
 		}
 		return nil
 	})
-	if errors.Is(err, core.ErrNotFound) {
+	if replication.OnlyMissing(err) {
 		return nil, nil
 	}
 	return intent.Plan, err
@@ -117,7 +117,7 @@ func (s linkedLedger) Reconsider(ctx context.Context, id core.ID, publish chainc
 		return err
 	}
 	v := s.storedView(ctx)
-	if _, err = v.link(id); errors.Is(err, core.ErrNotFound) {
+	if _, err = v.link(id); replication.OnlyMissing(err) {
 		return nil
 	} else if err != nil {
 		return err
