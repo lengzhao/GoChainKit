@@ -29,12 +29,21 @@ func (v *View) Get(ctx context.Context, key string) ([]byte, bool, error) {
 	if value, ok := v.writes[key]; ok {
 		return bytes.Clone(value), true, nil
 	}
-	if v.deleted[key] || v.base == nil {
+	if v.deleted[key] {
 		return nil, false, ctx.Err()
 	}
-	value, err := v.base.Get(ctx, []byte(key))
+	return Read(ctx, v.base, key)
+}
+
+// Read adapts a snapshot for both plain views and journal baselines.
+// A missing key joined with a storage fault must abort execution.
+func Read(ctx context.Context, base core.StateReader, key string) ([]byte, bool, error) {
+	if base == nil {
+		return nil, false, ctx.Err()
+	}
+	value, err := base.Get(ctx, []byte(key))
 	if replication.OnlyMissing(err) {
-		return nil, false, nil
+		return nil, false, ctx.Err()
 	}
 	if err != nil {
 		return nil, false, err

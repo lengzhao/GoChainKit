@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	shard "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
@@ -166,7 +167,7 @@ func runRead(ctx context.Context, e *Engine, c *execution.Context, t Invocation,
 		r.Receipt.Contract = ""
 		return r, nil
 	}
-	if errors.Is(err, core.ErrNotFound) {
+	if replication.OnlyMissing(err) {
 		r.Receipt.Status = "revert"
 		r.Receipt.Contract = ""
 		return r, nil
