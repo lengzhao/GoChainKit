@@ -16,14 +16,14 @@ import (
 )
 
 type Header struct {
-	ID        string
-	Height    uint64
-	Parent    string
-	Timestamp int64
-	Producer  string
-	StateRoot string
-	Empty     bool
-	Signed    bool // carries a producer proof
+	ID          string
+	Height      uint64
+	Parent      string
+	Timestamp   int64
+	Producer    string
+	StateRoot   string
+	Placeholder bool `json:"Placeholder"`
+	Signed      bool // carries a producer proof
 }
 
 func DecodeHeader(id string, data []byte) (Header, error) {
@@ -35,7 +35,7 @@ func DecodeHeader(id string, data []byte) (Header, error) {
 	if h.Type != composed.ShardBlockType {
 		return Header{}, fmt.Errorf("expected shard header")
 	}
-	return Header{ID: id, Height: h.Height, Parent: hex.EncodeToString(h.Parent), Timestamp: h.Timestamp, Producer: string(h.Producer), StateRoot: hex.EncodeToString(h.StateRoot), Empty: composed.IsEmpty(env), Signed: len(env.Proof) > 0}, nil
+	return Header{ID: id, Height: h.Height, Parent: hex.EncodeToString(h.Parent), Timestamp: h.Timestamp, Producer: string(h.Producer), StateRoot: hex.EncodeToString(h.StateRoot), Placeholder: composed.IsPlaceholder(env), Signed: len(env.Proof) > 0}, nil
 }
 
 type Client struct{ HTTP *http.Client }

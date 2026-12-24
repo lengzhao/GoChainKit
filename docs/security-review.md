@@ -61,7 +61,7 @@
 - 位置：`builder/basic.go:89-128`（main）；`protocol/composed/protocol.go:266`（`Draft` 内逐笔验签）
 - 描述：执行器每报告一笔 Deferred/Rejected 交易，构块器只移除这一笔，然后重新 Draft（逐笔验签）并执行整个提案。交易池中有 n 笔此类交易时，单次构块需要约 n²/2 次验签和执行；交易池上限为 1000 时，约为 50 万次 Ed25519 验签。PoA slot 为 2 s，构块超时后会错过 slot，PoW 出块同样停滞。
 - 触发条件：见 H-5。任何人都能提交无状态校验有效、但永远处于 Deferred 的交易，例如 UTXO 引用不存在的输出。
-- 处理结论：已修复。新增 `builder/basic.maxSkips`（默认 32，取值 1..4096）。超过该次数后只保留失败项之前的前缀，再超过一倍则产出空块，单次构块最多执行 `2×maxSkips+2` 次。Deferred 交易仍留在交易池中。回归测试：`builder/basic_test.go` `TestBuildBoundsDeferredRetries`。
+- 处理结论：已修复。新增 `builder/basic.maxSkips`（默认 32，取值 1..4096）。超过该次数后只保留失败项之前的前缀，再超过一倍则产出无交易块，单次构块最多执行 `2×maxSkips+2` 次。Deferred 交易仍留在交易池中。回归测试：`builder/basic_test.go` `TestBuildBoundsDeferredRetries`。
 
 ### H-5 交易池可被永久 Deferred 交易填满
 

@@ -124,14 +124,14 @@ s1-consensus:
         protocol: s1-protocol
         replication: s1-replication
     use: consensus/authority
-s1-empty:
+s1-placeholder:
     deps:
         executor: s1-executor
         importer: s1-importer
         ledger: s1-ledger
         protocol: s1-protocol
         rule: s1-rule
-    use: protocol/composed/poa/empty
+    use: protocol/composed/poa/placeholder
 s1-executor:
     deps:
         history: s1-ledger
@@ -495,7 +495,7 @@ s1-neighbor-verifier:
     config:
         genesisTime: 1.797521883e+09
         shards:
-            - emptyBlocks: true
+            - placeholderBlocks: true
               genesis: eyJIZWFkZXIiOnsiVmVyc2lvbiI6MSwiQmluZGluZyI6IlJqUlJiTXFLSmhSSlVWYXdEa1Z1VkFOVlovcE43QzRCMGEvNUJ1VzlIelE9IiwiUGFyZW50IjpudWxsLCJIZWlnaHQiOjAsIlRpbWVzdGFtcCI6MTc5NzUyMTg4MywiVHJhbnNhY3Rpb25zUm9vdCI6IndlQTZrS0lKT2xwTWlnYWZrY1c0K3hMTmg1QWUwSjhDRWdRRGhDeFFVM2s9IiwiU3RhdGVSb290IjoiM3BnUHJmSnRrcVI4L2dxV3VvcUc2R25FN09pTmZxZlRjT1FNSUR3cFY3ND0iLCJSZWNlaXB0c1Jvb3QiOiJrWlpyRlpQaDg2S2VObTNxUGd3S0ROUmppMGVvaElZVnVlVnBiQUI4N1pRPSIsIlByb2R1Y2VyIjpudWxsLCJDb25zZW5zdXMiOiJaMk5yTFhCdllTOTJNZ0FBQUFBQUFBQUFBQUFBQUFBQUFBQUFpZFd4bG9kV3RndnZETFltSnpNODR2MXF5Y0Q3YWk2bVlWL2JaQlpmMlNvPSIsIkxpbmtzIjpbeyJPdXQiOiJ6azJRKzdjYVlMWVlmeWRXeHlkMUJCS0Q3WEZSNU9ZaHlOYmFYeUFpM0RjPSJ9LG51bGwsbnVsbF19LCJQcm9vZiI6bnVsbH0=
               layout:
                 chains:
@@ -529,7 +529,7 @@ s1-neighbor-verifier:
                   Key:
                     Algorithm: ed25519/gck-domain-v1
                     Bytes: PmfgSssjDjZfMLptvQCNW1I/W7i/lACNL74+GiNZ+p4=
-            - emptyBlocks: true
+            - placeholderBlocks: true
               genesis: eyJIZWFkZXIiOnsiVmVyc2lvbiI6MSwiQmluZGluZyI6IlNsc0U2R2x4RHI0QkpOVzhoa2hvRUJKamlDeXAvU1JCTDJJVXppYVNQVWc9IiwiUGFyZW50IjpudWxsLCJIZWlnaHQiOjAsIlRpbWVzdGFtcCI6MTc5NzUyMTg4MywiVHJhbnNhY3Rpb25zUm9vdCI6IndlQTZrS0lKT2xwTWlnYWZrY1c0K3hMTmg1QWUwSjhDRWdRRGhDeFFVM2s9IiwiU3RhdGVSb290IjoiM3BnUHJmSnRrcVI4L2dxV3VvcUc2R25FN09pTmZxZlRjT1FNSUR3cFY3ND0iLCJSZWNlaXB0c1Jvb3QiOiJrWlpyRlpQaDg2S2VObTNxUGd3S0ROUmppMGVvaElZVnVlVnBiQUI4N1pRPSIsIlByb2R1Y2VyIjpudWxsLCJDb25zZW5zdXMiOiJaMk5yTFhCdllTOTJNZ0FBQUFBQUFBQUFBQUFBQUFBQUFBQUFzdEE2OEJiTFVYeE9kTUFNV2pKVmIzYW4rVzYyN0lUR1c0UE04QktFcFNjPSIsIkxpbmtzIjpbeyJPdXQiOiJjRUx5dkJxaWo5cUE2UGxTekNBdy9HbXdjSnlkcWhGMUlXNXNmZjlMY25nPSJ9LG51bGwsbnVsbF19LCJQcm9vZiI6bnVsbH0=
               layout:
                 chains:
@@ -617,7 +617,7 @@ s1-node:
             - s1-api
         workers:
             - s1-api
-            - s1-empty
+            - s1-placeholder
             - s1-neighbors
     use: node/default
 s1-pool:
@@ -677,7 +677,7 @@ s1-router:
     use: network/router
 s1-rule:
     config:
-        emptyBlocks: true
+        placeholderBlocks: true
         evidenceFile: /tmp/s12f/net/nodes/s3-v01/shards/1/block-evidence.jsonl
         genesisTime: 1.797521883e+09
         slotSeconds: 2
@@ -757,14 +757,14 @@ s2-consensus:
         protocol: s2-protocol
         replication: s2-replication
     use: consensus/authority
-s2-empty:
+s2-placeholder:
     deps:
         executor: s2-executor
         importer: s2-importer
         ledger: s2-ledger
         protocol: s2-protocol
         rule: s2-rule
-    use: protocol/composed/poa/empty
+    use: protocol/composed/poa/placeholder
 s2-executor:
     deps:
         history: s2-ledger
@@ -1104,7 +1104,7 @@ s2-neighbor-verifier:
     config:
         genesisTime: 1.797521883e+09
         shards:
-            - emptyBlocks: true
+            - placeholderBlocks: true
               genesis: eyJIZWFkZXIiOnsiVmVyc2lvbiI6MSwiQmluZGluZyI6IlBNUDkvV1k2ZGhmbjhKQnRtVXg2dlgxWlBxN2hKZkRYZk1xcVlCRW1VdmM9IiwiUGFyZW50IjpudWxsLCJIZWlnaHQiOjAsIlRpbWVzdGFtcCI6MTc5NzUyMTg4MywiVHJhbnNhY3Rpb25zUm9vdCI6IndlQTZrS0lKT2xwTWlnYWZrY1c0K3hMTmg1QWUwSjhDRWdRRGhDeFFVM2s9IiwiU3RhdGVSb290IjoiM3BnUHJmSnRrcVI4L2dxV3VvcUc2R25FN09pTmZxZlRjT1FNSUR3cFY3ND0iLCJSZWNlaXB0c1Jvb3QiOiJrWlpyRlpQaDg2S2VObTNxUGd3S0ROUmppMGVvaElZVnVlVnBiQUI4N1pRPSIsIlByb2R1Y2VyIjpudWxsLCJDb25zZW5zdXMiOiJaMk5yTFhCdllTOTJNZ0FBQUFBQUFBQUFBQUFBQUFBQUFBQUFxSlgrNTZaRXRjanI1bFQzMndGQjZrMVo2Y3dpcmRvNzhtMFhjMlV1UmtvPSIsIkxpbmtzIjpbbnVsbCx7Ik91dCI6IjZ0Y1pjcVNNalVQY1FWYUxDaVQvZUI0OEs1RDRtM1puT2diT2I2SjBWczg9In0seyJPdXQiOiJhWjRUR3VKc2pabTdIMjV5VWVrOW0xdkRNbHdVUTcyVU5sZjVrdnZEcG5VPSJ9XX0sIlByb29mIjpudWxsfQ==
               layout:
                 chains:
@@ -1192,7 +1192,7 @@ s2-node:
             - s2-api
         workers:
             - s2-api
-            - s2-empty
+            - s2-placeholder
             - s2-neighbors
     use: node/default
 s2-pool:
@@ -1252,7 +1252,7 @@ s2-router:
     use: network/router
 s2-rule:
     config:
-        emptyBlocks: true
+        placeholderBlocks: true
         evidenceFile: /tmp/s12f/net/nodes/s3-v01/shards/2/block-evidence.jsonl
         genesisTime: 1.797521883e+09
         slotSeconds: 2
@@ -1344,14 +1344,14 @@ s3-consensus:
         protocol: s3-protocol
         replication: s3-replication
     use: consensus/authority
-s3-empty:
+s3-placeholder:
     deps:
         executor: s3-executor
         importer: s3-importer
         ledger: s3-ledger
         protocol: s3-protocol
         rule: s3-rule
-    use: protocol/composed/poa/empty
+    use: protocol/composed/poa/placeholder
 s3-executor:
     deps:
         history: s3-ledger
@@ -1691,7 +1691,7 @@ s3-neighbor-verifier:
     config:
         genesisTime: 1.797521883e+09
         shards:
-            - emptyBlocks: true
+            - placeholderBlocks: true
               genesis: eyJIZWFkZXIiOnsiVmVyc2lvbiI6MSwiQmluZGluZyI6IlBNUDkvV1k2ZGhmbjhKQnRtVXg2dlgxWlBxN2hKZkRYZk1xcVlCRW1VdmM9IiwiUGFyZW50IjpudWxsLCJIZWlnaHQiOjAsIlRpbWVzdGFtcCI6MTc5NzUyMTg4MywiVHJhbnNhY3Rpb25zUm9vdCI6IndlQTZrS0lKT2xwTWlnYWZrY1c0K3hMTmg1QWUwSjhDRWdRRGhDeFFVM2s9IiwiU3RhdGVSb290IjoiM3BnUHJmSnRrcVI4L2dxV3VvcUc2R25FN09pTmZxZlRjT1FNSUR3cFY3ND0iLCJSZWNlaXB0c1Jvb3QiOiJrWlpyRlpQaDg2S2VObTNxUGd3S0ROUmppMGVvaElZVnVlVnBiQUI4N1pRPSIsIlByb2R1Y2VyIjpudWxsLCJDb25zZW5zdXMiOiJaMk5yTFhCdllTOTJNZ0FBQUFBQUFBQUFBQUFBQUFBQUFBQUFxSlgrNTZaRXRjanI1bFQzMndGQjZrMVo2Y3dpcmRvNzhtMFhjMlV1UmtvPSIsIkxpbmtzIjpbbnVsbCx7Ik91dCI6IjZ0Y1pjcVNNalVQY1FWYUxDaVQvZUI0OEs1RDRtM1puT2diT2I2SjBWczg9In0seyJPdXQiOiJhWjRUR3VKc2pabTdIMjV5VWVrOW0xdkRNbHdVUTcyVU5sZjVrdnZEcG5VPSJ9XX0sIlByb29mIjpudWxsfQ==
               layout:
                 chains:
@@ -1780,7 +1780,7 @@ s3-node:
             - s3-api
         workers:
             - s3-api
-            - s3-empty
+            - s3-placeholder
             - s3-voter
             - s3-neighbors
     use: node/default
@@ -1849,7 +1849,7 @@ s3-router:
     use: network/router
 s3-rule:
     config:
-        emptyBlocks: true
+        placeholderBlocks: true
         evidenceFile: /tmp/s12f/net/nodes/s3-v01/block-evidence.jsonl
         genesisTime: 1.797521883e+09
         slotSeconds: 2

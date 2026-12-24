@@ -4,26 +4,26 @@ platform f5e5c33045c4d835a281132606825a6c829135f9ee4e171e31cb3bdfc5c8285b: 3 sha
 manifest: /tmp/s12f/net/platform.yaml
 layout:   /tmp/s12f/net/network.json
 == 23:38:34 1. load: 20 tx/s per shard for 90s, cross-shard transfers
-offered 20.0/s; finalized 1719 own transfers = 20.2 TPS; blocks mean 40 max 41 tx, 0 empty; duplicates 0
-offered 20.0/s; finalized 1720 own transfers = 20.2 TPS; blocks mean 40 max 41 tx, 0 empty; duplicates 0
-offered 20.0/s; finalized 1719 own transfers = 20.2 TPS; blocks mean 40 max 42 tx, 0 empty; duplicates 0
+offered 20.0/s; finalized 1719 own transfers = 20.2 TPS; blocks mean 40 max 41 tx, 0 without transactions, 0 placeholders; duplicates 0
+offered 20.0/s; finalized 1720 own transfers = 20.2 TPS; blocks mean 40 max 41 tx, 0 without transactions, 0 placeholders; duplicates 0
+offered 20.0/s; finalized 1719 own transfers = 20.2 TPS; blocks mean 40 max 42 tx, 0 without transactions, 0 placeholders; duplicates 0
 == 23:40:15 2. modes check
 ok   shard 1 state root             height 65 root 56bf65d635c5186e: 12/12 nodes agree (modes [follower full])
-ok   shard 1 signers                65 blocks, producers map[s1-v00:17 s1-v01:16 s1-v02:16 s1-v03:16], unsigned empty 0, outsiders 0 (<nil>)
+ok   shard 1 signers                65 blocks, producers map[s1-v00:17 s1-v01:16 s1-v02:16 s1-v03:16], unsigned placeholders 0, outsiders 0 (<nil>)
 ok   shard 2 state root             height 65 root 3d12b8f11b5ca452: 12/12 nodes agree (modes [follower full])
-ok   shard 2 signers                65 blocks, producers map[s2-v00:17 s2-v01:16 s2-v02:16 s2-v03:16], unsigned empty 0, outsiders 0 (<nil>)
+ok   shard 2 signers                65 blocks, producers map[s2-v00:17 s2-v01:16 s2-v02:16 s2-v03:16], unsigned placeholders 0, outsiders 0 (<nil>)
 ok   shard 3 state root             height 65 root 17834f819291e7fe: 12/12 nodes agree (modes [follower full])
-ok   shard 3 signers                65 blocks, producers map[s3-v00:17 s3-v01:16 s3-v02:16 s3-v03:16], unsigned empty 0, outsiders 0 (<nil>)
+ok   shard 3 signers                65 blocks, producers map[s3-v00:17 s3-v01:16 s3-v02:16 s3-v03:16], unsigned placeholders 0, outsiders 0 (<nil>)
 PASS
 == 23:40:16 3. trusted full node s1-v00 down for 60s under load
 advanced during outage: {'s1-v01': 30, 's1-v02': 29, 's1-v03': 30, 's2-v00': 30, 's2-v01': 30, 's2-v02': 30, 's2-v03': 30, 's3-v00': 30, 's3-v01': 30, 's3-v02': 30, 's3-v03': 30}
 ok   catch-up s1-v00                106 missing blocks of 3 shards in 3.4s (30.8 blocks/s, avg CPU 59%)
 ok   shard 1 state root             height 103 root 56bf65d635c5186e: 12/12 nodes agree (modes [follower full])
-ok   shard 1 signers                103 blocks, producers map[:9 s1-v00:17 s1-v01:26 s1-v02:26 s1-v03:25], unsigned empty 9, outsiders 0 (<nil>)
+ok   shard 1 signers                103 blocks, producers map[:9 s1-v00:17 s1-v01:26 s1-v02:26 s1-v03:25], unsigned placeholders 9, outsiders 0 (<nil>)
 ok   shard 2 state root             height 103 root ed80b382550625df: 12/12 nodes agree (modes [follower full])
-ok   shard 2 signers                103 blocks, producers map[s2-v00:26 s2-v01:26 s2-v02:26 s2-v03:25], unsigned empty 0, outsiders 0 (<nil>)
+ok   shard 2 signers                103 blocks, producers map[s2-v00:26 s2-v01:26 s2-v02:26 s2-v03:25], unsigned placeholders 0, outsiders 0 (<nil>)
 ok   shard 3 state root             height 103 root 3361e2d4971350ef: 12/12 nodes agree (modes [follower full])
-ok   shard 3 signers                103 blocks, producers map[s3-v00:26 s3-v01:26 s3-v02:26 s3-v03:25], unsigned empty 0, outsiders 0 (<nil>)
+ok   shard 3 signers                103 blocks, producers map[s3-v00:26 s3-v01:26 s3-v02:26 s3-v03:25], unsigned placeholders 0, outsiders 0 (<nil>)
 PASS
 == 23:41:33 4. catch-up: s1-v00 restarts on empty chain databases
 8.0M	/tmp/s12f/net/nodes/s1-v00/chain.db
@@ -31,18 +31,18 @@ PASS
  16M	/tmp/s12f/net/nodes/s1-v00/shards/3/chain.db
 ok   catch-up s1-v00                315 missing blocks of 3 shards in 10.2s (30.7 blocks/s, avg CPU 48%)
 ok   shard 1 state root             height 109 root 56bf65d635c5186e: 12/12 nodes agree (modes [follower full])
-ok   shard 1 signers                109 blocks, producers map[:11 s1-v00:18 s1-v01:27 s1-v02:26 s1-v03:27], unsigned empty 11, outsiders 0 (<nil>)
+ok   shard 1 signers                109 blocks, producers map[:11 s1-v00:18 s1-v01:27 s1-v02:26 s1-v03:27], unsigned placeholders 11, outsiders 0 (<nil>)
 ok   shard 2 state root             height 109 root ed80b382550625df: 12/12 nodes agree (modes [follower full])
-ok   shard 2 signers                109 blocks, producers map[s2-v00:28 s2-v01:27 s2-v02:27 s2-v03:27], unsigned empty 0, outsiders 0 (<nil>)
+ok   shard 2 signers                109 blocks, producers map[s2-v00:28 s2-v01:27 s2-v02:27 s2-v03:27], unsigned placeholders 0, outsiders 0 (<nil>)
 ok   shard 3 state root             height 109 root 3361e2d4971350ef: 12/12 nodes agree (modes [follower full])
-ok   shard 3 signers                109 blocks, producers map[s3-v00:28 s3-v01:27 s3-v02:27 s3-v03:27], unsigned empty 0, outsiders 0 (<nil>)
+ok   shard 3 signers                109 blocks, producers map[s3-v00:28 s3-v01:27 s3-v02:27 s3-v03:27], unsigned placeholders 0, outsiders 0 (<nil>)
 PASS
 == 23:41:44 5. final modes check
 ok   shard 1 state root             height 115 root 56bf65d635c5186e: 12/12 nodes agree (modes [follower full])
-ok   shard 1 signers                115 blocks, producers map[:11 s1-v00:19 s1-v01:29 s1-v02:28 s1-v03:28], unsigned empty 11, outsiders 0 (<nil>)
+ok   shard 1 signers                115 blocks, producers map[:11 s1-v00:19 s1-v01:29 s1-v02:28 s1-v03:28], unsigned placeholders 11, outsiders 0 (<nil>)
 ok   shard 2 state root             height 115 root ed80b382550625df: 12/12 nodes agree (modes [follower full])
-ok   shard 2 signers                115 blocks, producers map[s2-v00:29 s2-v01:29 s2-v02:29 s2-v03:28], unsigned empty 0, outsiders 0 (<nil>)
+ok   shard 2 signers                115 blocks, producers map[s2-v00:29 s2-v01:29 s2-v02:29 s2-v03:28], unsigned placeholders 0, outsiders 0 (<nil>)
 ok   shard 3 state root             height 115 root 3361e2d4971350ef: 12/12 nodes agree (modes [follower full])
-ok   shard 3 signers                115 blocks, producers map[s3-v00:29 s3-v01:29 s3-v02:29 s3-v03:28], unsigned empty 0, outsiders 0 (<nil>)
+ok   shard 3 signers                115 blocks, producers map[s3-v00:29 s3-v01:29 s3-v02:29 s3-v03:28], unsigned placeholders 0, outsiders 0 (<nil>)
 PASS
 == 23:41:55 PASS

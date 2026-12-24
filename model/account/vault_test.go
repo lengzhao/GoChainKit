@@ -346,7 +346,7 @@ func TestVaultShape(t *testing.T) {
 }
 
 // A neighbor's vote moves real principal: the source debits it into an
-// envelope; the target mints shares even in an empty block, credits the
+// envelope; the target mints shares even in a placeholder block, credits the
 // voter on failure and consumes each message once.
 func TestCrossShardVote(t *testing.T) {
 	ctx := context.Background()
@@ -372,7 +372,7 @@ func TestCrossShardVote(t *testing.T) {
 	r = src.ok(src.tx("voter", raw))
 	bad, _ := src.e.OutboundEnvelopes(r)
 
-	// Empty target block: credits only.
+	// Placeholder target block: credits only.
 	dst.env = dst.env.with(ms[0], bad[0])
 	dst.ok()
 	voter := src.addr("voter")

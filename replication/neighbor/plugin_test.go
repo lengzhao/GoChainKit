@@ -106,10 +106,10 @@ func (l *draftLedger) AncestorAt(_ context.Context, anchor core.ID, height uint6
 	return l.target, nil
 }
 
-func TestFullDraftRejectsStaleEmptyReference(t *testing.T) {
-	ledger := &draftLedger{top: 42, target: "empty"}
+func TestFullDraftRejectsStalePlaceholderReference(t *testing.T) {
+	ledger := &draftLedger{top: 42, target: "placeholder"}
 	l := &Local{chain: ledger}
-	h := Header{Height: 42, ID: "empty", Empty: true}
+	h := Header{Height: 42, ID: "placeholder", Placeholder: true}
 	check := func(delay uint64, ready bool) {
 		t.Helper()
 		err := l.CheckDraft(context.Background(), h, delay)
@@ -120,10 +120,10 @@ func TestFullDraftRejectsStaleEmptyReference(t *testing.T) {
 	check(2, false)
 	check(1, true) // never require the very slot being built
 	ledger.top++
-	check(2, true) // a successor may itself be empty
+	check(2, true) // a successor may itself be a placeholder
 	ledger.target = "signed"
 	check(2, false) // archive still returns the old hash
-	h.ID, h.Empty = "signed", false
+	h.ID, h.Placeholder = "signed", false
 	ledger.top--
 	check(2, true)
 }

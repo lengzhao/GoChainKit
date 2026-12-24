@@ -12,8 +12,8 @@
 //     when the parent is the source's direct child.
 //
 // Fork choice prefers the highest justified checkpoint, then the view, then
-// more signed (non-empty) blocks, then height, then the smaller ID: a normal
-// block beats the empty blocks of its branch's competitor. Storage refuses to reorganize below a finalized block. Without
+// more signed blocks, then height, then the smaller ID: a normal
+// block beats the placeholder blocks of its branch's competitor. Storage refuses to reorganize below a finalized block. Without
 // voters the choice degrades to height-first selection and never finalizes
 // beyond genesis.
 package poa
@@ -222,10 +222,10 @@ func (a anchorBlock) ID() core.ID { return core.ID(a) }
 // The score is (justified height, view, signed, height) (consensus.md §4):
 // a fill block's higher view beats a late normal block unless the latter's
 // branch is justified higher, and a rebuilt branch wins even when shorter.
-// Signed counts the non-empty blocks since genesis: the branch with more
+// Signed counts the non-placeholder blocks since genesis: the branch with more
 // producer signatures wins, so a late normal block replaces the unfinalized
-// empty block of its slot even after empty blocks were stacked on it
-// (2026-12-16-architecture.md §2). Empty blocks only lengthen a branch,
+// placeholder block of its slot even after placeholder blocks were stacked on it
+// (2026-12-16-architecture.md §2). Placeholder blocks only lengthen a branch,
 // which decides between equally signed ones.
 type score struct{ justified, view, height, signed uint64 }
 
@@ -261,7 +261,7 @@ func (c *Choice) Score(ctx context.Context, _ core.ChainStore, b composed.Envelo
 			return nil, fmt.Errorf("invalid parent score")
 		}
 		signed = p.signed
-		if !composed.IsEmpty(b) {
+		if !composed.IsPlaceholder(b) {
 			signed++
 		}
 	}
@@ -322,8 +322,8 @@ func (c *Choice) ValidateFinality(ctx context.Context, parent, b composed.Envelo
 	if e != nil {
 		return e
 	}
-	if f.Certificate != nil && composed.IsEmpty(b) {
-		return fmt.Errorf("empty block carries a finality certificate")
+	if f.Certificate != nil && composed.IsPlaceholder(b) {
+		return fmt.Errorf("placeholder block carries a finality certificate")
 	}
 	want, e := next(parent, f.Certificate)
 	if e != nil {
@@ -371,9 +371,9 @@ func (c *Choice) Certificate(ctx context.Context, parent composed.Envelope) ([]b
 	return wirecodec.Marshal(f)
 }
 
-// EmptyFinality is an empty block's field: the parent's state carried
-// over, without certificate (composed.EmptyChoice).
-func (c *Choice) EmptyFinality(ctx context.Context, parent composed.Envelope) ([]byte, error) {
+// PlaceholderFinality is a placeholder block's field: the parent's state carried
+// over, without certificate (composed.PlaceholderChoice).
+func (c *Choice) PlaceholderFinality(ctx context.Context, parent composed.Envelope) ([]byte, error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
@@ -384,7 +384,7 @@ func (c *Choice) EmptyFinality(ctx context.Context, parent composed.Envelope) ([
 	return wirecodec.Marshal(f)
 }
 
-var _ composed.EmptyChoice = (*Choice)(nil)
+var _ composed.PlaceholderChoice = (*Choice)(nil)
 
 // AddCertificate offers a verified certificate to future proposals. Entries
 // at or below keepAbove are dropped to bound the pool.

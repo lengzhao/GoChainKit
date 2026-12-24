@@ -112,7 +112,7 @@
         "s1-v03": 16
       },
       "fills": 0,
-      "empty": 0
+      "placeholder": 0
     },
     {
       "id": 2,
@@ -224,7 +224,7 @@
         "s2-v03": 16
       },
       "fills": 0,
-      "empty": 0
+      "placeholder": 0
     },
     {
       "id": 3,
@@ -336,7 +336,7 @@
         "s3-v03": 16
       },
       "fills": 0,
-      "empty": 0
+      "placeholder": 0
     }
   ],
   "locals": [],
@@ -349,7 +349,7 @@
     {
       "name": "shard 1 signers",
       "pass": true,
-      "detail": "65 blocks, producers map[s1-v00:17 s1-v01:16 s1-v02:16 s1-v03:16], unsigned empty 0, outsiders 0 (\u003cnil\u003e)"
+      "detail": "65 blocks, producers map[s1-v00:17 s1-v01:16 s1-v02:16 s1-v03:16], unsigned placeholders 0, outsiders 0 (\u003cnil\u003e)"
     },
     {
       "name": "shard 2 state root",
@@ -359,7 +359,7 @@
     {
       "name": "shard 2 signers",
       "pass": true,
-      "detail": "65 blocks, producers map[s2-v00:17 s2-v01:16 s2-v02:16 s2-v03:16], unsigned empty 0, outsiders 0 (\u003cnil\u003e)"
+      "detail": "65 blocks, producers map[s2-v00:17 s2-v01:16 s2-v02:16 s2-v03:16], unsigned placeholders 0, outsiders 0 (\u003cnil\u003e)"
     },
     {
       "name": "shard 3 state root",
@@ -369,7 +369,7 @@
     {
       "name": "shard 3 signers",
       "pass": true,
-      "detail": "65 blocks, producers map[s3-v00:17 s3-v01:16 s3-v02:16 s3-v03:16], unsigned empty 0, outsiders 0 (\u003cnil\u003e)"
+      "detail": "65 blocks, producers map[s3-v00:17 s3-v01:16 s3-v02:16 s3-v03:16], unsigned placeholders 0, outsiders 0 (\u003cnil\u003e)"
     }
   ],
   "pass": true

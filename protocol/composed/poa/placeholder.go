@@ -1,13 +1,13 @@
 package poa
 
-// The empty-block worker fills a missed slot with its deterministic empty
-// block (composed.Protocol.Empty, 2026-12-16-architecture.md §2). Every
+// The placeholder block worker fills a missed slot with its deterministic placeholder
+// block (composed.Protocol.Placeholder, 2026-12-16-architecture.md §2). Every
 // node — member or not — builds the same block once the slot is Delay old
 // with no block at its height on the head, then imports it like any block:
 // no message, signature or timeout certificate is needed, and forced
 // neighbor inputs keep being consumed while every member of the shard is
 // down. Missing inputs make it wait, never build. A normal block of the
-// slot that arrives later still replaces the unfinalized empty block
+// slot that arrives later still replaces the unfinalized placeholder block
 // (Choice score); a finalized one is never replaced (storage).
 
 import (
@@ -24,28 +24,28 @@ import (
 	"github.com/lengzhao/pluginkit"
 )
 
-func init() { pluginkit.Register("protocol/composed/poa/empty", NewEmptyWorker) }
+func init() { pluginkit.Register("protocol/composed/poa/placeholder", NewPlaceholderWorker) }
 
-type EmptyConfig struct {
-	// Delay after a slot's start before its empty block is built (default
+type PlaceholderConfig struct {
+	// Delay after a slot's start before its placeholder block is built (default
 	// one slot, when its member stops signing it: Sealer; minimum half a
-	// slot: Rules.EmptyDue). During a catch-up every past slot is due at
+	// slot: Rules.PlaceholderDue). During a catch-up every past slot is due at
 	// once. Local timing only, never validity.
 	Delay    string           `json:"delay,omitempty"`
 	Interval string           `json:"interval,omitempty"`
 	Clock    func() time.Time `json:"-"`
 }
 
-type EmptyLedger interface {
+type PlaceholderLedger interface {
 	core.BlockReader
 	core.LedgerBound
 	Head(context.Context) (core.ID, error)
 	core.StateStore
 }
 
-type EmptyProtocol interface {
+type PlaceholderProtocol interface {
 	core.ProtocolBound
-	Empty(context.Context, core.Block) (core.Block, error)
+	Placeholder(context.Context, core.Block) (core.Block, error)
 	Finalize(context.Context, core.Block, core.ExecutionResult) (core.Block, error)
 }
 
@@ -54,25 +54,25 @@ type SlotSchedule interface {
 	composed.SlotClock
 }
 
-type EmptyDeps struct {
-	Protocol EmptyProtocol                `json:"protocol"`
-	Ledger   EmptyLedger                  `json:"ledger"`
+type PlaceholderDeps struct {
+	Protocol PlaceholderProtocol          `json:"protocol"`
+	Ledger   PlaceholderLedger            `json:"ledger"`
 	Executor core.Executor                `json:"executor"`
 	Importer replicationcap.BlockImporter `json:"importer"`
 	Rule     SlotSchedule                 `json:"rule"`
 }
 
-type EmptyWorker struct {
-	d        EmptyDeps
+type PlaceholderWorker struct {
+	d        PlaceholderDeps
 	delay    time.Duration
 	interval time.Duration
 	clock    func() time.Time
 	built    int
 }
 
-func NewEmptyWorker(c EmptyConfig, d EmptyDeps) (*EmptyWorker, error) {
+func NewPlaceholderWorker(c PlaceholderConfig, d PlaceholderDeps) (*PlaceholderWorker, error) {
 	if capability.IsNil(d.Protocol) || capability.IsNil(d.Ledger) || capability.IsNil(d.Executor) || capability.IsNil(d.Importer) || capability.IsNil(d.Rule) {
-		return nil, fmt.Errorf("empty blocks: protocol, ledger, executor, importer and rule required")
+		return nil, fmt.Errorf("placeholder blocks: protocol, ledger, executor, importer and rule required")
 	}
 	if err := core.RequireCompatible(d.Protocol.Protocol(), d.Ledger, d.Executor, d.Importer); err != nil {
 		return nil, err
@@ -80,14 +80,14 @@ func NewEmptyWorker(c EmptyConfig, d EmptyDeps) (*EmptyWorker, error) {
 	if d.Ledger.LedgerID() == nil || d.Importer.LedgerID() != d.Ledger.LedgerID() {
 		return nil, core.ErrLedgerMismatch
 	}
-	if !d.Rule.EmptyBlocks() {
-		return nil, fmt.Errorf("empty blocks: the rule does not enable them")
+	if !d.Rule.PlaceholderBlocks() {
+		return nil, fmt.Errorf("placeholder blocks: the rule does not enable them")
 	}
 	slot := time.Duration(d.Rule.SlotSeconds()) * time.Second
 	if slot <= 0 {
-		return nil, fmt.Errorf("empty blocks: positive slot duration required")
+		return nil, fmt.Errorf("placeholder blocks: positive slot duration required")
 	}
-	w := &EmptyWorker{d: d, delay: slot, interval: 100 * time.Millisecond, clock: c.Clock}
+	w := &PlaceholderWorker{d: d, delay: slot, interval: 100 * time.Millisecond, clock: c.Clock}
 	for _, x := range []struct {
 		s   string
 		dst *time.Duration
@@ -97,12 +97,12 @@ func NewEmptyWorker(c EmptyConfig, d EmptyDeps) (*EmptyWorker, error) {
 		}
 		v, e := time.ParseDuration(x.s)
 		if e != nil || v <= 0 {
-			return nil, fmt.Errorf("empty blocks: invalid duration %q", x.s)
+			return nil, fmt.Errorf("placeholder blocks: invalid duration %q", x.s)
 		}
 		*x.dst = v
 	}
 	if w.delay < slot/2 {
-		return nil, fmt.Errorf("empty blocks: delay below half a slot")
+		return nil, fmt.Errorf("placeholder blocks: delay below half a slot")
 	}
 	if w.clock == nil {
 		w.clock = time.Now
@@ -110,13 +110,13 @@ func NewEmptyWorker(c EmptyConfig, d EmptyDeps) (*EmptyWorker, error) {
 	return w, nil
 }
 
-// Built counts the empty blocks this node built and imported.
-func (w *EmptyWorker) Built() int { return w.built }
+// Built counts the placeholder blocks this node built and imported.
+func (w *PlaceholderWorker) Built() int { return w.built }
 
-// Step builds and imports the empty block for the height above the head
+// Step builds and imports the placeholder block for the height above the head
 // when its slot is due; it reports whether one was imported. Waiting for
 // neighbor data is not an error.
-func (w *EmptyWorker) Step(ctx context.Context) (bool, error) {
+func (w *PlaceholderWorker) Step(ctx context.Context) (bool, error) {
 	head, e := w.d.Ledger.Head(ctx)
 	if e != nil {
 		return false, e
@@ -136,7 +136,7 @@ func (w *EmptyWorker) Step(ctx context.Context) (bool, error) {
 	if w.clock().Before(time.Unix(ts, 0).Add(w.delay)) {
 		return false, nil
 	}
-	draft, e := w.d.Protocol.Empty(ctx, hb)
+	draft, e := w.d.Protocol.Placeholder(ctx, hb)
 	if errors.Is(e, core.ErrNoProposal) {
 		return false, nil // waiting for neighbor data
 	}
@@ -170,7 +170,7 @@ func (w *EmptyWorker) Step(ctx context.Context) (bool, error) {
 	return true, nil
 }
 
-func (w *EmptyWorker) Run(ctx context.Context) error {
+func (w *PlaceholderWorker) Run(ctx context.Context) error {
 	t := time.NewTicker(w.interval)
 	defer t.Stop()
 	for {

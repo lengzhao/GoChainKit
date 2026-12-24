@@ -39,8 +39,8 @@ func TestCanonicalSeals(t *testing.T) {
 		{"wrong member", []byte{0, 1}, proof, "producer index"},
 		{"missing", []byte{0, 0}, nil, "without seal"},
 		{"invalid", []byte{0, 0}, make([]byte, len(proof)), "seal of"},
-		{"empty", nil, nil, ""},
-		{"signed empty", nil, proof, "empty block carries"},
+		{"placeholder", nil, nil, ""},
+		{"signed placeholder", nil, proof, "placeholder block carries"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			block := b

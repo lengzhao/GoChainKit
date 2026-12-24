@@ -52,12 +52,12 @@ type Config struct {
 	// EvidenceFile, if set, receives a CBOR sequence of BlockEvidence records.
 	EvidenceFile string           `json:"evidenceFile,omitempty"`
 	Clock        func() time.Time `json:"-"`
-	// EmptyBlocks accepts deterministic empty blocks (composed.IsEmpty) in
+	// PlaceholderBlocks accepts deterministic placeholder blocks (composed.IsPlaceholder) in
 	// place of timeout-certificate fill blocks, which it then rejects: a
 	// slot without a normal block is filled by any node, unsigned. Part of
 	// the rule identity.
-	EmptyBlocks bool `json:"emptyBlocks,omitempty"`
-	// Startup counts mandatory empty blocks following genesis.
+	PlaceholderBlocks bool `json:"placeholderBlocks,omitempty"`
+	// Startup counts mandatory placeholder blocks following genesis.
 	Startup uint64 `json:"startup,omitempty"`
 }
 
@@ -66,10 +66,10 @@ const MaxFutureDrift = 86400
 
 // identityConfig keeps the rule identity independent of local policy.
 type identityConfig struct {
-	GenesisTime int64  `json:"genesisTime"`
-	SlotSeconds int64  `json:"slotSeconds"`
-	Startup     uint64 `json:"startup,omitempty"`
-	EmptyBlocks bool   `json:"emptyBlocks,omitempty"`
+	GenesisTime       int64  `json:"genesisTime"`
+	SlotSeconds       int64  `json:"slotSeconds"`
+	Startup           uint64 `json:"startup,omitempty"`
+	PlaceholderBlocks bool   `json:"placeholderBlocks,omitempty"`
 }
 type Verifier interface {
 	signcap.Verifier
@@ -120,8 +120,8 @@ func New(c Config, d Deps) (*Rules, error) {
 	if c.GenesisTime <= 0 || c.SlotSeconds <= 0 || capability.IsNil(d.Members) || capability.IsNil(d.Verifier) || d.Members.Identity() == "" {
 		return nil, fmt.Errorf("PoA configuration and dependencies required")
 	}
-	if c.Startup > 0 && !c.EmptyBlocks {
-		return nil, fmt.Errorf("startup requires empty blocks")
+	if c.Startup > 0 && !c.PlaceholderBlocks {
+		return nil, fmt.Errorf("startup requires placeholder blocks")
 	}
 	if c.FutureDrift == 0 {
 		c.FutureDrift = max(15, 2*min(c.SlotSeconds, MaxFutureDrift))
@@ -136,24 +136,24 @@ func New(c Config, d Deps) (*Rules, error) {
 	data, _ := wirecodec.Marshal(struct {
 		Config  identityConfig
 		Members []byte
-	}{identityConfig{c.GenesisTime, c.SlotSeconds, c.Startup, c.EmptyBlocks}, []byte(d.Members.Identity())})
+	}{identityConfig{c.GenesisTime, c.SlotSeconds, c.Startup, c.PlaceholderBlocks}, []byte(d.Members.Identity())})
 	r.id = "rotating-poa/v1/" + hex.EncodeToString(composed.DoubleHash(data))
 	return r, nil
 }
-func (r *Rules) StartupEmpty(height uint64) bool { return height > 0 && height <= r.cfg.Startup }
-func (r *Rules) ID() string                      { return r.id }
+func (r *Rules) StartupPlaceholder(height uint64) bool { return height > 0 && height <= r.cfg.Startup }
+func (r *Rules) ID() string                            { return r.id }
 
 // SlotSeconds is the slot length S.
 func (r *Rules) SlotSeconds() int64 { return r.cfg.SlotSeconds }
 
-// EmptyBlocks reports whether the rule fills missed slots with empty blocks
+// PlaceholderBlocks reports whether the rule fills missed slots with placeholder blocks
 // instead of timeout certificates.
-func (r *Rules) EmptyBlocks() bool { return r.cfg.EmptyBlocks }
+func (r *Rules) PlaceholderBlocks() bool { return r.cfg.PlaceholderBlocks }
 
-// EmptyDue is the earliest local time an empty block of height may be
-// admitted: half a slot after its slot starts. Earlier empty blocks could
+// PlaceholderDue is the earliest local time a placeholder block of height may be
+// admitted: half a slot after its slot starts. Earlier placeholder blocks could
 // only pre-empt slots nobody has missed yet. Local admission, not validity.
-func (r *Rules) EmptyDue(height uint64) (time.Time, error) {
+func (r *Rules) PlaceholderDue(height uint64) (time.Time, error) {
 	ts, e := r.Timestamp(height)
 	if e != nil {
 		return time.Time{}, e
@@ -247,8 +247,8 @@ func (r *Rules) Position(ctx context.Context, parent composed.Envelope, h *compo
 		}
 		h.Producer = binary.BigEndian.AppendUint16(nil, uint16(idx))
 	}
-	if r.cfg.EmptyBlocks {
-		return nil // missed slots are filled by empty blocks
+	if r.cfg.PlaceholderBlocks {
+		return nil // missed slots are filled by placeholder blocks
 	}
 	if tc, ok := r.Timeout(h.Height); ok && tc.View >= parent.Header.View && tc.View < math.MaxUint64 {
 		raw, e := tc.Encode()
@@ -307,8 +307,8 @@ func (r *Rules) Expected(ctx context.Context, parent composed.Envelope, h compos
 		if h.View != parent.Header.View {
 			return valcap.Member{}, nil, &ScheduleError{Reason: "view changes only with a timeout certificate"}
 		}
-	} else if r.cfg.EmptyBlocks {
-		return valcap.Member{}, nil, &ScheduleError{Reason: "empty blocks replace timeout certificates"}
+	} else if r.cfg.PlaceholderBlocks {
+		return valcap.Member{}, nil, &ScheduleError{Reason: "placeholder blocks replace timeout certificates"}
 	} else {
 		tc, e := DecodeTimeoutCertificate(h.Timeout)
 		if e != nil {
@@ -399,11 +399,11 @@ func (r *Rules) ValidateCandidate(ctx context.Context, _ core.ChainStore, parent
 	if e != nil {
 		return e
 	}
-	if composed.IsEmpty(b) {
-		return r.validateEmpty(b, expected)
+	if composed.IsPlaceholder(b) {
+		return r.validatePlaceholder(b, expected)
 	}
-	if r.StartupEmpty(b.Header.Height) {
-		return &ScheduleError{Reason: "startup requires an empty block"}
+	if r.StartupPlaceholder(b.Header.Height) {
+		return &ScheduleError{Reason: "startup requires a placeholder block"}
 	}
 	if !bytes.Equal(expected, b.Header.Consensus) || (b.Header.Type != composed.ShardBlockType && !bytes.Equal(b.Header.Producer, []byte(m.ID))) {
 		return &ScheduleError{Reason: "invalid member/position/set"}
@@ -414,18 +414,18 @@ func (r *Rules) ValidateCandidate(ctx context.Context, _ core.ChainStore, parent
 	return r.verifyTimeout(ctx, parent, b.Header)
 }
 
-// validateEmpty checks an empty block: accepted only when the rule opts in,
+// validatePlaceholder checks a placeholder block: accepted only when the rule opts in,
 // at the exact slot position in the parent's view (Expected), without
 // transactions. Finality and links are checked by the protocol.
-func (r *Rules) validateEmpty(b composed.Envelope, expected []byte) error {
-	if !r.cfg.EmptyBlocks {
-		return &ScheduleError{Reason: "empty blocks are not enabled"}
+func (r *Rules) validatePlaceholder(b composed.Envelope, expected []byte) error {
+	if !r.cfg.PlaceholderBlocks {
+		return &ScheduleError{Reason: "placeholder blocks are not enabled"}
 	}
 	if !bytes.Equal(expected, b.Header.Consensus) {
-		return &ScheduleError{Reason: "invalid empty block position/set"}
+		return &ScheduleError{Reason: "invalid placeholder block position/set"}
 	}
 	if len(b.Transactions) != 0 || len(b.References) != 0 {
-		return fmt.Errorf("PoA empty block carries user transactions")
+		return fmt.Errorf("PoA placeholder block carries user transactions")
 	}
 	return nil
 }
@@ -457,16 +457,16 @@ func (r *Rules) Validate(ctx context.Context, h core.ChainStore, parent, b compo
 		}
 		return nil
 	}
-	if composed.IsEmpty(b) {
+	if composed.IsPlaceholder(b) {
 		if len(b.Proof) != 0 {
-			return fmt.Errorf("PoA empty block carries a seal")
+			return fmt.Errorf("PoA placeholder block carries a seal")
 		}
-		due, e := r.EmptyDue(b.Header.Height)
+		due, e := r.PlaceholderDue(b.Header.Height)
 		if e != nil {
 			return e
 		}
 		if r.cfg.Clock().Before(due) {
-			return fmt.Errorf("PoA empty block before its slot is missed")
+			return fmt.Errorf("PoA placeholder block before its slot is missed")
 		}
 		return nil // unsigned by definition; no producer to observe
 	}

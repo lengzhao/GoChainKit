@@ -9,11 +9,11 @@ import (
 	"github.com/lengzhao/GoChainKit/model/system"
 )
 
-// at runs txs as the block of local slot h produced by member (nil: empty).
+// at runs txs as the block of local slot h produced by member (nil: placeholder block).
 func (c *electionChain) at(h uint64, producer []byte, txs ...core.Transaction) {
 	c.t.Helper()
 	c.env.block.Slot, c.env.height = h, h
-	c.env.block.Producer, c.env.block.Empty = producer, producer == nil
+	c.env.block.Producer, c.env.block.Placeholder = producer, producer == nil
 	c.ok(txs...)
 }
 
@@ -116,7 +116,7 @@ func TestTermInsufficient(t *testing.T) {
 
 // A term is driven by local height, even when every block after
 // registration is empty and no signature can finalize the midpoint.
-func TestTermSwitchOnEmptyBlocksWithoutFinality(t *testing.T) {
+func TestTermSwitchOnPlaceholderBlocksWithoutFinality(t *testing.T) {
 	cfg := system.ElectionConfig{TermSlots: 10, Seats: 1, MinSelfStake: u(100)}
 	c := electEngine(t, 2, &cfg, "a")
 	c.at(1, []byte("genesis"), c.tx("a", registerTx("a", 100)))
@@ -200,7 +200,7 @@ func TestDutyReplay(t *testing.T) {
 	c.at(10, nil)
 	c.at(11, nil)
 	parent := c.state
-	c.env.block.Slot, c.env.block.Producer, c.env.block.Empty = 12, nil, true
+	c.env.block.Slot, c.env.block.Producer, c.env.block.Placeholder = 12, nil, true
 	first, err := c.e.ExecuteInContext(context.Background(), parent, nil, c.env)
 	if err != nil {
 		t.Fatal(err)

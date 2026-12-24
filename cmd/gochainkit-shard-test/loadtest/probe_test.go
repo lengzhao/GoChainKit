@@ -9,7 +9,7 @@ import (
 
 func TestRotationUsesProducerIndex(t *testing.T) {
 	members := []shard.Member{{ID: "a"}, {ID: "b"}}
-	for _, b := range []nodeapi.Header{{Height: 1, Producer: string([]byte{0, 0}), Signed: true}, {Height: 2, Empty: true}} {
+	for _, b := range []nodeapi.Header{{Height: 1, Producer: string([]byte{0, 0}), Signed: true}, {Height: 2, Placeholder: true}} {
 		if _, ok := rotation(members, b); !ok {
 			t.Fatal(b)
 		}

@@ -23,30 +23,30 @@ import (
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
-// Deterministic empty blocks (2026-12-16-architecture.md §2, §4 故障恢复):
+// Deterministic placeholder blocks (2026-12-16-architecture.md §2, §4 故障恢复):
 // a missed slot is filled by an unsigned block every node derives alike;
 // it rejects user transactions, still consumes forced neighbor inputs,
 // waits for missing data, yields to a normal block of its slot unless
 // finalized, and keeps a shard whose members are all down processing its
 // neighbors' transfers on non-member full nodes.
 
-// emptyCluster is a single shard of n members with empty blocks enabled.
-func emptyCluster(t *testing.T, n int) *cluster {
+// placeholderCluster is a single shard of n members with placeholder blocks enabled.
+func placeholderCluster(t *testing.T, n int) *cluster {
 	c := newClusterSpec(t, n, 0)
-	c.emptyBlocks = true
+	c.placeholderBlocks = true
 	c.boot()
 	t.Cleanup(c.close)
 	return c
 }
 
-// emptyAt builds, executes and finalizes the empty child of parent on n.
-func (c *cluster) emptyAt(n *clusterNode, parent core.ID) composed.Envelope {
+// placeholderAt builds, executes and finalizes the placeholder child of parent on n.
+func (c *cluster) placeholderAt(n *clusterNode, parent core.ID) composed.Envelope {
 	c.t.Helper()
 	pb, e := n.store.Block(c.ctx, parent)
 	if e != nil {
 		c.t.Fatal(e)
 	}
-	d, e := n.p.Empty(c.ctx, pb)
+	d, e := n.p.Placeholder(c.ctx, pb)
 	if e != nil {
 		c.t.Fatal(e)
 	}
@@ -77,86 +77,86 @@ func (c *cluster) canonical(n *clusterNode) []composed.Envelope {
 	return out
 }
 
-func TestEmptyBlockRules(t *testing.T) {
-	c := emptyCluster(t, 4)
+func TestPlaceholderBlockRules(t *testing.T) {
+	c := placeholderCluster(t, 4)
 	c.steps(3)
 	n := c.nodes[0]
 	head := c.head(n)
 	c.now += clusterSlot // slot 4 is due …
-	e := c.emptyAt(n, head.ID())
+	e := c.placeholderAt(n, head.ID())
 	pb, _ := n.store.Block(c.ctx, head.ID())
 	pe, _ := composed.Unwrap(pb)
 	b, _ := composed.Wrap(e)
-	if !composed.IsEmpty(e) || len(e.Header.Producer) != 0 || len(e.Proof) != 0 || len(e.Header.Timeout) != 0 {
-		t.Fatalf("empty block shape: %+v", e.Header)
+	if !composed.IsPlaceholder(e) || len(e.Header.Producer) != 0 || len(e.Proof) != 0 || len(e.Header.Timeout) != 0 {
+		t.Fatalf("placeholder block shape: %+v", e.Header)
 	}
 	// … but not yet missed: before half a slot passed, it is not admitted.
 	if err := c.deliver(n, b); err == nil || !bytes.Contains([]byte(err.Error()), []byte("before its slot")) {
-		t.Fatalf("premature empty block: %v", err)
+		t.Fatalf("premature placeholder block: %v", err)
 	}
 	c.now += clusterSlot / 2
 	// User transactions, a seal or a finality certificate are rejected.
 	withTx := cloneEnv(e)
 	withTx.Transactions = [][]byte{[]byte("tx")}
 	if err := n.rule.ValidateCandidate(c.ctx, n.store, pe, withTx); err == nil {
-		t.Fatal("empty block with a user transaction accepted")
+		t.Fatal("placeholder block with a user transaction accepted")
 	}
 	sealed := cloneEnv(e)
 	sealed.Proof = []byte("seal")
 	if err := n.rule.Validate(c.ctx, n.store, pe, sealed, true); err == nil {
-		t.Fatal("sealed empty block accepted")
+		t.Fatal("sealed placeholder block accepted")
 	}
 	certified := cloneEnv(e)
 	f, _ := HeaderFinality(certified)
 	f.Certificate = &Certificate{Vote: Vote{Source: f.Justified, Target: checkpointOf(pe)}}
 	certified.Header.Finality, _ = wirecodec.Marshal(f)
 	if err := n.choice.ValidateFinality(c.ctx, pe, certified); err == nil {
-		t.Fatal("empty block with a certificate accepted")
+		t.Fatal("placeholder block with a certificate accepted")
 	}
-	// A rule without empty blocks rejects them; with them, timeout fill
+	// A rule without placeholder blocks rejects them; with them, timeout fill
 	// blocks are rejected.
 	members, _ := NewMembers(MembersConfig{Members: c.members})
 	plain, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Clock: c.clock}, Deps{Members: members, Verifier: &suite.Verifier{}})
 	if err := plain.ValidateCandidate(c.ctx, n.store, pe, e); err == nil {
-		t.Fatal("empty block accepted without the rule enabling it")
+		t.Fatal("placeholder block accepted without the rule enabling it")
 	}
 	fill := cloneEnv(e)
 	fill.Header.Timeout = []byte("tc")
 	if _, _, err := n.rule.Expected(c.ctx, pe, fill.Header); err == nil {
-		t.Fatal("timeout fill block accepted under empty blocks")
+		t.Fatal("timeout fill block accepted under placeholder blocks")
 	}
 	if err := c.deliver(n, b); err != nil {
-		t.Fatalf("empty block rejected: %v", err)
+		t.Fatalf("placeholder block rejected: %v", err)
 	}
 	// Every node derives the same block.
 	for _, m := range c.nodes[1:] {
-		if got := c.emptyAt(m, head.ID()); got.ID() != e.ID() {
+		if got := c.placeholderAt(m, head.ID()); got.ID() != e.ID() {
 			t.Fatalf("node %d derives %x, node 0 %x", m.index, got.ID(), e.ID())
 		}
 	}
 	// At equal justification, view and height, more signed blocks win: the
-	// normal block of the slot beats its empty block.
+	// normal block of the slot beats its placeholder block.
 	se, _ := n.choice.Score(c.ctx, nil, e, encodeScore(0, 0, 3, 3))
 	normal := cloneEnv(e)
 	normal.Header.Producer = []byte("m03")
 	sn, _ := n.choice.Score(c.ctx, nil, normal, encodeScore(0, 0, 3, 3))
 	if ok, _ := n.choice.Prefer(c.ctx, nil, e, normal, se, sn); !ok {
-		t.Fatal("empty block preferred over a normal block of its slot")
+		t.Fatal("placeholder block preferred over a normal block of its slot")
 	}
 	if ok, _ := n.choice.Prefer(c.ctx, nil, normal, e, sn, se); ok {
-		t.Fatal("normal block replaced by an empty block")
+		t.Fatal("normal block replaced by a placeholder block")
 	}
 }
 
-// An offline member's slots are filled by empty blocks: no slot is skipped,
+// An offline member's slots are filled by placeholder blocks: no slot is skipped,
 // no timeout vote is signed and finality keeps advancing.
-func TestEmptyBlocksFillOfflineMember(t *testing.T) {
-	c := emptyCluster(t, 4)
+func TestPlaceholderBlocksFillOfflineMember(t *testing.T) {
+	c := placeholderCluster(t, 4)
 	c.steps(4)
 	c.crash(c.nodes[1])
 	c.steps(16)
 	if c.timeouts() {
-		t.Fatal("timeout votes under empty blocks")
+		t.Fatal("timeout votes under placeholder blocks")
 	}
 	n := c.nodes[0]
 	chain := c.canonical(n)
@@ -169,8 +169,8 @@ func TestEmptyBlocksFillOfflineMember(t *testing.T) {
 			t.Fatalf("view change at %d", v.Header.Height)
 		}
 		missed := v.Header.Height > 4 && Proposer(v.Header.Height, 0, 4) == 1
-		if composed.IsEmpty(v) != missed {
-			t.Fatalf("height %d: empty=%v, offline member's slot=%v", v.Header.Height, composed.IsEmpty(v), missed)
+		if composed.IsPlaceholder(v) != missed {
+			t.Fatalf("height %d: placeholder=%v, offline member's slot=%v", v.Header.Height, composed.IsPlaceholder(v), missed)
 		}
 		if missed {
 			empties++
@@ -182,20 +182,20 @@ func TestEmptyBlocksFillOfflineMember(t *testing.T) {
 }
 
 // A member partitioned alone signs its slot while the others fill it with
-// an empty block that becomes finalized; after the partition heals the
-// late normal block never replaces the finalized empty block.
-func TestFinalizedEmptyBlockNotReplaced(t *testing.T) {
-	c := emptyCluster(t, 4)
+// a placeholder block that becomes finalized; after the partition heals the
+// late normal block never replaces the finalized placeholder block.
+func TestFinalizedPlaceholderBlockNotReplaced(t *testing.T) {
+	c := placeholderCluster(t, 4)
 	c.steps(4)
 	p := c.nodes[Proposer(6, 0, 4)]
 	p.group = 1
 	c.steps(8)
 	h6 := c.ancestorAt(c.nodes[(p.index+1)%4], 6)
-	if v := c.block(c.nodes[(p.index+1)%4], h6); !composed.IsEmpty(v) {
+	if v := c.block(c.nodes[(p.index+1)%4], h6); !composed.IsPlaceholder(v) {
 		t.Fatal("majority did not fill the isolated member's slot")
 	}
 	late := c.ancestorAt(p, 6)
-	if v := c.block(p, late); composed.IsEmpty(v) {
+	if v := c.block(p, late); composed.IsPlaceholder(v) {
 		t.Fatal("isolated member did not sign its slot")
 	}
 	if f, _ := HeaderFinality(c.head(p)); f.Finalized.Height >= 6 { // alone it finalizes nothing new
@@ -220,7 +220,7 @@ func TestFinalizedEmptyBlockNotReplaced(t *testing.T) {
 	c.steps(4)
 	for _, m := range c.nodes {
 		if got := c.ancestorAt(m, 6); got != h6 {
-			t.Fatalf("node %d replaced the finalized empty block 6", m.index)
+			t.Fatalf("node %d replaced the finalized placeholder block 6", m.index)
 		}
 	}
 	if len(c.heads()) != 1 {
@@ -228,7 +228,7 @@ func TestFinalizedEmptyBlockNotReplaced(t *testing.T) {
 	}
 }
 
-// treeNet is a set of sharded account chains of 4 members each, with empty
+// treeNet is a set of sharded account chains of 4 members each, with placeholder
 // blocks, neighbor sync over HTTP and optional non-member full nodes.
 type treeNet struct {
 	t        *testing.T
@@ -265,7 +265,7 @@ type treeSpec struct {
 func newTreeNetWith(t *testing.T, spec treeSpec) *treeNet {
 	ids, k, balance, observers := spec.ids, spec.k, spec.balance, spec.observers
 	ctx := context.Background()
-	n := &treeNet{t: t, ctx: ctx, k: k, ids: ids, platform: sha256.Sum256([]byte("empty block platform")), layouts: map[uint64]*shardcap.Layout{},
+	n := &treeNet{t: t, ctx: ctx, k: k, ids: ids, platform: sha256.Sum256([]byte("placeholder block platform")), layouts: map[uint64]*shardcap.Layout{},
 		shards: map[uint64]*cluster{}, syncs: map[uint64]*neighbor.Sync{}, vs: map[uint64]*NeighborVerifier{}, user: xsUser(0, 'e'), nonces: map[uint64]uint64{}}
 	top := slices.Max(ids)
 	activation := make([]uint64, top)
@@ -283,7 +283,7 @@ func newTreeNetWith(t *testing.T, spec treeSpec) *treeNet {
 		}
 		l := &shardcap.Layout{Platform: n.platform, Shard: id, Delay: k, PairMessages: 8, Chains: shardcap.Table(activation, placeholder)}
 		c := newClusterSpec(t, 4, byte(id))
-		c.emptyBlocks = true
+		c.placeholderBlocks = true
 		c.governed = spec.election != nil
 		c.network = account.ShardNetwork(n.platform[:], id)
 		alloc := append([]assetcap.Allocation{{Address: n.user.addr, Amount: assetcap.Units(balance)}}, spec.funded...)
@@ -298,7 +298,7 @@ func newTreeNetWith(t *testing.T, spec treeSpec) *treeNet {
 			t.Fatal(e)
 		}
 		members := c.provider()
-		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, EmptyBlocks: true}, Deps{Members: members, Verifier: &suite.Verifier{}})
+		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, PlaceholderBlocks: true}, Deps{Members: members, Verifier: &suite.Verifier{}})
 		choice, _ := NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
 		p, e := composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, StateCommitment: "state-tree/v1", Shard: l}, engine, rule, choice)
 		if e != nil {
@@ -330,7 +330,7 @@ func newTreeNetWith(t *testing.T, spec treeSpec) *treeNet {
 		}
 		cfg.Neighbors = slices.DeleteFunc(cfg.Neighbors, func(p neighbor.Peer) bool { return !slices.Contains(ids, p.Shard) })
 		for _, p := range cfg.Neighbors {
-			verify = append(verify, NeighborShard{Layout: n.layouts[p.Shard], Members: n.shards[p.Shard].members, Genesis: raws[p.Shard], EmptyBlocks: true})
+			verify = append(verify, NeighborShard{Layout: n.layouts[p.Shard], Members: n.shards[p.Shard].members, Genesis: raws[p.Shard], PlaceholderBlocks: true})
 			serve[p.Shard] = clusterServing{n.shards[p.Shard]}
 		}
 		v, e := NewNeighborVerifier(NeighborVerifierConfig{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Shards: verify}, NeighborVerifierDeps{Verifier: &suite.Verifier{}})
@@ -475,10 +475,10 @@ func (n *treeNet) inflow(id uint64, b core.ID) uint64 {
 }
 
 // credits maps each canonical height of shard id whose balance rose to the
-// amount credited there and whether that block is empty.
+// amount credited there and whether that block is placeholder.
 type credit struct {
-	amount uint64
-	empty  bool
+	amount      uint64
+	placeholder bool
 }
 
 func (n *treeNet) credits(id uint64) map[uint64]credit {
@@ -488,7 +488,7 @@ func (n *treeNet) credits(id uint64) map[uint64]credit {
 	for _, v := range c.canonical(x) {
 		b := n.balance(id, v.ID())
 		if b > prev {
-			out[v.Header.Height] = credit{b - prev, composed.IsEmpty(v)}
+			out[v.Header.Height] = credit{b - prev, composed.IsPlaceholder(v)}
 		}
 		prev = b
 	}
@@ -513,9 +513,9 @@ func (n *treeNet) includedAt(id uint64, tx core.Transaction) uint64 {
 }
 
 // A shard-2 member is down: the transfer from shard 1 whose credit slot is
-// the member's lands in shard 2's empty block, exactly once and exactly K
+// the member's lands in shard 2's placeholder block, exactly once and exactly K
 // slots after its source block.
-func TestEmptyBlockCreditsForcedInput(t *testing.T) {
+func TestPlaceholderBlockCreditsForcedInput(t *testing.T) {
 	const k = 3
 	n := newTreeNet(t, []uint64{1, 2}, k, 1_000, 0)
 	n.steps(2)
@@ -528,7 +528,7 @@ func TestEmptyBlockCreditsForcedInput(t *testing.T) {
 	}
 	n.steps(k + 1)
 	got := n.credits(2)
-	var inEmpty int
+	var inPlaceholder int
 	for _, tx := range txs {
 		src := n.includedAt(1, tx)
 		if src == 0 {
@@ -538,11 +538,11 @@ func TestEmptyBlockCreditsForcedInput(t *testing.T) {
 		if !ok {
 			t.Fatalf("transfer from shard 1@%d not credited at 2@%d: %v", src, src+k, got)
 		}
-		if cr.empty != (Proposer(src+k, 0, 4) == down) {
-			t.Fatalf("credit at 2@%d: empty=%v", src+k, cr.empty)
+		if cr.placeholder != (Proposer(src+k, 0, 4) == down) {
+			t.Fatalf("credit at 2@%d: placeholder=%v", src+k, cr.placeholder)
 		}
-		if cr.empty {
-			inEmpty++
+		if cr.placeholder {
+			inPlaceholder++
 		}
 	}
 	var sum uint64
@@ -552,10 +552,10 @@ func TestEmptyBlockCreditsForcedInput(t *testing.T) {
 	if want := uint64((3 + 14) * 12 / 2); sum != want || n.inflow(2, n.shards[2].head(n.node(2)).ID()) != want {
 		t.Fatalf("credited %d, want %d", sum, want)
 	}
-	if inEmpty == 0 {
-		t.Fatal("no credit landed in an empty block")
+	if inPlaceholder == 0 {
+		t.Fatal("no credit landed in a placeholder block")
 	}
-	// Shard 1 verifies shard 2's unsigned empty headers: no seal, exact
+	// Shard 1 verifies shard 2's unsigned placeholder headers: no seal, exact
 	// position, empty out lists; they add no signed weight.
 	v := n.vs[1]
 	head, _ := v.Genesis(2)
@@ -568,13 +568,13 @@ func TestEmptyBlockCreditsForcedInput(t *testing.T) {
 			t.Fatalf("verify 2@%d: %v", b.Header.Height, e)
 		}
 		want := head.Score.Signed
-		if !composed.IsEmpty(b) {
+		if !composed.IsPlaceholder(b) {
 			want++
 		}
-		if next.Empty != composed.IsEmpty(b) || next.Score.Signed != want {
-			t.Fatalf("2@%d: empty=%v signed=%d", b.Header.Height, next.Empty, next.Score.Signed)
+		if next.Placeholder != composed.IsPlaceholder(b) || next.Score.Signed != want {
+			t.Fatalf("2@%d: placeholder=%v signed=%d", b.Header.Height, next.Placeholder, next.Score.Signed)
 		}
-		if next.Empty && forged.Header.Height == 0 {
+		if next.Placeholder && forged.Header.Height == 0 {
 			forged, forgedParent = b, head
 		}
 		head = next
@@ -583,21 +583,21 @@ func TestEmptyBlockCreditsForcedInput(t *testing.T) {
 	bad.Header.NeighborRefs[shardcap.Parent] = [32]byte{}
 	raw, _ := composed.EncodeNeighbor(bad)
 	if _, e := v.Verify(n.ctx, 2, raw, forgedParent); e == nil {
-		t.Fatal("empty neighbor header committing messages accepted")
+		t.Fatal("placeholder neighbor header committing messages accepted")
 	}
 	bad = cloneEnv(forged)
 	bad.Proof = []byte("seal")
 	raw, _ = composed.EncodeNeighbor(bad)
 	if _, e := v.Verify(n.ctx, 2, raw, forgedParent); e == nil {
-		t.Fatal("sealed empty neighbor header accepted")
+		t.Fatal("sealed placeholder neighbor header accepted")
 	}
 }
 
 // Shard 2 splits 2/2 while a transfer from shard 1 is credited: one side
-// signs the credit slot, the other fills it with an empty block that also
+// signs the credit slot, the other fills it with a placeholder block that also
 // credits. After the partition heals every node follows the branch with
 // more signed blocks, replaying the credit exactly once.
-func TestLateNormalBlockReplacesEmptyOnce(t *testing.T) {
+func TestLateNormalBlockReplacesPlaceholderOnce(t *testing.T) {
 	const k = 8 // the reorg settles before shard 1 references it (linked rollback is S5)
 	n := newTreeNet(t, []uint64{1, 2}, k, 1_000, 0)
 	n.steps(3)
@@ -610,7 +610,7 @@ func TestLateNormalBlockReplacesEmptyOnce(t *testing.T) {
 	n.steps(k - 1)
 	c := n.shards[2]
 	// The credit slot's member and the next one form the minority side
-	// that signs; the other two fill both slots with empty blocks.
+	// that signs; the other two fill both slots with placeholder blocks.
 	a, b := Proposer(src+k, 0, 4), Proposer(src+k+1, 0, 4)
 	c.nodes[a].group, c.nodes[b].group = 1, 1
 	n.steps(3) // slots src+K (the credit) and the two after
@@ -621,13 +621,13 @@ func TestLateNormalBlockReplacesEmptyOnce(t *testing.T) {
 		}
 	}
 	mid := c.ancestorAt(majority, src+k)
-	if !composed.IsEmpty(c.block(majority, mid)) || composed.IsEmpty(c.block(minority, c.ancestorAt(minority, src+k))) {
+	if !composed.IsPlaceholder(c.block(majority, mid)) || composed.IsPlaceholder(c.block(minority, c.ancestorAt(minority, src+k))) {
 		for _, x := range c.nodes {
 			for _, v := range c.canonical(x) {
-				t.Logf("node %d g%d h%d empty=%v producer=%s", x.index, x.group, v.Header.Height, composed.IsEmpty(v), v.Header.Producer)
+				t.Logf("node %d g%d h%d placeholder=%v producer=%s", x.index, x.group, v.Header.Height, composed.IsPlaceholder(v), v.Header.Producer)
 			}
 		}
-		t.Fatalf("sides did not split into empty and normal credit blocks (a=%d b=%d)", a, b)
+		t.Fatalf("sides did not split into placeholder and normal credit blocks (a=%d b=%d)", a, b)
 	}
 	for _, x := range []*clusterNode{majority, minority} {
 		id := c.ancestorAt(x, src+k)
@@ -644,8 +644,8 @@ func TestLateNormalBlockReplacesEmptyOnce(t *testing.T) {
 		t.Fatalf("heads diverge: %v", c.heads())
 	}
 	h := c.ancestorAt(majority, src+k)
-	if composed.IsEmpty(c.block(majority, h)) {
-		t.Fatal("empty block kept against the branch with more signed blocks")
+	if composed.IsPlaceholder(c.block(majority, h)) {
+		t.Fatal("placeholder block kept against the branch with more signed blocks")
 	}
 	head := c.head(majority).ID()
 	if got := n.balance(2, head); got != 1_000+50 {
@@ -657,7 +657,7 @@ func TestLateNormalBlockReplacesEmptyOnce(t *testing.T) {
 }
 
 // fullOutage stops every member of shard down; with observers its
-// non-member full nodes keep producing empty blocks that credit the
+// non-member full nodes keep producing placeholder blocks that credit the
 // neighbors' transfers, the neighbors never stall, and the members resume
 // signing after restarting from their own data.
 func fullOutage(t *testing.T, ids []uint64, down uint64, senders []uint64) {
@@ -690,7 +690,7 @@ func fullOutage(t *testing.T, ids []uint64, down uint64, senders []uint64) {
 		}
 	}
 	for _, v := range c.canonical(n.node(down))[start:] {
-		if !composed.IsEmpty(v) {
+		if !composed.IsPlaceholder(v) {
 			t.Fatalf("shard %d@%d signed during a full outage", down, v.Header.Height)
 		}
 	}
@@ -706,7 +706,7 @@ func fullOutage(t *testing.T, ids []uint64, down uint64, senders []uint64) {
 	n.steps(12)
 	var signed int
 	for _, v := range c.canonical(members[0])[now:] {
-		if !composed.IsEmpty(v) {
+		if !composed.IsPlaceholder(v) {
 			signed++
 		}
 	}
@@ -775,12 +775,12 @@ func TestMiddleOutageWithoutNodesWaits(t *testing.T) {
 }
 
 func TestStartupRejectsOtherwiseValidNormalBlock(t *testing.T) {
-	c := emptyCluster(t, 4)
+	c := placeholderCluster(t, 4)
 	c.steps(2)
 	n := c.nodes[0]
 	blocks := c.canonical(n)
 	parent, b := blocks[0], blocks[1]
-	if composed.IsEmpty(b) {
+	if composed.IsPlaceholder(b) {
 		t.Fatal("expected signed fixture")
 	}
 	if err := n.rule.Validate(c.ctx, n.store, parent, b, true); err != nil {

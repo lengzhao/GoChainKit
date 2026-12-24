@@ -67,13 +67,13 @@ type clusterNode struct {
 	online bool
 	group  int
 	// observer marks a non-member full node: it never signs or votes but
-	// builds empty blocks when the rule enables them.
+	// builds placeholder blocks when the rule enables them.
 	observer bool
 	// id and priv override an observer's producer identity and key, for a
 	// node a member change may name later.
-	id    []byte
-	priv  ed25519.PrivateKey
-	empty *EmptyWorker
+	id          []byte
+	priv        ed25519.PrivateKey
+	placeholder *PlaceholderWorker
 	// finalized is the last finalized checkpoint observed, to check monotonicity.
 	finalized Checkpoint
 }
@@ -103,9 +103,9 @@ type cluster struct {
 	// layout and refs enable the neighbor-reference protocol.
 	layout *shardcap.Layout
 	refs   shardcap.ReferenceSource
-	// emptyBlocks enables deterministic empty blocks instead of timeout
-	// certificates; every node then runs an EmptyWorker.
-	emptyBlocks bool
+	// placeholderBlocks enables deterministic placeholder blocks instead of timeout
+	// certificates; every node then runs an PlaceholderWorker.
+	placeholderBlocks bool
 	// governed reads the member set from chain state (Governed) instead of
 	// the static genesis set.
 	governed bool
@@ -233,7 +233,7 @@ func (c *cluster) start(n *clusterNode) {
 	t := c.t
 	members := c.provider()
 	var e error
-	n.rule, e = New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Clock: c.clock, EmptyBlocks: c.emptyBlocks}, Deps{Members: members, Verifier: &suite.Verifier{}})
+	n.rule, e = New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, Clock: c.clock, PlaceholderBlocks: c.placeholderBlocks}, Deps{Members: members, Verifier: &suite.Verifier{}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -280,8 +280,8 @@ func (c *cluster) start(n *clusterNode) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if c.emptyBlocks {
-		n.empty, e = NewEmptyWorker(EmptyConfig{Clock: c.clock}, EmptyDeps{Protocol: n.p, Ledger: n.store, Executor: n.exec, Importer: clusterImporter{c, n}, Rule: n.rule})
+	if c.placeholderBlocks {
+		n.placeholder, e = NewPlaceholderWorker(PlaceholderConfig{Clock: c.clock}, PlaceholderDeps{Protocol: n.p, Ledger: n.store, Executor: n.exec, Importer: clusterImporter{c, n}, Rule: n.rule})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -607,7 +607,7 @@ func (c *cluster) settle() {
 			}
 		}
 		c.syncAll()
-		if c.fillEmpty() {
+		if c.fillPlaceholder() {
 			progressed = true
 			c.syncAll()
 		}
@@ -622,17 +622,17 @@ func (c *cluster) settle() {
 	c.t.Fatal("cluster did not settle")
 }
 
-// fillEmpty lets every online node build the empty block of a missed slot
+// fillPlaceholder lets every online node build the placeholder block of a missed slot
 // on its head; it reports whether any was imported.
-func (c *cluster) fillEmpty() bool {
+func (c *cluster) fillPlaceholder() bool {
 	built := false
 	for _, n := range c.nodes {
-		if !n.online || n.empty == nil {
+		if !n.online || n.placeholder == nil {
 			continue
 		}
-		ok, e := n.empty.Step(c.ctx)
+		ok, e := n.placeholder.Step(c.ctx)
 		if e != nil {
-			c.t.Fatalf("node %02d empty block: %v", n.index, e)
+			c.t.Fatalf("node %02d placeholder block: %v", n.index, e)
 		}
 		built = built || ok
 	}

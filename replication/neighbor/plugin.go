@@ -421,7 +421,7 @@ func (s *Service) Reference(ctx context.Context, shard uint64, slot uint64) (cor
 		return id, e
 	}
 	// Full nodes prefetch asynchronously. A tip change may already be
-	// committed locally while the archive still names a displaced empty.
+	// committed locally while the archive still names a displaced placeholder.
 	l, e := s.hub.Lookup(shard)
 	if e != nil {
 		return "", e

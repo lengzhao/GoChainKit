@@ -146,7 +146,7 @@ member_ids() { python3 -c 'import json,sys; print(",".join(r["member"]["ID"] for
 # block_at API SHARD H: the canonical block ID at height H on node API.
 block_at() { curl -fsS "$1/v1/shards/$2/heights/$3" | python3 -c 'import json,sys; print(json.load(sys.stdin)["ids"][0])'; }
 # producers FROM TO: "height producer" of shard-1 canonical blocks read from
-# genesis member s1-v00 (empty blocks print "-").
+# genesis member s1-v00 (placeholder blocks print "-").
 producers() {
 	python3 - "http://127.0.0.1:$API" "$1" "$2" <<'EOF2'
 import base64, json, sys, urllib.request, shard_wire

@@ -131,7 +131,7 @@ func (l *Local) LocalCandidate(ctx context.Context, height uint64) (shardcap.Nei
 // CheckDraft is local proposal scheduling only. Never apply it to imports
 // or recovery, where requiring a successor would change block validity.
 // With K >= 2, height+1 is strictly earlier than the slot being built.
-// Waiting for that successor on empty tips gives a delayed normal block
+// Waiting for that successor on placeholder tips gives a delayed normal block
 // a chance to arrive without requiring signatures from an offline shard.
 func (l *Local) CheckDraft(ctx context.Context, h Header, delay uint64) error {
 	c, e := l.LocalCandidate(ctx, h.Height)
@@ -141,8 +141,8 @@ func (l *Local) CheckDraft(ctx context.Context, h Header, delay uint64) error {
 	if len(c.IDs) != 1 || c.IDs[0] != h.ID {
 		return fmt.Errorf("%w: local branch changed at height %d", ErrUnavailable, h.Height)
 	}
-	if delay > 1 && h.Empty && c.HeadHeight == h.Height {
-		return fmt.Errorf("%w: waiting for successor of empty tip at height %d", ErrUnavailable, h.Height)
+	if delay > 1 && h.Placeholder && c.HeadHeight == h.Height {
+		return fmt.Errorf("%w: waiting for successor of placeholder tip at height %d", ErrUnavailable, h.Height)
 	}
 	return nil
 }

@@ -215,7 +215,7 @@ func sent(t *testing.T, e *account.Engine, out model.Transition) []shardcap.Enve
 
 // TestAdjacentContractCalls runs the adjacent call flow between shard 2 and
 // its child 4: same code address on both shards with separate state, sends
-// with sequence numbers and IDs, forced consumption in an empty block,
+// with sequence numbers and IDs, forced consumption in a placeholder block,
 // failure isolation, a missing target, duplicates and deterministic replay.
 func TestAdjacentContractCalls(t *testing.T) {
 	src, dst := newShard(t, 2, account.GasSchedule{}), newShard(t, 4, account.GasSchedule{})
@@ -269,7 +269,7 @@ func TestAdjacentContractCalls(t *testing.T) {
 		t.Fatal("message IDs must differ by transaction and sequence")
 	}
 
-	// Target: an empty block consumes every message before user transactions.
+	// Target: a placeholder block consumes every message before user transactions.
 	before := dst.state
 	out, _ = dst.run(msgs)
 	for _, m := range msgs {

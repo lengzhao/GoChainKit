@@ -1,6 +1,6 @@
 bench: loading 128 test keys
 bench: load done (39600 submitted, 0 errors); settling 30s
 bench: shard 0, 7 members, target 60/s with 128 accounts, window 10m0s (300 blocks, heights 52..351)
-offered 60.0/s; finalized 36004 own transfers = 60.0 TPS; blocks mean 120 max 126 tx, 0 empty; duplicates 0
+offered 60.0/s; finalized 36004 own transfers = 60.0 TPS; blocks mean 120 max 126 tx, 0 without transactions, 0 placeholders; duplicates 0
 latency ms: inclusion p50 1232 p95 2132 p99 2218; finality p50 5232 p95 6133 p99 6249 max 6396
 backlog at window end 347, unfinalized after settle 0, submit errors 0, failure rate 0.0000

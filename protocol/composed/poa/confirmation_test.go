@@ -14,13 +14,13 @@ func TestIncrementalConfirmation(t *testing.T) {
 	chain := map[core.ID]composed.Envelope{}
 	gen := composed.Envelope{Header: composed.Header{Type: composed.ShardBlockType, Version: composed.ShardHeaderVersion, Binding: make([]byte, 32)}}
 	chain[gen.ID()] = gen
-	child := func(b composed.Envelope, set byte, empty bool) composed.Envelope {
+	child := func(b composed.Envelope, set byte, placeholder bool) composed.Envelope {
 		h := b.Header.Height + 1
 		committee := make([]byte, 34)
 		committee[1] = 4
 		committee[2] = set
 		v := composed.Envelope{Header: composed.Header{Type: composed.ShardBlockType, Version: composed.ShardHeaderVersion, Height: h, Parent: []byte(b.ID()), Binding: gen.Header.Binding, Consensus: committee}}
-		if !empty {
+		if !placeholder {
 			v.Header.Producer = binary.BigEndian.AppendUint16(nil, uint16(Proposer(h, 0, 4)))
 			v.Proof = []byte{1}
 		}
@@ -33,7 +33,7 @@ func TestIncrementalConfirmation(t *testing.T) {
 	load := func(id core.ID) (composed.Envelope, error) { reads++; return chain[id], nil }
 	tip := gen
 	var fork composed.Envelope
-	// Slots 2-4 are empty, so slot 5 repeats slot 1's signer.
+	// Slots 2-4 contain placeholders, so slot 5 repeats slot 1's signer.
 	for i, want := range []uint64{0, 0, 0, 0, 0, 0, 0, 4, 5, 5, 5, 8} {
 		if i != 0 {
 			set := byte(1)

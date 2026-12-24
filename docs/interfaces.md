@@ -137,7 +137,7 @@ API 领域服务位于 `api`，不依赖 HTTP 或具体账户模型。`cap/query
 | `node/coordinator` | CommitLedger 在同一账本上读取和提交，PoolRemoval 清理已确认交易。无需查询交易索引或接收新交易。 |
 | `node/default` | 通过 LedgerBound 核对账本归属。若账本还实现 Lifecycle，运行器将其纳入资源管理。包装器隐藏生命周期时，宿主必须显式装配实际资源。 |
 | `consensus/pow`、`consensus/authority` | ProductionLedger 提供协议与账本身份、链头和区块读取。挖矿循环通过 MiningProtocol 封印区块，只有配置工作量观测时才要求 WorkReader。导入器负责完整校验。 |
-| `protocol/composed/poa` | 投票依赖 VoteChoice 和 TimeoutSchedule，空块生产依赖 EmptyProtocol 和 SlotSchedule。启用空块时，封印规则须保留 SlotPolicy，避免本地签署过期槽位。 |
+| `protocol/composed/poa` | 投票依赖 VoteChoice 和 TimeoutSchedule，占位块生产依赖 PlaceholderProtocol 和 SlotSchedule。启用占位块时，封印规则须保留 SlotPolicy，避免本地签署过期槽位。 |
 | 邻片与动态扩容 | 邻片 HTTP 服务依赖 ServingProtocol 和可选 ArchiveProvider。扩容器通过 ExpansionTopology 更新拓扑并生成新片的依赖图。 |
 | `api/query`、`replication/sync` | PendingPool 接收交易并提供候选列表，无需删除交易。 |
 | `replication/importer` | ReorgPool 支持添加和移除，ImportLedger 负责分支导入、读取快照和确认索引，无需单链 Commit。 |

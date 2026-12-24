@@ -103,7 +103,7 @@ func voteAt(b composed.Envelope) ([32]byte, int, *slotVote, error) {
 		return [32]byte{}, 0, nil, err
 	}
 	n := int(binary.BigEndian.Uint16(h.Consensus))
-	if composed.IsEmpty(b) {
+	if composed.IsPlaceholder(b) {
 		return c.MemberSet, Quorum(n), nil, nil
 	}
 	if len(b.Proof) == 0 || len(h.Producer) != 2 || int(binary.BigEndian.Uint16(h.Producer)) != Proposer(h.Height, 0, n) {
@@ -166,7 +166,7 @@ func (t *Confirmations) Update(ctx context.Context, head composed.Envelope, load
 	if err := ctx.Err(); err != nil {
 		return Checkpoint{}, err
 	}
-	if head.Header.Height > 0 && !composed.IsEmpty(head) && len(head.Proof) == 0 {
+	if head.Header.Height > 0 && !composed.IsPlaceholder(head) && len(head.Proof) == 0 {
 		return Checkpoint{}, fmt.Errorf("missing producer signature")
 	}
 	t.mu.Lock()

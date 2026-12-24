@@ -17,7 +17,7 @@ import (
 // selects, caches and archives them without knowing the encoding.
 
 // NeighborScore orders competing neighbor heads (consensus.md §4): justified
-// height, then view, then signed (non-empty) blocks since genesis, then
+// height, then view, then signed blocks since genesis, then
 // height; equal scores prefer the smaller block ID.
 type NeighborScore struct {
 	Justified, View, Height, Signed uint64
@@ -55,8 +55,8 @@ type NeighborHeader struct {
 	// Refs maps each neighbor this block references onto the referenced
 	// block ID (protocol.md 双向校验 reads it back).
 	Refs map[uint64]core.ID
-	// Empty marks an unsigned deterministic empty block.
-	Empty bool
+	// Placeholder marks an unsigned deterministic placeholder block.
+	Placeholder bool `json:"Placeholder"`
 	// Members is verifier-specific state carried along the header chain:
 	// the encoded member set signing the next block.
 	Members []byte

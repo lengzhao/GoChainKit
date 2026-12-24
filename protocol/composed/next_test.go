@@ -20,7 +20,7 @@ func (nextRule) Draft(_ context.Context, parent Envelope, h Header) ([]byte, err
 
 type nextChoice struct{ Choice }
 
-func (nextChoice) EmptyFinality(context.Context, Envelope) ([]byte, error) { return nil, nil }
+func (nextChoice) PlaceholderFinality(context.Context, Envelope) ([]byte, error) { return nil, nil }
 
 func TestNextBlockContexts(t *testing.T) {
 	ctx := context.Background()
@@ -32,13 +32,13 @@ func TestNextBlockContexts(t *testing.T) {
 		t.Fatal(err)
 	}
 	history := nativeHistory{parent.ID(): parent}
-	empty, err := p.Empty(ctx, parent)
+	placeholder, err := p.Placeholder(ctx, parent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	v, _ := Unwrap(empty)
-	if !IsEmpty(v) || v.Header.Timestamp != 110 || v.Header.Height != 5 || len(v.Header.Consensus) != 0 || calls != 0 {
-		t.Fatal("empty must use slot time and proof-free parent")
+	v, _ := Unwrap(placeholder)
+	if !IsPlaceholder(v) || v.Header.Timestamp != 110 || v.Header.Height != 5 || len(v.Header.Consensus) != 0 || calls != 0 {
+		t.Fatal("placeholder must use slot time and proof-free parent")
 	}
 	v.Header.Timestamp = 123
 	v.Proof = []byte("seal")
@@ -71,8 +71,8 @@ func TestNextBlockContexts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := p.Empty(ctx, b); err == nil {
-			t.Error("empty accepted invalid parent")
+		if _, err := p.Placeholder(ctx, b); err == nil {
+			t.Error("placeholder accepted invalid parent")
 		}
 		if _, err := p.Draft(ctx, b, nil); err == nil {
 			t.Error("draft accepted invalid parent")

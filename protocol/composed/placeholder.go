@@ -1,15 +1,15 @@
 package composed
 
-// Deterministic empty blocks (2026-12-16-architecture.md §2). When a slot's
+// Deterministic placeholder blocks (2026-12-16-architecture.md §2). When a slot's
 // scheduled member does not produce, any node holding the parent and the
-// neighbor inputs derives the slot's empty block: exact slot timestamp, the
+// neighbor inputs derives the slot's placeholder block: exact slot timestamp, the
 // parent's view, no producer, signature, timeout certificate, user
 // transaction or reward, the fixed-delay neighbor links and the parent's
 // finality state carried over. Execution still consumes every forced input
 // (neighbor credits), so balances may change. The same parent and neighbor
-// view give the same bytes and ID on every node. An empty block is only a
+// view give the same bytes and ID on every node. A placeholder block is only a
 // candidate: a normal block of the same slot is preferred by the choice.
-// Rules must opt in to accept empty blocks.
+// Rules must opt in to accept placeholder blocks.
 
 import (
 	"bytes"
@@ -19,26 +19,26 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
-// IsEmpty reports whether e has the empty-block shape: a non-genesis header
+// IsPlaceholder reports whether e has the placeholder block shape: a non-genesis header
 // without producer and timeout certificate.
-func IsEmpty(e Envelope) bool {
+func IsPlaceholder(e Envelope) bool {
 	return e.Header.Height > 0 && len(e.Header.Producer) == 0 && len(e.Header.Timeout) == 0
 }
 
-// EmptyChoice derives the finality field of an empty block on parent: a
+// PlaceholderChoice derives the finality field of a placeholder block on parent: a
 // function of the parent alone (no pooled certificate, no local vote).
-type EmptyChoice interface {
-	EmptyFinality(ctx context.Context, parent Envelope) ([]byte, error)
+type PlaceholderChoice interface {
+	PlaceholderFinality(ctx context.Context, parent Envelope) ([]byte, error)
 }
 
 // Producer is this node's producer identity (empty for a non-producer).
 func (p *Protocol) Producer() []byte { return bytes.Clone(p.cfg.Producer) }
 
-// Empty drafts the empty child of parent; the caller executes and finalizes
+// Placeholder drafts the placeholder child of parent; the caller executes and finalizes
 // it like any draft. It needs a ViewRule (exact timestamps) and an
-// EmptyChoice. Missing neighbor data is core.ErrNoProposal: a missing list
+// PlaceholderChoice. Missing neighbor data is core.ErrNoProposal: a missing list
 // is never taken for an empty one.
-func (p *Protocol) Empty(ctx context.Context, parent core.Block) (core.Block, error) {
+func (p *Protocol) Placeholder(ctx context.Context, parent core.Block) (core.Block, error) {
 	if e := ctx.Err(); e != nil {
 		return nil, e
 	}
@@ -48,11 +48,11 @@ func (p *Protocol) Empty(ctx context.Context, parent core.Block) (core.Block, er
 	}
 	v, ok := p.rule.(ViewRule)
 	if !ok {
-		return nil, fmt.Errorf("empty block: rule has no slot positions")
+		return nil, fmt.Errorf("placeholder block: rule has no slot positions")
 	}
-	ec, ok := p.choice.(EmptyChoice)
+	ec, ok := p.choice.(PlaceholderChoice)
 	if !ok {
-		return nil, fmt.Errorf("empty block: choice has no empty-block finality")
+		return nil, fmt.Errorf("placeholder block: choice has no placeholder block finality")
 	}
 	if e = v.Position(ctx, old, &b.Header); e != nil {
 		return nil, e
@@ -62,7 +62,7 @@ func (p *Protocol) Empty(ctx context.Context, parent core.Block) (core.Block, er
 		return nil, e
 	}
 	if b.Header.Type != ShardBlockType {
-		if b.Header.Finality, e = ec.EmptyFinality(ctx, old); e != nil {
+		if b.Header.Finality, e = ec.PlaceholderFinality(ctx, old); e != nil {
 			return nil, e
 		}
 	}

@@ -40,7 +40,7 @@ func TestDeterministicSlotsAndEmptyProof(t *testing.T) {
 		t.Fatal(e)
 	}
 	if e = r.Validate(context.Background(), nil, old, b, true); e == nil {
-		t.Fatal("unsigned empty block accepted")
+		t.Fatal("unsigned placeholder block accepted")
 	}
 	b.Header.Producer = []byte("wrong")
 	if e = r.ValidateCandidate(context.Background(), nil, old, b); e == nil {

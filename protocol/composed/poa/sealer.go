@@ -18,7 +18,7 @@ import (
 
 // SlotPolicy determines whether a local signer must reject expired slots.
 type SlotPolicy interface {
-	EmptyBlocks() bool
+	PlaceholderBlocks() bool
 	SlotSeconds() int64
 }
 
@@ -108,21 +108,21 @@ func (s *Sealer) track(parentHeight uint64, next *slotRecord) {
 }
 
 // expired reports whether the slot of a header stamped ts is over under a
-// rule with empty blocks: its empty block may already fill it, and a member
+// rule with placeholder blocks: its placeholder block may already fill it, and a member
 // signing it late (e.g. restarting behind the clock) would replace the
-// history built meanwhile. Rules without empty blocks never expire slots.
+// history built meanwhile. Rules without placeholder blocks never expire slots.
 func (s *Sealer) expired(ts int64) bool {
 	r, ok := s.deps.Rule.(SlotPolicy)
-	return ok && r.EmptyBlocks() && s.clock().Unix() >= ts+r.SlotSeconds()
+	return ok && r.PlaceholderBlocks() && s.clock().Unix() >= ts+r.SlotSeconds()
 }
 
 // Ready is local scheduling only; historical rule validation never uses the
 // clock. The next height on parent is due once the clock reaches its exact
-// timestamp; without empty blocks a node behind the clock produces
+// timestamp; without placeholder blocks a node behind the clock produces
 // consecutive heights at once, with them only the current slot is signed.
 func (s *Sealer) startup(height uint64) bool {
-	r, ok := s.deps.Rule.(interface{ StartupEmpty(uint64) bool })
-	return ok && r.StartupEmpty(height)
+	r, ok := s.deps.Rule.(interface{ StartupPlaceholder(uint64) bool })
+	return ok && r.StartupPlaceholder(height)
 }
 func (s *Sealer) Ready(ctx context.Context, parent core.Block) error {
 	p, e := composed.Unwrap(parent)

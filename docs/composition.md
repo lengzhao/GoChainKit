@@ -9,7 +9,7 @@ PluginKit 统一使用 `protocol/composed`。给 `rule` 注入单个实现或包
 | 能力 | 消费场景 | 缺失时的行为 |
 | --- | --- | --- |
 | `Rule.ID / Validate` | 绑定规则身份，验证提案及封印 | 不可缺少 |
-| `HeaderRule.Genesis / Draft` | 生成创世、普通块、空块和重放视图的 Consensus | 使用空字段，拒绝额外共识数据 |
+| `HeaderRule.Genesis / Draft` | 生成创世、普通块、占位块和重放视图的 Consensus | 使用空字段，拒绝额外共识数据 |
 | `CandidateRule` | 执行前的规则检查 | 仍执行公共候选检查和最终验证 |
 | `ViewRule` | 设置时间、视图和超时证书 | 禁止额外视图与超时数据 |
 | `SlotClock` | 从分片高度恢复时间 | 分片协议拒绝装配 |

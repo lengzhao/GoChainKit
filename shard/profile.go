@@ -63,7 +63,7 @@ type NodePlugins struct {
 	ModelAPI         string
 	Ops              string
 	HTTP             string
-	Empty            string // Optional worker for protocols with deterministic empty blocks.
+	Placeholder      string // Optional worker for protocols with deterministic placeholder blocks.
 	Node             string
 	NeighborVerifier string
 	Neighbors        string

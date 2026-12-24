@@ -34,7 +34,7 @@ func TestModesSignerCheckRejectsMissingProof(t *testing.T) {
 	if !strings.Contains(signerProblem(makeHeader([]byte{0, 1}, []byte{1}), members), "not authorized") {
 		t.Fatal("foreign producer accepted")
 	}
-	if signerProblem(makeHeader(nil, []byte{1}), members) != "empty block carries a proof" || signerProblem(makeHeader(nil, nil), members) != "" {
-		t.Fatal("empty block signature")
+	if signerProblem(makeHeader(nil, []byte{1}), members) != "placeholder block carries a proof" || signerProblem(makeHeader(nil, nil), members) != "" {
+		t.Fatal("placeholder block signature")
 	}
 }

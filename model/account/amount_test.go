@@ -226,7 +226,7 @@ func TestCrossShardLargeAmountConserves(t *testing.T) {
 	if ss.Out != big || ss.Burned != assetcap.Units(3) || add(t, add(t, sa.Balance, ss.Burned), ss.Out) != funds {
 		t.Fatalf("source %+v %+v", sa, ss)
 	}
-	// An empty block of the destination credits the envelope.
+	// A placeholder block of the destination credits the envelope.
 	in, err := dst.ExecuteInContext(ctx, genesisOf(t, dst), nil, denv.with(envs[0]))
 	if err != nil {
 		t.Fatal(err)

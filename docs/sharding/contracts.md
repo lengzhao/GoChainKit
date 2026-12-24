@@ -53,7 +53,7 @@ func PingTo(target uint64, remote string, n int64) (string, error) {
 
 ## 5. 目标端执行
 
-- 每个块（包括空块）在处理用户交易之前，按“父、左、右”的列表顺序强制消费全部入站消息。
+- 每个块（包括占位块）在处理用户交易之前，按“父、左、右”的列表顺序强制消费全部入站消息。
 - 调用对 `Call.Contract` 执行，Caller 为 `crosschain/<origin>`，预算为 `Gas`，不收费，因为源片已经收取。
 - 失败（revert、out of gas、合约未部署、本链无合约运行时）只回滚这一条调用，不阻塞后续消息。
 - 被投递的调用暂不允许再派生消息，此时 `Send` 失败，该调用记为 failed。
@@ -75,6 +75,6 @@ func PingTo(target uint64, remote string, n int64) (string, error) {
 ## 8. 验证
 
 - `contract`：`TestAddressIsCode`、`TestDeployRejections`（同链重复部署）、`TestCrossChainLibrary`（上下文、Send 地址与 gas、非邻片与忽略错误时整树失败、事件保序、嵌套帧隔离、用户不能伪造跨链调用）、`TestCrossChainLibraryOffShard`。
-- `model/account`：`TestAdjacentContractCalls`（两片同地址、Seq/ID、空块强制消费、状态隔离、重放一致、重复消费拒绝、失败隔离、派生禁止、目标未部署）、`TestCrossChainBudget`（源片 gas 与条数预算、下一块恢复、目标超额拒块）、`TestDeployCodeAddress`。
+- `model/account`：`TestAdjacentContractCalls`（两片同地址、Seq/ID、占位块强制消费、状态隔离、重放一致、重复消费拒绝、失败隔离、派生禁止、目标未部署）、`TestCrossChainBudget`（源片 gas 与条数预算、下一块恢复、目标超额拒块）、`TestDeployCodeAddress`。
 - `cmd/gochainkit-shard`：`TestAdjacentMessageQuery`；`api/http/account`：消息路由。
 - `scripts/shard-wallet-demo.sh` 第 6、7 步：同地址、独立状态、重复部署回滚、真正未部署的地址调用失败；Ping（1）→ Pong（2）实链执行，网关追踪成功、失败和终局。

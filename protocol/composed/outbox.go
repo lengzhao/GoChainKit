@@ -139,7 +139,7 @@ func copyInput(b *shardcap.Block, l *shardcap.Layout, h Header) *shardcap.Block 
 	out.ParentSnapshot = bytes.Clone(b.ParentSnapshot)
 	out.Producer = bytes.Clone(h.Producer)
 	out.View = h.View
-	out.Empty = IsEmpty(Envelope{Header: h})
+	out.Placeholder = IsPlaceholder(Envelope{Header: h})
 	return &out
 }
 

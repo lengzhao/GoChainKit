@@ -371,8 +371,8 @@ func (e *Engine) BeginBlock(ctx context.Context, st store, b *shardcap.Block) er
 		return err
 	}
 	if activation(b) > 0 && b.Slot > activation(b) && b.Slot-activation(b) <= 2*b.Layout.Delay {
-		if !b.Empty {
-			return fmt.Errorf("startup requires an empty block")
+		if !b.Placeholder {
+			return fmt.Errorf("startup requires a placeholder block")
 		}
 		if b.Slot-activation(b) == 2*b.Layout.Delay {
 			ms, rest, err := shardcap.ReadMembers(b.ParentSnapshot)

@@ -10,7 +10,7 @@
 #   3. `gochainkit-shard expand` records the new listeners. The running
 #      nodes already execute CHILD on their expansion
 #      ports, and the gateway routes to it after its next refresh;
-#   4. CHILD starts with 2K mandatory empty blocks; a PARENT -> CHILD transfer is
+#   4. CHILD starts with 2K mandatory placeholder blocks; a PARENT -> CHILD transfer is
 #      credited and tracked by the gateway; PARENT's links reference CHILD;
 #   5. OFFLINE restarts after the activation slot and catches up on both
 #      shards with the same topology;

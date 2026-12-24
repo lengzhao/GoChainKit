@@ -119,7 +119,7 @@ func chainSettings(mf *shard.Manifest, s *shard.Shard) (account.Config, poa.Conf
 	if !s.Initial() {
 		startup = 2 * mf.Delay()
 	}
-	return account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Shard: ChainConfig(mf, s.ID), Fees: ModelFees(s)}, poa.Config{GenesisTime: gt, SlotSeconds: mf.SlotSeconds, EmptyBlocks: true, Startup: startup}, nil
+	return account.Config{Network: mf.Network(s.ID), Allocations: s.AssetAllocations(), Shard: ChainConfig(mf, s.ID), Fees: ModelFees(s)}, poa.Config{GenesisTime: gt, SlotSeconds: mf.SlotSeconds, PlaceholderBlocks: true, Startup: startup}, nil
 }
 
 func openAccountGenesis(mf *shard.Manifest) (shard.GenesisBuilder, func(), error) {
@@ -183,7 +183,7 @@ func configureAccountChain(g shard.GraphScope, p map[string]any, mf *shard.Manif
 	gt, network := rc.GenesisTime, modelCfg.Network
 
 	p["members"] = membersPlugin(g, mf, s)
-	p["rule"] = g.Plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": gt, "slotSeconds": rc.SlotSeconds, "emptyBlocks": rc.EmptyBlocks, "startup": rc.Startup, "evidenceFile": filepath.Join(dir, "block-evidence.cborseq")}, map[string]string{"members": "members", "verifier": "verifier"})
+	p["rule"] = g.Plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": gt, "slotSeconds": rc.SlotSeconds, "placeholderBlocks": rc.PlaceholderBlocks, "startup": rc.Startup, "evidenceFile": filepath.Join(dir, "block-evidence.cborseq")}, map[string]string{"members": "members", "verifier": "verifier"})
 	p["choice"] = g.Plugin("protocol/composed/poa/choice", nil, map[string]string{"members": "members", "verifier": "verifier"})
 	p["protocol"] = g.Plugin("protocol/composed", map[string]any{"network": network, "genesisTime": gt, "producer": hex.EncodeToString([]byte(member)), "stateCommitment": mf.StateCommitment}, map[string]string{"model": "model", "rule": "rule", "choice": "choice"})
 	// Signing is separate from verification: only the shard's own members
@@ -278,7 +278,7 @@ func NewProfile() *shard.Profile {
 			ModelAPI:         "api/http/account",
 			Ops:              "api/http/ops",
 			HTTP:             "api/http",
-			Empty:            "protocol/composed/poa/empty",
+			Placeholder:      "protocol/composed/poa/placeholder",
 			Node:             "node/default",
 			NeighborVerifier: "protocol/composed/poa/neighbor-verifier",
 			Neighbors:        "replication/neighbor",

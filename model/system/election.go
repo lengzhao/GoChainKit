@@ -15,7 +15,7 @@ import (
 )
 
 // On the local midpoint block the voting contract copies the live
-// ranking from the parent state. Every block, including an empty one, executes
+// ranking from the parent state. Every block, including a placeholder, executes
 // this step. The selected roster takes effect at the next term height.
 // The term schedule is independent of finality certificates.
 // Term snapshot outcomes.
@@ -156,7 +156,7 @@ func (e *Engine) lock(ctx context.Context, st store, n, h uint64) error {
 			return err
 		}
 		// The previous term's pending set was promoted at its first height.
-		// Only this contract writes the next roster, even on empty blocks.
+		// Only this contract writes the next roster, even on placeholder blocks.
 		if g.Pending != nil {
 			return fmt.Errorf("unexpected unactivated term at height %d", h)
 		}
@@ -196,7 +196,7 @@ func (e *Engine) duty(ctx context.Context, st store, b *shardcap.Block, h uint64
 		return nil // genesis set: neither rewards nor duty before the first governed term
 	}
 	member := b.Producer
-	if b.Empty || b.Layout != nil {
+	if b.Placeholder || b.Layout != nil {
 		member = []byte(ms[proposerIndex(h, b.View, len(ms))].ID)
 	}
 	if len(member) == 0 {
@@ -206,7 +206,7 @@ func (e *Engine) duty(ctx context.Context, st store, b *shardcap.Block, h uint64
 	if err != nil || !ok {
 		return err // members that are not candidates have no vault
 	}
-	if b.Empty {
+	if b.Placeholder {
 		_, err = e.SlashVault(ctx, st, c, assetcap.Ratio{Num: cfg.AbsencePPM, Den: 1_000_000})
 		return err
 	}

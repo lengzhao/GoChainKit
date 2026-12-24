@@ -327,10 +327,10 @@ func (g GraphScope) shardGraph(mf *Manifest, id uint64, member string, dir strin
 		"api":         g.Plugin(names.HTTP, map[string]any{"listen": ep.API}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model"}, "observer": "metrics"}),
 		"node":        g.Plugin(names.Node, map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api"}}),
 	}
-	if names.Empty != "" {
-		p["empty"] = g.Plugin(names.Empty, nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "importer", "importer", "rule", "rule"))
+	if names.Placeholder != "" {
+		p["placeholder"] = g.Plugin(names.Placeholder, nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "importer", "importer", "rule", "rule"))
 		node := p["node"].(map[string]any)["deps"].(map[string]any)
-		node["workers"] = append(node["workers"].([]string), g.Name("empty"))
+		node["workers"] = append(node["workers"].([]string), g.Name("placeholder"))
 	}
 	if err := g.profile.ConfigureChain(g, p, mf, s, member, dir); err != nil {
 		return nil, err
@@ -378,7 +378,7 @@ func (g GraphScope) neighborGraph(p map[string]any, plan *PlatformPlan, id uint6
 		}
 		raw := bytes.Clone(plan.genesis[nb].Neighbor)
 		ns, _ := mf.Shard(nb)
-		shards = append(shards, map[string]any{"layout": plan.layout(nb), "members": ns.Validators(), "genesis": raw, "emptyBlocks": names.Empty != ""})
+		shards = append(shards, map[string]any{"layout": plan.layout(nb), "members": ns.Validators(), "genesis": raw, "placeholderBlocks": names.Placeholder != ""})
 	}
 	protocolDeps["references"] = g.Name("neighbors")
 	vcfg, vdeps := map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "shards": shards}, m("verifier", "verifier")

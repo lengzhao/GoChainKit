@@ -24,7 +24,7 @@ Run 是单次调用的阻塞运行入口。共识与所有 worker 均受监督�
 
 停止使用独立 context，默认总预算 5 秒，可配置 shutdownTimeout。Stop 必须遵守该预算；错误会聚合上报。生命周期回调不在运行器内部锁中调用。账本由运行器拥有时，调用方不得同时手工启动或关闭它。
 
-默认开发配置在没有交易时仍产生空区块以验证链头推进。HTTP API 通过 api/query 与 api/http 插件提供交易受理和查询；API 必须同时加入 resources 与 workers，关闭请求后再释放账本。CLI 打印实际监听 URL，详见 [外部 API](api.md)。未配置 API 的自定义配置仍可运行，程序也可通过装配结果获取 Mempool 提交交易。单节点共识不提供拜占庭容错、分布式共识或生产安全保障。
+默认开发配置在没有交易时仍产生无交易块以验证链头推进。HTTP API 通过 api/query 与 api/http 插件提供交易受理和查询；API 必须同时加入 resources 与 workers，关闭请求后再释放账本。CLI 打印实际监听 URL，详见 [外部 API](api.md)。未配置 API 的自定义配置仍可运行，程序也可通过装配结果获取 Mempool 提交交易。单节点共识不提供拜占庭容错、分布式共识或生产安全保障。
 
 ```sh
 go run ./cmd/gochainkit --config presets/single.yaml --run-for 5s

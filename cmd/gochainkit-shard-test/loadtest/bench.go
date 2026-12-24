@@ -38,7 +38,7 @@ import (
 // BenchReport is the throughput result of `bench`: only transfers it signed
 // itself and found in finalized canonical blocks count. A transfer that fails
 // execution invalidates its whole block (model/account), so every included
-// transfer succeeded. Empty blocks and other transactions add nothing.
+// transfer succeeded. Blocks without transactions and other transactions add nothing.
 type BenchReport struct {
 	Platform    string          `json:"platformId"`
 	Shard       uint64          `json:"shard"`
@@ -62,16 +62,17 @@ type BenchReport struct {
 
 	// Finalized counts own transfers (deduplicated by ID) in finalized blocks
 	// of the window; TPS divides it by the window length.
-	Finalized      int     `json:"finalized"`
-	TPS            float64 `json:"finalizedTps"`
-	Blocks         int     `json:"blocks"`
-	EmptyBlocks    int     `json:"emptyBlocks"`
-	MaxBlockTxs    int     `json:"maxBlockTransactions"`
-	MeanBlockTxs   float64 `json:"meanBlockTransactions"`
-	Duplicates     int     `json:"duplicates"` // own IDs seen in more than one canonical block (must be 0)
-	ForeignTxs     int     `json:"foreignTransactions"`
-	FinalLatency   Dist    `json:"finalityLatencyMs"`  // submit → first head whose header finalizes the block
-	IncludeLatency Dist    `json:"inclusionLatencyMs"` // submit → block first seen as head
+	Finalized         int     `json:"finalized"`
+	TPS               float64 `json:"finalizedTps"`
+	Blocks            int     `json:"blocks"`
+	ZeroTxBlocks      int     `json:"zeroTxBlocks"`
+	PlaceholderBlocks int     `json:"placeholderBlocks"`
+	MaxBlockTxs       int     `json:"maxBlockTransactions"`
+	MeanBlockTxs      float64 `json:"meanBlockTransactions"`
+	Duplicates        int     `json:"duplicates"` // own IDs seen in more than one canonical block (must be 0)
+	ForeignTxs        int     `json:"foreignTransactions"`
+	FinalLatency      Dist    `json:"finalityLatencyMs"`  // submit → first head whose header finalizes the block
+	IncludeLatency    Dist    `json:"inclusionLatencyMs"` // submit → block first seen as head
 	// Backlog is own transfers submitted in the window and not finalized
 	// when the window closed; Unfinalized those still missing after settle.
 	Backlog       int      `json:"backlogAtWindowEnd"`
@@ -387,7 +388,7 @@ func runBench(ctx context.Context, args []string) error {
 		if env.Header.Height == 0 || at.Before(rep.Started) {
 			break
 		}
-		b := benchBlock{height: env.Header.Height, id: cur.ID, at: at}
+		b := benchBlock{placeholder: composed.IsPlaceholder(env), height: env.Header.Height, id: cur.ID, at: at}
 		for _, d := range env.Transactions {
 			var t account.Transaction
 			if wirecodec.Unmarshal(d, &t) != nil {
@@ -461,8 +462,11 @@ func runBench(ctx context.Context, args []string) error {
 		}
 		rep.Heights[1] = b.height
 		rep.Blocks++
+		if b.placeholder {
+			rep.PlaceholderBlocks++
+		}
 		if len(b.txs) == 0 {
-			rep.EmptyBlocks++
+			rep.ZeroTxBlocks++
 		}
 		rep.MaxBlockTxs = max(rep.MaxBlockTxs, len(b.txs))
 		sumTx += len(b.txs)
@@ -528,8 +532,8 @@ func runBench(ctx context.Context, args []string) error {
 	}
 	fmt.Printf("bench: shard %d, %d members, target %.0f/s with %d accounts, window %s (%d blocks, heights %d..%d)\n",
 		rep.Shard, rep.Members, rep.Rate, rep.Accounts, winEnd.Sub(winStart).Round(time.Second), rep.Blocks, rep.Heights[0], rep.Heights[1])
-	fmt.Printf("offered %.1f/s; finalized %d own transfers = %.1f TPS; blocks mean %.0f max %d tx, %d empty; duplicates %d\n",
-		rep.SubmitRate, rep.Finalized, rep.TPS, rep.MeanBlockTxs, rep.MaxBlockTxs, rep.EmptyBlocks, rep.Duplicates)
+	fmt.Printf("offered %.1f/s; finalized %d own transfers = %.1f TPS; blocks mean %.0f max %d tx, %d without transactions, %d placeholders; duplicates %d\n",
+		rep.SubmitRate, rep.Finalized, rep.TPS, rep.MeanBlockTxs, rep.MaxBlockTxs, rep.ZeroTxBlocks, rep.PlaceholderBlocks, rep.Duplicates)
 	fmt.Printf("latency ms: inclusion p50 %d p95 %d p99 %d; finality p50 %d p95 %d p99 %d max %d\n",
 		rep.IncludeLatency.P50, rep.IncludeLatency.P95, rep.IncludeLatency.P99, rep.FinalLatency.P50, rep.FinalLatency.P95, rep.FinalLatency.P99, rep.FinalLatency.Max)
 	fmt.Printf("backlog at window end %d, unfinalized after settle %d, submit errors %d, failure rate %.4f\n", rep.Backlog, rep.Unfinalized, rep.SubmitErrors, rep.FailureRate)
@@ -582,10 +586,11 @@ func benchParams(rate float64, accounts int, duration, warmup, settle time.Durat
 }
 
 type benchBlock struct {
-	height uint64
-	id     string
-	at     time.Time
-	txs    []string
+	placeholder bool
+	height      uint64
+	id          string
+	at          time.Time
+	txs         []string
 }
 
 // finalTimes maps the index of each final block of chain (ascending, one

@@ -444,7 +444,7 @@ func (p *probe) analyse(ctx context.Context, rep *Report, end uint64, maxMiss fl
 		exp, ok := rotation(p.sh.Members, b)
 		assigned[exp] = true
 		rep.Rotation.Checked++
-		if b.Empty {
+		if b.Placeholder {
 			rep.MissedDetails = append(rep.MissedDetails, MissedSlot{slot, exp})
 		} else if ok {
 			produced[exp] = true
@@ -733,5 +733,5 @@ func (p *probe) included(ctx context.Context, ids []string) int {
 // Rotation follows the fixed slot schedule. Producer is a big-endian index.
 func rotation(members []shard.Member, b nodeapi.Header) (string, bool) {
 	idx := poa.Proposer(b.Height, 0, len(members))
-	return members[idx].ID, (b.Empty && !b.Signed) || (!b.Empty && b.Signed && len(b.Producer) == 2 && int(binary.BigEndian.Uint16([]byte(b.Producer))) == idx)
+	return members[idx].ID, (b.Placeholder && !b.Signed) || (!b.Placeholder && b.Signed && len(b.Producer) == 2 && int(binary.BigEndian.Uint16([]byte(b.Producer))) == idx)
 }

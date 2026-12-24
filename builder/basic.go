@@ -20,14 +20,14 @@ type BasicConfig struct {
 	MaxTransactions int `json:"maxTransactions"`
 	// MaxSkips bounds how many deferred/rejected candidates one Build removes
 	// one at a time before it falls back to the prefix ahead of the failure, and
-	// after twice that many retries to an empty block. Each retry re-drafts and
+	// after twice that many retries to a block without transactions. Each retry re-drafts and
 	// re-executes the whole proposal, so unbounded retries let a pool full of
 	// never-executable transactions cost O(n^2) work per block. Zero selects 32.
 	MaxSkips int `json:"maxSkips"`
 	// MaxBuildTime bounds one Build (Go duration; empty: unbounded). Slot-based
 	// producers must seal inside their slot: once half the budget is spent
 	// validating candidates the proposal keeps the prefix validated so far, and
-	// a retry after the budget is spent proposes an empty block. Without it a
+	// a retry after the budget is spent proposes a block without transactions. Without it a
 	// backlog makes every producer overrun its slot and the chain stalls.
 	MaxBuildTime string `json:"maxBuildTime,omitempty"`
 }
@@ -195,7 +195,7 @@ func (b *builder) Build(ctx context.Context, head core.ID) (core.Block, core.Exe
 			return fail(err)
 		}
 		if block == nil || block.ID() == "" {
-			return fail(fmt.Errorf("empty block identity"))
+			return fail(fmt.Errorf("missing block identity"))
 		}
 		result.BlockID = block.ID()
 		validate := b.deps.Protocol.ValidateBlock

@@ -97,12 +97,12 @@ func newNeighborNet(t *testing.T) *neighborNet {
 // neighborSpec configures a neighborNet: K, the user's genesis balance on
 // each shard (the same address on both chains) and each chain's fee table.
 type neighborSpec struct {
-	empty    bool
-	compact  bool
-	full     bool
-	k        uint64
-	balances [2]uint64
-	fees     [2]account.FeeTable
+	placeholder bool
+	compact     bool
+	full        bool
+	k           uint64
+	balances    [2]uint64
+	fees        [2]account.FeeTable
 }
 
 // newNeighborNetWith builds two sharded account chains under the neighbor
@@ -119,7 +119,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		l := &shardcap.Layout{Platform: platform, Shard: s + 1, Delay: spec.k, PairMessages: 8, Chains: shardcap.Table([]uint64{0, 0}, []core.ID{core.ID(make([]byte, 32)), core.ID(make([]byte, 32))})}
 
 		c := newClusterSpec(t, 4, byte(s+1))
-		c.emptyBlocks = spec.empty
+		c.placeholderBlocks = spec.placeholder
 		c.network = account.ShardNetwork(platform[:], s+1)
 		var alloc []assetcap.Allocation
 		if b := spec.balances[s]; b != 0 {
@@ -136,7 +136,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 			t.Fatal(e)
 		}
 		members, _ := NewMembers(MembersConfig{Members: c.members})
-		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, EmptyBlocks: spec.empty}, Deps{Members: members, Verifier: &suite.Verifier{}})
+		rule, _ := New(Config{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot, PlaceholderBlocks: spec.placeholder}, Deps{Members: members, Verifier: &suite.Verifier{}})
 		choice, _ := NewChoice(ChoiceConfig{}, ChoiceDeps{Members: members, Verifier: &suite.Verifier{}})
 		p, e := composed.New(composed.Config{Network: c.network, GenesisTime: clusterGenesis, StateCommitment: "state-tree/v1", Shard: l}, engine, rule, choice)
 		if e != nil {
@@ -158,7 +158,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 	for s := range 2 {
 		o := 1 - s
 		v, e := NewNeighborVerifier(NeighborVerifierConfig{GenesisTime: clusterGenesis, SlotSeconds: clusterSlot,
-			Shards: []NeighborShard{{Layout: net.layouts[o], Members: net.shards[o].members, Genesis: raws[o], EmptyBlocks: spec.empty}}}, NeighborVerifierDeps{Verifier: &suite.Verifier{}})
+			Shards: []NeighborShard{{Layout: net.layouts[o], Members: net.shards[o].members, Genesis: raws[o], PlaceholderBlocks: spec.placeholder}}}, NeighborVerifierDeps{Verifier: &suite.Verifier{}})
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -448,8 +448,8 @@ func (n *neighborNet) verified(h uint64) (shardcap.NeighborHeader, []byte) {
 }
 
 // Missed slots are filled without votes and referenced by the neighbor after K slots.
-func TestNeighborEmptyAndRecovery(t *testing.T) {
-	n := newNeighborNetWith(t, neighborSpec{k: nbrK, empty: true, balances: [2]uint64{1_000_000, 0}})
+func TestNeighborPlaceholderAndRecovery(t *testing.T) {
+	n := newNeighborNetWith(t, neighborSpec{k: nbrK, placeholder: true, balances: [2]uint64{1_000_000, 0}})
 	ctx := n.ctx
 	for range 4 {
 		n.step()
@@ -466,16 +466,16 @@ func TestNeighborEmptyAndRecovery(t *testing.T) {
 		n.step()
 	}
 	fill := n.shards[0].block(s0.nodes[0], n.atHeight(0, h0.Header.Height+1))
-	if !composed.IsEmpty(fill) || len(fill.Header.Timeout) != 0 || len(fill.Transactions) != 0 {
-		t.Fatalf("height %d not filled with an empty block: view %d", fill.Header.Height, fill.Header.View)
+	if !composed.IsPlaceholder(fill) || len(fill.Header.Timeout) != 0 || len(fill.Transactions) != 0 {
+		t.Fatalf("height %d not filled with a placeholder block: view %d", fill.Header.Height, fill.Header.View)
 	}
 	hf := fill.Header.Height
-	// Verify the unsigned empty block and its signed successor.
+	// Verify the unsigned placeholder block and its signed successor.
 	parent, _ := n.verified(hf - 1)
 	raw, _ := clusterServing{s0}.Block(ctx, fill.ID())
 	fh, e := n.vs[1].Verify(ctx, 1, raw, parent)
 	if e != nil || fh.Score.View != fill.Header.View {
-		t.Fatalf("empty block rejected: %v", e)
+		t.Fatalf("placeholder block rejected: %v", e)
 	}
 	nextRaw, _ := clusterServing{s0}.Block(ctx, n.atHeight(0, hf+1))
 	if _, e = n.vs[1].Verify(ctx, 1, nextRaw, fh); e != nil {
@@ -505,7 +505,7 @@ func TestNeighborEmptyAndRecovery(t *testing.T) {
 		n.step()
 	}
 	if s0.head(s0.online()).Header.Height <= h0.Header.Height {
-		t.Fatal("empty slots stalled")
+		t.Fatal("placeholder slots stalled")
 	}
 	for _, m := range s1.nodes {
 		m.voter.mu.Lock()

@@ -69,7 +69,7 @@ func (c *Coordinator) acquire(ctx context.Context) error {
 func (c *Coordinator) release() { <-c.gate }
 func (c *Coordinator) freeze(ctx context.Context, b core.Block) (core.Block, error) {
 	if b == nil || b.ID() == "" {
-		return nil, fmt.Errorf("empty block")
+		return nil, fmt.Errorf("missing block or block ID")
 	}
 	data, err := c.deps.Protocol.EncodeBlock(b)
 	if err != nil {

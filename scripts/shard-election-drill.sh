@@ -15,7 +15,7 @@
 #      its vote at once, redemption fails before one full term and pays the
 #      then net value after;
 #   5. term 1 starts on the boundary; producers' vaults gain rewards;
-#   6. one elected member is stopped: its slots become empty blocks, its
+#   6. one elected member is stopped: its slots become placeholder blocks, its
 #      each missed slot reduces the whole vault balance;
 #   7. term 2, ranked by effective stake, replaces the absent member;
 #      the network keeps finalizing with the new set;

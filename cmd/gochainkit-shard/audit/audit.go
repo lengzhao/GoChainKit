@@ -6,7 +6,7 @@ package audit
 //   - every canonical block's position: the member set its consensus field
 //     names (genesis set, or the set announced at the first block of a new
 //     set), the scheduled producer, and the producer's seal verified with
-//     that set's key; empty blocks carry no producer or seal;
+//     that set's key; placeholder blocks carry no producer or seal;
 //   - confirmation depth derived from ordinary producer signatures;
 //   - agreement of all members' canonical chains up to the lowest finalized
 //     height;
@@ -165,28 +165,28 @@ func (a *auditDB) receipts(h uint64) ([]core.Receipt, error) {
 // Block audit.
 
 type setInfo struct {
-	announced [32]byte
-	ID        string   `json:"id"`
-	Members   []string `json:"members"`
-	From      uint64   `json:"from"` // first height signed by this set
-	Normal    int      `json:"normalBlocks"`
-	Empty     int      `json:"emptyBlocks"`
+	announced   [32]byte
+	ID          string   `json:"id"`
+	Members     []string `json:"members"`
+	From        uint64   `json:"from"` // first height signed by this set
+	Normal      int      `json:"normalBlocks"`
+	Placeholder int      `json:"placeholderBlocks"`
 	// Term and Keys come from the term snapshot in state.
-	// EmptyBy counts empty blocks by the member the schedule assigned.
-	EmptyBy map[string]int `json:"emptyBy,omitempty"`
-	Term    string         `json:"term,omitempty"`
-	Keys    []string       `json:"keys,omitempty"`
+	// PlaceholderBy counts placeholder blocks by the member the schedule assigned.
+	PlaceholderBy map[string]int `json:"placeholderBy,omitempty"`
+	Term          string         `json:"term,omitempty"`
+	Keys          []string       `json:"keys,omitempty"`
 }
 
 type blockRow struct {
-	Height    uint64 `json:"height"`
-	ID        string `json:"id"`
-	Set       string `json:"set"`
-	Announce  bool   `json:"announce,omitempty"`
-	Producer  string `json:"producer"`
-	Empty     bool   `json:"empty,omitempty"`
-	Seal      string `json:"seal"`
-	Finalized uint64 `json:"finalized"`
+	Height      uint64 `json:"height"`
+	ID          string `json:"id"`
+	Set         string `json:"set"`
+	Announce    bool   `json:"announce,omitempty"`
+	Producer    string `json:"producer"`
+	Placeholder bool   `json:"placeholder,omitempty"`
+	Seal        string `json:"seal"`
+	Finalized   uint64 `json:"finalized"`
 }
 
 type chainAudit struct {
@@ -259,16 +259,16 @@ func auditChain(ctx context.Context, genesis []valcap.Member, ids []core.ID, blo
 		if c.Height != uint64(h) {
 			return fail("consensus height %d", c.Height)
 		}
-		if composed.IsEmpty(b) {
+		if composed.IsPlaceholder(b) {
 			if len(b.Proof) != 0 {
-				return fail("empty block carries a seal")
+				return fail("placeholder block carries a seal")
 			}
-			row.Empty, row.Seal, row.Producer = true, "none (empty)", "-"
-			si.Empty++
-			if si.EmptyBy == nil {
-				si.EmptyBy = map[string]int{}
+			row.Placeholder, row.Seal, row.Producer = true, "none (placeholder)", "-"
+			si.Placeholder++
+			if si.PlaceholderBy == nil {
+				si.PlaceholderBy = map[string]int{}
 			}
-			si.EmptyBy[string(ms[poa.Proposer(uint64(h), c.View, len(ms))].ID)]++
+			si.PlaceholderBy[string(ms[poa.Proposer(uint64(h), c.View, len(ms))].ID)]++
 		} else {
 			m := ms[poa.Proposer(uint64(h), c.View, len(ms))]
 			if len(b.Header.Producer) != 2 || int(binary.BigEndian.Uint16(b.Header.Producer)) != poa.Proposer(uint64(h), 0, len(ms)) {
@@ -323,7 +323,7 @@ type restartAudit struct {
 	PreFinalID    string   `json:"preRestartFinalizedId"`
 	PostFinalized uint64   `json:"postRestartFinalized"`
 	PostFinalID   string   `json:"postRestartFinalizedId"`
-	Gap           []uint64 `json:"emptyRunAfterRestart"` // heights of the outage's empty blocks
+	Gap           []uint64 `json:"placeholderRunAfterRestart"` // heights of the outage's placeholder blocks
 	SameOnMembers []string `json:"preFinalizedCanonicalOn"`
 }
 
@@ -339,7 +339,7 @@ func auditRestart(a *chainAudit, ids []core.ID, blocks []composed.Envelope, pre 
 	for h := pre + 1; h < uint64(len(blocks)); h++ {
 		b := blocks[h]
 		if b.Header.Timestamp <= after {
-			if composed.IsEmpty(b) {
+			if composed.IsPlaceholder(b) {
 				r.Gap = append(r.Gap, h)
 			}
 			continue
@@ -487,7 +487,7 @@ func auditNegatives(ctx context.Context, genesis []valcap.Member, ids []core.ID,
 	}
 	// 1. A normal block of an elected set loses its seal.
 	for h := len(blocks) - 1; h > 0; h-- {
-		if !composed.IsEmpty(blocks[h]) {
+		if !composed.IsPlaceholder(blocks[h]) {
 			bs := clone()
 			bs[h].Proof = nil
 			_, e := auditChain(ctx, genesis, ids, bs)

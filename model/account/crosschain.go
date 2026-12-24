@@ -31,7 +31,7 @@ import (
 //     sending transaction, so no message is ever truncated at the target.
 //     Targets reject a source block whose list exceeds either limit.
 //   - Execution: the target consumes every inbound message of a block before
-//     its own transactions, empty blocks included, in list order. A call runs
+//     its own transactions, placeholder blocks included, in list order. A call runs
 //     on the contract at Call.Contract with Gas as its budget, caller
 //     capcontract.CrossChainCaller(origin) and no fee; the source paid for it.
 //     A failure (revert, out of gas, missing contract, no runtime) rolls back

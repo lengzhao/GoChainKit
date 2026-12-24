@@ -123,7 +123,7 @@ func local(shard uint64, nonce, amount, fee uint64, to assetcap.Address) account
 }
 
 // K=30: Alice (one key, one address on both chains: 100 on A, 7 on B) sends
-// 30 to herself from A100. B129 has not credited it, the empty block B130
+// 30 to herself from A100. B129 has not credited it, the placeholder block B130
 // credits all of it, B131 does not credit it again. A's nonce alone moves;
 // fees are each chain's own and charged only by the sender's chain.
 func TestNeighborCreditAfterK(t *testing.T) {
@@ -188,7 +188,7 @@ func TestNeighborCreditAfterK(t *testing.T) {
 	}
 	b130 := n.shards[1].block(n.shards[1].nodes[0], n.atHeight(1, 130))
 	if len(b130.Transactions) != 0 {
-		t.Fatalf("B130 carries %d transactions, want an empty block", len(b130.Transactions))
+		t.Fatalf("B130 carries %d transactions, want a placeholder block", len(b130.Transactions))
 	}
 	// Each chain charged its own fees once: A 2+2, B 5+5.
 	if f := n.supply(0, n.atHeight(0, 150)); f.Burned != assetcap.Units(4) || f.Out != assetcap.Units(50) || f.In != assetcap.Units(1) {

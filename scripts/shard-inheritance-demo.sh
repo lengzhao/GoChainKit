@@ -66,7 +66,7 @@ for h in range(2*k+1,10):
         signed.append(h)
         assert b['Header']['Committee']==snapshot['Header']['Committee']
 assert signed and signed[0]==2*k+1, ('first signature',signed)
-print('verified',parent,'->',child,'activation',start,'genesis H-K, empty heights 1..4, signed heights',signed,flush=True)
+print('verified',parent,'->',child,'activation',start,'genesis H-K, placeholder heights 1..4, signed heights',signed,flush=True)
 PY
  "$dir/bin/gochainkit-shard" expand --network "$dir/net/network.json"
 done

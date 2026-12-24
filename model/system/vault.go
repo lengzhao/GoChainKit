@@ -26,7 +26,7 @@ import (
 //
 // A neighbor shard's account votes by sending currency: "Delegate" with a
 // destination debits the source and emits a ReceiveStake envelope. The target mints
-// shares at the net value when it executes the message (empty blocks
+// shares at the net value when it executes the message (placeholder blocks
 // included); when that fails (unknown or resigned candidate, zero shares,
 // overflow) the principal is credited to the voter's balance on the target.
 // Either way the result is kept under the message ID.

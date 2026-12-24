@@ -108,13 +108,13 @@ func TestNeighborCreditsBeforeTransactions(t *testing.T) {
 	if f, _ := ReadSupply(ctx, state); f.In != assetcap.Units(9) || f.Burned != assetcap.Units(1) {
 		t.Fatalf("supply %+v", f)
 	}
-	// An empty block credits all the same.
+	// A placeholder block credits all the same.
 	tr, err = e.ExecuteInContext(ctx, genesisOf(t, e), nil, env.with(credit(1, 2, 1, addr, 8)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if a, _ := ReadAccount(ctx, modeltest.Reader(tr.Writes), addr); a.Balance != assetcap.Units(11) || a.Nonce != 0 {
-		t.Fatalf("empty block credit %+v", a)
+		t.Fatalf("placeholder block credit %+v", a)
 	}
 	// A message for another shard cannot be credited here.
 	if _, err = e.ExecuteInContext(ctx, genesisOf(t, e), nil, env.with(credit(1, 5, 1, addr, 8))); err == nil {

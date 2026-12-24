@@ -173,7 +173,7 @@ func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 	}
 	for _, v := range chain[stop:] {
 		h := v.Header.Height
-		if composed.IsEmpty(v) {
+		if composed.IsPlaceholder(v) {
 			continue
 		}
 		if h < activation {
@@ -221,10 +221,10 @@ func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 	}
 	g.steps(6)
 	for _, v := range c.canonical(originals[0])[activation-1:] {
-		if !composed.IsEmpty(v) && !validProducer(v.Header) {
+		if !composed.IsPlaceholder(v) && !validProducer(v.Header) {
 			t.Fatalf("old member signed %d", v.Header.Height)
 		}
-		if keepIDs && !composed.IsEmpty(v) {
+		if keepIDs && !composed.IsPlaceholder(v) {
 			idx := int(binary.BigEndian.Uint16(v.Header.Producer))
 			if bytes.Equal(set[idx].Key.Bytes, c.members[idx].Key.Bytes) {
 				t.Fatal("key not switched")

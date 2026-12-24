@@ -112,7 +112,7 @@ tx.Allowance = createFee
 return tx.Sign(ctx, signer, rootChainID)
 ```
 
-这里的最后一步只签名。完整提交路径见[建片命令](../../cmd/gochainkit-shard/platform/create.go)。根片合约从 5 推导父片 2 和右侧方向。登记块达到普通签名确认门槛后，[节点扩片器](../../shard/expander.go)采纳注册表。公示期满后指令逐跳传递，子片以 [2K 个空块](root-management.md) 启动并继承父片名单。已有链的签名域不变。
+这里的最后一步只签名。完整提交路径见[建片命令](../../cmd/gochainkit-shard/platform/create.go)。根片合约从 5 推导父片 2 和右侧方向。登记块达到普通签名确认门槛后，[节点扩片器](../../shard/expander.go)采纳注册表。公示期满后指令逐跳传递，子片以 [2K 个占位块](root-management.md) 启动并继承父片名单。已有链的签名域不变。
 
 ## 治理与查询
 

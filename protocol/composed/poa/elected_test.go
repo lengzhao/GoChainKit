@@ -72,7 +72,7 @@ func TestElectedSignerFollowsRoster(t *testing.T) {
 	roster := termRoster{a: a, n: n, start: 10, stop: 20}
 	now := int64(g)
 	clock := func() time.Time { return time.Unix(now, 0) }
-	rule, e := New(Config{GenesisTime: g, SlotSeconds: slot, EmptyBlocks: true, Clock: clock}, Deps{Members: roster, Verifier: &suite.Verifier{}})
+	rule, e := New(Config{GenesisTime: g, SlotSeconds: slot, PlaceholderBlocks: true, Clock: clock}, Deps{Members: roster, Verifier: &suite.Verifier{}})
 	if e != nil {
 		t.Fatal(e)
 	}

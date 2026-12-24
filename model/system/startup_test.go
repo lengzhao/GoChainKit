@@ -23,7 +23,7 @@ func TestInstallInheritedRosterOnce(t *testing.T) {
 	if err := e.BeginBlock(ctx, st, b); err == nil {
 		t.Fatal("normal startup block accepted")
 	}
-	b.Empty = true
+	b.Placeholder = true
 	for b.Slot = 51; b.Slot < 54; b.Slot++ {
 		if err := e.BeginBlock(ctx, st, b); err != nil || len(st) != 0 {
 			t.Fatalf("early roster/duty: %v %v", err, st)
@@ -41,7 +41,7 @@ func TestInstallInheritedRosterOnce(t *testing.T) {
 	if err := e.BeginBlock(ctx, st, b); err != nil {
 		t.Fatal(err)
 	}
-	b.Empty = false
+	b.Placeholder = false
 	b.Slot++
 	b.ParentSnapshot = nil
 	if err := e.BeginBlock(ctx, st, b); err != nil {
@@ -55,7 +55,7 @@ func TestInstallInheritedRosterOnce(t *testing.T) {
 func TestLaunchBindsRegistrationAndEveryUpstreamBlock(t *testing.T) {
 	ctx := context.Background()
 	l := &shard.Layout{Shard: 1, Delay: 3, Chains: map[uint64]shard.Chain{1: {}, 3: {}, 7: {}, 15: {Activation: 80}}}
-	b := &shard.Block{Layout: l, Slot: 74, Empty: true}
+	b := &shard.Block{Layout: l, Slot: 74, Placeholder: true}
 	e := New(&ShardConfig{ID: 1, Management: &Management{PublicitySlots: 50}}, nil)
 	st := vaultTestStore{lockStore: lockStore{}}
 	key := "shard/launch/" + string(binary.BigEndian.AppendUint64(nil, 15))

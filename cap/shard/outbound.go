@@ -349,13 +349,13 @@ type Block struct {
 	Inputs         []PreparedMessage
 	ParentSnapshot []byte
 	ParentRef      core.ID
-	// Producer is the member ID that signed the block, nil for an empty
-	// block (Empty) and for drafts that are not built yet; View is the
+	// Producer is the member ID that signed the block, nil for a placeholder
+	// block (Placeholder) and for drafts that are not built yet; View is the
 	// header's view. Elections reward producers and count the slots an
-	// empty block took from the scheduled member (validator-election.md §5).
-	Producer []byte
-	View     uint64
-	Empty    bool
+	// placeholder block took from the scheduled member (validator-election.md §5).
+	Producer    []byte
+	View        uint64
+	Placeholder bool `json:"Placeholder"`
 }
 
 // BlockContext is implemented by execution contexts of sharded blocks. Models

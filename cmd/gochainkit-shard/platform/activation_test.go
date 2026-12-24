@@ -275,7 +275,7 @@ func TestDynamicTopologyConsumers(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	rule, e := poa.New(poa.Config{GenesisTime: f.mf.GenesisTime, SlotSeconds: f.mf.SlotSeconds, EmptyBlocks: true}, poa.Deps{Members: members, Verifier: &gcked.Verifier{}})
+	rule, e := poa.New(poa.Config{GenesisTime: f.mf.GenesisTime, SlotSeconds: f.mf.SlotSeconds, PlaceholderBlocks: true}, poa.Deps{Members: members, Verifier: &gcked.Verifier{}})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -305,7 +305,7 @@ func TestDynamicTopologyConsumers(t *testing.T) {
 	}
 	s1, _ := f.mf.Shard(1)
 	v, e := poa.NewNeighborVerifier(poa.NeighborVerifierConfig{GenesisTime: f.mf.GenesisTime, SlotSeconds: f.mf.SlotSeconds, Self: l3,
-		Shards: []poa.NeighborShard{{Layout: layouts[1], Members: s1.Validators(), Genesis: raws[1], EmptyBlocks: true}}},
+		Shards: []poa.NeighborShard{{Layout: layouts[1], Members: s1.Validators(), Genesis: raws[1], PlaceholderBlocks: true}}},
 		poa.NeighborVerifierDeps{Verifier: &gcked.Verifier{}, Topology: topo})
 	if e != nil {
 		t.Fatal(e)

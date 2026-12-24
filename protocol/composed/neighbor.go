@@ -107,7 +107,7 @@ func (p *Protocol) BranchShard() uint64 {
 }
 
 // BranchReferences uses signed header fields, including a dynamic genesis
-// anchor. Empty blocks and blocks with no outgoing messages still bind peers.
+// anchor. Placeholder blocks and blocks with no outgoing messages still bind peers.
 func (p *Protocol) BranchReferences(b core.Block) ([]chaincap.BranchReference, error) {
 	source, ok := b.(*block)
 	if !ok || source == nil {

@@ -26,8 +26,8 @@ type NeighborShard struct {
 	// Genesis is composed.EncodeNeighbor of the neighbor's genesis block,
 	// whose ID must equal Layout.Genesis(Layout.Shard).
 	Genesis []byte `json:"genesis"`
-	// EmptyBlocks matches the neighbor's poa.Config.EmptyBlocks.
-	EmptyBlocks bool `json:"emptyBlocks,omitempty"`
+	// PlaceholderBlocks matches the neighbor's poa.Config.PlaceholderBlocks.
+	PlaceholderBlocks bool `json:"placeholderBlocks,omitempty"`
 }
 
 // NeighborVerifierConfig carries the platform-wide PoA rule parameters;
@@ -158,7 +158,7 @@ func (v *NeighborVerifier) addSpecs(snapshot *shardcap.TopologySnapshot, added [
 		}
 		l := v.cfg.Self.WithSnapshot(snapshot)
 		l.Shard = sp.ID
-		if e := v.add(NeighborShard{Layout: l, Members: sp.Members, Genesis: sp.Genesis, EmptyBlocks: true}); e != nil {
+		if e := v.add(NeighborShard{Layout: l, Members: sp.Members, Genesis: sp.Genesis, PlaceholderBlocks: true}); e != nil {
 			return fmt.Errorf("neighbor verifier: adopting shard %d: %w", sp.ID, e)
 		}
 	}
@@ -203,7 +203,7 @@ func (v *NeighborVerifier) add(s NeighborShard) error {
 	if s.Layout.Start(s.Layout.Shard) > 0 {
 		startup = 2 * s.Layout.Delay
 	}
-	rule, e := New(Config{Startup: startup, GenesisTime: c.GenesisTime + int64(off), SlotSeconds: c.SlotSeconds, EmptyBlocks: s.EmptyBlocks}, Deps{Members: members, Verifier: v.verifier})
+	rule, e := New(Config{Startup: startup, GenesisTime: c.GenesisTime + int64(off), SlotSeconds: c.SlotSeconds, PlaceholderBlocks: s.PlaceholderBlocks}, Deps{Members: members, Verifier: v.verifier})
 	if e != nil {
 		return e
 	}
@@ -234,13 +234,13 @@ func (v *NeighborVerifier) shard(id uint64) (*neighborShard, error) {
 // parent's signed-block count forward; set signs env and,
 // unless replaced by an announcement, the next block.
 func (n *neighborShard) header(env composed.Envelope, raw []byte, parent shardcap.NeighborHeader, set []valcap.Member) (shardcap.NeighborHeader, error) {
-	empty := composed.IsEmpty(env)
+	placeholder := composed.IsPlaceholder(env)
 	signed := parent.Score.Signed
-	if env.Header.Height > 0 && !empty {
+	if env.Header.Height > 0 && !placeholder {
 		signed++
 	}
 	h := shardcap.NeighborHeader{
-		Shard: n.layout.Shard, ID: env.ID(), Parent: core.ID(string(env.Header.Parent)), Height: env.Header.Height, Empty: empty,
+		Shard: n.layout.Shard, ID: env.ID(), Parent: core.ID(string(env.Header.Parent)), Height: env.Header.Height, Placeholder: placeholder,
 		Members: shardcap.AppendMembers(nil, set),
 		Score:   shardcap.NeighborScore{View: env.Header.View, Height: env.Header.Height, Signed: signed},
 		Live:    map[uint64]bool{}, Refs: map[uint64]core.ID{}, Raw: bytes.Clone(raw),

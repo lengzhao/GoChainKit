@@ -35,13 +35,13 @@ type ModesReport struct {
 
 // ShardModes compares one shard at one height across every node executing it.
 type ShardModes struct {
-	ID        uint64         `json:"id"`
-	Height    uint64         `json:"height"`
-	Block     string         `json:"block"`
-	StateRoot string         `json:"stateRoot"`
-	Sources   []ModeSource   `json:"sources"`
-	Producers map[string]int `json:"producers"` // blocks 1..Height by producer
-	Empty     int            `json:"empty"`     // deterministic empty blocks (no producer, no signature)
+	ID          uint64         `json:"id"`
+	Height      uint64         `json:"height"`
+	Block       string         `json:"block"`
+	StateRoot   string         `json:"stateRoot"`
+	Sources     []ModeSource   `json:"sources"`
+	Producers   map[string]int `json:"producers"`   // blocks 1..Height by producer
+	Placeholder int            `json:"placeholder"` // deterministic placeholder blocks (no producer, no signature)
 }
 
 // ModeSource is one node's view of the shard.
@@ -253,8 +253,8 @@ func (d *modes) compare(ctx context.Context, j uint64) {
 		if members[h.Producer] {
 			sm.Producers[d.mf.Shards[j-1].Members[binary.BigEndian.Uint16([]byte(h.Producer))].ID]++
 		}
-		if h.Empty {
-			sm.Empty++
+		if h.Placeholder {
+			sm.Placeholder++
 		}
 		if signerProblem(h, members) != "" {
 			bad++
@@ -263,18 +263,18 @@ func (d *modes) compare(ctx context.Context, j uint64) {
 	}
 	// Over the API this checks the authorized list and the presence of a
 	// proof; `audit` verifies the proofs offline.
-	d.check(fmt.Sprintf("shard %d signers", j), e == nil && bad == 0, "%d blocks, producers %v, unsigned empty %d, unlisted or unproven %d (%v)", height, sm.Producers, sm.Empty, bad, e)
+	d.check(fmt.Sprintf("shard %d signers", j), e == nil && bad == 0, "%d blocks, producers %v, unsigned placeholders %d, unlisted or unproven %d (%v)", height, sm.Producers, sm.Placeholder, bad, e)
 	d.rep.Shards = append(d.rep.Shards, sm)
 }
 
 // signerProblem judges one header against its shard's authorized members: an
-// empty block (every node derives it) must carry no proof; any other block
+// placeholder block (every node derives it) must carry no proof; any other block
 // must name an authorized producer and carry a proof.
 func signerProblem(h nodeapi.Header, members map[string]bool) string {
 	switch {
-	case h.Empty && h.Signed:
-		return "empty block carries a proof"
-	case h.Empty:
+	case h.Placeholder && h.Signed:
+		return "placeholder block carries a proof"
+	case h.Placeholder:
 		return ""
 	case !members[h.Producer]:
 		return fmt.Sprintf("producer %q not authorized", h.Producer)
