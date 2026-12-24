@@ -184,7 +184,12 @@ func (v *NeighborVerifier) add(s NeighborShard) error {
 	if s.FixedMembers {
 		members, e = NewMembers(MembersConfig{Members: s.Members})
 	} else {
-		members, e = NewGoverned(GovernedConfig{Members: s.Members})
+		var governed *Governed
+		governed, e = NewGoverned(GovernedConfig{Members: s.Members})
+		if e == nil {
+			governed.headerOnly = true
+			members = governed
+		}
 	}
 	if e != nil {
 		return e
@@ -363,7 +368,7 @@ func (n *neighborShard) set(parent shardcap.NeighborHeader, h composed.Header) (
 	}
 	set := n.members
 	if len(parent.Members) != 0 {
-		ms, rest, e := shardcap.ReadMembers(parent.Members)
+		ms, rest, e := shardcap.ReadCommittee(parent.Members)
 		if e != nil || len(rest) != 0 {
 			return nil, fmt.Errorf("parent header member set: %v", e)
 		}

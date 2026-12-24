@@ -17,7 +17,10 @@ import (
 	"github.com/lengzhao/pluginkit"
 )
 
-const version = "c1/v1/21/15/24/240"
+const (
+	version   = "c1/v1/21/15/24/240"
+	termSlots = 240
+)
 
 type BaseChoice interface {
 	composed.Choice
@@ -113,7 +116,41 @@ func (v *verifier) CommitteeAt(ctx context.Context, anchor core.Block) (*Committ
 	if err != nil {
 		return nil, err
 	}
-	return NewCommittee(Checkpoint{Version: version, Platform: v.platform, Shard: v.shard, Chain: v.binding, Term: (f + 1) / 240, F: f, Anchor: anchor.ID(), H: h}, set, v.deps.Verifier)
+	term := (f + 1) / termSlots
+	first := uint64(0)
+	if term > 0 {
+		first = term*termSlots - 1
+	}
+	// A misaligned election schedule must not silently replace voters in
+	// the middle of a term. Compare the actual ordered IDs and keys, not
+	// anchor-specific metadata. Batch and KV supply the execution view.
+	if l, ok := composed.History(ctx).(interface {
+		core.ChainStore
+		AncestorAt(context.Context, core.ID, uint64) (core.ID, error)
+	}); ok && f != first {
+		id, err := l.AncestorAt(ctx, anchor.ID(), first)
+		if err != nil {
+			return nil, err
+		}
+		start, err := l.Block(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		initial, err := v.deps.Members.Members(ctx, start)
+		if err != nil {
+			return nil, err
+		}
+		if initial.Anchor != id || shard.SetID(initial.Members) != shard.SetID(set.Members) {
+			return nil, errors.New("C1 committee changed within a term")
+		}
+	}
+	return NewCommittee(Checkpoint{Version: version, Platform: v.platform, Shard: v.shard, Chain: v.binding, Term: term, F: f, Anchor: anchor.ID(), H: h}, set, v.deps.Verifier)
+}
+
+// VerifyDecisionAt resolves authority from the same ledger being verified,
+// even during cold start and offline snapshot verification.
+func (v *verifier) VerifyDecisionAt(ctx context.Context, l core.LedgerReader, anchor core.Block, d chain.Decision) error {
+	return v.VerifyDecision(composed.WithHistory(ctx, l), anchor, d)
 }
 
 func (v *verifier) VerifyDecision(ctx context.Context, anchor core.Block, d chain.Decision) error {
@@ -121,20 +158,25 @@ func (v *verifier) VerifyDecision(ctx context.Context, anchor core.Block, d chai
 	if err != nil {
 		return err
 	}
-	if d.From.ID != anchor.ID() || d.From.Height != c.point.F || d.To.Height != c.point.H {
-		return errors.New("unexpected C1 decision boundary")
+	_, err = c.decisionProof(ctx, d)
+	return err
+}
+
+func (c *Committee) decisionProof(ctx context.Context, d chain.Decision) (Proof, error) {
+	if !c.point.matchesDecision(d, d.To.ID) {
+		return nil, errors.New("unexpected C1 decision boundary")
 	}
 	var proof Proof
-	if err = wirecodec.Unmarshal(d.Proof, &proof); err != nil {
-		return err
+	if err := wirecodec.Unmarshal(d.Proof, &proof); err != nil {
+		return nil, err
 	}
-	if err = c.VerifyProof(ctx, proof); err != nil {
-		return err
+	if err := c.VerifyProof(ctx, proof); err != nil {
+		return nil, err
 	}
 	if proof[0].Phase != Precommit || proof[0].Value != d.To.ID {
-		return errors.New("wrong C1 decision proof")
+		return nil, errors.New("wrong C1 decision proof")
 	}
-	return nil
+	return proof, nil
 }
 
 func (v *verifier) SlotEnd(h uint64) (int64, error) {
@@ -149,7 +191,7 @@ func (v *verifier) VerifySegment(ctx context.Context, l core.LedgerReader, d cha
 	if err != nil {
 		return err
 	}
-	c, err := v.CommitteeAt(ctx, anchor)
+	c, err := v.CommitteeAt(composed.WithHistory(ctx, l), anchor)
 	if err != nil {
 		return err
 	}

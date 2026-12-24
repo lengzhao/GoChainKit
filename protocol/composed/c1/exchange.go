@@ -20,6 +20,8 @@ const (
 )
 
 type query struct {
+	Height   uint64 `cbor:",omitempty"` // historical block height
+	H        uint64 `cbor:",omitempty"` // explicit historical checkpoint, zero for live exchange
 	Instance [32]byte
 	Offset   uint64
 	Block    core.ID // empty requests a page of original votes
@@ -74,7 +76,13 @@ func (r *Reactor) readFailure(err error) error {
 // a journal or group lock while waiting on another node.
 func (r *Reactor) serve(ctx context.Context, from string, raw []byte) ([]byte, error) {
 	var q query
-	if from == "" || len(raw) > 256 || wirecodec.Unmarshal(raw, &q) != nil || q.Instance != r.batch.journal.committee.id {
+	if from == "" || len(raw) > 256 || wirecodec.Unmarshal(raw, &q) != nil {
+		return nil, core.ErrConflict
+	}
+	if q.H != 0 {
+		return r.serveArchive(ctx, q)
+	}
+	if q.Height != 0 || q.Instance != r.batch.journal.committee.id {
 		return nil, core.ErrConflict
 	}
 	if q.Block == "" {
@@ -121,6 +129,17 @@ func (r *Reactor) request(ctx context.Context, peer string, q query) ([]byte, er
 		return nil, err
 	}
 	return r.deps.Router.Request(ctx, peer, route, raw)
+}
+
+// Preserve the live v1 query. A peer that has moved on may still have the
+// installed proof and canonical blocks. A stale live cursor never applies
+// to an archived proof.
+func (r *Reactor) syncRequest(ctx context.Context, peer string, q query, height uint64) ([]byte, error) {
+	reply, err := r.request(ctx, peer, q)
+	if err == nil || ctx.Err() != nil || core.PureCancellation(err) || deliveryFailure(err) || replication.OnlyMissing(err) {
+		return reply, err
+	}
+	return r.request(ctx, peer, query{H: r.batch.Checkpoint().H, Height: height, Block: q.Block})
 }
 
 func relayable(v Vote) bool {
@@ -171,7 +190,7 @@ func (r *Reactor) receive(ctx context.Context, p page) error {
 // Each sweep retries missing histories independently of the vote cursor.
 // Revisit all original votes after reaching the tail (including mixed quorums).
 func (r *Reactor) syncPeer(ctx context.Context, peer string, offset uint64) (uint64, error) {
-	raw, err := r.request(ctx, peer, query{Offset: offset})
+	raw, err := r.syncRequest(ctx, peer, query{Offset: offset}, 0)
 	var p page
 	if err != nil || len(raw) > maxPage || wirecodec.Unmarshal(raw, &p) != nil || p.Instance != r.batch.journal.committee.id || len(p.Votes) > pageSize {
 		return offset, ctx.Err()
@@ -270,7 +289,7 @@ func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bo
 		} else if !replication.OnlyMissing(err) {
 			return localFailure(err)
 		}
-		raw, err := r.request(ctx, peer, query{Block: id})
+		raw, err := r.syncRequest(ctx, peer, query{Block: id}, height)
 		if err != nil {
 			return ctx.Err()
 		}

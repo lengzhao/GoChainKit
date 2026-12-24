@@ -42,6 +42,7 @@ type BatchDeps struct {
 	Ledger   BatchLedger
 	Importer Installer
 	Signer   signer.Signer
+	Observer bool // explicit non-signing catch-up, with a separate journal
 	DB       storage.Database
 	Clock    func() time.Time
 	Skew     time.Duration
@@ -92,6 +93,9 @@ func openBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID) (*Batch,
 	if d.Clock == nil {
 		d.Clock = time.Now
 	}
+	if d.Observer != capability.IsNil(d.Signer) {
+		return nil, errors.New("C1 voting requires a signer and observation requires none")
+	}
 	current, pending, err := d.Ledger.Finality(ctx)
 	if err != nil {
 		return nil, err
@@ -105,6 +109,27 @@ func openBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID) (*Batch,
 	if !published && (pending || anchor != current.To.ID) {
 		return nil, core.ErrConflict
 	}
+	// Recheck the handoff against the old committee, never the roster
+	// that is about to receive voting authority.
+	ctx = composed.WithHistory(ctx, d.Ledger)
+	if current.To.Height != 0 {
+		old, err := d.Ledger.Block(ctx, current.From.ID)
+		if err != nil {
+			return nil, err
+		}
+		if err := d.Protocol.DecisionVerifier().VerifyDecision(ctx, old, current); err != nil {
+			return nil, err
+		}
+		id, err := d.Ledger.AncestorAt(ctx, current.To.ID, current.From.Height)
+		if err != nil {
+			return nil, err
+		}
+		if id != current.From.ID {
+			return nil, core.ErrConflict
+		}
+	} else if current.From != (chain.Point{}) || len(current.Proof) != 0 || pending {
+		return nil, core.ErrConflict
+	}
 	parent, err := d.Ledger.Block(ctx, anchor)
 	if err != nil {
 		return nil, err
@@ -112,6 +137,13 @@ func openBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID) (*Batch,
 	c, err := rules.CommitteeAt(ctx, parent)
 	if err != nil {
 		return nil, err
+	}
+	expected := current.To
+	if published {
+		expected = current.From
+	}
+	if expected != (chain.Point{ID: c.point.Anchor, Height: c.point.F}) {
+		return nil, core.ErrConflict
 	}
 	end, err := rules.SlotEnd(c.point.H)
 	if err != nil {
@@ -222,6 +254,9 @@ func (b *Batch) refresh(ctx context.Context) error {
 func (b *Batch) Sign(ctx context.Context, pos Position) (Vote, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.deps.Observer {
+		return Vote{}, errors.New("C1 observer cannot sign")
+	}
 	if b.deps.Clock().Before(b.start) {
 		return Vote{}, errors.New("C1 checkpoint slot has not ended")
 	}
@@ -229,7 +264,8 @@ func (b *Batch) Sign(ctx context.Context, pos Position) (Vote, error) {
 	if err != nil {
 		return Vote{}, err
 	}
-	if pending || f.To.ID != b.Checkpoint().Anchor {
+	p := b.Checkpoint()
+	if pending || f.To != (chain.Point{ID: p.Anchor, Height: p.F}) || p.F > 0 && len(f.Proof) == 0 {
 		return Vote{}, core.ErrConflict
 	}
 	if err = b.refresh(ctx); err != nil {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sync"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/signer"
 	"github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
@@ -51,22 +52,27 @@ func Recover(ctx context.Context, c *Committee, d Deps) (*Journal, error) {
 }
 
 func open(ctx context.Context, c *Committee, d Deps, create, batch bool) (*Journal, error) {
-	if c == nil || d.DB == nil || d.Signer == nil || d.History == nil {
+	if c == nil || capability.IsNil(d.DB) || (!batch && capability.IsNil(d.Signer)) || d.History == nil {
 		return nil, errors.New("missing C1 dependency")
 	}
-	key, err := d.Signer.PublicKey(ctx)
-	if err != nil {
-		return nil, err
-	}
+	// Members is outside the signable range. Binding it into the seed
+	// prevents reopening an observer's history as a signer's empty log.
 	j := &Journal{batch: batch, deps: d, committee: c, member: Members}
-	for i, k := range c.keys {
-		if key.Algorithm == k.Algorithm && bytes.Equal(key.Bytes, k.Bytes) {
-			j.member = uint8(i)
-			break
+	var err error
+	if !capability.IsNil(d.Signer) {
+		key, err := d.Signer.PublicKey(ctx)
+		if err != nil {
+			return nil, err
 		}
-	}
-	if j.member == Members {
-		return nil, errors.New("unauthorized C1 signer")
+		for i, k := range c.keys {
+			if key.Algorithm == k.Algorithm && bytes.Equal(key.Bytes, k.Bytes) {
+				j.member = uint8(i)
+				break
+			}
+		}
+		if j.member == Members {
+			return nil, errors.New("unauthorized C1 signer")
+		}
 	}
 	j.state = state{Status: Status{Floor: Position{0, Proposal}}, rows: map[Position]*row{}, histories: map[core.ID]history{}}
 	seed := sha256.Sum256(append(c.id[:], j.member))

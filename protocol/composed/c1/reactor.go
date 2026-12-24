@@ -34,13 +34,14 @@ type ReactorDeps struct {
 	Protocol BatchProtocol       `json:"protocol"`
 	Ledger   BatchLedger         `json:"ledger"`
 	Importer BlockInstaller      `json:"importer"`
-	Signer   signer.Signer       `json:"signer"`
+	Signer   signer.Signer       `json:"signer,omitempty"`
 	Journal  storage.Backend     `json:"journal"`
 	Peers    networkcap.PeerView `json:"peers"`
 	Router   ExchangeRouter      `json:"router"`
 }
 
 type ReactorConfig struct {
+	Observer      bool   `json:"observer,omitempty"`
 	Bootstrap     bool   `json:"bootstrap"`     // trusted first creation only
 	RecoverAnchor string `json:"recoverAnchor"` // hex original F, even after a lost ack
 	Poll          string `json:"poll"`
@@ -73,7 +74,7 @@ type Reactor struct {
 func init() { pluginkit.Register("protocol/composed/c1/reactor", NewReactor) }
 
 func NewReactor(c ReactorConfig, d ReactorDeps) (*Reactor, error) {
-	if capability.IsNil(d.Protocol) || capability.IsNil(d.Ledger) || capability.IsNil(d.Importer) || capability.IsNil(d.Signer) || capability.IsNil(d.Journal) || capability.IsNil(d.Peers) || capability.IsNil(d.Router) {
+	if capability.IsNil(d.Protocol) || capability.IsNil(d.Ledger) || capability.IsNil(d.Importer) || c.Observer != capability.IsNil(d.Signer) || capability.IsNil(d.Journal) || capability.IsNil(d.Peers) || capability.IsNil(d.Router) {
 		return nil, errors.New("missing C1 reactor dependency")
 	}
 	if err := core.RequireCompatible(d.Protocol.Protocol(), d.Ledger, d.Importer, d.Router, d.Peers); err != nil {
@@ -128,7 +129,7 @@ func (r *Reactor) Start(ctx context.Context) (err error) {
 			err = errors.Join(err, r.Stop(ctx))
 		}
 	}()
-	deps := BatchDeps{Protocol: d.Protocol, Ledger: d.Ledger, Importer: d.Importer, Signer: d.Signer, DB: r.db, Skew: r.skew}
+	deps := BatchDeps{Protocol: d.Protocol, Ledger: d.Ledger, Importer: d.Importer, Signer: d.Signer, Observer: capability.IsNil(d.Signer), DB: r.db, Skew: r.skew}
 	if r.anchor == "" {
 		r.batch, err = CreateBatch(ctx, deps)
 	} else {
@@ -346,7 +347,7 @@ func (r *Reactor) tick(ctx context.Context, now time.Time) error {
 	if err = b.Refresh(ctx); err != nil {
 		return err
 	}
-	if now.Before(b.start) {
+	if b.deps.Observer || now.Before(b.start) {
 		return nil
 	}
 	j := b.journal

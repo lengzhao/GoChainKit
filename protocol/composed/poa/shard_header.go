@@ -41,7 +41,7 @@ func HeaderCommittee(h composed.Header) (ConsensusV1, error) {
 	}
 	copy(c.MemberSet[:], h.Consensus[2:34])
 	if len(h.Consensus) > 34 {
-		ms, tail, e := shardcap.ReadMembers(h.Consensus[34:])
+		ms, tail, e := shardcap.ReadCommittee(h.Consensus[34:])
 		if e != nil || len(tail) > 0 || len(ms) != n || setID(shardcap.SetID(ms)) != c.MemberSet {
 			return c, fmt.Errorf("invalid committee announcement")
 		}

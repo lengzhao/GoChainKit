@@ -5,13 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
-	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
-	"github.com/lengzhao/GoChainKit/common/statetree"
+	"slices"
 	"sort"
 	"sync"
 	"time"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
+	"github.com/lengzhao/GoChainKit/common/statetree"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -196,6 +197,22 @@ func (s *KVStore) Prune(ctx context.Context, retain uint64) error {
 		candidates, err := pruneCandidates(ctx, graph, head, retain)
 		if err != nil {
 			return err
+		}
+		if s.finality != nil {
+			// Historical committee authorization reads the state following
+			// each installed checkpoint when replaying the proof chain.
+			anchors := map[core.ID]bool{}
+			if err := tx.Scan(decisionNS, nil, func(_, raw []byte) error {
+				var p publication
+				if err := decodeGob(raw, &p); err != nil {
+					return err
+				}
+				anchors[p.Decision.From.ID] = true
+				return ctx.Err()
+			}); err != nil {
+				return err
+			}
+			candidates = slices.DeleteFunc(candidates, func(id core.ID) bool { return anchors[id] })
 		}
 		// Without candidates no state is pruned, but the node sweep below still
 		// reclaims nodes only evicted side blocks referenced.

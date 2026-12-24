@@ -81,6 +81,45 @@ func (s *KVStore) Finality(ctx context.Context) (d chaincap.Decision, pending bo
 	return
 }
 
+// DecisionAt reads an installed checkpoint from the durable proof chain.
+// Never expose a record beyond the published cursor.
+func (s *KVStore) DecisionAt(ctx context.Context, height uint64) (chaincap.Decision, error) {
+	var p publication
+	if s.finality == nil || height == 0 {
+		return p.Decision, core.ErrNotFound
+	}
+	err := s.canonicalView(ctx, func(tx capstorage.Reader) error {
+		current, err := readPublication(tx)
+		if err != nil {
+			return err
+		}
+		if height > current.Decision.To.Height {
+			return core.ErrNotFound
+		}
+		if err := get(tx, decisionNS, heightKey(height), &p); err != nil {
+			return err
+		}
+		if p.Decision.To.Height != height || p.Decision.From.Height >= height {
+			return core.ErrConflict
+		}
+		return nil
+	})
+	return p.Decision, err
+}
+
+// An opening ledger verifies against its private database reader. A provider
+// bound to the public handle cannot read it until Start completes.
+type decisionViewVerifier interface {
+	VerifyDecisionAt(context.Context, core.LedgerReader, core.Block, chaincap.Decision) error
+}
+
+func (s *KVStore) verifyDecision(ctx context.Context, anchor core.Block, d chaincap.Decision) error {
+	if v, ok := s.finality.(decisionViewVerifier); ok {
+		return v.VerifyDecisionAt(ctx, s, anchor, d)
+	}
+	return s.finality.VerifyDecision(ctx, anchor, d)
+}
+
 // Protect the immediately preceding anchor too: recovery of the most recent
 // signing journal replays every candidate from that state, including losers.
 func protectFinality(tx capstorage.Reader, graph map[core.ID]branchNode, head core.ID) error {
@@ -140,7 +179,7 @@ func (s *KVStore) verifyDecisions(ctx context.Context, x branchIndex) error {
 		if err != nil {
 			return err
 		}
-		if err = s.finality.VerifyDecision(ctx, anchor, d); err != nil {
+		if err = s.verifyDecision(ctx, anchor, d); err != nil {
 			return err
 		}
 		last = d.To
@@ -270,7 +309,7 @@ func (s *KVStore) PublishDecision(ctx context.Context, d chaincap.Decision) (cha
 	if err != nil {
 		return change, err
 	}
-	if err = s.finality.VerifyDecision(ctx, anchor, d); err != nil {
+	if err = s.verifyDecision(ctx, anchor, d); err != nil {
 		return change, err
 	}
 	if d.To == f {
@@ -404,7 +443,7 @@ func (s *KVStore) PrepareDecision(ctx context.Context, d chaincap.Decision, suff
 	if err != nil {
 		return err
 	}
-	if err = s.finality.VerifyDecision(ctx, anchor, d); err != nil {
+	if err = s.verifyDecision(ctx, anchor, d); err != nil {
 		return err
 	}
 	if len(s.recovery) != 0 && s.recovery[d.To.ID] != d.To.Height {

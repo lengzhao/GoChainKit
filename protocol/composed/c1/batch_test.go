@@ -15,12 +15,14 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/cap/shard"
 	dbcap "github.com/lengzhao/GoChainKit/cap/storage"
+	"github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	repl "github.com/lengzhao/GoChainKit/replication"
@@ -94,6 +96,11 @@ func (n *network) configure(l *shard.Layout, refs shard.ReferenceSource, final R
 	t := n.t
 	m, err := poa.NewMembers(poa.MembersConfig{Members: n.set.Members})
 	must(t, err)
+	n.configureMembers(l, refs, final, m, nil, nil)
+}
+
+func (n *network) configureMembers(l *shard.Layout, refs shard.ReferenceSource, final References, m validator.Provider, election *system.ElectionConfig, alloc []assetcap.Allocation) {
+	t := n.t
 	verifier := suite.Verifier{}
 	rules, err := poa.New(poa.Config{GenesisTime: 1000, SlotSeconds: 2, EmptyBlocks: true, Clock: n.clock}, poa.Deps{Members: m, Verifier: verifier})
 	must(t, err)
@@ -103,14 +110,13 @@ func (n *network) configure(l *shard.Layout, refs shard.ReferenceSource, final R
 	choice, err := NewChoice(ChoiceConfig{}, ChoiceDeps{Base: base, Members: m, Verifier: verifier, References: final})
 	must(t, err)
 	net := account.ShardNetwork(l.Platform[:], l.Shard)
-	var alloc []assetcap.Allocation
 	for i := range n.users {
 		k := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{byte(i + 80)}, 32))
 		n.users[i] = suite.Key(k)
 		alloc = append(alloc, assetcap.Allocation{Address: asset.AddressOf(k.Public().(ed25519.PublicKey)), Amount: assetcap.Units(100)})
 	}
 	for i, key := range n.keys {
-		engine, err := account.New(account.Config{Network: net, Signatures: verifier, Allocations: alloc, Shard: &account.ShardConfig{Platform: l.Platform[:], ID: l.Shard}})
+		engine, err := account.New(account.Config{Network: net, Signatures: verifier, Allocations: alloc, Shard: &account.ShardConfig{Platform: l.Platform[:], ID: l.Shard, Election: election}})
 		must(t, err)
 		n.protocols[i], err = composed.New(composed.Config{Network: net, GenesisTime: 1000, Shard: l, References: refs, Clock: n.clock, Producer: []byte(n.set.Members[i].ID), StateCommitment: "state-tree/v1"}, engine, rules, choice)
 		must(t, err)
@@ -174,7 +180,7 @@ func (n *network) tx(i int) core.Transaction {
 	must(n.t, err)
 	return tx
 }
-func (n *network) build(id core.ID, empty bool, txs ...core.Transaction) core.Block {
+func (n *network) unsigned(id core.ID, empty bool, txs ...core.Transaction) (core.Block, core.Block, int, uint64) {
 	n.t.Helper()
 	t, ctx := n.t, n.ctx
 	parent, err := n.ledger.Block(ctx, id)
@@ -197,9 +203,16 @@ func (n *network) build(id core.ID, empty bool, txs ...core.Transaction) core.Bl
 	must(t, err)
 	b, err := p.Finalize(ctx, draft, result)
 	must(t, err)
+	return parent, b, i, h + 1
+}
+func (n *network) build(id core.ID, empty bool, txs ...core.Transaction) core.Block {
+	n.t.Helper()
+	t, ctx := n.t, n.ctx
+	parent, b, i, height := n.unsigned(id, empty, txs...)
 	if !empty {
+		var err error
 		now := n.now
-		n.now = 1000 + int64(h+1)*2
+		n.now = 1000 + int64(height)*2
 		b, err = n.sealers[i].Seal(ctx, parent, b)
 		n.now = now
 		must(t, err)
