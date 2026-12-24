@@ -31,6 +31,8 @@ type Deps struct {
 }
 
 type Journal struct {
+	ns        string
+	progress  func(Status, Proof) // synchronous after commit, must not reenter the journal
 	mu        sync.Mutex
 	deps      Deps
 	committee *Committee
@@ -44,20 +46,30 @@ type Journal struct {
 // The head binds the instance, signer and ordered event bytes. Never silently
 // initialize a lost journal. A separate trusted bootstrap calls Create once.
 func Create(ctx context.Context, c *Committee, d Deps) (*Journal, error) {
-	return open(ctx, c, d, true, false)
+	return openLog(ctx, c, d, true, standaloneLog)
 }
 
 func Recover(ctx context.Context, c *Committee, d Deps) (*Journal, error) {
-	return open(ctx, c, d, false, false)
+	return openLog(ctx, c, d, false, standaloneLog)
 }
 
-func open(ctx context.Context, c *Committee, d Deps, create, batch bool) (*Journal, error) {
+type logMode uint8
+
+const (
+	standaloneLog logMode = iota
+	batchLog
+	hostLog
+)
+
+func openLog(ctx context.Context, c *Committee, d Deps, create bool, mode logMode) (*Journal, error) {
+	batch := mode != standaloneLog
+	managed := mode == hostLog
 	if c == nil || capability.IsNil(d.DB) || (!batch && capability.IsNil(d.Signer)) || d.History == nil {
 		return nil, errors.New("missing C1 dependency")
 	}
 	// Members is outside the signable range. Binding it into the seed
 	// prevents reopening an observer's history as a signer's empty log.
-	j := &Journal{batch: batch, deps: d, committee: c, member: Members}
+	j := &Journal{ns: namespace, batch: batch, deps: d, committee: c, member: Members}
 	var err error
 	if !capability.IsNil(d.Signer) {
 		key, err := d.Signer.PublicKey(ctx)
@@ -70,8 +82,16 @@ func open(ctx context.Context, c *Committee, d Deps, create, batch bool) (*Journ
 				break
 			}
 		}
-		if j.member == Members {
+		if j.member == Members && !managed {
 			return nil, errors.New("unauthorized C1 signer")
+		}
+	}
+	// A single host owns the database. Select the signer against the original
+	// committee even on recovery. The seed prevents changing roles mid-batch.
+	if managed {
+		j.ns = fmt.Sprintf("%s/%d", namespace, c.point.F)
+		if j.member == Members {
+			j.deps.Signer = nil
 		}
 	}
 	j.state = state{Status: Status{Floor: Position{0, Proposal}}, rows: map[Position]*row{}, histories: map[core.ID]history{}}
@@ -79,26 +99,36 @@ func open(ctx context.Context, c *Committee, d Deps, create, batch bool) (*Journ
 	j.head = binary.BigEndian.AppendUint64(seed[:], 0)
 	if create {
 		err = d.DB.Update(ctx, func(w storage.Writer) error {
-			exists, e := w.HasNamespace(namespace)
+			exists, e := w.HasNamespace(j.ns)
 			if e != nil {
 				return e
 			}
 			if exists {
 				return errors.New("C1 journal already exists")
 			}
-			if e = w.CreateNamespace(namespace); e != nil {
+			if e = w.CreateNamespace(j.ns); e != nil {
 				return e
 			}
-			return w.Put(namespace, []byte("head"), j.head)
+			if managed {
+				if c.point.F == 0 {
+					if e = w.CreateNamespace(cursorNS); e != nil {
+						return e
+					}
+				}
+				if e = w.Put(cursorNS, []byte("anchor"), []byte(c.point.Anchor)); e != nil {
+					return e
+				}
+			}
+			return w.Put(j.ns, []byte("head"), j.head)
 		})
 	} else {
 		err = d.DB.View(ctx, func(r storage.Reader) error {
-			head, e := r.Get(namespace, []byte("head"))
+			head, e := r.Get(j.ns, []byte("head"))
 			if e != nil {
 				return e
 			}
 			var index uint64
-			e = r.Scan(namespace, []byte("e"), func(k, raw []byte) error {
+			e = r.Scan(j.ns, []byte("e"), func(k, raw []byte) error {
 				index++
 				if !bytes.Equal(k, eventKey(index)) {
 					return errors.New("gap in C1 journal")
@@ -262,7 +292,7 @@ func (j *Journal) append(ctx context.Context, e event) (Vote, error) {
 	j.failed = true
 	var next []byte
 	err := j.deps.DB.Update(ctx, func(w storage.Writer) error {
-		head, err := w.Get(namespace, []byte("head"))
+		head, err := w.Get(j.ns, []byte("head"))
 		if err != nil {
 			return err
 		}
@@ -292,18 +322,33 @@ func (j *Journal) append(ctx context.Context, e event) (Vote, error) {
 		}
 		n := binary.BigEndian.Uint64(head[sha256.Size:]) + 1
 		next = nextHead(head, raw, n)
-		if err = w.Put(namespace, eventKey(n), raw); err != nil {
+		if err = w.Put(j.ns, eventKey(n), raw); err != nil {
 			return err
 		}
-		return w.Put(namespace, []byte("head"), next)
+		return w.Put(j.ns, []byte("head"), next)
 	})
 	if err != nil {
 		return Vote{}, err
 	}
 	j.head = next
 	j.failed = false
+	j.reportProgress()
 	if j.state.Conflict.Value != "" {
 		return Vote{}, ErrConflict
 	}
 	return e.Vote, nil
+}
+
+// Called before registration or with mu held. Report the durable decision
+// even if publication or the next timer tick never happens.
+func (j *Journal) reportProgress() {
+	if j.progress == nil {
+		return
+	}
+	d := j.state.Decision
+	var proof Proof
+	if d.Value != "" {
+		proof = j.state.rows[Position{d.Round, Precommit}].proof(d.Value)
+	}
+	j.progress(j.state.Status, proof)
 }

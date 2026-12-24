@@ -63,7 +63,7 @@ type batchRules interface {
 }
 
 func CreateBatch(ctx context.Context, d BatchDeps) (*Batch, error) {
-	return openBatch(ctx, d, "")
+	return openBatch(ctx, d, "", batchLog)
 }
 
 // RecoverBatch requires the original F, also after a lost publication ack.
@@ -72,10 +72,10 @@ func RecoverBatch(ctx context.Context, d BatchDeps, anchor core.ID) (*Batch, err
 	if anchor == "" {
 		return nil, errors.New("missing C1 recovery anchor")
 	}
-	return openBatch(ctx, d, anchor)
+	return openBatch(ctx, d, anchor, batchLog)
 }
 
-func openBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID) (*Batch, error) {
+func openBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID, mode logMode) (*Batch, error) {
 	if capability.IsNil(d.Protocol) || capability.IsNil(d.Ledger) || capability.IsNil(d.Importer) || d.Skew < 0 {
 		return nil, errors.New("invalid C1 batch dependencies")
 	}
@@ -149,7 +149,11 @@ func openBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID) (*Batch,
 		return nil, err
 	}
 	b := &Batch{deps: d, start: time.Unix(end, 0).Add(d.Skew), history: historyReader{d.Protocol, d.Ledger}}
-	b.journal, err = open(ctx, c, Deps{d.DB, d.Signer, b.history}, create, true)
+	b.journal, err = openLog(ctx, c, Deps{d.DB, d.Signer, b.history}, create, mode)
+	if err == nil && mode == hostLog && b.journal.member == Members {
+		b.deps.Observer = true
+		b.deps.Signer = nil
+	}
 	if err != nil {
 		return nil, err
 	}

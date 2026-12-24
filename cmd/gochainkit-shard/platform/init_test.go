@@ -37,6 +37,7 @@ import (
 	"github.com/lengzhao/GoChainKit/node/assembly"
 	_ "github.com/lengzhao/GoChainKit/node/capabilities"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
+	_ "github.com/lengzhao/GoChainKit/protocol/composed/c1"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	_ "github.com/lengzhao/GoChainKit/replication"
 	_ "github.com/lengzhao/GoChainKit/replication/neighbor"
@@ -378,4 +379,24 @@ func TestInitElection(t *testing.T) {
 			t.Fatalf("case %d left output behind", i)
 		}
 	}
+}
+
+func TestInitC1(t *testing.T) {
+	t.Setenv(shardkeys.PasswordEnv, "test-password")
+	out := filepath.Join(t.TempDir(), "net")
+	args := []string{"--out", out, "--profile", "account-c1", "--election", "240:21:1:1", "--accounts", "0", "--publicity-slots", "24"}
+	if err := runInit(t.Context(), append(args, "--delay-seconds", "60")); err == nil {
+		t.Fatal("accepted K=30")
+	}
+	if err := runInit(t.Context(), args); err != nil {
+		t.Fatal(err)
+	}
+	mf, err := shard.Load(filepath.Join(out, "platform.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mf.Profile != shard.C1Profile || mf.Delay() != 60 || mf.Quorum != 15 {
+		t.Fatal("unexpected C1 manifest")
+	}
+	assemble(t, filepath.Join(out, "nodes", "s1-v00", "node.yaml"), mf, 1)
 }

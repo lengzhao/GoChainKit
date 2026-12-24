@@ -49,7 +49,13 @@ type KVDeps struct {
 	Observer observe.StorageObserver `json:"observer,omitempty"`
 }
 type TransactionRecord = core.ConfirmedTransaction
+
+// FreshLedger reports whether this Start initialized a new database.
+// Consumers must check it after successful startup, before enabling signing.
+func (s *KVStore) FreshLedger() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.fresh }
+
 type KVStore struct {
+	fresh       bool
 	finality    decisionViewVerifier
 	group       chaincap.BranchGroup
 	linked      chaincap.LinkedProtocol
@@ -250,6 +256,7 @@ func (s *KVStore) openLedger(ctx context.Context) (err error) {
 	if s.observer != nil {
 		database = observedDatabase{database, s.observer}
 	}
+	fresh := false
 	e = database.Update(ctx, func(tx capstorage.Writer) error {
 		if e := ctx.Err(); e != nil {
 			return e
@@ -341,6 +348,7 @@ func (s *KVStore) openLedger(ctx context.Context) (err error) {
 		} else if len(names) != 0 {
 			return fmt.Errorf("unrecognized database")
 		}
+		fresh = true
 		for _, b := range buckets {
 			if e := tx.CreateNamespace(b); e != nil {
 				return e
@@ -391,6 +399,9 @@ func (s *KVStore) openLedger(ctx context.Context) (err error) {
 	if e != nil {
 		return e
 	}
+	s.mu.Lock()
+	s.fresh = fresh
+	s.mu.Unlock()
 	s.genesis = g
 	return s.verifyOpened(ctx, database, g, wp)
 }

@@ -23,7 +23,7 @@ import (
 func init() {
 	pluginkit.Register("replication/neighbor", NewService)
 	pluginkit.Register("replication/neighbor/server", NewServer)
-	pluginkit.Register("replication/neighbor/hub", NewHub)
+	pluginkit.Register("replication/neighbor/hub", func(c HubConfig, _ struct{}) (*Hub, error) { return &Hub{requireJoined: c.RequireJoined}, nil })
 }
 
 // ServiceConfig assembles a node's NeighborSync. Endpoints maps each
@@ -235,9 +235,14 @@ func (s *Service) adopt(ctx context.Context, u *shardcap.NeighborUpdate) (func(b
 // directly (a protocol needs its references at construction), so lookups
 // happen per request.
 type Hub struct {
+	requireJoined bool
 	branchGroup
 	mu     sync.RWMutex
 	shards map[uint64]shardcap.LocalChain
+}
+
+type HubConfig struct {
+	RequireJoined bool `json:"requireJoined,omitempty"`
 }
 
 func NewHub(struct{}, struct{}) (*Hub, error) { return &Hub{}, nil }
@@ -268,6 +273,11 @@ func (h *Hub) Lookup(shard uint64) (shardcap.LocalChain, error) {
 	l, ok := h.shards[shard]
 	if !ok {
 		return nil, fmt.Errorf("%w: shard %d is not executed in this process", ErrUnavailable, shard)
+	}
+	// Registration precedes Start for nested nodes. During that window a
+	// prefetch must wait instead of reading a yet unopened database.
+	if h.requireJoined && h.ledgers[shard] == nil {
+		return nil, fmt.Errorf("%w: shard %d not joined", ErrUnavailable, shard)
 	}
 	// Only the joined ledger can attest to installed decisions. The
 	// registered server may expose just the public codec and read APIs.

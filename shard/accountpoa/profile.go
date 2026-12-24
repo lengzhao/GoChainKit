@@ -236,6 +236,20 @@ func configureAccountChain(g shard.GraphScope, p map[string]any, mf *shard.Manif
 		node := p["node"].(map[string]any)["deps"].(map[string]any)
 		node["resources"] = append([]string{g.Name("members-binding")}, node["resources"].([]string)...)
 	}
+	if mf.Profile == shard.C1Profile {
+		p["vote-log"] = g.Plugin("storage/backend/bolt", map[string]any{"path": filepath.Join(dir, "c1.db")}, nil)
+		deps := map[string]string{"protocol": "protocol", "ledger": "ledger", "importer": "importer", "journal": "vote-log", "peers": "network", "router": "router"}
+		if member != "" {
+			deps["signer"] = "signer"
+			deps["sealer"] = "producer"
+		}
+		p["finalizer"] = g.Plugin("protocol/composed/c1/host", nil, deps)
+		node := p["node"].(map[string]any)["deps"].(map[string]any)
+		resources := node["resources"].([]string)
+		// Network and router must serve recovery requests before business opens.
+		node["resources"] = append(resources[:len(resources)-1], g.Name("finalizer"), g.Name("api"))
+		node["workers"] = append(node["workers"].([]string), g.Name("finalizer"))
+	}
 	// Contracts (contract-vm.md): deploy and call transactions run in
 	// contract/vm against the block journal. Requests and pool entries must
 	// fit a compressed deploy package.

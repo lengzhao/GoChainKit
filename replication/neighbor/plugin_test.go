@@ -281,3 +281,17 @@ func TestLinkedColdArchive(t *testing.T) {
 		t.Fatal("accepted wrong height")
 	}
 }
+
+func TestJoinedHubRegistrationWindow(t *testing.T) {
+	h := &Hub{requireJoined: true}
+	release, err := h.Register(2, new(Local))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	// A prefetch between graph preparation and KV.Start must never touch Local.
+	_, err = (hubProvider{hub: h, shard: 2}).Height(t.Context(), 2, 0)
+	if !errors.Is(err, ErrUnavailable) || localFault(err) {
+		t.Fatal(err)
+	}
+}

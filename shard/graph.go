@@ -140,7 +140,11 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 		return nil, fmt.Errorf("trusted nodes need local verification")
 	}
 	p := plan.profile.Plugins.processPlugins(n.Directory, member != "")
-	p["neighbor-hub"] = plugin(plan.profile.Plugins.Hub, nil, nil)
+	var hubConfig any
+	if mf.Profile == C1Profile {
+		hubConfig = map[string]any{"requireJoined": true}
+	}
+	p["neighbor-hub"] = plugin(plan.profile.Plugins.Hub, hubConfig, nil)
 	manifest, e := mf.Marshal()
 	if e != nil {
 		return nil, e

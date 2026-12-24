@@ -116,7 +116,7 @@ func TestDynamicStartup(t *testing.T) {
 	var ids [121]core.ID
 	var roots [121]core.Commitment
 	var receipts [121][]core.Receipt
-	for run := range 2 {
+	for run := range 3 {
 		initial := dynamicNode(t, x, "", "")[0]
 		got := rootThrough167(t, initial, x)
 		if run == 0 {
@@ -148,6 +148,10 @@ func TestDynamicStartup(t *testing.T) {
 		node[0].Committee = initial.Committee
 		reopenDynamic(t, node)
 		p, c := node[0], node[1]
+		if run == 2 {
+			checkChildHost(t, node, x)
+			continue
+		}
 		if p.point.F != 167 {
 			t.Fatal("root diverged")
 		}

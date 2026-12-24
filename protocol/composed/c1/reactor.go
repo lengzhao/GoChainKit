@@ -53,6 +53,10 @@ type ReactorConfig struct {
 // the transport/router and a worker. Start blocks business startup until
 // local recovery completes. Run continues serving after publication.
 type Reactor struct {
+	managed, complete   bool
+	started             time.Time
+	last                Position
+	decided             time.Time
 	deps                ReactorDeps
 	candidates          CandidateLedger
 	budget              CandidateBudget
@@ -117,12 +121,14 @@ func NewReactor(c ReactorConfig, d ReactorDeps) (*Reactor, error) {
 func (r *Reactor) LedgerID() *core.LedgerIdentity { return r.deps.Ledger.LedgerID() }
 
 func (r *Reactor) Start(ctx context.Context) (err error) {
-	if r.db != nil {
+	if r.managed && r.batch != nil || !r.managed && r.db != nil {
 		return core.ErrClosed
 	}
 	d := r.deps
-	if r.db, err = d.Journal.Open(ctx); err != nil {
-		return err
+	if !r.managed {
+		if r.db, err = d.Journal.Open(ctx); err != nil {
+			return err
+		}
 	}
 	defer func() {
 		if err != nil {
@@ -130,13 +136,19 @@ func (r *Reactor) Start(ctx context.Context) (err error) {
 		}
 	}()
 	deps := BatchDeps{Protocol: d.Protocol, Ledger: d.Ledger, Importer: d.Importer, Signer: d.Signer, Observer: capability.IsNil(d.Signer), DB: r.db, Skew: r.skew}
-	if r.anchor == "" {
+	if r.managed {
+		r.batch, err = openBatch(ctx, deps, r.anchor, hostLog)
+	} else if r.anchor == "" {
 		r.batch, err = CreateBatch(ctx, deps)
 	} else {
 		r.batch, err = RecoverBatch(ctx, deps, r.anchor)
 	}
 	if err != nil {
 		return err
+	}
+	if r.managed {
+		r.batch.journal.progress = r.trace
+		r.batch.journal.reportProgress()
 	}
 	r.inbound, r.failInbound = context.WithCancelCause(context.Background())
 	ctx, cancel := r.watchInbound(ctx)
@@ -191,6 +203,7 @@ func (r *Reactor) recover(ctx context.Context) error {
 			return err
 		}
 		done, err := r.publish(ctx)
+		r.complete = done
 		if err != nil || done {
 			return err
 		}
@@ -231,7 +244,7 @@ func (r *Reactor) closeRoute() error {
 
 func (r *Reactor) Stop(context.Context) error {
 	err := r.closeRoute()
-	if r.db != nil {
+	if r.db != nil && !r.managed {
 		err = errors.Join(err, r.db.Close())
 		r.db = nil
 	}
@@ -292,9 +305,13 @@ func (r *Reactor) Run(ctx context.Context) (err error) {
 		case err := <-done:
 			return err
 		case now := <-ticker.C:
-			if err := r.tick(ctx, now); err != nil {
+			if err := r.tick(ctx, now); err != nil || r.managed && r.complete {
 				cancel()
-				return errors.Join(err, <-done)
+				workerErr := <-done
+				if r.managed && r.complete && replication.OnlyExpected(workerErr, func(e error) bool { return e == context.Canceled }) {
+					workerErr = nil
+				}
+				return errors.Join(err, workerErr)
 			}
 		}
 	}
@@ -341,7 +358,7 @@ func (r *Reactor) tick(ctx context.Context, now time.Time) error {
 		return err
 	}
 	if st.Decision.Value != "" {
-		_, err = r.publish(ctx)
+		r.complete, err = r.publish(ctx)
 		return err
 	}
 	if err = b.Refresh(ctx); err != nil {
