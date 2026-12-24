@@ -7,6 +7,7 @@ import (
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	querycap "github.com/lengzhao/GoChainKit/cap/query"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
@@ -44,8 +45,32 @@ func NewLocal(chain core.ChainStore, height querycap.HeightIndex, codec shardcap
 	return &Local{chain, height, codec}, nil
 }
 
+func localFailure(err error) error {
+	if err == nil || localFault(err) || core.PureCancellation(err) {
+		return err
+	}
+	return &replication.LocalServiceError{Cause: err}
+}
+
+// A lookup may legitimately miss a block that has not arrived yet.
+// Never turn a mixed failure or an existing service fault into a miss.
+func localLookupError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if replication.OnlyExpected(err, func(e error) bool {
+		return e == core.ErrNotFound || e == storagecap.ErrNotFound || e == chaincap.ErrDependency
+	}) {
+		if errors.Is(err, ErrUnavailable) && onlyDependency(err) {
+			return err
+		}
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	return localFailure(err)
+}
+
 func notFound(e error) error {
-	if errors.Is(e, core.ErrNotFound) {
+	if replication.OnlyMissing(e) {
 		return fmt.Errorf("%w: %v", storagecap.ErrNotFound, e)
 	}
 	return e
@@ -136,7 +161,7 @@ func (l *Local) LocalCandidate(ctx context.Context, height uint64) (shardcap.Nei
 func (l *Local) CheckDraft(ctx context.Context, h Header, delay uint64) error {
 	c, e := l.LocalCandidate(ctx, h.Height)
 	if e != nil {
-		return fmt.Errorf("%w: local height %d: %v", ErrUnavailable, h.Height, e)
+		return fmt.Errorf("local height %d: %w", h.Height, localLookupError(e))
 	}
 	if len(c.IDs) != 1 || c.IDs[0] != h.ID {
 		return fmt.Errorf("%w: local branch changed at height %d", ErrUnavailable, h.Height)
@@ -149,7 +174,7 @@ func (l *Local) CheckDraft(ctx context.Context, h Header, delay uint64) error {
 			if ledger, ok := l.chain.(decisionReader); ok {
 				d, _, err := ledger.Finality(ctx)
 				if err != nil {
-					return finalityReadError(err)
+					return localFailure(err)
 				}
 				if d.To.Height == h.Height && d.To.ID == h.ID && len(d.Proof) > 0 {
 					return nil
@@ -169,7 +194,7 @@ func (l *Local) ExecutedOutput(ctx context.Context, h shardcap.NeighborHeader, h
 	}
 	if idx, ok := l.chain.(chaincap.AncestorIndex); ok {
 		height, err := idx.LedgerHeight(ctx, h.ID)
-		if err != nil && !errors.Is(err, chaincap.ErrNoHeightIndex) {
+		if err != nil && !replication.OnlyExpected(err, func(e error) bool { return e == chaincap.ErrNoHeightIndex }) {
 			return nil, false, err
 		}
 		if err == nil {

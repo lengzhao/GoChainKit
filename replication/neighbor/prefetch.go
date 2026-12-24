@@ -14,7 +14,9 @@ import (
 func (s *Sync) Prefetch(ctx context.Context) error {
 	var first error
 	for _, p := range s.set().list {
-		if e := s.prefetch(ctx, p.Shard); e != nil && first == nil {
+		if e := s.prefetch(ctx, p.Shard); localFault(e) || errors.Is(e, ErrSafetyHalt) {
+			return e
+		} else if first == nil {
 			first = e
 		}
 	}
@@ -28,7 +30,7 @@ func (s *Sync) prefetch(ctx context.Context, shard uint64) error {
 	}
 	for i := 0; i < s.c.Batch; i++ {
 		if e := s.Discover(ctx, shard, head.Height+1); e != nil {
-			if !errors.Is(e, ErrUnavailable) {
+			if localFault(e) || !errors.Is(e, ErrUnavailable) {
 				return e
 			}
 			break // nothing higher yet; the answer still carried each head
@@ -65,12 +67,12 @@ func (s *Sync) prefetch(ctx context.Context, shard uint64) error {
 }
 
 // Run prefetches every Interval until ctx ends. Unavailable data is retried
-// on the next round; a safety halt stops the loop.
+// on the next round; a safety halt or local service failure stops the loop.
 func (s *Sync) Run(ctx context.Context) error {
 	t := time.NewTicker(s.c.Interval)
 	defer t.Stop()
 	for {
-		if e := s.Prefetch(ctx); errors.Is(e, ErrSafetyHalt) {
+		if e := s.Prefetch(ctx); localFault(e) || errors.Is(e, ErrSafetyHalt) {
 			return e
 		}
 		select {

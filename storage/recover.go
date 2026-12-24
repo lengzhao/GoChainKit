@@ -70,9 +70,7 @@ func (s *KVStore) verifyOpened(ctx context.Context, database capstorage.Database
 			if e == nil {
 				// A linked decision chain needs its peers' verified cursors.
 				// Do not retry here before any of the ledgers can join.
-				if group, ok := s.group.(interface {
-					DeferHeadCheck(context.Context, func(context.Context) error) error
-				}); ok && s.finality != nil {
+				if group := chaincap.HeadCheckSchedulerFrom(ctx); s.group != nil && s.finality != nil && group != nil {
 					e = group.DeferHeadCheck(ctx, func(ctx context.Context) error {
 						return s.p.ValidateBlock(ctx, reader, parent, block, result)
 					})

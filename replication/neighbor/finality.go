@@ -5,7 +5,6 @@ import (
 	"fmt"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
-	"github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -30,7 +29,7 @@ func (h *Hub) CheckReference(ctx context.Context, ref chaincap.BranchReference) 
 	}
 	d, _, err := reader.Finality(ctx)
 	if err != nil {
-		return finalityReadError(err)
+		return localFailure(err)
 	}
 	f := d.To
 	if ref.Height > f.Height || (f.Height > 0 && len(d.Proof) == 0) {
@@ -38,17 +37,10 @@ func (h *Hub) CheckReference(ctx context.Context, ref chaincap.BranchReference) 
 	}
 	id, err := peer.AncestorAt(ctx, f.ID, ref.Height)
 	if err != nil {
-		return finalityReadError(err)
+		return localFailure(err)
 	}
 	if id != ref.ID {
 		return fmt.Errorf("shard %d height %d references %x, finalized %x at F=%d/%x: %w", ref.Shard, ref.Height, ref.ID, id, f.Height, f.ID, core.ErrConflict)
 	}
 	return nil
-}
-
-func finalityReadError(err error) error {
-	if core.PureCancellation(err) {
-		return err
-	}
-	return &replication.LocalServiceError{Cause: err}
 }

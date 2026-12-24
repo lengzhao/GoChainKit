@@ -27,7 +27,10 @@ func (s *Sync) Reference(ctx context.Context, shard uint64, slot uint64) (core.I
 			return "", ErrUnavailable
 		}
 		c, e := (hubProvider{s.c.hub, shard}).Height(ctx, shard, slot-peer.Activation)
-		if e != nil || len(c.IDs) != 1 {
+		if e != nil {
+			return "", e
+		}
+		if len(c.IDs) != 1 {
 			return "", ErrUnavailable
 		}
 		id := c.IDs[0]
@@ -79,9 +82,50 @@ func (s *Sync) BackReference(ctx context.Context, shard uint64, _ uint64, id cor
 	return ref, nil
 }
 
+// A recovered head can reference a block more than MaxAncestry ahead of
+// a cold archive. Use local canonical waypoints while the publication gate
+// holds the ledgers stable. Each fetch still verifies every parent and ID.
+func (s *Sync) restoreParents(ctx context.Context, shard, slot uint64, id core.ID) error {
+	_, peer, err := s.chain(shard)
+	if err != nil {
+		return err
+	}
+	if _, known := s.header(shard, id); known || slot < peer.Activation {
+		return nil
+	}
+	height, step := slot-peer.Activation, uint64(s.c.MaxAncestry)
+	p := hubProvider{s.c.hub, shard}
+	for at := uint64(0); height-at > step; {
+		at += step
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		c, err := p.Height(ctx, shard, at)
+		if err != nil {
+			return err
+		}
+		if len(c.IDs) != 1 {
+			return ErrUnavailable
+		}
+		h, err := s.fetchHeader(ctx, p, shard, c.IDs[0])
+		if err != nil {
+			return err
+		}
+		if h.Height != at {
+			return localFailure(fmt.Errorf("shard %d returned height %d for %d", shard, h.Height, at))
+		}
+	}
+	return nil
+}
+
 // VerifyReference checks that id is the canonical block of shard at slot and,
 // when prev is set, that its parent is prev (consensus.md 引用连续性, CV-18).
 func (s *Sync) VerifyReference(ctx context.Context, shard uint64, slot uint64, id, prev core.ID) error {
+	if s.c.hub != nil && ctx.Value(publishing{}) != nil {
+		if err := s.restoreParents(ctx, shard, slot, id); err != nil {
+			return err
+		}
+	}
 	h, e := s.Header(ctx, shard, id)
 	if e != nil {
 		return e
@@ -96,7 +140,10 @@ func (s *Sync) VerifyReference(ctx context.Context, shard uint64, slot uint64, i
 			return nil
 		}
 		c, err := (hubProvider{s.c.hub, shard}).Height(ctx, shard, h.Height)
-		if err != nil || len(c.IDs) != 1 {
+		if err != nil {
+			return err
+		}
+		if len(c.IDs) != 1 {
 			return ErrUnavailable
 		}
 		if c.IDs[0] != id {

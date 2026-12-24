@@ -283,18 +283,19 @@ func (p hubProvider) Name() string { return fmt.Sprintf("local/%d", p.shard) }
 func (p hubProvider) Height(ctx context.Context, _ uint64, h uint64) (Candidate, error) {
 	l, e := p.hub.Lookup(p.shard)
 	if e != nil {
-		return Candidate{}, e
+		return Candidate{}, localLookupError(e)
 	}
 	v, err := l.LocalCandidate(ctx, h)
-	return Candidate(v), err
+	return Candidate(v), localLookupError(err)
 }
 
 func (p hubProvider) Block(ctx context.Context, _ uint64, id core.ID) ([]byte, error) {
 	l, e := p.hub.Lookup(p.shard)
 	if e != nil {
-		return nil, e
+		return nil, localLookupError(e)
 	}
-	return l.Block(ctx, id)
+	raw, err := l.Block(ctx, id)
+	return raw, localLookupError(err)
 }
 
 func (p hubProvider) Outbox(ctx context.Context, _ uint64, id core.ID, hop uint64, page uint32) (Page, error) {
@@ -411,10 +412,17 @@ func (s *Service) Sync() *Sync {
 	return s.sync
 }
 
+func (s *Service) archiveError(err error) error {
+	if s.hub != nil {
+		return fmt.Errorf("neighbor archive: %w", localFailure(err))
+	}
+	return fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, err)
+}
+
 func (s *Service) Reference(ctx context.Context, shard uint64, slot uint64) (core.ID, error) {
 	y, e := s.open(ctx)
 	if e != nil {
-		return "", fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+		return "", s.archiveError(e)
 	}
 	id, e := y.Reference(ctx, shard, slot)
 	if e != nil || s.hub == nil {
@@ -424,14 +432,14 @@ func (s *Service) Reference(ctx context.Context, shard uint64, slot uint64) (cor
 	// committed locally while the archive still names a displaced empty.
 	l, e := s.hub.Lookup(shard)
 	if e != nil {
-		return "", e
+		return "", localLookupError(e)
 	}
 	h, ok := y.header(shard, id)
 	if !ok {
 		return "", ErrUnavailable
 	}
 	if e = l.CheckDraft(ctx, h, s.cfg.Delay); e != nil {
-		return "", e
+		return "", localLookupError(e)
 	}
 	return id, nil
 }
@@ -439,7 +447,7 @@ func (s *Service) Reference(ctx context.Context, shard uint64, slot uint64) (cor
 func (s *Service) VerifyReference(ctx context.Context, shard uint64, slot uint64, id, prev core.ID) error {
 	y, e := s.open(ctx)
 	if e != nil {
-		return fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+		return s.archiveError(e)
 	}
 	return y.VerifyReference(ctx, shard, slot, id, prev)
 }
@@ -447,7 +455,7 @@ func (s *Service) VerifyReference(ctx context.Context, shard uint64, slot uint64
 func (s *Service) BackReference(ctx context.Context, shard uint64, slot uint64, id core.ID, to uint64) (core.ID, error) {
 	y, e := s.open(ctx)
 	if e != nil {
-		return "", fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+		return "", s.archiveError(e)
 	}
 	return y.BackReference(ctx, shard, slot, id, to)
 }
@@ -455,7 +463,7 @@ func (s *Service) BackReference(ctx context.Context, shard uint64, slot uint64, 
 func (s *Service) List(ctx context.Context, shard uint64, id core.ID) ([][]byte, error) {
 	y, e := s.open(ctx)
 	if e != nil {
-		return nil, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+		return nil, s.archiveError(e)
 	}
 	return y.List(ctx, shard, id)
 }
@@ -464,7 +472,7 @@ func (s *Service) List(ctx context.Context, shard uint64, id core.ID) ([][]byte,
 func (s *Service) Header(ctx context.Context, shard uint64, id core.ID) (Header, error) {
 	y, e := s.open(ctx)
 	if e != nil {
-		return Header{}, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+		return Header{}, s.archiveError(e)
 	}
 	return y.Header(ctx, shard, id)
 }

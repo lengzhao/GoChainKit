@@ -26,11 +26,11 @@ func (s *Sync) List(ctx context.Context, shard uint64, id core.ID) ([][]byte, er
 	if s.c.hub != nil {
 		l, err := s.c.hub.Lookup(shard)
 		if err != nil {
-			return nil, err
+			return nil, localLookupError(err)
 		}
 		items, hit, err := l.ExecutedOutput(ctx, h, s.c.Self)
 		if err != nil {
-			return nil, fmt.Errorf("%w: local output: %v", ErrUnavailable, err)
+			return nil, fmt.Errorf("local output: %w", localLookupError(err))
 		}
 		s.count(func(st *Stats) {
 			if hit {

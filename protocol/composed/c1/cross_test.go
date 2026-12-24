@@ -61,7 +61,9 @@ func newFullNode(t *testing.T, count int) fullNode {
 	return node
 }
 
-func (node fullNode) open() error {
+func (node fullNode) open() error { return node.openGroup(false) }
+
+func (node fullNode) openGroup(wrapped bool) error {
 	t := node[0].t
 	hub, err := neighbor.NewHub(struct{}{}, struct{}{})
 	must(t, err)
@@ -83,7 +85,12 @@ func (node fullNode) open() error {
 		n.configure(n.layout, n.service, hub)
 		p := n.protocols[0]
 		n.group = &testGroup{Hub: hub}
-		n.ledger, err = storage.NewKV(storage.KVConfig{FullBranchCheck: true}, storage.KVDeps{Backend: n.chainDB, Protocol: p, Group: n.group})
+		var group chain.BranchGroup = n.group
+		if wrapped {
+			// A forwarding wrapper exposes only the public coordination contract.
+			group = struct{ chain.BranchGroup }{group}
+		}
+		n.ledger, err = storage.NewKV(storage.KVConfig{FullBranchCheck: true}, storage.KVDeps{Backend: n.chainDB, Protocol: p, Group: group})
 		must(t, err)
 		idx, err := height.New(height.Config{}, height.Deps{Protocol: p, Ledger: n.ledger})
 		must(t, err)
@@ -205,6 +212,13 @@ func TestCrossProof(t *testing.T) {
 		v.Header.NeighborRefs[shard.Right][0] ^= 1
 		wrong, err := composed.Wrap(v)
 		must(t, err)
+		release, err := a.group.BeginSeal(ctx, a.ledger.LedgerID(), parent.ID(), wrong)
+		if release != nil {
+			release()
+		}
+		if !errors.Is(err, core.ErrConflict) || errors.Is(err, chain.ErrDependency) {
+			t.Fatalf("guard missed conflict behind missing proof: %v", err)
+		}
 		if err = a.importer.Import(ctx, wrong, nil); !errors.Is(err, core.ErrConflict) || errors.Is(err, chain.ErrDependency) {
 			t.Fatalf("wrong ID behind missing left proof: %v", err)
 		}
@@ -421,7 +435,7 @@ func TestCrossRestartWithoutCoverage(t *testing.T) {
 	// Same E23 and history, but the independent replica is still at F0.
 	current := b.chainDB
 	b.chainDB = lagging[1].chainDB
-	err := node.open()
+	err := node.openGroup(true)
 	if !errors.Is(err, chain.ErrDependency) || errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("restored without coverage or stalled: %v", err)
 	}
@@ -432,6 +446,6 @@ func TestCrossRestartWithoutCoverage(t *testing.T) {
 	}
 	node.close()
 	b.chainDB = current
-	must(t, node.open())
+	must(t, node.openGroup(true))
 	a.check(saved, a.genesis, false)
 }

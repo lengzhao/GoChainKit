@@ -58,3 +58,23 @@ type BranchGroup interface {
 	BeginRead(context.Context) (func(), error)
 	Publish(context.Context, uint64, BranchChange, func([]Rewind) error) error
 }
+
+// HeadCheckScheduler lets a BranchGroup coordinate validation of recovered
+// decision heads after all members have verified their local certificates.
+// It is carried by RecoveryContext so wrappers need only forward BranchGroup.
+type HeadCheckScheduler interface {
+	DeferHeadCheck(context.Context, func(context.Context) error) error
+}
+
+type headCheckKey struct{}
+
+// WithHeadCheckScheduler binds the scheduler for a single recovery round.
+func WithHeadCheckScheduler(ctx context.Context, group HeadCheckScheduler) context.Context {
+	return context.WithValue(ctx, headCheckKey{}, group)
+}
+
+// HeadCheckSchedulerFrom returns nil for groups that validate immediately.
+func HeadCheckSchedulerFrom(ctx context.Context) HeadCheckScheduler {
+	group, _ := ctx.Value(headCheckKey{}).(HeadCheckScheduler)
+	return group
+}

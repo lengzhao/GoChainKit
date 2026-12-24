@@ -79,6 +79,9 @@ func (s *Sync) verify(ctx context.Context, shard uint64, raw []byte, archive boo
 	}
 	if archive {
 		if e := s.store.putHeader(ctx, h); e != nil {
+			if s.c.hub != nil {
+				e = localFailure(e)
+			}
 			return Header{}, e
 		}
 	}
@@ -184,7 +187,7 @@ func (s *Sync) Discover(ctx context.Context, shard uint64, height uint64) error 
 			if e == nil && h.Height != height {
 				e = fmt.Errorf("%w: candidate %x is at height %d, not %d", ErrProvider, id, h.Height, height)
 			}
-			if errors.Is(e, ErrProvider) || errors.Is(e, ErrSafetyHalt) {
+			if localFault(e) || errors.Is(e, ErrProvider) || errors.Is(e, ErrSafetyHalt) {
 				return e
 			}
 			if e != nil {
@@ -196,7 +199,7 @@ func (s *Sync) Discover(ctx context.Context, shard uint64, height uint64) error 
 		// The provider's head reveals branches above or beside this height,
 		// such as a higher-view rebuild that is shorter than the local head.
 		if _, known := s.header(shard, cand.Head); cand.Head != "" && !known {
-			if _, e := s.fetchHeader(ctx, p, shard, cand.Head); errors.Is(e, ErrProvider) || errors.Is(e, ErrSafetyHalt) {
+			if _, e := s.fetchHeader(ctx, p, shard, cand.Head); localFault(e) || errors.Is(e, ErrProvider) || errors.Is(e, ErrSafetyHalt) {
 				return e
 			}
 		}

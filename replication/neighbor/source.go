@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -71,8 +72,13 @@ func (s *Sync) fault(p Provider) {
 	}
 }
 
+func localFault(err error) bool {
+	var fault *replication.LocalServiceError
+	return errors.As(err, &fault)
+}
+
 // try runs fn against each provider until one succeeds. Provider faults
-// demote that provider; everything else moves on to the next one.
+// demote that provider. A local service fault cannot be retried remotely.
 func (s *Sync) try(ctx context.Context, fn func(context.Context, Provider) error) error {
 	var last error = ErrUnavailable
 	for _, p := range s.sources() {
@@ -85,7 +91,7 @@ func (s *Sync) try(ctx context.Context, fn func(context.Context, Provider) error
 		if e == nil {
 			return nil
 		}
-		if errors.Is(e, ErrSafetyHalt) {
+		if localFault(e) || errors.Is(e, ErrSafetyHalt) || s.c.hub != nil && core.PureCancellation(e) {
 			return e
 		}
 		if errors.Is(e, ErrProvider) {

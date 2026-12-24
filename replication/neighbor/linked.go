@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -39,7 +40,7 @@ type recoveryChecks struct {
 type publishing struct{}
 
 func (h *Hub) RecoveryContext(ctx context.Context) context.Context {
-	return context.WithValue(ctx, recovering{}, new(recoveryChecks))
+	return context.WithValue(chaincap.WithHeadCheckScheduler(ctx, h), recovering{}, new(recoveryChecks))
 }
 
 // DeferHeadCheck schedules local validation after all certificate chains
@@ -265,7 +266,7 @@ func (h *Hub) reselect(ctx context.Context) error {
 					changed = true
 					return nil
 				})
-				if errors.Is(err, chaincap.ErrDependency) && !errors.Is(err, core.ErrCommitUnknown) {
+				if onlyDependency(err) {
 					h.preferred[id] = append(h.preferred[id], candidate)
 					continue
 				}
@@ -431,17 +432,32 @@ func (h *Hub) plan(ctx context.Context, source uint64, detached []core.Block) ([
 	return plan, nil
 }
 
+func onlyDependency(err error) bool {
+	return replication.OnlyExpected(err, func(e error) bool { return e == chaincap.ErrDependency })
+}
+
 func (h *Hub) compatible(ctx context.Context, l chaincap.LinkedLedger, b core.Block, targets map[uint64]core.ID) (bool, error) {
 	refs, err := l.BranchReferences(b)
 	if err != nil {
 		return false, err
 	}
-	for _, ref := range refs {
-		if checker, ok := l.(chaincap.ReferenceChecker); ok {
+	// As in protocol validation, a missing proof must not mask a conflict
+	// or local fault on another edge. Check all proofs before projection.
+	if checker, ok := l.(chaincap.ReferenceChecker); ok {
+		var waiting error
+		for _, ref := range refs {
 			if err := checker.CheckReference(ctx, ref); err != nil {
-				return false, err
+				if !onlyDependency(err) {
+					return false, err
+				}
+				waiting = err
 			}
 		}
+		if waiting != nil {
+			return false, waiting
+		}
+	}
+	for _, ref := range refs {
 		peer := h.ledgers[ref.Shard]
 		if peer == nil {
 			return false, ErrUnavailable
@@ -450,21 +466,21 @@ func (h *Hub) compatible(ctx context.Context, l chaincap.LinkedLedger, b core.Bl
 		if head == "" {
 			head, err = peer.Head(ctx)
 			if err != nil {
-				return false, err
+				return false, localFailure(err)
 			}
 		}
 		top, err := peer.LedgerHeight(ctx, head)
 		if err != nil {
-			return false, err
+			return false, localFailure(err)
 		}
 		if ref.Height > top {
 			// Missing local history alone is never evidence for a rollback.
 			height, e := peer.LedgerHeight(ctx, ref.ID)
-			if errors.Is(e, core.ErrNotFound) {
+			if replication.OnlyMissing(e) {
 				return false, ErrUnavailable
 			}
 			if e != nil {
-				return false, e
+				return false, localFailure(e)
 			}
 			if height != ref.Height {
 				return false, core.ErrConflict
@@ -473,7 +489,7 @@ func (h *Hub) compatible(ctx context.Context, l chaincap.LinkedLedger, b core.Bl
 		}
 		got, err := peer.AncestorAt(ctx, head, ref.Height)
 		if err != nil {
-			return false, err
+			return false, localFailure(err)
 		}
 		if got != ref.ID {
 			return false, nil

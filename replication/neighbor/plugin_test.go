@@ -240,3 +240,44 @@ func TestArchivedNeighborStagedReplay(t *testing.T) {
 		t.Fatal("archive not replayed")
 	}
 }
+
+type recoveryChain struct {
+	shardcap.LocalChain
+	chain *fakeChain
+}
+
+func (c recoveryChain) LocalCandidate(ctx context.Context, h uint64) (shardcap.NeighborCandidate, error) {
+	v, err := c.chain.Height(ctx, h)
+	return shardcap.NeighborCandidate(v), err
+}
+func (c recoveryChain) Block(ctx context.Context, id core.ID) ([]byte, error) {
+	return c.chain.Block(ctx, id)
+}
+
+func TestLinkedColdArchive(t *testing.T) {
+	f := newFixture(7)
+	hub := new(Hub)
+	if _, err := hub.Register(nbr, recoveryChain{chain: f.a}); err != nil {
+		t.Fatal(err)
+	}
+	f.cfg.hub = hub
+	f.cfg.MaxAncestry = 2
+	f.cfg.Neighbors[0].Activation = 11
+	s := f.sync(t, nil)
+	ctx := context.WithValue(t.Context(), publishing{}, hub)
+	ids := f.a.canon
+	if _, err := s.Header(ctx, nbr, ids[7]); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("unbounded direct fetch: %v", err)
+	}
+	if err := s.VerifyReference(ctx, nbr, 18, ids[7], ids[6]); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range ids {
+		if _, ok := s.header(nbr, id); !ok {
+			t.Fatalf("missing header %x", id)
+		}
+	}
+	if err := s.VerifyReference(ctx, nbr, 18, ids[6], ids[5]); err == nil {
+		t.Fatal("accepted wrong height")
+	}
+}

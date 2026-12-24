@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
+	"github.com/lengzhao/GoChainKit/cap/chain"
 	replicationcap "github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
@@ -137,7 +138,7 @@ func (w *EmptyWorker) Step(ctx context.Context) (bool, error) {
 		return false, nil
 	}
 	draft, e := w.d.Protocol.Empty(ctx, hb)
-	if errors.Is(e, core.ErrNoProposal) {
+	if replicationcap.OnlyExpected(e, func(cause error) bool { return cause == core.ErrNoProposal }) {
 		return false, nil // waiting for neighbor data
 	}
 	if e != nil {
@@ -157,10 +158,10 @@ func (w *EmptyWorker) Step(ctx context.Context) (bool, error) {
 		return false, e
 	}
 	if e = w.d.Importer.Import(ctx, b, nil); e != nil {
-		if errors.Is(e, core.ErrAlreadyCommitted) {
+		if replicationcap.OnlyExpected(e, func(cause error) bool { return cause == core.ErrAlreadyCommitted }) {
 			return false, nil
 		}
-		if errors.Is(e, shardcap.ErrUnavailable) {
+		if errors.Is(e, shardcap.ErrUnavailable) && replicationcap.OnlyExpected(e, func(cause error) bool { return cause == chain.ErrDependency }) {
 			// The neighbor view moved since drafting (WaitDeps): retry.
 			return false, nil
 		}
@@ -179,7 +180,11 @@ func (w *EmptyWorker) Run(ctx context.Context) error {
 			return nil
 		case <-t.C:
 		}
-		// Errors are transient (a head race, a rejected import): retry.
-		_, _ = w.Step(ctx)
+		// Retry a head race or rejected import, but let the runner see a
+		// failed local service even when the cause also mentions a dependency.
+		var local *replicationcap.LocalServiceError
+		if _, err := w.Step(ctx); errors.As(err, &local) {
+			return err
+		}
 	}
 }

@@ -39,7 +39,7 @@ func (s *Sync) Inputs(ctx context.Context, slot uint64) ([]Input, error) {
 			continue
 		}
 		id, e := s.Reference(ctx, p.Shard, ref)
-		if errors.Is(e, ErrUnavailable) {
+		if !localFault(e) && errors.Is(e, ErrUnavailable) {
 			if de := s.Discover(ctx, p.Shard, ref-p.Activation); de != nil {
 				return nil, fmt.Errorf("slot %d needs shard %d slot %d: %w", slot, p.Shard, ref, de)
 			}
@@ -69,7 +69,7 @@ func (s *Sync) Wait(ctx context.Context, slot uint64) ([]Input, error) {
 	}()
 	for {
 		in, e := s.Inputs(ctx, slot)
-		if e == nil || !errors.Is(e, ErrUnavailable) {
+		if e == nil || localFault(e) || !errors.Is(e, ErrUnavailable) {
 			return in, e
 		}
 		waited = true

@@ -66,6 +66,7 @@ type network struct {
 	importer  replication.BlockImporter
 	deps      BatchDeps
 	batch     *Batch
+	schedule  poa.SlotSchedule
 	protocols [Members]*composed.Protocol
 	sealers   [Members]*poa.Sealer
 	now       int64
@@ -96,6 +97,7 @@ func (n *network) configure(l *shard.Layout, refs shard.ReferenceSource, final R
 	verifier := suite.Verifier{}
 	rules, err := poa.New(poa.Config{GenesisTime: 1000, SlotSeconds: 2, EmptyBlocks: true, Clock: n.clock}, poa.Deps{Members: m, Verifier: verifier})
 	must(t, err)
+	n.schedule = rules
 	base, err := poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: m, Verifier: verifier})
 	must(t, err)
 	choice, err := NewChoice(ChoiceConfig{}, ChoiceDeps{Base: base, Members: m, Verifier: verifier, References: final})
