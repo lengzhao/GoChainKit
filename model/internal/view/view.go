@@ -6,9 +6,9 @@ package view
 import (
 	"bytes"
 	"context"
-	"errors"
 	"sort"
 
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -33,7 +33,7 @@ func (v *View) Get(ctx context.Context, key string) ([]byte, bool, error) {
 		return nil, false, ctx.Err()
 	}
 	value, err := v.base.Get(ctx, []byte(key))
-	if errors.Is(err, core.ErrNotFound) {
+	if replication.OnlyMissing(err) {
 		return nil, false, nil
 	}
 	if err != nil {

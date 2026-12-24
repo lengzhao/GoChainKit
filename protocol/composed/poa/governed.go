@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
@@ -168,12 +169,18 @@ func (g *Governed) load(ctx context.Context, parent core.Block) (valcap.Set, err
 	}
 	gov, e := shardcap.ReadGoverned(ctx, func(ctx context.Context, k string) ([]byte, bool, error) {
 		v, e := st.Get(ctx, []byte(k))
-		if errors.Is(e, core.ErrNotFound) {
+		// An absent key selects a different authority. A joined storage
+		// fault must never be interpreted as that default.
+		if replication.OnlyMissing(e) {
 			return nil, false, nil
 		}
 		return v, e == nil, e
 	})
 	if e = errors.Join(e, st.Close()); e != nil {
+		var local *replication.LocalServiceError
+		if !core.PureCancellation(e) && !errors.As(e, &local) {
+			e = &replication.LocalServiceError{Cause: e}
+		}
 		return valcap.Set{}, e
 	}
 	_, ms := gov.At(env.Header.Height + 1)

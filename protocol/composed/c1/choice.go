@@ -99,7 +99,18 @@ func (c *Choice) BindDecisions(p composed.DecisionProtocol, r composed.Rule, l *
 	return &verifier{c, p, rule, c.deps, l.Platform, l.Shard, binding}, nil
 }
 
+type authorityLedger interface {
+	core.LedgerReader
+	AncestorAt(context.Context, core.ID, uint64) (core.ID, error)
+}
+
 func (v *verifier) CommitteeAt(ctx context.Context, anchor core.Block) (*Committee, error) {
+	// Resolve both rosters through one execution view. A header-only pin
+	// or a provider's warm cache cannot authorize a C1 decision.
+	l, ok := composed.History(ctx).(authorityLedger)
+	if !ok || capability.IsNil(l) {
+		return nil, errors.New("C1 authority requires ledger state and ancestor lookup")
+	}
 	a, err := composed.Unwrap(anchor)
 	if err != nil {
 		return nil, err
@@ -124,10 +135,7 @@ func (v *verifier) CommitteeAt(ctx context.Context, anchor core.Block) (*Committ
 	// A misaligned election schedule must not silently replace voters in
 	// the middle of a term. Compare the actual ordered IDs and keys, not
 	// anchor-specific metadata. Batch and KV supply the execution view.
-	if l, ok := composed.History(ctx).(interface {
-		core.ChainStore
-		AncestorAt(context.Context, core.ID, uint64) (core.ID, error)
-	}); ok && f != first {
+	if f != first {
 		id, err := l.AncestorAt(ctx, anchor.ID(), first)
 		if err != nil {
 			return nil, err
@@ -150,6 +158,9 @@ func (v *verifier) CommitteeAt(ctx context.Context, anchor core.Block) (*Committ
 // VerifyDecisionAt resolves authority from the same ledger being verified,
 // even during cold start and offline snapshot verification.
 func (v *verifier) VerifyDecisionAt(ctx context.Context, l core.LedgerReader, anchor core.Block, d chain.Decision) error {
+	if capability.IsNil(l) {
+		return errors.New("missing C1 decision ledger")
+	}
 	return v.VerifyDecision(composed.WithHistory(ctx, l), anchor, d)
 }
 
@@ -193,6 +204,9 @@ func (v *verifier) VerifySegment(ctx context.Context, l core.LedgerReader, d cha
 	}
 	c, err := v.CommitteeAt(composed.WithHistory(ctx, l), anchor)
 	if err != nil {
+		return err
+	}
+	if _, err = c.decisionProof(ctx, d); err != nil {
 		return err
 	}
 	h := historyReader{v.p, l}

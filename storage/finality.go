@@ -111,13 +111,7 @@ func (s *KVStore) DecisionAt(ctx context.Context, height uint64) (chaincap.Decis
 // bound to the public handle cannot read it until Start completes.
 type decisionViewVerifier interface {
 	VerifyDecisionAt(context.Context, core.LedgerReader, core.Block, chaincap.Decision) error
-}
-
-func (s *KVStore) verifyDecision(ctx context.Context, anchor core.Block, d chaincap.Decision) error {
-	if v, ok := s.finality.(decisionViewVerifier); ok {
-		return v.VerifyDecisionAt(ctx, s, anchor, d)
-	}
-	return s.finality.VerifyDecision(ctx, anchor, d)
+	VerifySegment(context.Context, core.LedgerReader, chaincap.Decision) error
 }
 
 // Protect the immediately preceding anchor too: recovery of the most recent
@@ -179,7 +173,7 @@ func (s *KVStore) verifyDecisions(ctx context.Context, x branchIndex) error {
 		if err != nil {
 			return err
 		}
-		if err = s.verifyDecision(ctx, anchor, d); err != nil {
+		if err = s.finality.VerifyDecisionAt(ctx, s, anchor, d); err != nil {
 			return err
 		}
 		last = d.To
@@ -309,7 +303,7 @@ func (s *KVStore) PublishDecision(ctx context.Context, d chaincap.Decision) (cha
 	if err != nil {
 		return change, err
 	}
-	if err = s.verifyDecision(ctx, anchor, d); err != nil {
+	if err = s.finality.VerifyDecisionAt(ctx, s, anchor, d); err != nil {
 		return change, err
 	}
 	if d.To == f {
@@ -443,7 +437,7 @@ func (s *KVStore) PrepareDecision(ctx context.Context, d chaincap.Decision, suff
 	if err != nil {
 		return err
 	}
-	if err = s.verifyDecision(ctx, anchor, d); err != nil {
+	if err = s.finality.VerifyDecisionAt(ctx, s, anchor, d); err != nil {
 		return err
 	}
 	if len(s.recovery) != 0 && s.recovery[d.To.ID] != d.To.Height {

@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
@@ -49,7 +50,7 @@ type KVDeps struct {
 }
 type TransactionRecord = core.ConfirmedTransaction
 type KVStore struct {
-	finality    chaincap.DecisionVerifier
+	finality    decisionViewVerifier
 	group       chaincap.BranchGroup
 	linked      chaincap.LinkedProtocol
 	leave       func()
@@ -115,8 +116,12 @@ func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	if source, ok := d.Protocol.(interface {
 		DecisionVerifier() chaincap.DecisionVerifier
 	}); ok {
-		s.finality = source.DecisionVerifier()
-		if s.finality != nil {
+		if v := source.DecisionVerifier(); v != nil {
+			verifier, ok := v.(decisionViewVerifier)
+			if !ok || capability.IsNil(verifier) {
+				return nil, fmt.Errorf("external finality requires VerifyDecisionAt with the ledger view")
+			}
+			s.finality = verifier
 			if policy == nil {
 				return nil, fmt.Errorf("external finality requires branch policy")
 			}

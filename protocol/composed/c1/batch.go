@@ -20,8 +20,7 @@ type BatchProtocol interface {
 	DecisionVerifier() chain.DecisionVerifier
 }
 type BatchLedger interface {
-	core.LedgerReader
-	AncestorAt(context.Context, core.ID, uint64) (core.ID, error)
+	authorityLedger
 	CandidatesAt(context.Context, uint64) ([]core.ID, error)
 	Finality(context.Context) (chain.Decision, bool, error)
 }

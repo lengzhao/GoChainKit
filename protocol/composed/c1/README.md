@@ -76,7 +76,9 @@ C1_REAL_SLOTS=1 go test -count=1 -v -run '^TestCrossLatency$' ./protocol/compose
 - F215 授权旧届投 239。即使 E 已到 246 或实际时间已跨多届，旧届只有 14 票时仍须等候。完整决定先记日志，精确正文补齐且执行通过后才可发布。发布回执不确定时恢复原日志重试。确认交易池维护并复核交接证明后，F239 才授权下一批投 263。换叉后按原规则重选兼容后代，撤销旧索引和回执，交易重新校验，过期槽按占位规则补齐。新批从空日志重新计算分数。
 - 生产者可依合法父状态暂定出块。按链、片和生产密钥独占持久 `poa.SealerConfig.SlotFile`，跨届、重启和换叉保留同一文件。若已有生产历史却遗失文件，停签并恢复可靠副本。Sealer 无法自行区分首次创建和文件遗失。
 - 宿主一次运行一个检查点。旧批发布并确认后，停止旧 Reactor，再为下一批选择独立日志。无当届签名权的节点可显式设置 `ReactorConfig.Observer=true` 或 `BatchDeps.Observer=true` 并省略 Signer，同步、验票和发布但不签名。观察日志与成员日志不能互相恢复。恢复期宿主保持业务关闭，不能把单批启动成功当作已追平全链。曾参与签名的实例必须恢复原签名日志。
-- 对方已切换实例时，按 H 向支持 `DecisionArchive.DecisionAt` 的节点取回已发布证明，按高度和 ID 取回终局段。接收方从本地 F 逐批验签、执行、发布，禁止直接跳到最新届。没有归档时需同实例在线节点或可信备份。账本包装器应透传归档能力，包装决议验证器时透传 `VerifyDecisionAt`，以便冷启动使用正被核验的账本视图。
+- 对方已切换实例时，按 H 向支持 `DecisionArchive.DecisionAt` 的节点取回已发布证明，按高度和 ID 取回终局段。接收方从本地 F 逐批验签、执行、发布，禁止直接跳到最新届。没有归档时需同实例在线节点或可信备份。账本包装器应透传归档能力。
+- 读取 active、pending 时仅纯缺键可按治理规则使用缺省值。缺键混有读错或本机故障时，停止本次授权和证明服务，保留原错。恢复后重新读取该锚点的执行状态。
+- 启用外部终局时，KV 要求验证器透传 `VerifyDecisionAt(context.Context, core.LedgerReader, core.Block, chain.Decision) error`，缺失时 `NewKV` 返回错误。准备、发布和冷启动均使用待核验账本。C1 的 `VerifySegment` 也会复核签票。直接调用 C1 的 `VerifyDecision` 或 `CommitteeAt` 时，须用 `composed.WithHistory` 提供带 `AncestorAt` 的完整账本视图，用于核对本届首个授权点。邻片仅验头可继续使用 `poa.WithSet`，本地名单和缓存不能替代决议验签的执行状态。
 
 ### 旧数据与退出
 
@@ -87,6 +89,7 @@ C1_REAL_SLOTS=1 go test -count=1 -v -run '^TestCrossLatency$' ./protocol/compose
 ### 复测
 
 ```sh
+go test -count=1 -v -run '^TestHandoffAuthority' ./protocol/composed/c1
 go test -race -count=1 -v -run '^TestHandoff' ./protocol/composed/c1
 ```
 
