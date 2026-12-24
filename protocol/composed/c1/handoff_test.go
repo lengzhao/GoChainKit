@@ -461,3 +461,23 @@ func (x *elections) checkAnnouncement(tip core.ID) {
 		t.Fatal("neighbor lost announced roster")
 	}
 }
+
+// G=180 uses the predecessor of parent 120 for A and of parent 240 for B.
+func TestInstalledParentRosters(t *testing.T) {
+	x := newElections(t)
+	x.advance(239)
+	_, _, err := x.group.FinalizedRoster(x.ctx, 1, 240)
+	if !errors.Is(err, chain.ErrDependency) {
+		t.Fatalf("premature B: %v", err)
+	}
+	head := x.advance(263)
+	for _, h := range []uint64{120, 239, 240, 241} {
+		id, ms, err := x.group.FinalizedRoster(x.ctx, 1, h)
+		must(t, err)
+		ancestor, err := x.ledger.AncestorAt(x.ctx, head, h)
+		must(t, err)
+		if id != ancestor || !bytes.Equal(ms, shard.AppendMembers(nil, x.rosters[h/240].set.Members)) {
+			t.Fatalf("wrong authority at %d", h)
+		}
+	}
+}

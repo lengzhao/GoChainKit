@@ -125,3 +125,40 @@ func (c decidedChain) CheckDraft(ctx context.Context, h Header, delay uint64) er
 	}
 	return err
 }
+
+// FinalizedRoster resolves both the exact ancestor and its execution view
+// through a single joined ledger. An unacknowledged publication is not ready.
+func (h *Hub) FinalizedRoster(ctx context.Context, shardID, height uint64) (core.ID, []byte, error) {
+	h.mu.RLock()
+	peer := h.ledgers[shardID]
+	h.mu.RUnlock()
+	if peer == nil {
+		return "", nil, ErrUnavailable
+	}
+	l, ok := peer.(interface {
+		decisionLedger
+		ValidationRoster(context.Context, uint64, uint64, core.ID) ([]byte, error)
+	})
+	if !ok {
+		return "", nil, fmt.Errorf("missing authority ledger for shard %d", shardID)
+	}
+	d, pending, err := l.Finality(ctx)
+	if err != nil {
+		return "", nil, localFailure(err)
+	}
+	if pending || height > d.To.Height {
+		return "", nil, ErrUnavailable
+	}
+	if d.To.Height > 0 && len(d.Proof) == 0 {
+		return "", nil, localFailure(core.ErrConflict)
+	}
+	id, err := l.AncestorAt(ctx, d.To.ID, height)
+	if err != nil {
+		return "", nil, localFailure(err)
+	}
+	roster, err := l.ValidationRoster(ctx, shardID, height, id)
+	if err != nil {
+		return "", nil, localFailure(err)
+	}
+	return id, roster, nil
+}

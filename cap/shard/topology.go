@@ -119,3 +119,26 @@ func (l *Layout) WithSnapshot(snap *TopologySnapshot) *Layout {
 	out.snapshot = snap
 	return &out
 }
+
+// At hides future chains from historical execution while keeping the launch
+// schedule available for deterministic relays before activation.
+func (s *TopologySnapshot) At(slot uint64) *TopologySnapshot {
+	var out *TopologySnapshot
+	for id, c := range s.chains {
+		if c.Activation <= slot {
+			continue
+		}
+		if out == nil {
+			out = NewTopologySnapshot(s.chains)
+			out.scheduled = s.scheduled
+			if out.scheduled == nil {
+				out.scheduled = s.chains
+			}
+		}
+		delete(out.chains, id)
+	}
+	if out == nil {
+		return s
+	}
+	return out
+}

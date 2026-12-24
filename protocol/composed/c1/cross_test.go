@@ -22,6 +22,8 @@ import (
 )
 
 type fullShard struct {
+	genesisSet *fixture
+	setupChain func(shard.ReferenceSource, *neighbor.Hub)
 	*network
 	layout  *shard.Layout
 	raw     []byte
@@ -76,14 +78,22 @@ func (node fullNode) openGroup(wrapped bool) error {
 				continue
 			}
 			other := node[id-1]
-			peers = append(peers, poa.NeighborShard{Layout: other.layout, Members: other.set.Members, Genesis: other.raw, EmptyBlocks: true, FixedMembers: true})
+			members := other.set.Members
+			if other.genesisSet != nil {
+				members = other.genesisSet.set.Members
+			}
+			peers = append(peers, poa.NeighborShard{Layout: other.layout, Members: members, Genesis: other.raw, EmptyBlocks: true, FixedMembers: other.setupChain == nil})
 		}
 		v, err := poa.NewNeighborVerifier(poa.NeighborVerifierConfig{GenesisTime: 1000, SlotSeconds: 2, Shards: peers}, poa.NeighborVerifierDeps{Verifier: suite.Verifier{}})
 		must(t, err)
 		n.service, err = neighbor.NewService(neighbor.ServiceConfig{Layout: n.layout}, neighbor.ServiceDeps{Verifier: v, Backend: backend.NewMemory(), Hub: hub})
 		must(t, err)
 		must(t, n.service.Start(n.ctx))
-		n.configure(n.layout, n.service, hub)
+		if n.setupChain != nil {
+			n.setupChain(n.service, hub)
+		} else {
+			n.configure(n.layout, n.service, hub)
+		}
 		p := n.protocols[0]
 		n.group = &testGroup{Hub: hub}
 		var group chain.BranchGroup = n.group
@@ -126,6 +136,12 @@ func (node fullNode) openGroup(wrapped bool) error {
 	for _, n := range node {
 		n.deps = BatchDeps{Protocol: n.protocols[0], Signer: n.keys[20], Clock: n.clock, Skew: time.Second}
 		n.attach()
+		if n.governed != nil {
+			must(t, n.governed.Bind(n.ledger))
+		}
+		if n.layout.Start(n.layout.Shard) > 0 && n.journalDB == nil {
+			continue
+		}
 		if n.journalDB == nil {
 			n.create()
 			continue

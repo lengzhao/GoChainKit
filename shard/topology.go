@@ -87,12 +87,22 @@ func NewTopology(c TopologyConfig, _ struct{}) (*Topology, error) {
 		if f.Platform != t.platform {
 			return nil, fmt.Errorf("topology %s belongs to platform %s, not %s", c.File, f.Platform, t.platform)
 		}
+		if mf.Profile == C1Profile && f.Horizon > horizon(f.RootFinal, t.publicity) {
+			return nil, fmt.Errorf("topology horizon exceeds root finality")
+		}
 		t.horizon = max(t.horizon, f.Horizon)
 		if mf, e = AdoptThrough(mf, f.Registrations, t.horizon); e != nil {
 			return nil, fmt.Errorf("topology %s: %w", c.File, e)
 		}
 		t.regs = f.Registrations
 		t.version, t.final = f.Version, f.RootFinal
+	}
+	if mf.Profile == C1Profile {
+		for _, s := range mf.Shards {
+			if !s.Initial() && (s.Activation > t.horizon || !slices.ContainsFunc(t.regs, func(r shardcap.Registration) bool { return r.ID == s.ID && r.Sequence != 0 })) {
+				return nil, fmt.Errorf("shard %d lacks installed registration", s.ID)
+			}
+		}
 	}
 	t.plan, e = BuildPlatformPlan(mf)
 	if e != nil {
@@ -135,6 +145,9 @@ func (t *Topology) Snapshot(slot uint64) (*shardcap.TopologySnapshot, error) {
 	defer t.mu.RUnlock()
 	if slot > t.horizon {
 		return nil, shardcap.ErrBeyondHorizon(slot, t.horizon)
+	}
+	if len(t.regs) > 0 && t.regs[0].Sequence != 0 {
+		return t.snapshot.At(slot), nil
 	}
 	return t.snapshot, nil
 }
@@ -198,6 +211,8 @@ func (t *Topology) Registrations() []shardcap.Registration {
 func (t *Topology) registrations() []shardcap.Registration {
 	regs := slices.Clone(t.regs)
 	for i := range regs {
+		regs[i].AnchorRoster = bytes.Clone(regs[i].AnchorRoster)
+		regs[i].Tx = bytes.Clone(regs[i].Tx)
 		regs[i].ParentBlock = bytes.Clone(regs[i].ParentBlock)
 	}
 	return regs
@@ -232,11 +247,27 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 	// its parent block is still in the future. No shard crosses H before
 	// the anchored genesis and the neighbor watchers are ready.
 	for _, r := range regs {
+		if (mf.Profile == C1Profile) != (r.Sequence != 0) {
+			return nil, fmt.Errorf("registration version mismatch")
+		}
 		if !mf.Has(r.ID) && len(r.ParentBlock) == 0 {
 			if r.Activation <= oldHorizon {
 				return nil, fmt.Errorf("missing parent block for shard %d inside published horizon", r.ID)
 			}
 			next = min(next, r.Activation-1)
+		}
+	}
+	// Never expose a partial activation group or bypass an earlier gap.
+	if len(regs) > 0 && regs[0].Sequence != 0 {
+		regs = slices.Clone(regs)
+		for i, r := range regs {
+			if r.Sequence != uint64(i+1) || r.Slot > final || r.Activation < horizon(r.Slot, t.publicity) || r.Parent != r.ID>>1 || r.ID < 2 || i > 0 && r.Slot < regs[i-1].Slot {
+				return nil, fmt.Errorf("invalid C1 registration prefix at %d", i)
+			}
+			if r.Activation > next && !mf.Has(r.ID) {
+				regs[i].AnchorRoster = nil
+				regs[i].ParentBlock = nil
+			}
 		}
 	}
 	grown, e := AdoptThrough(mf, regs, max(next, oldHorizon))
@@ -247,19 +278,21 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 	// Raw registry reads omit the locally resolved parent. Keep the anchor
 	// in the checkpoint even when no new genesis was built this round.
 	for i, r := range ordered {
+		ordered[i].AnchorRoster = bytes.Clone(r.AnchorRoster)
+		ordered[i].Tx = bytes.Clone(r.Tx)
 		if s, err := grown.Shard(r.ID); err == nil {
 			ordered[i].ParentBlock = bytes.Clone(s.ParentBlock)
 		}
 	}
 	slices.SortFunc(ordered, func(a, b shardcap.Registration) int {
-		return cmp.Or(cmp.Compare(a.Slot, b.Slot), cmp.Compare(a.ID, b.ID))
+		return cmp.Or(cmp.Compare(a.Sequence, b.Sequence), cmp.Compare(a.Slot, b.Slot), cmp.Compare(a.ID, b.ID))
 	})
 	// A finalized registry never loses or reorders entries.
 	if len(ordered) < len(old) {
 		return nil, fmt.Errorf("topology: finalized registry shrank from %d to %d shards", len(old), len(ordered))
 	}
 	for i := range old {
-		if old[i].ID != ordered[i].ID || old[i].Slot != ordered[i].Slot || old[i].Activation != ordered[i].Activation {
+		if old[i].Sequence != ordered[i].Sequence || old[i].Sequence != 0 && (old[i].Requester != ordered[i].Requester || old[i].Burned.Cmp(ordered[i].Burned) != 0 || !bytes.Equal(old[i].Tx, ordered[i].Tx)) || old[i].ID != ordered[i].ID || old[i].Slot != ordered[i].Slot || old[i].Activation != ordered[i].Activation {
 			return nil, fmt.Errorf("topology: finalized registry changed adopted shard %d", old[i].ID)
 		}
 	}

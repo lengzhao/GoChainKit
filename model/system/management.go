@@ -2,6 +2,7 @@ package system
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -13,6 +14,7 @@ import (
 	"slices"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
@@ -220,6 +222,9 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 	}
 	topo[id] = c.Activation
 	r := shardcap.Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
+	if e.shard.Management.C1Handoff {
+		r.Sequence = uint64(len(topo))
+	}
 	data, err := wirecodec.Marshal(r)
 	if err != nil {
 		return nil, assetcap.Amount{}, err
@@ -351,10 +356,10 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 }
 
 // ReadRegistrations returns every shard the root management contract has
-// registered in state s, ascending by ID.
+// registered in state s, in C1 execution order or legacy ID order.
 func ReadRegistrations(ctx context.Context, s core.StateReader) ([]shardcap.Registration, error) {
 	data, err := s.Get(ctx, []byte(topologyKey))
-	if errors.Is(err, core.ErrNotFound) {
+	if replication.OnlyMissing(err) {
 		return nil, nil
 	}
 	if err != nil {
@@ -380,6 +385,14 @@ func ReadRegistrations(ctx context.Context, s core.StateReader) ([]shardcap.Regi
 			return nil, fmt.Errorf("corrupt registration of shard %d", id)
 		}
 		out = append(out, r)
+	}
+	if slices.ContainsFunc(out, func(r shardcap.Registration) bool { return r.Sequence != 0 }) {
+		slices.SortFunc(out, func(a, b shardcap.Registration) int { return cmp.Compare(a.Sequence, b.Sequence) })
+		for i, r := range out {
+			if r.Sequence != uint64(i+1) || i > 0 && r.Slot < out[i-1].Slot {
+				return nil, fmt.Errorf("invalid root registration sequence")
+			}
+		}
 	}
 	return out, nil
 }

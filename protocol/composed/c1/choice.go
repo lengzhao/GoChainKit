@@ -81,23 +81,32 @@ type verifier struct {
 	shard    uint64
 	binding  core.ID
 	dynamic  bool
+	layout   *shard.Layout
 }
 
 func (c *Choice) BindDecisions(p composed.DecisionProtocol, r composed.Rule, l *shard.Layout, binding core.ID) (chain.DecisionVerifier, error) {
 	rule, ok := r.(slotRule)
-	if !ok || !rule.EmptyBlocks() || rule.MembershipID() != c.deps.Members.Identity() || l == nil || l.Start(l.Shard) != 0 || l.Delay != 60 {
-		return nil, errors.New("C1 requires matching rotating membership, empty blocks and fixed initial shard with K=60")
+	if !ok || !rule.EmptyBlocks() || rule.MembershipID() != c.deps.Members.Identity() || l == nil || l.Delay != 60 {
+		return nil, errors.New("C1 requires matching rotating membership, empty blocks and shard with K=60")
+	}
+	dynamic := l.Start(l.Shard) != 0
+	if dynamic {
+		startup, ok := r.(interface{ StartupEmpty(uint64) bool })
+		_, hasReader := c.deps.References.(shard.FinalizedRosterReader)
+		if !ok || !startup.StartupEmpty(handoffHeight) || startup.StartupEmpty(handoffHeight+1) || !hasReader || len(l.Authorization(l.Shard)) != 32 || len(l.ParentBlock(l.Shard)) != 32 || l.Start(l.Shard) < 60 || l.Start(l.Shard)-60 < l.Start(l.Shard>>1) {
+			return nil, errors.New("missing C1 startup authorization")
+		}
 	}
 	for d := range shard.Directions {
 		id, ok := shard.Neighbor(l.Shard, d)
 		if !ok {
 			continue
 		}
-		if start, exists := l.Activation(id); exists && (start != 0 || capability.IsNil(c.deps.References)) {
-			return nil, fmt.Errorf("C1 requires initial neighbor %d and finality verification", id)
+		if start, exists := l.Activation(id); exists && (start != 0 && len(l.Authorization(id)) != 32 || capability.IsNil(c.deps.References)) {
+			return nil, fmt.Errorf("C1 requires authorized neighbor %d and finality verification", id)
 		}
 	}
-	return &verifier{c, p, rule, c.deps, l.Platform, l.Shard, binding, false}, nil
+	return &verifier{c, p, rule, c.deps, l.Platform, l.Shard, binding, dynamic, l}, nil
 }
 
 type authorityLedger interface {
@@ -125,6 +134,33 @@ func (v *verifier) CommitteeAt(ctx context.Context, anchor core.Block) (*Committ
 	set, err := v.deps.Members.Members(ctx, anchor)
 	if err != nil {
 		return nil, err
+	}
+	if v.dynamic && f < handoffHeight {
+		check := func(ctx context.Context) error {
+			parent := v.shard >> 1
+			height := v.layout.Start(v.shard) - 60 - v.layout.Start(parent)
+			source := v.deps.References.(shard.FinalizedRosterReader)
+			id, roster, err := source.FinalizedRoster(ctx, parent, height)
+			if err != nil {
+				return err
+			}
+			if id != v.layout.ParentBlock(v.shard) || !bytes.Equal(roster, shard.AppendMembers(nil, set.Members)) {
+				return core.ErrConflict
+			}
+			return nil
+		}
+		if scheduler, ok := chain.HeadCheckSchedulerFrom(ctx).(interface {
+			DeferAuthorityCheck(context.Context, func(context.Context) error) error
+		}); ok {
+			// The ordered set at every other startup F is compared to genesis below.
+			if f == 0 {
+				if err := scheduler.DeferAuthorityCheck(ctx, check); err != nil {
+					return nil, err
+				}
+			}
+		} else if err := check(ctx); err != nil {
+			return nil, err
+		}
 	}
 	term := (f + 1) / termSlots
 	first := uint64(0)
@@ -302,4 +338,88 @@ func (h historyReader) VerifyHistory(ctx context.Context, p Checkpoint, body []b
 		parent = b
 	}
 	return parent.ID(), score, nil
+}
+
+// ValidationRoster resolves the authority for a verified block, not its successor.
+func (v *verifier) ValidationRoster(ctx context.Context, l core.LedgerReader, shardID, height uint64, id core.ID) ([]byte, error) {
+	if v.shard != shardID {
+		return nil, core.ErrConflict
+	}
+	b, err := l.Block(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	env, err := composed.Unwrap(b)
+	if err != nil {
+		return nil, err
+	}
+	if env.ID() != id || env.Header.Height != height || core.ID(env.Header.Binding) != v.binding {
+		return nil, core.ErrConflict
+	}
+	predecessor := id
+	if height != 0 {
+		predecessor = core.ID(env.Header.Parent)
+		b, err = l.Block(ctx, predecessor)
+		if err != nil {
+			return nil, err
+		}
+		prev, err := composed.Unwrap(b)
+		if err != nil {
+			return nil, err
+		}
+		if prev.ID() != predecessor || prev.Header.Height != height-1 || core.ID(prev.Header.Binding) != v.binding {
+			return nil, core.ErrConflict
+		}
+	}
+	set, err := v.deps.Members.Members(composed.WithHistory(ctx, l), b)
+	if err != nil {
+		return nil, err
+	}
+	if set.Anchor != predecessor || len(set.Members) != Members || shard.CheckCommittee(set.Members) != nil {
+		return nil, core.ErrConflict
+	}
+	return shard.AppendMembers(nil, set.Members), nil
+}
+
+func (c *Choice) NewConfirmationReader(store core.ChainStore) (shard.ConfirmationReader, error) {
+	l, ok := store.(interface {
+		authorityLedger
+		Finality(context.Context) (chain.Decision, bool, error)
+	})
+	if !ok {
+		return nil, errors.New("C1 requires installed finality and ancestry")
+	}
+	return func(ctx context.Context, _ core.ID) (uint64, core.ID, error) {
+		d, pending, err := l.Finality(ctx)
+		if err != nil {
+			return 0, "", err
+		}
+		if pending {
+			return 0, "", chain.ErrDependency
+		}
+		if d.To.ID == "" || d.To.Height > 0 && len(d.Proof) == 0 {
+			return 0, "", core.ErrConflict
+		}
+		return d.To.Height, d.To.ID, nil
+	}, nil
+}
+
+func (c *Choice) FinalizedRoster(ctx context.Context, id, height uint64) (core.ID, []byte, error) {
+	reader, ok := c.deps.References.(shard.FinalizedRosterReader)
+	if !ok {
+		return "", nil, errors.New("C1 requires installed roster reader")
+	}
+	return reader.FinalizedRoster(ctx, id, height)
+}
+
+// RetainValidationStates keeps historical parent authorization reproducible
+// on full nodes where the hub serves dynamic roster requests.
+func (v *verifier) RetainValidationStates() bool {
+	_, ok := v.deps.References.(shard.FinalizedRosterReader)
+	return ok
+}
+
+func (c *Choice) SupportsDynamicReferences() bool {
+	r, ok := c.deps.References.(shard.FinalizedRosterReader)
+	return ok && !capability.IsNil(r)
 }

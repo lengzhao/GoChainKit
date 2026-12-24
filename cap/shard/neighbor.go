@@ -115,10 +115,11 @@ type layoutJSON struct {
 }
 
 type chainJSON struct {
-	ID          uint64 `json:"id"`
-	Activation  uint64 `json:"activation"`
-	Genesis     string `json:"genesis"`
-	ParentBlock string `json:"parentBlock,omitempty"`
+	ID            uint64 `json:"id"`
+	Activation    uint64 `json:"activation"`
+	Genesis       string `json:"genesis"`
+	Authorization string `json:"authorization,omitempty"`
+	ParentBlock   string `json:"parentBlock,omitempty"`
 }
 
 // MarshalJSON encodes l with hex platform and genesis IDs.
@@ -126,7 +127,7 @@ func (l Layout) MarshalJSON() ([]byte, error) {
 	w := layoutJSON{Platform: hex.EncodeToString(l.Platform[:]), Shard: l.Shard, Delay: l.Delay, PairMessages: l.PairMessages, Chains: []chainJSON{}}
 	for _, id := range slices.Sorted(maps.Keys(l.table())) {
 		c := l.table()[id]
-		w.Chains = append(w.Chains, chainJSON{ID: id, Activation: c.Activation, Genesis: hex.EncodeToString([]byte(c.Genesis)), ParentBlock: hex.EncodeToString([]byte(c.ParentBlock))})
+		w.Chains = append(w.Chains, chainJSON{ID: id, Activation: c.Activation, Genesis: hex.EncodeToString([]byte(c.Genesis)), ParentBlock: hex.EncodeToString([]byte(c.ParentBlock)), Authorization: hex.EncodeToString([]byte(c.Authorization))})
 	}
 	return json.Marshal(w)
 }
@@ -155,7 +156,11 @@ func (l *Layout) UnmarshalJSON(b []byte) error {
 		if err != nil || len(anchor) != 0 && len(anchor) != HashSize {
 			return fmt.Errorf("invalid genesis parent reference")
 		}
-		out.Chains[c.ID] = Chain{Activation: c.Activation, Genesis: core.ID(id), ParentBlock: core.ID(anchor)}
+		auth, err := hex.DecodeString(c.Authorization)
+		if err != nil || len(auth) != 0 && (len(auth) != HashSize || c.Activation == 0) {
+			return fmt.Errorf("invalid chain authorization")
+		}
+		out.Chains[c.ID] = Chain{Authorization: core.ID(auth), Activation: c.Activation, Genesis: core.ID(id), ParentBlock: core.ID(anchor)}
 	}
 	if e := out.Validate(); e != nil {
 		return e

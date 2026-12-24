@@ -220,8 +220,17 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	}
 	p := &Protocol{cfg: c, engine: engine, economics: economics, currency: currency, rule: rule, choice: choice, binding: binding, scheme: sc, state: state, descriptor: core.ProtocolDescriptor{Name: "composed", Version: "1/" + hex.EncodeToString(binding), Network: c.Network}}
 	if dc, ok := choice.(DecisionChoice); ok {
-		if c.Shard == nil || c.Topology != nil {
-			return nil, fmt.Errorf("decision choice requires a fixed shard layout")
+		if c.Shard == nil {
+			return nil, fmt.Errorf("decision choice requires a shard layout")
+		}
+		if c.Topology != nil {
+			source, ok := choice.(interface{ SupportsDynamicReferences() bool })
+			if !ok || !source.SupportsDynamicReferences() || capability.IsNil(c.References) {
+				return nil, fmt.Errorf("dynamic decisions require installed references")
+			}
+			if _, ok := c.References.(ParentHeaderSource); !ok {
+				return nil, fmt.Errorf("dynamic decisions require parent headers")
+			}
 		}
 		p.decisions, e = dc.BindDecisions(p, rule, c.Shard.Clone(), core.ID(binding))
 		if e != nil {

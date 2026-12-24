@@ -182,3 +182,14 @@ func writeSwitch(tx capstorage.Writer, head core.ID, plan branchPlan, pending []
 	}
 	return applyCanonical(tx, plan)
 }
+
+// ValidationRoster always reads through the ledger that verified this branch.
+func (s linkedLedger) ValidationRoster(ctx context.Context, shardID, height uint64, id core.ID) ([]byte, error) {
+	v, ok := s.finality.(interface {
+		ValidationRoster(context.Context, core.LedgerReader, uint64, uint64, core.ID) ([]byte, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("missing validation roster reader")
+	}
+	return v.ValidationRoster(ctx, s.KVStore, shardID, height, id)
+}

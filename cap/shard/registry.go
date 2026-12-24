@@ -17,6 +17,8 @@ type ShardMember struct {
 
 // Registration is a shard the root management contract registered.
 type Registration struct {
+	// Sequence is the one-based root execution order for C1 registrations.
+	Sequence   uint64 `json:",omitempty" cbor:",omitempty"`
 	ID, Parent uint64
 	Activation uint64
 	Members    []ShardMember
@@ -26,5 +28,11 @@ type Registration struct {
 	Slot uint64
 	Tx   []byte
 	// ParentBlock is resolved by full nodes after registration, never by the applicant.
-	ParentBlock []byte `json:",omitempty" cbor:",omitempty"`
+	AnchorRoster []byte `json:",omitempty" cbor:",omitempty"`
+	ParentBlock  []byte `json:",omitempty" cbor:",omitempty"`
+}
+
+// FinalizedRosterReader returns the ordered validation set at an installed ancestor.
+type FinalizedRosterReader interface {
+	FinalizedRoster(context.Context, uint64, uint64) (core.ID, []byte, error)
 }

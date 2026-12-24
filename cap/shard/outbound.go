@@ -91,7 +91,8 @@ type Chain struct {
 	// of Shard, whose first references may point at it.
 	Genesis core.ID
 	// ParentBlock is the parent chain's canonical block at Activation-K.
-	ParentBlock core.ID
+	ParentBlock   core.ID
+	Authorization core.ID `json:",omitempty" cbor:",omitempty"`
 }
 
 // Clone copies mutable configuration and shares only frozen snapshots.
@@ -185,7 +186,13 @@ func (l *Layout) Binding() []byte {
 	out = binary.BigEndian.AppendUint64(out, l.Shard)
 	out = binary.BigEndian.AppendUint64(out, l.Delay)
 	out = binary.BigEndian.AppendUint64(out, l.PairMessages)
-	return binary.BigEndian.AppendUint64(out, l.table()[l.Shard].Activation)
+	self := l.table()[l.Shard]
+	out = binary.BigEndian.AppendUint64(out, self.Activation)
+	if self.Authorization != "" {
+		out = append(out, "/c1/r2/"...)
+		out = append(out, self.Authorization...)
+	}
+	return out
 }
 
 func (l *Layout) neighbor(d int) (uint64, bool) {
@@ -705,3 +712,5 @@ func (l *Layout) Launches(slot uint64) []uint64 {
 	slices.Sort(ids)
 	return ids
 }
+
+func (l *Layout) Authorization(id uint64) core.ID { return l.table()[id].Authorization }

@@ -212,6 +212,13 @@ func (s *KVStore) Prune(ctx context.Context, retain uint64) error {
 			}); err != nil {
 				return err
 			}
+			if policy, ok := s.finality.(interface{ RetainValidationStates() bool }); ok && policy.RetainValidationStates() {
+				// Registrations may select any canonical predecessor, including
+				// heights between checkpoints not yet known to this node.
+				for id := head; id != ""; id = graph[id].Parent {
+					anchors[id] = true
+				}
+			}
 			candidates = slices.DeleteFunc(candidates, func(id core.ID) bool { return anchors[id] })
 		}
 		// Without candidates no state is pruned, but the node sweep below still

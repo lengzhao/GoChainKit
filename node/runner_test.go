@@ -168,3 +168,25 @@ func TestReadyLifecycle(t *testing.T) {
 		}
 	}
 }
+
+type readinessResource struct {
+	*testResource
+	fault error
+}
+
+func (r *readinessResource) PreReady() error {
+	*r.events = append(*r.events, "check "+r.name)
+	return r.fault
+}
+func TestMultipleResourcesFailBeforeReady(t *testing.T) {
+	events := []string{}
+	fault := errors.New("journal recovery failed")
+	a := &readinessResource{&testResource{&events, "subscription", false}, nil}
+	b := &readinessResource{&testResource{&events, "api", false}, fault}
+	r := &runner{shutdown: time.Second, resources: []Lifecycle{a, b, a}}
+	err := r.RunReady(t.Context(), func(bool) { t.Fatal("advertised before recovery") })
+	want := []string{"start subscription", "start api", "check subscription", "check api", "stop api", "stop subscription"}
+	if !errors.Is(err, fault) || !reflect.DeepEqual(events, want) {
+		t.Fatal(err, events)
+	}
+}

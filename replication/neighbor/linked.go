@@ -34,6 +34,7 @@ type joinRound struct {
 }
 type recovering struct{}
 type recoveryChecks struct {
+	authority func(context.Context) error
 	preferred []core.ID
 	head      func(context.Context) error
 }
@@ -145,11 +146,21 @@ func (h *Hub) Join(ctx context.Context, l chaincap.LinkedLedger) (func(), error)
 		h.startup = &joinRound{done: make(chan struct{})}
 	}
 	round := h.startup
-	if checks != nil && checks.head != nil {
+	if checks != nil && (checks.head != nil || checks.authority != nil) {
 		if round.checks == nil {
 			round.checks = make(map[uint64]func(context.Context) error)
 		}
-		round.checks[id] = checks.head
+		round.checks[id] = func(ctx context.Context) error {
+			if checks.authority != nil {
+				if err := checks.authority(ctx); err != nil {
+					return err
+				}
+			}
+			if checks.head != nil {
+				return checks.head(ctx)
+			}
+			return nil
+		}
 	}
 	leave := sync.OnceFunc(func() {
 		h.writer.Lock()
@@ -595,5 +606,16 @@ func (h *Hub) checkAnchors(ctx context.Context, l chaincap.LinkedLedger, old cor
 		}
 		return fmt.Errorf("shard %d conflicts with child genesis at height %d: %w", l.BranchShard(), at, chaincap.ErrDependency)
 	}
+	return nil
+}
+
+// DeferAuthorityCheck runs after all local proof chains have been verified
+// and before any ledger can leave the recovery barrier.
+func (h *Hub) DeferAuthorityCheck(ctx context.Context, check func(context.Context) error) error {
+	checks, _ := ctx.Value(recovering{}).(*recoveryChecks)
+	if checks == nil || checks.authority != nil || check == nil {
+		return core.ErrConflict
+	}
+	checks.authority = check
 	return nil
 }

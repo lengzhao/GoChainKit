@@ -166,7 +166,7 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.unsubscribe = stop
+		s.unsubscribe = sync.OnceFunc(stop)
 	}
 	return s, nil
 }
@@ -357,6 +357,9 @@ func (p scoped) Outbox(ctx context.Context, shard uint64, id core.ID, hop uint64
 // so the first query starts the service too; later calls are no-ops.
 func (s *Service) Start(ctx context.Context) error {
 	_, e := s.open(ctx)
+	if e != nil && s.unsubscribe != nil {
+		s.unsubscribe()
+	}
 	return e
 }
 

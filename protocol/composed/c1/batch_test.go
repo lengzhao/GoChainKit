@@ -56,8 +56,10 @@ func (g *testGroup) Join(ctx context.Context, l chain.LinkedLedger) (func(), err
 }
 
 type network struct {
-	config storage.KVConfig
-	group  *testGroup
+	management *system.Management
+	governed   *poa.Governed
+	config     storage.KVConfig
+	group      *testGroup
 	*fixture
 	t         *testing.T
 	ctx       context.Context
@@ -102,7 +104,12 @@ func (n *network) configure(l *shard.Layout, refs shard.ReferenceSource, final R
 func (n *network) configureMembers(l *shard.Layout, refs shard.ReferenceSource, final References, m validator.Provider, election *system.ElectionConfig, alloc []assetcap.Allocation) {
 	t := n.t
 	verifier := suite.Verifier{}
-	rules, err := poa.New(poa.Config{GenesisTime: 1000, SlotSeconds: 2, EmptyBlocks: true, Clock: n.clock}, poa.Deps{Members: m, Verifier: verifier})
+	gt := int64(1000 + 2*l.Start(l.Shard))
+	var startup uint64
+	if l.Start(l.Shard) > 0 {
+		startup = 120
+	}
+	rules, err := poa.New(poa.Config{Startup: startup, GenesisTime: gt, SlotSeconds: 2, EmptyBlocks: true, Clock: n.clock}, poa.Deps{Members: m, Verifier: verifier})
 	must(t, err)
 	n.schedule = rules
 	base, err := poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: m, Verifier: verifier})
@@ -116,9 +123,9 @@ func (n *network) configureMembers(l *shard.Layout, refs shard.ReferenceSource, 
 		alloc = append(alloc, assetcap.Allocation{Address: asset.AddressOf(k.Public().(ed25519.PublicKey)), Amount: assetcap.Units(100)})
 	}
 	for i, key := range n.keys {
-		engine, err := account.New(account.Config{Network: net, Signatures: verifier, Allocations: alloc, Shard: &account.ShardConfig{Platform: l.Platform[:], ID: l.Shard, Election: election}})
+		engine, err := account.New(account.Config{Network: net, Signatures: verifier, Allocations: alloc, Shard: &account.ShardConfig{Platform: l.Platform[:], ID: l.Shard, Management: n.management, Election: election}})
 		must(t, err)
-		n.protocols[i], err = composed.New(composed.Config{Network: net, GenesisTime: 1000, Shard: l, References: refs, Clock: n.clock, Producer: []byte(n.set.Members[i].ID), StateCommitment: "state-tree/v1"}, engine, rules, choice)
+		n.protocols[i], err = composed.New(composed.Config{Network: net, GenesisTime: gt, Shard: l, References: refs, Clock: n.clock, Producer: []byte(n.set.Members[i].ID), StateCommitment: "state-tree/v1"}, engine, rules, choice)
 		must(t, err)
 		n.sealers[i], err = poa.NewSealer(poa.SealerConfig{Clock: n.clock}, poa.SealerDeps{Rule: rules, Signer: key})
 		must(t, err)

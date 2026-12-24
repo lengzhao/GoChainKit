@@ -135,7 +135,8 @@ type Contracts struct {
 	MaxArtifactBytes  int    `yaml:"maxArtifactBytes,omitempty" json:"maxArtifactBytes,omitempty"`
 }
 type Shard struct {
-	ID uint64 `yaml:"id" json:"id"`
+	Authorization Bytes  `yaml:"authorization,omitempty" json:"authorization,omitempty" cbor:",omitempty"`
+	ID            uint64 `yaml:"id" json:"id"`
 	// Activation is the global slot of the shard's genesis (local height
 	// 0); initial shards use 0. It is bound into the shard's own genesis.
 	Activation  uint64       `yaml:"activation,omitempty" json:"activation"`
@@ -310,6 +311,9 @@ func (m *Manifest) Validate() error {
 		return fail("contracts.runtime must be empty or %q", ContractRuntime)
 	}
 	n := len(m.Shards[0].Members)
+	if m.Profile == C1Profile && (m.Election == nil || m.Election.Seats != 21 || m.Election.TermSlots != 240 || n != 21 || m.Quorum != 15 || m.Delay() != 60 || m.Management.PublicitySlots < 24) {
+		return fail("C1 requires 21 seats, quorum 15, term 240, K=60 and P>=24")
+	}
 	if n == 0 || n > 1<<16 {
 		return fail("shards need 1..65536 members")
 	}
@@ -343,7 +347,19 @@ func (m *Manifest) Validate() error {
 			if err != nil || s.Activation-parent.Activation < m.Delay() {
 				return fail("shard %d lacks parent history", s.ID)
 			}
-			if !slices.EqualFunc(parent.Members, s.Members, func(a, b Member) bool {
+			if (m.Profile == C1Profile) != (len(s.Authorization) > 0) {
+				return fail("shard %d authorization profile mismatch", s.ID)
+			}
+			if len(s.Authorization) > 0 {
+				if len(s.Authorization) != 32 || len(s.Members) != 21 || shardcap.CheckCommittee(s.Validators()) != nil {
+					return fail("invalid startup authority for shard %d", s.ID)
+				}
+				for _, v := range s.Members {
+					if len(v.Key.Bytes) != 32 || v.Key.Algorithm != KeyAlgorithm {
+						return fail("invalid startup key")
+					}
+				}
+			} else if !slices.EqualFunc(parent.Members, s.Members, func(a, b Member) bool {
 				return a.ID == b.ID && a.Key.Algorithm == b.Key.Algorithm && bytes.Equal(a.Key.Bytes, b.Key.Bytes)
 			}) {
 				return fail("shard %d must inherit parent members", s.ID)
@@ -436,7 +452,7 @@ func (m *Manifest) IDs() []uint64 {
 func (m *Manifest) table() map[uint64]shardcap.Chain {
 	t := make(map[uint64]shardcap.Chain, len(m.Shards))
 	for _, s := range m.Shards {
-		t[s.ID] = shardcap.Chain{Activation: s.Activation, ParentBlock: core.ID(s.ParentBlock)}
+		t[s.ID] = shardcap.Chain{Activation: s.Activation, ParentBlock: core.ID(s.ParentBlock), Authorization: core.ID(s.Authorization)}
 	}
 	return t
 }
@@ -578,7 +594,7 @@ func (s *Shard) Initial() bool { return s.Activation == 0 }
 // genesis, signing domains and transaction IDs, are untouched.
 func (m *Manifest) Register(s Shard) (*Manifest, error) {
 	if old, e := m.Shard(s.ID); e == nil {
-		if old.Activation != s.Activation || !bytes.Equal(old.ParentBlock, s.ParentBlock) || !slices.EqualFunc(old.Members, s.Members, func(a, b Member) bool {
+		if !bytes.Equal(old.Authorization, s.Authorization) || old.Activation != s.Activation || !bytes.Equal(old.ParentBlock, s.ParentBlock) || !slices.EqualFunc(old.Members, s.Members, func(a, b Member) bool {
 			return a.ID == b.ID && a.Key.Algorithm == b.Key.Algorithm && bytes.Equal(a.Key.Bytes, b.Key.Bytes)
 		}) {
 			return nil, fmt.Errorf("platform manifest: shard %d already registered differently", s.ID)

@@ -94,3 +94,24 @@ go test -race -count=1 -v -run '^TestHandoff' ./protocol/composed/c1
 ```
 
 使用独立 Bolt 账本、真实候选注册和选举、持久生产槽文件、加速时钟和进程内路由。证明由测试密钥生成。覆盖 239 换叉、旧轮末票迟到、发布回执丢失、240…246 防重签、263 清分、裁剪后冷启动以及从创世跨两次换届追至 F503。未测动态片、真实网络吞吐或集群恢复时间。
+
+## C1-07 动态片 r2
+
+采用 [r2 协议增补](../../../docs/plans/2026-12-24-c1-07-handoff-review.md)。显式选择 `account-c1`，保持默认 `account-poa` 不变。宿主导入 C1、accountpoa、neighbor 和对应基础插件，选全验证、2 秒物理槽、120 秒邻片延迟、21 席、15 票、240 槽一届，公告期至少 24 槽。根管理启用 C1Handoff。运行时与离线创世共用 choice 组合，子片通过借用的 Hub 查询已加入的父账本。仅有本地候选头或名单缓存不够。
+
+- 根登记按执行次序保存 Sequence。完整前缀、G−60 的父锚和 A 齐备后才发布同 G 组。启动摘要绑定根记录、锚和名单。冷启动须保留拓扑文件及其对应的根与父片账本，不能从一份扩展清单直接恢复签名。
+- 主机继续按批驱动 Batch 或 Reactor，保留单实例签名日志。生成的 profile 配置协议和服务，不自动创建日志或轮换常驻 Reactor。首次创建和恢复仍由宿主明确选择。不得在日志缺失时自动回退到首次创建。
+- A 的最后一批从 F119 到 H120。安装后读取持久 F 并完成交易池对账，再切换至 B 的独立实例。h121 在交易前首次冻结下一届。自然启动时若候选不足，h240 续用 B，候选充足时按普通规则换届。
+- 全验证 Hub 需能复算任意历史槽的父名单。现阶段此模式保留规范链历史状态，执行 Prune 仍可能增加磁盘占用。单片原有裁剪规则保持不变。
+
+### 本地复核
+
+```sh
+go test -race ./shard ./node ./model/system ./protocol/composed/c1 -run 'Test(ActivationGroup|ManagedNeighborSubscriptions|Supervisor|MultipleResources|ChildFirstElection|RegistrationNotice|DynamicStartup|StartupCheckpoints|InstalledParentRosters)' -count=1 -timeout 8m -v
+go test ./cap/shard ./shard/... ./model/system ./model/account ./protocol/composed/... ./replication/neighbor ./storage ./node ./cmd/gochainkit-shard/platform
+go vet ./shard/... ./protocol/composed/c1 ./replication/neighbor ./model/system ./storage
+go build ./...
+make dependencies
+```
+
+TestActivationGroup 使用可控父锚读取器，验证同组缺锚、混合错误、同 F 补锚、历史槽和多级 PluginKit 创世。TestDynamicStartup 在两个独立临时目录依次运行，使用真实注册交易、Bolt、选举、邻片服务、受控时钟和测试密钥。测试宿主在重开时显式装配子片，直接传递签名票，不模拟公网传输。其检查点恢复覆盖 F119、120、143、167、239、263 和 E121，另验证 F120 丢确认及新旧日志错配。TestChildFirstElection 区分空候选与测试预置候选。集群吞吐和恢复耗时另行验收。

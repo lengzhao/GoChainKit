@@ -40,6 +40,31 @@ type parentHub struct {
 	chaincap.BranchGroup
 	consensuscap.SealGuard
 }
+type authorityHub struct {
+	*parentHub
+	chaincap.ReferenceChecker
+	shardcap.FinalizedRosterReader
+}
+
+func attachedAuthorityHub(struct{}, struct{}) (*authorityHub, error) {
+	return &authorityHub{parentHub: new(parentHub)}, nil
+}
+func (h *authorityHub) Prepare(ctx context.Context) error {
+	if err := h.parentHub.Prepare(ctx); err != nil {
+		return err
+	}
+	var ok bool
+	h.ReferenceChecker, ok = h.NeighborHub.(chaincap.ReferenceChecker)
+	if !ok {
+		return errors.New("C1 requires parent reference checker")
+	}
+	h.FinalizedRosterReader, ok = h.NeighborHub.(shardcap.FinalizedRosterReader)
+	if !ok {
+		return errors.New("C1 requires parent roster reader")
+	}
+	return nil
+}
+
 type parentTopology struct{ shardcap.Topology }
 
 func attachedHub(struct{}, struct{}) (*parentHub, error)           { return new(parentHub), nil }
@@ -106,6 +131,9 @@ func (plan *PlatformPlan) nestedGraph(id uint64, dir string, ep Endpoint, member
 		p[name] = v
 	}
 	p["neighbor-hub"] = plugin("shard/attached-hub", nil, nil)
+	if plan.mf.Profile == C1Profile {
+		p["neighbor-hub"] = plugin("shard/attached-authority-hub", nil, nil)
+	}
 	p["topology"] = plugin("shard/attached-topology", nil, nil)
 	// The same plain JSON shapes a node config decodes to.
 	raw, e := json.Marshal(p)

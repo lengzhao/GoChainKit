@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -21,6 +22,7 @@ import (
 	"github.com/lengzhao/GoChainKit/shard"
 	"github.com/lengzhao/GoChainKit/storage/journal"
 	"github.com/lengzhao/pluginkit"
+	"github.com/lengzhao/pluginkit/build"
 )
 
 // ModelFees is shard s's model fee table: the manifest entry from height 0,
@@ -41,7 +43,7 @@ func ChainConfig(mf *shard.Manifest, id uint64) *account.ShardConfig {
 	pid := mf.PlatformID()
 	c := &account.ShardConfig{Platform: pid[:], ID: id}
 	if id == system.RootShard {
-		mg := &system.Management{LastSlot: uint64((1<<63 - 1 - mf.GenesisTime) / mf.SlotSeconds), Governor: assetcap.Address(mf.Management.Governor), CreateFee: mf.Management.CreateFee, PublicitySlots: mf.Management.PublicitySlots, Members: len(mf.Shards[0].Members),
+		mg := &system.Management{C1Handoff: mf.Profile == shard.C1Profile, LastSlot: uint64((1<<63 - 1 - mf.GenesisTime) / mf.SlotSeconds), Governor: assetcap.Address(mf.Management.Governor), CreateFee: mf.Management.CreateFee, PublicitySlots: mf.Management.PublicitySlots, Members: len(mf.Shards[0].Members),
 			PairMessages: uint64(mf.Limits.PairMessages), MaxInbound: uint64(mf.Limits.MaxInboundMessages), MaxShards: shard.MaxShards, Initial: map[uint64]uint64{}}
 		for _, s := range mf.Shards {
 			if !s.Initial() {
@@ -159,9 +161,27 @@ func accountGenesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout,
 	if e != nil {
 		return composed.Envelope{}, e
 	}
-	choice, e := poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: members, Verifier: verifier})
+	var choice composed.Choice
+	choice, e = poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: members, Verifier: verifier})
 	if e != nil {
 		return composed.Envelope{}, e
+	}
+	if mf.Profile == shard.C1Profile {
+		g := shard.GraphScope{}
+		graph := map[string]any{"members": membersPlugin(g, mf, s), "verifier": g.Plugin("keystore/ed25519/verifier", nil, nil), "neighbor-hub": g.Plugin("replication/neighbor/hub", nil, nil)}
+		configureChoice(g, graph, true)
+		raw, err := json.Marshal(graph)
+		if err != nil {
+			return composed.Envelope{}, err
+		}
+		var cfg map[string]any
+		if err = json.Unmarshal(raw, &cfg); err != nil {
+			return composed.Envelope{}, err
+		}
+		choice, _, e = build.Build[composed.Choice](context.Background(), cfg, "choice")
+		if e != nil {
+			return composed.Envelope{}, e
+		}
 	}
 	p, e := composed.New(composed.Config{Network: c.Network, GenesisTime: rc.GenesisTime, StateCommitment: mf.StateCommitment, Shard: layout}, engine, rule, choice)
 	if e != nil {
@@ -174,6 +194,14 @@ func accountGenesis(mf *shard.Manifest, s *shard.Shard, layout *shardcap.Layout,
 	return composed.Unwrap(g)
 }
 
+func configureChoice(g shard.GraphScope, p map[string]any, c1 bool) {
+	p["choice"] = g.Plugin("protocol/composed/poa/choice", nil, map[string]string{"members": "members", "verifier": "verifier"})
+	if c1 {
+		p["base-choice"] = p["choice"]
+		p["choice"] = g.Plugin("protocol/composed/c1/choice", nil, map[string]string{"base": "base-choice", "members": "members", "verifier": "verifier", "references": "neighbor-hub"})
+	}
+}
+
 // configureAccountChain adds the model, consensus and their optional resources.
 func configureAccountChain(g shard.GraphScope, p map[string]any, mf *shard.Manifest, s *shard.Shard, member, dir string) error {
 	modelCfg, rc, e := chainSettings(mf, s)
@@ -184,7 +212,7 @@ func configureAccountChain(g shard.GraphScope, p map[string]any, mf *shard.Manif
 
 	p["members"] = membersPlugin(g, mf, s)
 	p["rule"] = g.Plugin("protocol/composed/poa/rules", map[string]any{"genesisTime": gt, "slotSeconds": rc.SlotSeconds, "emptyBlocks": rc.EmptyBlocks, "startup": rc.Startup, "evidenceFile": filepath.Join(dir, "block-evidence.cborseq")}, map[string]string{"members": "members", "verifier": "verifier"})
-	p["choice"] = g.Plugin("protocol/composed/poa/choice", nil, map[string]string{"members": "members", "verifier": "verifier"})
+	configureChoice(g, p, mf.Profile == shard.C1Profile)
 	p["protocol"] = g.Plugin("protocol/composed", map[string]any{"network": network, "genesisTime": gt, "producer": hex.EncodeToString([]byte(member)), "stateCommitment": mf.StateCommitment}, map[string]string{"model": "model", "rule": "rule", "choice": "choice"})
 	// Signing is separate from verification: only the shard's own members
 	// assemble its sealer; everyone else validates and follows.
@@ -239,6 +267,7 @@ func defaultPolicy(m *shard.Manifest) shard.NodePolicy {
 }
 
 func init() {
+	pluginkit.Register("shard/profile/"+shard.C1Profile, func() (*shard.Profile, error) { return NewProfile(), nil })
 	pluginkit.Register("shard/profile/"+shard.DefaultProfile, func() (*shard.Profile, error) { return NewProfile(), nil })
 }
 
