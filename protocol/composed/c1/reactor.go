@@ -53,6 +53,8 @@ type ReactorConfig struct {
 // local recovery completes. Run continues serving after publication.
 type Reactor struct {
 	deps                ReactorDeps
+	candidates          CandidateLedger
+	budget              CandidateBudget
 	anchor              core.ID
 	poll, timeout, skew time.Duration
 	batch               *Batch
@@ -75,11 +77,19 @@ func NewReactor(c ReactorConfig, d ReactorDeps) (*Reactor, error) {
 	if d.Ledger.LedgerID() == nil || d.Ledger.LedgerID() != d.Importer.LedgerID() {
 		return nil, core.ErrLedgerMismatch
 	}
+	candidates, ok := d.Ledger.(CandidateLedger)
+	if !ok {
+		return nil, errors.New("C1 reactor requires isolated candidate verification and decision recovery")
+	}
+	budget, ok := d.Importer.(CandidateBudget)
+	if !ok {
+		return nil, errors.New("C1 reactor requires candidate peer accounting")
+	}
 	anchor, err := hex.DecodeString(c.RecoverAnchor)
 	if err != nil || c.Bootstrap == (c.RecoverAnchor != "") {
 		return nil, errors.New("choose C1 bootstrap or original recovery anchor")
 	}
-	r := &Reactor{deps: d, anchor: core.ID(anchor), poll: 200 * time.Millisecond, timeout: time.Second, skew: time.Second}
+	r := &Reactor{deps: d, candidates: candidates, budget: budget, anchor: core.ID(anchor), poll: 200 * time.Millisecond, timeout: time.Second, skew: time.Second}
 	for _, v := range []struct {
 		raw  string
 		dest *time.Duration
@@ -182,11 +192,13 @@ func (r *Reactor) publish(ctx context.Context) (bool, error) {
 	if st.Installed && d.To.ID == st.Decision.Value && !pending {
 		return true, nil
 	}
-	if _, err = r.deps.Ledger.Block(ctx, st.Decision.Value); errors.Is(err, core.ErrNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
+	if !r.batch.journal.hasHistory(st.Decision.Value) {
+		if _, err = r.deps.Ledger.Block(ctx, st.Decision.Value); errors.Is(err, core.ErrNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
 	}
 	if err = r.batch.Publish(ctx); err != nil {
 		return false, err

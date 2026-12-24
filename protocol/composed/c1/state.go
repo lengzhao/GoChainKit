@@ -56,10 +56,12 @@ func (r *row) proof(id core.ID) Proof {
 
 type state struct {
 	Status
-	rows      map[Position]*row
-	histories map[core.ID]history
-	signed    []Vote
-	relay     []Vote // stable paging order, rebuilt by journal replay
+	rows                    map[Position]*row
+	histories               map[core.ID]history
+	trialData               map[core.ID][]byte
+	trialBlocks, trialBytes int
+	signed                  []Vote
+	relay                   []Vote // stable paging order, rebuilt by journal replay
 }
 
 func (s *state) advance(p Position) {

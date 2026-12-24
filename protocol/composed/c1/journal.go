@@ -196,6 +196,10 @@ func (j *Journal) apply(ctx context.Context, e event) error {
 		}
 	case "expire":
 		return s.expire(e.Round)
+	case "candidate":
+		if err := j.applyCandidate(ctx, e); err != nil {
+			return err
+		}
 	case "history":
 		id, score, err := j.deps.History.VerifyHistory(ctx, j.committee.point, []byte(e.Body))
 		if err != nil {
@@ -211,10 +215,7 @@ func (j *Journal) apply(ctx context.Context, e event) error {
 			}
 			return errors.New("different history already recorded")
 		}
-		s.histories[id] = history{e.Body, score}
-		if s.Best == "" || score > s.histories[s.Best].score {
-			s.Best = id
-		}
+		s.keepHistory(id, history{e.Body, score})
 	case "install":
 		if s.Decision.Value == "" || s.Decision.Value != e.Value || s.Conflict.Value != "" {
 			return errors.New("no matching C1 decision")

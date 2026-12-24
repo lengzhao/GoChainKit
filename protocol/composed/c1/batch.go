@@ -344,6 +344,9 @@ func (b *Batch) Publish(ctx context.Context) error {
 	if err = b.refresh(ctx); err != nil {
 		return err
 	}
+	if err = b.restoreCandidate(ctx, e); err != nil {
+		return err
+	}
 	if err = b.journal.Install(ctx, e.Value); err != nil {
 		return err
 	}

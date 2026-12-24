@@ -443,3 +443,25 @@ func (p *branchImporter) requeue(ctx context.Context, blocks []core.Block, attac
 	}
 	return nil
 }
+
+// ReserveCandidate charges a peer for a complete uncommitted branch trial.
+// Charge before execution, including invalid attempts. No branch admission
+// or permission to write the ledger is granted by this method.
+func (p *branchImporter) ReserveCandidate(ctx context.Context, count int) error {
+	peer, ok := replicationcap.PeerFrom(ctx)
+	if !ok || count <= 0 {
+		return core.ErrConflict
+	}
+	if p.quota == nil {
+		return nil
+	}
+	q := p.quota
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	v := q.entry(peer)
+	if v == nil || count > q.limit-v.used {
+		return &chaincap.SideBranchError{Reason: chaincap.SidePeerQuota}
+	}
+	v.used += count
+	return nil
+}

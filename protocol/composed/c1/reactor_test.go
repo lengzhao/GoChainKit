@@ -108,26 +108,39 @@ func (m *participant) step(now time.Time) { m.t.Helper(); must(m.t, m.r.tick(m.c
 func (m *participant) view() Status       { return status(m.t, m.r.batch.journal) }
 
 func TestReactorSilentSix(t *testing.T) {
+	for _, height := range []uint64{25, 65} {
+		t.Run(fmt.Sprint(height), func(t *testing.T) { silentSix(t, height) })
+	}
+}
+
+func silentSix(t *testing.T, height uint64) {
 	peers := map[string]*link{}
 	var active []*participant
 	for i := range Quorum {
 		active = append(active, member(t, peers, i))
 	}
 	first, holder := active[0], active[14]
-	// E=25 wins on suffix. At H=23 the side branch alone has score 23.
-	parent := first.extend(first.genesis, 22, false)
-	low := first.add(parent, true)
-	head := first.extend(low, 2, false)
-	for _, m := range active[1:] {
-		for h := uint64(1); h <= 25; h++ {
-			id, err := first.ledger.AncestorAt(first.ctx, head, h)
-			must(t, err)
-			b, err := first.ledger.Block(first.ctx, id)
-			must(t, err)
+	// E wins on suffix. The only holder creates the higher branch
+	// before the common head advances beyond the admission window.
+	var low, high core.ID
+	if height == 25 {
+		parent := holder.extend(holder.genesis, 22, false)
+		low = holder.add(parent, true)
+		high = holder.add(parent, false)
+	} else {
+		high = holder.extend(holder.add(holder.genesis, false), 22, true)
+		low = holder.extend(holder.genesis, 23, true)
+	}
+	head := holder.extend(low, int(height)-23, false)
+	for h := uint64(1); h <= height; h++ {
+		id, err := holder.ledger.AncestorAt(holder.ctx, head, h)
+		must(t, err)
+		b, err := holder.ledger.Block(holder.ctx, id)
+		must(t, err)
+		for _, m := range active[:14] {
 			must(t, m.importer.Import(m.ctx, b, nil))
 		}
 	}
-	high := holder.add(parent, false)
 	must(t, holder.r.batch.Refresh(holder.ctx))
 	holder.check(head, holder.genesis, false)
 	holder.reopen()
@@ -173,6 +186,12 @@ func TestReactorSilentSix(t *testing.T) {
 		m.check(head, m.genesis, false)
 	}
 	holder.hideBlocks.Store(false)
+	first.pull(holder)
+	first.reopen()
+	must(t, first.r.Start(first.ctx))
+	// A restarted receiver must relay the history even if the original
+	// holder stops serving blocks before round 1.
+	holder.hideBlocks.Store(true)
 	fan()
 	for _, m := range active {
 		if m.view().Best != high {

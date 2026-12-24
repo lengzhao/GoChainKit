@@ -6,6 +6,7 @@ import (
 	"errors"
 	"slices"
 
+	"github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
@@ -72,6 +73,9 @@ func (r *Reactor) serve(ctx context.Context, from string, raw []byte) ([]byte, e
 	}
 	if q.Offset != 0 || len(q.Block) != sha256.Size {
 		return nil, core.ErrConflict
+	}
+	if raw := r.batch.journal.candidateBlock(q.Block); raw != nil {
+		return raw, nil
 	}
 	b, err := r.deps.Ledger.Block(ctx, q.Block)
 	if err != nil {
@@ -218,16 +222,23 @@ func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bo
 	}
 	slices.Reverse(suffix)
 	if decided && len(suffix) > 0 {
-		if _, ok := r.deps.Ledger.(DecisionPreparer); ok {
-			if err = r.batch.PrepareRecovery(ctx, suffix); err != nil {
-				return err
-			}
+		if err = r.batch.PrepareRecovery(ctx, suffix); err != nil {
+			return err
 		}
 	}
-	for _, b := range suffix {
-		err = r.deps.Importer.Import(replication.WithPeer(ctx, peer), b, nil)
+	ctx = replication.WithPeer(ctx, peer)
+	for i, b := range suffix {
+		err = r.deps.Importer.Import(ctx, b, nil)
 		if err == nil || errors.Is(err, core.ErrAlreadyCommitted) {
 			continue
+		}
+		var side *chain.SideBranchError
+		if !decided && errors.As(err, &side) && side.Reason == chain.SideForkDepth {
+			err = r.stage(ctx, suffix[i:])
+			if errors.Is(err, errCandidate) || errors.As(err, &side) {
+				return ctx.Err()
+			}
+			return err
 		}
 		var local *replication.LocalServiceError
 		var committed *core.CommittedError
