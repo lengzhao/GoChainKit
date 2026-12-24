@@ -180,6 +180,17 @@ func (r *Reactor) syncPeer(ctx context.Context, peer string, offset uint64) (uin
 	return next, nil
 }
 
+// A local failure takes priority even when joined with a duplicate,
+// a side-branch refusal or an invalid peer candidate.
+func deliveryFailure(err error) bool {
+	if err == nil {
+		return false
+	}
+	var local *replication.LocalServiceError
+	var committed *core.CommittedError
+	return errors.As(err, &local) || errors.As(err, &committed) || errors.Is(err, core.ErrCommitUnknown)
+}
+
 // Follow exact parent IDs backwards, stopping at a local block. Only a
 // certified suffix may use recovery admission. Normal importer execution,
 // seal checks and peer quotas still apply to every delivered block.
@@ -192,7 +203,7 @@ func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bo
 	for height := p.H; height > p.F; height-- {
 		if _, err := r.deps.Ledger.Block(ctx, id); err == nil {
 			break
-		} else if !errors.Is(err, core.ErrNotFound) {
+		} else if deliveryFailure(err) || !errors.Is(err, core.ErrNotFound) {
 			return err
 		}
 		raw, err := r.request(ctx, peer, query{Block: id})
@@ -214,11 +225,14 @@ func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bo
 		}
 	}
 	anchor, err := r.deps.Ledger.AncestorAt(ctx, id, p.F)
-	if errors.Is(err, core.ErrNotFound) || err == nil && anchor != p.Anchor {
-		return nil
-	}
 	if err != nil {
+		if errors.Is(err, core.ErrNotFound) && !deliveryFailure(err) {
+			return nil
+		}
 		return err
+	}
+	if anchor != p.Anchor {
+		return nil
 	}
 	slices.Reverse(suffix)
 	if decided && len(suffix) > 0 {
@@ -229,20 +243,21 @@ func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bo
 	ctx = replication.WithPeer(ctx, peer)
 	for i, b := range suffix {
 		err = r.deps.Importer.Import(ctx, b, nil)
+		if deliveryFailure(err) {
+			return err
+		}
 		if err == nil || errors.Is(err, core.ErrAlreadyCommitted) {
 			continue
 		}
 		var side *chain.SideBranchError
 		if !decided && errors.As(err, &side) && side.Reason == chain.SideForkDepth {
 			err = r.stage(ctx, suffix[i:])
+			if deliveryFailure(err) {
+				return err
+			}
 			if errors.Is(err, errCandidate) || errors.As(err, &side) {
 				return ctx.Err()
 			}
-			return err
-		}
-		var local *replication.LocalServiceError
-		var committed *core.CommittedError
-		if errors.As(err, &local) || errors.As(err, &committed) || errors.Is(err, core.ErrCommitUnknown) {
 			return err
 		}
 		return ctx.Err() // invalid block or temporary admission refusal

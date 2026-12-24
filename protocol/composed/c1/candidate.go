@@ -15,6 +15,8 @@ import (
 
 // CandidateLedger can verify a complete history without importing it. No
 // uncommitted block becomes an ancestor for ordinary imports or fork choice.
+// VerifyCandidate must identify trusted dependency faults with
+// replication.LocalServiceError. Other validation failures reject the history.
 type CandidateLedger interface {
 	BatchLedger
 	DecisionPreparer
@@ -82,6 +84,9 @@ func (j *Journal) applyCandidate(ctx context.Context, e event) error {
 		return errCandidate
 	}
 	if err := l.VerifyCandidate(ctx, chain.Point{ID: p.Anchor, Height: p.F}, blocks); err != nil {
+		if deliveryFailure(err) {
+			return err
+		}
 		return fmt.Errorf("%w: %w", errCandidate, err)
 	}
 	if s.trialData == nil {
@@ -191,7 +196,7 @@ func (b *Batch) restoreCandidate(ctx context.Context, e Evidence) error {
 	if !staged {
 		return nil
 	}
-	if _, err := b.deps.Ledger.Block(ctx, e.Value); !errors.Is(err, core.ErrNotFound) {
+	if _, err := b.deps.Ledger.Block(ctx, e.Value); deliveryFailure(err) || !errors.Is(err, core.ErrNotFound) {
 		return err
 	}
 	importer, ok := b.deps.Importer.(replication.BlockImporter)
@@ -218,7 +223,7 @@ func (b *Batch) restoreCandidate(ctx context.Context, e Evidence) error {
 		return err
 	}
 	for _, block := range blocks {
-		if err := importer.Import(ctx, block, nil); err != nil && !errors.Is(err, core.ErrAlreadyCommitted) {
+		if err := importer.Import(ctx, block, nil); err != nil && (deliveryFailure(err) || !errors.Is(err, core.ErrAlreadyCommitted)) {
 			return err
 		}
 	}

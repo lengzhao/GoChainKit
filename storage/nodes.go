@@ -48,8 +48,12 @@ func (s *nodeStore) Node(ctx context.Context, id statetree.NodeID) ([]byte, erro
 		enc = v
 		return err
 	})
-	if errors.Is(err, capstorage.ErrNotFound) {
+	if err == capstorage.ErrNotFound {
 		return nil, statetree.ErrMissing
+	}
+	if errors.Is(err, capstorage.ErrNotFound) {
+		// Preserve other causes when a backend joins a miss with an I/O fault.
+		return nil, errors.Join(statetree.ErrMissing, err)
 	}
 	if err != nil {
 		return nil, err
