@@ -147,10 +147,32 @@ func (r *Reactor) Start(ctx context.Context) (err error) {
 	if err = r.recover(ctx); err != nil {
 		return err
 	}
-	// No vote or DB lock is held while joining reads already in progress.
+	// In-flight reads use the request context. Unregister on cancellation
+	// so a reader waiting for that context can release the startup barrier.
+	closed := make(chan error, 1)
+	stop := context.AfterFunc(ctx, func() { closed <- r.closeRoute() })
 	r.reads.Lock()
-	defer r.reads.Unlock()
-	return r.inbound.Err()
+	r.reads.Unlock()
+	// Release the barrier before joining Close: new handlers may be queued.
+	if !stop() {
+		return errors.Join(ctx.Err(), <-closed)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return r.PreReady()
+}
+
+// PreReady checks for a fault after subsequent resources have started.
+// On failure, drain the route here so Stop only has the journal left to close.
+func (r *Reactor) PreReady() error {
+	if r.reg == nil {
+		return core.ErrClosed
+	}
+	if r.inbound.Err() != nil {
+		return r.closeRoute()
+	}
+	return nil
 }
 
 func (r *Reactor) recover(ctx context.Context) error {

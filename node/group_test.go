@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -53,5 +54,29 @@ func TestGroupInternalDeadline(t *testing.T) {
 	g, _ := NewGroup(struct{}{}, GroupDeps{Nodes: []core.Node{fnNode(func(context.Context) error { return context.DeadlineExceeded }), fnNode(waitDone)}})
 	if err := g.Run(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("lost deadline: %v", err)
+	}
+}
+
+func TestGroupRunnerShutdown(t *testing.T) {
+	local := &replication.LocalServiceError{Cause: context.DeadlineExceeded}
+	for _, cause := range []error{context.DeadlineExceeded, local} {
+		ctx, cancel := context.WithCancel(t.Context())
+		r := &runner{shutdown: time.Second, workers: []Worker{workerFunc(func(run context.Context) error {
+			cancel()
+			<-run.Done()
+			return errors.Join(run.Err(), cause)
+		})}}
+		g, err := NewGroup(struct{}{}, GroupDeps{Nodes: []core.Node{r}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = g.Run(ctx)
+		if cause == local {
+			if !errors.Is(err, local) || !errors.Is(err, context.Canceled) {
+				t.Fatal("lost local failure during shutdown", err)
+			}
+		} else if err != nil {
+			t.Fatal("ordinary cancellation", err)
+		}
 	}
 }

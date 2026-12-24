@@ -60,8 +60,8 @@ func (j *Journal) page(offset uint64) (page, error) {
 // Only failures of our own ledger reads can stop this node. The handler
 // signals its owner without closing the registration it is running under.
 func (r *Reactor) readFailure(err error) error {
-	if replication.OnlyMissing(err) || replication.OnlyExpected(err, func(e error) bool {
-		return e == context.Canceled || e == context.DeadlineExceeded
+	if replication.OnlyExpected(err, func(e error) bool {
+		return e == core.ErrNotFound || e == context.Canceled || e == context.DeadlineExceeded
 	}) {
 		return err
 	}

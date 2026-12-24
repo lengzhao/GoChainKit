@@ -9,10 +9,22 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
 type Lifecycle = core.Lifecycle
+
+// Resources already serving during startup can report failures that occurred
+// while later resources were starting. This check must not block on workers.
+type preReadyChecker interface{ PreReady() error }
+
+// A local service failure can itself wrap a deadline during shutdown.
+func pureCancellation(err error) bool {
+	return replication.OnlyExpected(err, func(e error) bool {
+		return e == context.Canceled || e == context.DeadlineExceeded
+	})
+}
 
 // Worker must return promptly after cancellation. A nil return before shutdown
 // is unexpected and stops the node just like a reported failure.
@@ -122,6 +134,13 @@ func (r *runner) RunReady(ctx context.Context, ready func(bool)) (out error) {
 		}
 		started = append(started, resource)
 	}
+	for _, resource := range started {
+		if checker, ok := resource.(preReadyChecker); ok {
+			if err := checker.PreReady(); err != nil {
+				return fmt.Errorf("node start: %w", err)
+			}
+		}
+	}
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -146,7 +165,7 @@ func (r *runner) RunReady(ctx context.Context, ready func(bool)) (out error) {
 				}
 				out = errors.Join(out, err)
 				cancel()
-			} else if err != nil && !core.PureCancellation(err) {
+			} else if err != nil && !pureCancellation(err) {
 				out = errors.Join(out, err)
 			}
 		case <-ctx.Done():
