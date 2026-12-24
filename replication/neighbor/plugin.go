@@ -269,6 +269,11 @@ func (h *Hub) Lookup(shard uint64) (shardcap.LocalChain, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: shard %d is not executed in this process", ErrUnavailable, shard)
 	}
+	// Only the joined ledger can attest to installed decisions. The
+	// registered server may expose just the public codec and read APIs.
+	if peer, ok := h.ledgers[shard].(decisionLedger); ok {
+		return decidedChain{LocalChain: l, shard: shard, peer: peer}, nil
+	}
 	return l, nil
 }
 

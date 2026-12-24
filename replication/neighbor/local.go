@@ -71,7 +71,9 @@ func localLookupError(err error) error {
 
 func notFound(e error) error {
 	if replication.OnlyMissing(e) {
-		return fmt.Errorf("%w: %v", storagecap.ErrNotFound, e)
+		// HTTP maps the storage sentinel to 404. In-process readers also
+		// need the original cause to classify a missing finalized record.
+		return fmt.Errorf("%w: %w", storagecap.ErrNotFound, e)
 	}
 	return e
 }
@@ -122,55 +124,9 @@ func (l *Local) Height(ctx context.Context, height uint64) (Candidate, error) {
 	return out, nil
 }
 
-// Only an installed decision covering this exact ID makes a missing record
-// a local fault. A displaced sibling at the same height may have been pruned.
-func (l *Local) coveredError(ctx context.Context, id core.ID, height uint64, err error) error {
-	if !missingRecord(err) {
-		return err
-	}
-	protocol, ok := l.codec.(interface {
-		BranchShard() uint64
-		DecisionVerifier() chaincap.DecisionVerifier
-	})
-	if !ok {
-		return err
-	}
-	checker, ok := protocol.DecisionVerifier().(chaincap.ReferenceChecker)
-	if !ok {
-		return err
-	}
-	// A cold lookup by hash has no verified header yet. The link index
-	// supplies only a height hint, never evidence of finality.
-	if height == 0 {
-		idx, ok := l.chain.(chaincap.AncestorIndex)
-		if !ok {
-			return err
-		}
-		h, e := idx.LedgerHeight(ctx, id)
-		if e != nil {
-			if missingRecord(e) || replication.OnlyExpected(e, func(e error) bool { return e == chaincap.ErrNoHeightIndex }) {
-				return err
-			}
-			return localFailure(e)
-		}
-		height = h
-	}
-	ref := chaincap.BranchReference{Shard: protocol.BranchShard(), Height: height, ID: id}
-	if e := checker.CheckReference(ctx, ref); e != nil {
-		if onlyDependency(e) || replication.OnlyExpected(e, func(e error) bool { return e == core.ErrConflict }) {
-			return err
-		}
-		return localFailure(e)
-	}
-	return localFailure(err)
-}
-
 func (l *Local) Block(ctx context.Context, id core.ID) ([]byte, error) {
 	b, e := l.chain.Block(ctx, id)
 	if e != nil {
-		if height, local := ctx.Value(blockHeightHint{}).(uint64); local {
-			e = l.coveredError(ctx, id, height, e)
-		}
 		return nil, notFound(e)
 	}
 	raw, _, e := l.codec.NeighborHeader(b)
@@ -225,6 +181,8 @@ func (l *Local) LocalCandidate(ctx context.Context, height uint64) (shardcap.Nei
 	return out, nil
 }
 
+var errEmptyTip = fmt.Errorf("%w: waiting for successor of empty tip", ErrUnavailable)
+
 // CheckDraft is local proposal scheduling only. Never apply it to imports
 // or recovery, where requiring a successor would change block validity.
 // With K >= 2, height+1 is strictly earlier than the slot being built.
@@ -239,21 +197,7 @@ func (l *Local) CheckDraft(ctx context.Context, h Header, delay uint64) error {
 		return fmt.Errorf("%w: local branch changed at height %d", ErrUnavailable, h.Height)
 	}
 	if delay > 1 && h.Empty && c.HeadHeight == h.Height {
-		// Finalized empty tips cannot be displaced by a late producer.
-		if protocol, ok := l.codec.(interface {
-			DecisionVerifier() chaincap.DecisionVerifier
-		}); ok && protocol.DecisionVerifier() != nil {
-			if ledger, ok := l.chain.(decisionReader); ok {
-				d, _, err := ledger.Finality(ctx)
-				if err != nil {
-					return localFailure(err)
-				}
-				if d.To.Height == h.Height && d.To.ID == h.ID && len(d.Proof) > 0 {
-					return nil
-				}
-			}
-		}
-		return fmt.Errorf("%w: waiting for successor of empty tip at height %d", ErrUnavailable, h.Height)
+		return fmt.Errorf("%w at height %d", errEmptyTip, h.Height)
 	}
 	return nil
 }
@@ -267,7 +211,7 @@ func (l *Local) ExecutedOutput(ctx context.Context, h shardcap.NeighborHeader, h
 	if idx, ok := l.chain.(chaincap.AncestorIndex); ok {
 		height, err := idx.LedgerHeight(ctx, h.ID)
 		if err != nil && !replication.OnlyExpected(err, func(e error) bool { return e == chaincap.ErrNoHeightIndex }) {
-			return nil, false, l.coveredError(ctx, h.ID, h.Height, err)
+			return nil, false, err
 		}
 		if err == nil {
 			if height != h.Height {
@@ -283,5 +227,5 @@ func (l *Local) ExecutedOutput(ctx context.Context, h shardcap.NeighborHeader, h
 		}
 	}
 	items, err := l.outbox(ctx, h.ID, hop)
-	return items, false, l.coveredError(ctx, h.ID, h.Height, err)
+	return items, false, err
 }

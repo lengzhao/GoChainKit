@@ -236,9 +236,34 @@ func TestCrossAnchoredReads(t *testing.T) {
 // A canonical height lookup can succeed even when the referenced block's
 // own body or link is missing. Exercise both sides of proof publication.
 func TestCrossCoveredReads(t *testing.T) {
+	t.Run("direct", func(t *testing.T) { testCoveredReads(t, false) })
+	t.Run("wrapped", func(t *testing.T) { testCoveredReads(t, true) })
+}
+
+// Replace only the serving side. The same joined ledger and installed
+// proof must remain authoritative through public interface wrappers.
+func serveLocal(t *testing.T, b *fullShard, wrapped bool) {
+	t.Helper()
+	must(t, b.server.Close(t.Context()))
+	var p neighbor.ServingProtocol = b.protocols[0]
+	if wrapped {
+		p = struct{ neighbor.ServingProtocol }{p}
+	}
+	idx, err := height.New(height.Config{}, height.Deps{Protocol: b.protocols[0], Ledger: b.ledger})
+	must(t, err)
+	b.server, err = neighbor.NewServer(neighbor.ServerConfig{Shard: b.layout.Shard}, neighbor.ServerDeps{
+		Protocol: p, Ledger: b.ledger, Heights: idx, Hub: struct{ shard.NeighborHub }{b.group},
+	})
+	must(t, err)
+}
+
+func testCoveredReads(t *testing.T, wrapped bool) {
 	ctx := t.Context()
 	node := newFullNode(t, 2)
 	a, b := node[0], node[1]
+	if wrapped {
+		serveLocal(t, b, true)
+	}
 	other := b.add(b.genesis, true)
 	one := b.add(b.genesis, false)
 	two := b.add(one, false)
@@ -276,14 +301,15 @@ func TestCrossCoveredReads(t *testing.T) {
 	verifyChild := func() error { return a.service.VerifyReference(ctx, 2, 2, two, one) }
 	check("cold parent", verifyChild, true)
 	check("cold by ID", func() error { _, err := a.service.Header(ctx, 2, one); return err }, true)
+	local, err := a.group.Lookup(2)
+	must(t, err)
+	check("hub block", func() error { _, err := local.Block(ctx, one); return err }, true)
 
 	// The registered reader can hide the index while the joined ledger
 	// still verifies the same finality proof.
 	idx, err := height.New(height.Config{}, height.Deps{Protocol: b.protocols[0], Ledger: b.ledger})
 	must(t, err)
 	fallback, err := neighbor.NewLocal(struct{ core.ChainStore }{b.ledger}, idx, b.protocols[0])
-	must(t, err)
-	original, err := a.group.Lookup(2)
 	must(t, err)
 	must(t, b.server.Close(ctx))
 	release, err := a.group.Register(2, fallback)
@@ -292,9 +318,7 @@ func TestCrossCoveredReads(t *testing.T) {
 	must(t, verifyChild())
 	check("unindexed output", func() error { _, err := a.service.List(ctx, 2, one); return err }, true)
 	release()
-	unregister, err := a.group.Register(2, original)
-	must(t, err)
-	defer unregister()
+	serveLocal(t, b, wrapped)
 
 	inj.ns = "branchLinks"
 	check("warm header output", ready, true)
@@ -303,4 +327,45 @@ func TestCrossCoveredReads(t *testing.T) {
 	must(t, ready())
 	must(t, a.importer.Import(ctx, a.build(parent.ID(), true), nil))
 	must(t, a.importer.Import(ctx, a.build(parent.ID(), false), nil))
+}
+
+func TestCrossEmptyTip(t *testing.T) {
+	for _, name := range []string{"direct", "wrapped"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			node := newFullNode(t, 2)
+			a, b := node[0], node[1]
+			if name == "wrapped" {
+				serveLocal(t, b, true)
+			}
+			tip := b.extend(b.genesis, 23, true)
+			wait := func() {
+				t.Helper()
+				_, err := a.service.Reference(ctx, 2, 23)
+				if !errors.Is(err, shard.ErrUnavailable) {
+					t.Fatalf("unpublished empty tip: %v", err)
+				}
+			}
+			wait()
+			b.decide(tip)
+			wait()
+			must(t, b.batch.Publish(ctx))
+			db := b.chainDB.db
+			inj := &candidateDB{Database: db.Database, ns: "meta", key: "finalityCursor", fail: dbcap.ErrNotFound}
+			db.Database = inj
+			defer func() { db.Database = inj.Database }()
+			inj.enabled.Store(true)
+			_, err := a.service.Reference(ctx, 2, 23)
+			var fault *replication.LocalServiceError
+			if inj.hits.Load() != 1 || !errors.As(err, &fault) || !errors.Is(err, core.ErrNotFound) || errors.Is(err, chain.ErrDependency) {
+				t.Fatalf("missing finality cursor: reads=%d err=%v", inj.hits.Load(), err)
+			}
+			inj.enabled.Store(false)
+			got, err := a.service.Reference(ctx, 2, 23)
+			must(t, err)
+			if got != tip {
+				t.Fatalf("got %x want %x", got, tip)
+			}
+		})
+	}
 }

@@ -2,13 +2,17 @@ package neighbor
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	"github.com/lengzhao/GoChainKit/cap/replication"
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
-type decisionReader interface {
+type decisionLedger interface {
+	chaincap.AncestorIndex
 	Finality(context.Context) (chaincap.Decision, bool, error)
 }
 
@@ -23,11 +27,15 @@ func (h *Hub) CheckReference(ctx context.Context, ref chaincap.BranchReference) 
 	if peer == nil {
 		return fmt.Errorf("shard %d not joined: %w", ref.Shard, ErrUnavailable)
 	}
-	reader, ok := peer.(decisionReader)
+	reader, ok := peer.(decisionLedger)
 	if !ok {
 		return fmt.Errorf("shard %d lacks installed decision reader", ref.Shard)
 	}
-	d, _, err := reader.Finality(ctx)
+	return checkReference(ctx, reader, ref)
+}
+
+func checkReference(ctx context.Context, peer decisionLedger, ref chaincap.BranchReference) error {
+	d, _, err := peer.Finality(ctx)
 	if err != nil {
 		return localFailure(err)
 	}
@@ -43,4 +51,77 @@ func (h *Hub) CheckReference(ctx context.Context, ref chaincap.BranchReference) 
 		return fmt.Errorf("shard %d height %d references %x, finalized %x at F=%d/%x: %w", ref.Shard, ref.Height, ref.ID, id, f.Height, f.ID, core.ErrConflict)
 	}
 	return nil
+}
+
+// decidedChain binds reads to the shard and ledger selected by Hub.Lookup.
+// No hub mutex is held across I/O. Preserve the caller's publication context.
+type decidedChain struct {
+	shardcap.LocalChain
+	shard uint64
+	peer  decisionLedger
+}
+
+func (c decidedChain) covered(ctx context.Context, height uint64, id core.ID) (bool, error) {
+	err := checkReference(ctx, c.peer, chaincap.BranchReference{Shard: c.shard, Height: height, ID: id})
+	if onlyDependency(err) || replication.OnlyExpected(err, func(e error) bool { return e == core.ErrConflict }) {
+		// A sibling at the same height may have been pruned.
+		return false, nil
+	}
+	return err == nil, err
+}
+
+func (c decidedChain) coveredError(ctx context.Context, height uint64, id core.ID, err error) error {
+	if !missingRecord(err) {
+		return err
+	}
+	// An ID-only request has no verified header yet. The link supplies
+	// a height hint, never evidence of finality.
+	if height == 0 {
+		h, e := c.peer.LedgerHeight(ctx, id)
+		if e != nil {
+			if missingRecord(e) || replication.OnlyExpected(e, func(e error) bool { return e == chaincap.ErrNoHeightIndex }) {
+				return err
+			}
+			return localFailure(e)
+		}
+		height = h
+	}
+	covered, e := c.covered(ctx, height, id)
+	if e != nil {
+		return e
+	}
+	if covered {
+		return localFailure(err)
+	}
+	return err
+}
+
+func (c decidedChain) Block(ctx context.Context, id core.ID) ([]byte, error) {
+	raw, err := c.LocalChain.Block(ctx, id)
+	if err != nil {
+		height, _ := ctx.Value(blockHeightHint{}).(uint64)
+		return nil, c.coveredError(ctx, height, id, err)
+	}
+	return raw, nil
+}
+
+func (c decidedChain) ExecutedOutput(ctx context.Context, h Header, hop uint64) ([][]byte, bool, error) {
+	items, hit, err := c.LocalChain.ExecutedOutput(ctx, h, hop)
+	return items, hit, c.coveredError(ctx, h.Height, h.ID, err)
+}
+
+func (c decidedChain) CheckDraft(ctx context.Context, h Header, delay uint64) error {
+	err := c.LocalChain.CheckDraft(ctx, h, delay)
+	if h.Height == 0 || !errors.Is(err, errEmptyTip) || !onlyDependency(err) {
+		return err
+	}
+	// A finalized empty tip cannot be displaced by a late producer.
+	covered, e := c.covered(ctx, h.Height, h.ID)
+	if e != nil {
+		return e
+	}
+	if covered {
+		return nil
+	}
+	return err
 }

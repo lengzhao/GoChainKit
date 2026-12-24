@@ -171,7 +171,13 @@ func (s *KVStore) Start(ctx context.Context) error {
 	if s.group == nil {
 		return nil
 	}
-	leave, err := s.group.Join(ctx, linkedLedger{s, s.linked})
+	var peer chaincap.LinkedLedger = linkedLedger{s, s.linked}
+	if s.finality == nil {
+		// KVStore also implements Finality when it is disabled. Only lend
+		// the group the base contract in that case.
+		peer = struct{ chaincap.LinkedLedger }{peer}
+	}
+	leave, err := s.group.Join(ctx, peer)
 	if err != nil {
 		return errors.Join(err, s.Stop(context.Background()))
 	}
