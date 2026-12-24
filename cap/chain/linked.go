@@ -6,6 +6,12 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
+// ReferenceChecker verifies an exact dependency before using or restoring
+// a linked branch. A missing proof wraps ErrDependency.
+type ReferenceChecker interface {
+	CheckReference(context.Context, BranchReference) error
+}
+
 // BranchReference names an exact dependency. Height is relative to the
 // referenced ledger's genesis, even when the two activations differ.
 type BranchReference struct {

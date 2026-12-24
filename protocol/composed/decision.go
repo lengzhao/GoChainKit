@@ -2,8 +2,10 @@ package composed
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/lengzhao/GoChainKit/cap/chain"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -26,18 +28,24 @@ type DecisionProtocol interface {
 
 func (p *Protocol) DecisionVerifier() chain.DecisionVerifier { return p.decisions }
 
-func (p *Protocol) checkReferences(ctx context.Context, b core.Block) error {
+func (p *Protocol) checkReferences(ctx context.Context, h Header) error {
 	if p.decisions == nil {
 		return nil
 	}
-	refs, err := p.BranchReferences(b)
+	refs, err := p.branchReferences(h)
 	if err != nil {
 		return err
 	}
+	var waiting error
 	for _, ref := range refs {
 		if err = p.choice.(DecisionChoice).CheckReference(ctx, ref); err != nil {
+			// Missing proof on one edge cannot hide a conflict on another.
+			if replication.OnlyExpected(err, func(e error) bool { return e == chain.ErrDependency }) {
+				waiting = fmt.Errorf("%w: %w", shard.ErrUnavailable, err)
+				continue
+			}
 			return err
 		}
 	}
-	return nil
+	return waiting
 }

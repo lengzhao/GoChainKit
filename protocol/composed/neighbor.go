@@ -113,7 +113,10 @@ func (p *Protocol) BranchReferences(b core.Block) ([]chaincap.BranchReference, e
 	if !ok || source == nil {
 		return nil, fmt.Errorf("not a composed block")
 	}
-	header := source.value.Header
+	return p.branchReferences(source.value.Header)
+}
+
+func (p *Protocol) branchReferences(header Header) ([]chaincap.BranchReference, error) {
 	if p.cfg.Shard == nil {
 		return nil, fmt.Errorf("missing shard layout")
 	}

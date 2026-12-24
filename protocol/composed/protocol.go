@@ -459,7 +459,7 @@ func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, pa
 	if e = p.validateRuleHeader(v.Header); e != nil {
 		return e
 	}
-	if e = p.checkReferences(ctx, b); e != nil {
+	if e = p.checkReferences(ctx, v.Header); e != nil {
 		return e
 	}
 	if e = p.validateLinks(ctx, history, old.Header, v.Header); e != nil {
@@ -498,7 +498,7 @@ func (p *Protocol) common(ctx context.Context, history core.ChainStore, parent, 
 	if e = p.validateRuleHeader(v.Header); e != nil {
 		return e
 	}
-	if e = p.checkReferences(ctx, b); e != nil {
+	if e = p.checkReferences(ctx, v.Header); e != nil {
 		return e
 	}
 	if e = p.validateLinks(ctx, history, old.Header, v.Header); e != nil {

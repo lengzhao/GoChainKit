@@ -25,9 +25,7 @@ type BaseChoice interface {
 }
 
 // References must prove coverage of the exact ID, not just a height.
-type References interface {
-	CheckReference(context.Context, chain.BranchReference) error
-}
+type References = chain.ReferenceChecker
 type ChoiceDeps struct {
 	Base       BaseChoice         `json:"base"`
 	Members    validator.Provider `json:"members"`
@@ -72,6 +70,7 @@ type slotRule interface {
 	MembershipID() core.ID
 }
 type verifier struct {
+	References
 	p        composed.DecisionProtocol
 	rule     slotRule
 	deps     ChoiceDeps
@@ -85,7 +84,16 @@ func (c *Choice) BindDecisions(p composed.DecisionProtocol, r composed.Rule, l *
 	if !ok || !rule.EmptyBlocks() || rule.MembershipID() != c.deps.Members.Identity() || l == nil || l.Start(l.Shard) != 0 || l.Delay != 60 {
 		return nil, errors.New("C1 requires matching rotating membership, empty blocks and fixed initial shard with K=60")
 	}
-	return &verifier{p, rule, c.deps, l.Platform, l.Shard, binding}, nil
+	for d := range shard.Directions {
+		id, ok := shard.Neighbor(l.Shard, d)
+		if !ok {
+			continue
+		}
+		if start, exists := l.Activation(id); exists && (start != 0 || capability.IsNil(c.deps.References)) {
+			return nil, fmt.Errorf("C1 requires initial neighbor %d and finality verification", id)
+		}
+	}
+	return &verifier{c, p, rule, c.deps, l.Platform, l.Shard, binding}, nil
 }
 
 func (v *verifier) CommitteeAt(ctx context.Context, anchor core.Block) (*Committee, error) {

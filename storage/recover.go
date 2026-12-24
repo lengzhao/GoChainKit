@@ -68,7 +68,17 @@ func (s *KVStore) verifyOpened(ctx context.Context, database capstorage.Database
 				block, e = reader.Block(ctx, head)
 			}
 			if e == nil {
-				e = validateHead(ctx, s.p, reader, parent, block, result)
+				// A linked decision chain needs its peers' verified cursors.
+				// Do not retry here before any of the ledgers can join.
+				if group, ok := s.group.(interface {
+					DeferHeadCheck(context.Context, func(context.Context) error) error
+				}); ok && s.finality != nil {
+					e = group.DeferHeadCheck(ctx, func(ctx context.Context) error {
+						return s.p.ValidateBlock(ctx, reader, parent, block, result)
+					})
+				} else {
+					e = validateHead(ctx, s.p, reader, parent, block, result)
+				}
 			}
 			if e == nil {
 				var snap core.StateReader

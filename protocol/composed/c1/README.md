@@ -47,3 +47,20 @@ go vet ./protocol/composed ./protocol/composed/poa ./protocol/composed/c1 ./stor
 go build ./...
 make dependencies
 ```
+
+## C1-05 固定初始片的全量验证
+
+按全局槽 s 取布局中的所有直接邻片。s < 60 不引用，s = 60 引用各邻片创世，之后引用 s−60。每条引用先在本机已验证的邻片账本上读取已安装的 F，再核对以 F.ID 为锚的指定高度祖先 ID。账本在发布时验证决定与执行段，重开时从创世复验证书链。执行头 E、已收但未发布的决定和邻片头缓存都不能替代 F。交易池待确认标志只表示本机还有维护工作。
+
+- 在同一全验证节点内，将同一个 `replication/neighbor/hub` 注入各片的 `ChoiceDeps.References`、KV 的 `Group`、邻片服务和服务端的 `Hub`。所有片在启动前注册，账本并行启动。composed 的 `References` 仍指向本片邻片服务，负责头、前序、反向引用和消息列表。固定 21 人时为每个 `poa.NeighborShard` 设置 `fixedMembers: true`，名单须与邻片创世匹配。默认治理名单及其上限不变。
+- 正常块和占位块使用同一规则。缺覆盖时导入返回 `chain.ErrDependency`，构块返回 `core.ErrNoProposal`。由邻片自身的 C1 实例补齐数据和投票证明、发布 F 后重试。已覆盖但 ID 不符时拒绝。即使超过 60 槽也要 15 票。已终局的占位链头可直接引用，无须等后继块。
+- 启动时各片先检查本地状态与证书，再在 Hub 中一起校验旧链头，随后按原流程处理联动回退与重选。持锁期间只从本机取邻片头。某片从较早备份还原，无法覆盖已有引用时，整组启动失败。须恢复匹配的历史及证书再重启，不能在锁内等待网络。保留邻片归档，冷缓存按单次取头的 MaxAncestry 上限工作。
+- 仅适用于同一固定平台内从槽 0 启动的直接邻片。宿主负责每批日志及实例切换。未启用动态拓扑、换届或远端轻验证，未改默认预设。
+
+```sh
+go test -count=1 -v -run '^TestCross' ./protocol/composed/c1
+go test -race -count=3 -run '^TestCross' ./protocol/composed/c1
+C1_REAL_SLOTS=1 go test -count=1 -v -run '^TestCrossLatency$' ./protocol/composed/c1
+```
+
+双片恢复测试关闭 F95 的账本和签名日志，将时钟推进 84 槽再重开，依次决定 119、143、167。A119 缺最后一票时 B156 必须等待 A96。另测相同 E、不同 F 的备份混用。延迟测试使用两个进程内全验证节点、独立 Bolt 账本和日志、内存邻片归档。按 2 秒一槽计时，从槽 1 开始构建首个零交易正常块，到源片发布 H23 并读回 F，再到对端独立安装该证明、验证槽 1 的精确 ID、头与列表。槽 24 起点加 1 秒为签名保护截止点。默认加速时钟，设置 C1_REAL_SLOTS=1 后按墙钟节奏等待。投票由本地日志和测试密钥生成，区块与证明在进程内交付，未测公网传播、业务到账或集群吞吐。

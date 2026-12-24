@@ -76,31 +76,8 @@ type network struct {
 func newNetwork(t *testing.T) *network {
 	t.Helper()
 	n := &network{t: t, ctx: t.Context(), fixture: setup(t), now: 2000}
-	m, err := poa.NewMembers(poa.MembersConfig{Members: n.set.Members})
-	must(t, err)
-	verifier := suite.Verifier{}
-	rules, err := poa.New(poa.Config{GenesisTime: 1000, SlotSeconds: 2, EmptyBlocks: true, Clock: n.clock}, poa.Deps{Members: m, Verifier: verifier})
-	must(t, err)
-	base, err := poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: m, Verifier: verifier})
-	must(t, err)
-	choice, err := NewChoice(ChoiceConfig{}, ChoiceDeps{Base: base, Members: m, Verifier: verifier})
-	must(t, err)
 	l := &shard.Layout{Platform: [32]byte{1}, Shard: 1, Delay: 60, PairMessages: 8, Chains: map[uint64]shard.Chain{1: {}}}
-	net := account.ShardNetwork(l.Platform[:], 1)
-	var alloc []assetcap.Allocation
-	for i := range n.users {
-		k := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{byte(i + 80)}, 32))
-		n.users[i] = suite.Key(k)
-		alloc = append(alloc, assetcap.Allocation{Address: asset.AddressOf(k.Public().(ed25519.PublicKey)), Amount: assetcap.Units(100)})
-	}
-	for i, key := range n.keys {
-		engine, err := account.New(account.Config{Network: net, Signatures: verifier, Allocations: alloc, Shard: &account.ShardConfig{Platform: l.Platform[:], ID: 1}})
-		must(t, err)
-		n.protocols[i], err = composed.New(composed.Config{Network: net, GenesisTime: 1000, Shard: l, Clock: n.clock, Producer: []byte(n.set.Members[i].ID), StateCommitment: "state-tree/v1"}, engine, rules, choice)
-		must(t, err)
-		n.sealers[i], err = poa.NewSealer(poa.SealerConfig{Clock: n.clock}, poa.SealerDeps{Rule: rules, Signer: key})
-		must(t, err)
-	}
+	n.configure(l, nil, nil)
 	db, err := backend.NewBolt(backend.BoltConfig{Path: filepath.Join(t.TempDir(), "chain.db")})
 	must(t, err)
 	n.chainDB = &faultBackend{Backend: db}
@@ -111,6 +88,33 @@ func newNetwork(t *testing.T) *network {
 	n.create()
 	t.Cleanup(func() { must(t, n.ledger.Stop(context.Background())); must(t, n.deps.DB.Close()) })
 	return n
+}
+func (n *network) configure(l *shard.Layout, refs shard.ReferenceSource, final References) {
+	t := n.t
+	m, err := poa.NewMembers(poa.MembersConfig{Members: n.set.Members})
+	must(t, err)
+	verifier := suite.Verifier{}
+	rules, err := poa.New(poa.Config{GenesisTime: 1000, SlotSeconds: 2, EmptyBlocks: true, Clock: n.clock}, poa.Deps{Members: m, Verifier: verifier})
+	must(t, err)
+	base, err := poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: m, Verifier: verifier})
+	must(t, err)
+	choice, err := NewChoice(ChoiceConfig{}, ChoiceDeps{Base: base, Members: m, Verifier: verifier, References: final})
+	must(t, err)
+	net := account.ShardNetwork(l.Platform[:], l.Shard)
+	var alloc []assetcap.Allocation
+	for i := range n.users {
+		k := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{byte(i + 80)}, 32))
+		n.users[i] = suite.Key(k)
+		alloc = append(alloc, assetcap.Allocation{Address: asset.AddressOf(k.Public().(ed25519.PublicKey)), Amount: assetcap.Units(100)})
+	}
+	for i, key := range n.keys {
+		engine, err := account.New(account.Config{Network: net, Signatures: verifier, Allocations: alloc, Shard: &account.ShardConfig{Platform: l.Platform[:], ID: l.Shard}})
+		must(t, err)
+		n.protocols[i], err = composed.New(composed.Config{Network: net, GenesisTime: 1000, Shard: l, References: refs, Clock: n.clock, Producer: []byte(n.set.Members[i].ID), StateCommitment: "state-tree/v1"}, engine, rules, choice)
+		must(t, err)
+		n.sealers[i], err = poa.NewSealer(poa.SealerConfig{Clock: n.clock}, poa.SealerDeps{Rule: rules, Signer: key})
+		must(t, err)
+	}
 }
 func (n *network) clock() time.Time { return time.Unix(n.now, 0) }
 func (n *network) start() {
@@ -124,6 +128,10 @@ func (n *network) start() {
 	n.ledger, err = storage.NewKV(n.config, storage.KVDeps{Backend: n.chainDB, Protocol: p, Group: n.group})
 	must(t, err)
 	must(t, n.ledger.Start(n.ctx))
+	n.attach()
+}
+func (n *network) attach() {
+	t, p := n.t, n.protocols[0]
 	n.deps.Ledger = n.ledger
 	exec, err := composed.NewExecutor(p, n.ledger)
 	must(t, err)

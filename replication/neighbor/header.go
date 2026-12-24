@@ -149,6 +149,11 @@ func (s *Sync) Header(ctx context.Context, shard uint64, id core.ID) (Header, er
 	if h, ok := s.header(shard, id); ok {
 		return h, nil
 	}
+	// Linked recovery holds the publication gate. Never fall back to a
+	// network provider while validating a locally restored head.
+	if s.c.hub != nil && ctx.Value(publishing{}) != nil {
+		return s.fetchHeader(ctx, hubProvider{s.c.hub, shard}, shard, id)
+	}
 	var out Header
 	e := s.try(ctx, func(ctx context.Context, p Provider) error {
 		h, e := s.fetchHeader(ctx, p, shard, id)

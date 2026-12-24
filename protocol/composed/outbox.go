@@ -160,6 +160,11 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Draft, NextReady and execution share this path. Check before even a
+	// cache hit: a cached list does not attest to an installed decision.
+	if err := p.checkReferences(ctx, h); err != nil {
+		return nil, err
+	}
 	refs := h.NeighborRefs
 	cache := &p.inputs
 	cache.Lock()

@@ -28,6 +28,15 @@ type linkedLedger struct {
 	chaincap.LinkedProtocol
 }
 
+// Reapply the protocol's dependency policy to persisted tips and promotions.
+// Join runs after each ledger has verified its own durable certificate chain.
+func (s linkedLedger) CheckReference(ctx context.Context, r chaincap.BranchReference) error {
+	if checker, ok := s.finality.(chaincap.ReferenceChecker); ok {
+		return checker.CheckReference(ctx, r)
+	}
+	return nil
+}
+
 func (s linkedLedger) PendingRewinds(ctx context.Context) ([]chaincap.Rewind, error) {
 	var intent rewindIntent
 	err := s.view(ctx, func(tx capstorage.Reader) error {

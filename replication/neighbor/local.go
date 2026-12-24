@@ -142,6 +142,20 @@ func (l *Local) CheckDraft(ctx context.Context, h Header, delay uint64) error {
 		return fmt.Errorf("%w: local branch changed at height %d", ErrUnavailable, h.Height)
 	}
 	if delay > 1 && h.Empty && c.HeadHeight == h.Height {
+		// Finalized empty tips cannot be displaced by a late producer.
+		if protocol, ok := l.codec.(interface {
+			DecisionVerifier() chaincap.DecisionVerifier
+		}); ok && protocol.DecisionVerifier() != nil {
+			if ledger, ok := l.chain.(decisionReader); ok {
+				d, _, err := ledger.Finality(ctx)
+				if err != nil {
+					return finalityReadError(err)
+				}
+				if d.To.Height == h.Height && d.To.ID == h.ID && len(d.Proof) > 0 {
+					return nil
+				}
+			}
+		}
 		return fmt.Errorf("%w: waiting for successor of empty tip at height %d", ErrUnavailable, h.Height)
 	}
 	return nil
