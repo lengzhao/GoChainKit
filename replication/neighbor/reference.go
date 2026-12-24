@@ -34,7 +34,7 @@ func (s *Sync) Reference(ctx context.Context, shard uint64, slot uint64) (core.I
 			return "", ErrUnavailable
 		}
 		id := c.IDs[0]
-		h, e := s.Header(ctx, shard, id)
+		h, e := s.headerAtSlot(ctx, shard, slot, id)
 		if e != nil {
 			return "", e
 		}
@@ -70,8 +70,8 @@ func (s *Sync) reference(shard uint64, slot uint64) (core.ID, error) {
 
 // BackReference returns the reference block id of shard holds toward shard
 // to (protocol.md 双向校验), read from its verified header.
-func (s *Sync) BackReference(ctx context.Context, shard uint64, _ uint64, id core.ID, to uint64) (core.ID, error) {
-	h, e := s.Header(ctx, shard, id)
+func (s *Sync) BackReference(ctx context.Context, shard, slot uint64, id core.ID, to uint64) (core.ID, error) {
+	h, e := s.headerAtSlot(ctx, shard, slot, id)
 	if e != nil {
 		return "", e
 	}
@@ -107,7 +107,7 @@ func (s *Sync) restoreParents(ctx context.Context, shard, slot uint64, id core.I
 		if len(c.IDs) != 1 {
 			return ErrUnavailable
 		}
-		h, err := s.fetchHeader(ctx, p, shard, c.IDs[0])
+		h, err := s.fetchHeader(ctx, p, shard, c.IDs[0], at)
 		if err != nil {
 			return err
 		}
@@ -126,7 +126,7 @@ func (s *Sync) VerifyReference(ctx context.Context, shard uint64, slot uint64, i
 			return err
 		}
 	}
-	h, e := s.Header(ctx, shard, id)
+	h, e := s.headerAtSlot(ctx, shard, slot, id)
 	if e != nil {
 		return e
 	}

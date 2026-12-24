@@ -232,3 +232,75 @@ func TestCrossAnchoredReads(t *testing.T) {
 		})
 	}
 }
+
+// A canonical height lookup can succeed even when the referenced block's
+// own body or link is missing. Exercise both sides of proof publication.
+func TestCrossCoveredReads(t *testing.T) {
+	ctx := t.Context()
+	node := newFullNode(t, 2)
+	a, b := node[0], node[1]
+	other := b.add(b.genesis, true)
+	one := b.add(b.genesis, false)
+	two := b.add(one, false)
+	f := b.extend(two, 21, false)
+	parent := a.block(a.extend(a.genesis, 60, true))
+	p := a.protocols[poa.Proposer(61, 0, Members)]
+	db := b.chainDB.db
+	inj := &candidateDB{Database: db.Database, ns: "blocks", key: one, fail: dbcap.ErrNotFound}
+	db.Database = inj
+	defer func() { db.Database = inj.Database }()
+	check := func(op string, call func() error, required bool) {
+		t.Helper()
+		inj.hits.Store(0)
+		inj.enabled.Store(true)
+		err := call()
+		inj.enabled.Store(false)
+		var fault *replication.LocalServiceError
+		if inj.hits.Load() != 1 || errors.As(err, &fault) != required ||
+			(required && (!errors.Is(err, core.ErrNotFound) || errors.Is(err, chain.ErrDependency) || errors.Is(err, core.ErrNoProposal))) ||
+			(!required && !errors.Is(err, shard.ErrUnavailable)) {
+			t.Fatalf("%s: reads=%d required=%v err=%v", op, inj.hits.Load(), required, err)
+		}
+	}
+
+	verify := func(id core.ID) error { return a.service.VerifyReference(ctx, 2, 1, id, b.genesis) }
+	check("not yet finalized", func() error { return verify(one) }, false)
+	b.confirm(f)
+	b.add(f, true)
+	must(t, a.group.CheckReference(ctx, chain.BranchReference{Shard: 2, Height: 1, ID: one}))
+	inj.key = other
+	check("displaced sibling", func() error { return verify(other) }, false)
+	inj.key = one
+	ready := func() error { return p.NextReady(ctx, parent) }
+	check("cold reference", ready, true)
+	verifyChild := func() error { return a.service.VerifyReference(ctx, 2, 2, two, one) }
+	check("cold parent", verifyChild, true)
+	check("cold by ID", func() error { _, err := a.service.Header(ctx, 2, one); return err }, true)
+
+	// The registered reader can hide the index while the joined ledger
+	// still verifies the same finality proof.
+	idx, err := height.New(height.Config{}, height.Deps{Protocol: b.protocols[0], Ledger: b.ledger})
+	must(t, err)
+	fallback, err := neighbor.NewLocal(struct{ core.ChainStore }{b.ledger}, idx, b.protocols[0])
+	must(t, err)
+	original, err := a.group.Lookup(2)
+	must(t, err)
+	must(t, b.server.Close(ctx))
+	release, err := a.group.Register(2, fallback)
+	must(t, err)
+	check("unindexed parent", verifyChild, true)
+	must(t, verifyChild())
+	check("unindexed output", func() error { _, err := a.service.List(ctx, 2, one); return err }, true)
+	release()
+	unregister, err := a.group.Register(2, original)
+	must(t, err)
+	defer unregister()
+
+	inj.ns = "branchLinks"
+	check("warm header output", ready, true)
+	check("normal", func() error { _, err := p.Draft(ctx, parent, nil); return err }, true)
+	check("empty", func() error { _, err := p.Empty(ctx, parent); return err }, true)
+	must(t, ready())
+	must(t, a.importer.Import(ctx, a.build(parent.ID(), true), nil))
+	must(t, a.importer.Import(ctx, a.build(parent.ID(), false), nil))
+}

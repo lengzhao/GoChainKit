@@ -76,13 +76,17 @@ func notFound(e error) error {
 	return e
 }
 
+func missingRecord(err error) bool {
+	return replication.OnlyExpected(err, func(e error) bool {
+		return e == core.ErrNotFound || e == storagecap.ErrNotFound
+	})
+}
+
 // The head and its in-range ancestors must exist. Reads can span multiple
 // transactions, so a reorg may have pruned the old branch in between.
 // Only a pure miss can be explained by that race.
 func (l *Local) anchoredError(ctx context.Context, head core.ID, err error) error {
-	if replication.OnlyExpected(err, func(e error) bool {
-		return e == core.ErrNotFound || e == storagecap.ErrNotFound
-	}) {
+	if missingRecord(err) {
 		current, e := l.chain.Head(ctx)
 		if e != nil {
 			return localFailure(e)
@@ -118,9 +122,55 @@ func (l *Local) Height(ctx context.Context, height uint64) (Candidate, error) {
 	return out, nil
 }
 
+// Only an installed decision covering this exact ID makes a missing record
+// a local fault. A displaced sibling at the same height may have been pruned.
+func (l *Local) coveredError(ctx context.Context, id core.ID, height uint64, err error) error {
+	if !missingRecord(err) {
+		return err
+	}
+	protocol, ok := l.codec.(interface {
+		BranchShard() uint64
+		DecisionVerifier() chaincap.DecisionVerifier
+	})
+	if !ok {
+		return err
+	}
+	checker, ok := protocol.DecisionVerifier().(chaincap.ReferenceChecker)
+	if !ok {
+		return err
+	}
+	// A cold lookup by hash has no verified header yet. The link index
+	// supplies only a height hint, never evidence of finality.
+	if height == 0 {
+		idx, ok := l.chain.(chaincap.AncestorIndex)
+		if !ok {
+			return err
+		}
+		h, e := idx.LedgerHeight(ctx, id)
+		if e != nil {
+			if missingRecord(e) || replication.OnlyExpected(e, func(e error) bool { return e == chaincap.ErrNoHeightIndex }) {
+				return err
+			}
+			return localFailure(e)
+		}
+		height = h
+	}
+	ref := chaincap.BranchReference{Shard: protocol.BranchShard(), Height: height, ID: id}
+	if e := checker.CheckReference(ctx, ref); e != nil {
+		if onlyDependency(e) || replication.OnlyExpected(e, func(e error) bool { return e == core.ErrConflict }) {
+			return err
+		}
+		return localFailure(e)
+	}
+	return localFailure(err)
+}
+
 func (l *Local) Block(ctx context.Context, id core.ID) ([]byte, error) {
 	b, e := l.chain.Block(ctx, id)
 	if e != nil {
+		if height, local := ctx.Value(blockHeightHint{}).(uint64); local {
+			e = l.coveredError(ctx, id, height, e)
+		}
 		return nil, notFound(e)
 	}
 	raw, _, e := l.codec.NeighborHeader(b)
@@ -128,12 +178,16 @@ func (l *Local) Block(ctx context.Context, id core.ID) ([]byte, error) {
 }
 
 func (l *Local) Outbox(ctx context.Context, id core.ID, nextHop uint64) ([][]byte, error) {
+	items, err := l.outbox(ctx, id, nextHop)
+	return items, notFound(err)
+}
+
+func (l *Local) outbox(ctx context.Context, id core.ID, nextHop uint64) ([][]byte, error) {
 	b, e := l.chain.Block(ctx, id)
 	if e != nil {
-		return nil, notFound(e)
+		return nil, e
 	}
-	items, e := l.codec.NeighborList(ctx, l.chain, b, nextHop)
-	return items, notFound(e)
+	return l.codec.NeighborList(ctx, l.chain, b, nextHop)
 }
 
 // LocalCandidate is for the full-verification hub. Its shards use local
@@ -213,7 +267,7 @@ func (l *Local) ExecutedOutput(ctx context.Context, h shardcap.NeighborHeader, h
 	if idx, ok := l.chain.(chaincap.AncestorIndex); ok {
 		height, err := idx.LedgerHeight(ctx, h.ID)
 		if err != nil && !replication.OnlyExpected(err, func(e error) bool { return e == chaincap.ErrNoHeightIndex }) {
-			return nil, false, err
+			return nil, false, l.coveredError(ctx, h.ID, h.Height, err)
 		}
 		if err == nil {
 			if height != h.Height {
@@ -228,6 +282,6 @@ func (l *Local) ExecutedOutput(ctx context.Context, h shardcap.NeighborHeader, h
 			}
 		}
 	}
-	items, err := l.Outbox(ctx, h.ID, hop)
-	return items, false, err
+	items, err := l.outbox(ctx, h.ID, hop)
+	return items, false, l.coveredError(ctx, h.ID, h.Height, err)
 }

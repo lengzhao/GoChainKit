@@ -103,8 +103,13 @@ func (s *Sync) header(shard uint64, id core.ID) (Header, bool) {
 	return h, ok
 }
 
+// A local block read normally receives only an ID. Carry the requested
+// height through Provider.Block so a miss can be checked even without a
+// local link index. Zero means unknown (genesis is already in the archive).
+type blockHeightHint struct{}
+
 // fetchHeader makes id a verified header, fetching unknown ancestors from p.
-func (s *Sync) fetchHeader(ctx context.Context, p Provider, shard uint64, id core.ID) (Header, error) {
+func (s *Sync) fetchHeader(ctx context.Context, p Provider, shard uint64, id core.ID, height uint64) (Header, error) {
 	var pending [][]byte
 	want := id
 	for {
@@ -117,7 +122,11 @@ func (s *Sync) fetchHeader(ctx context.Context, p Provider, shard uint64, id cor
 		if len(pending) == s.c.MaxAncestry {
 			return Header{}, fmt.Errorf("%w: shard %d block %x is more than %d headers ahead", ErrUnavailable, shard, id, s.c.MaxAncestry)
 		}
-		raw, e := p.Block(ctx, shard, want)
+		readCtx := ctx
+		if s.c.hub != nil {
+			readCtx = context.WithValue(ctx, blockHeightHint{}, height)
+		}
+		raw, e := p.Block(readCtx, shard, want)
 		if e != nil {
 			return Header{}, e
 		}
@@ -130,6 +139,9 @@ func (s *Sync) fetchHeader(ctx context.Context, p Provider, shard uint64, id cor
 		}
 		pending = append(pending, raw)
 		want = pid
+		if height > 0 {
+			height--
+		}
 	}
 	var h Header
 	for i := len(pending) - 1; i >= 0; i-- {
@@ -146,8 +158,17 @@ func (s *Sync) fetchHeader(ctx context.Context, p Provider, shard uint64, id cor
 
 // Header returns the verified header of shard id, fetching it if needed.
 func (s *Sync) Header(ctx context.Context, shard uint64, id core.ID) (Header, error) {
-	if _, _, e := s.chain(shard); e != nil {
+	return s.headerAtSlot(ctx, shard, 0, id)
+}
+
+func (s *Sync) headerAtSlot(ctx context.Context, shard, slot uint64, id core.ID) (Header, error) {
+	_, peer, e := s.chain(shard)
+	if e != nil {
 		return Header{}, e
+	}
+	var height uint64
+	if slot >= peer.Activation {
+		height = slot - peer.Activation
 	}
 	if h, ok := s.header(shard, id); ok {
 		return h, nil
@@ -155,11 +176,11 @@ func (s *Sync) Header(ctx context.Context, shard uint64, id core.ID) (Header, er
 	// Linked recovery holds the publication gate. Never fall back to a
 	// network provider while validating a locally restored head.
 	if s.c.hub != nil && ctx.Value(publishing{}) != nil {
-		return s.fetchHeader(ctx, hubProvider{s.c.hub, shard}, shard, id)
+		return s.fetchHeader(ctx, hubProvider{s.c.hub, shard}, shard, id, height)
 	}
 	var out Header
-	e := s.try(ctx, func(ctx context.Context, p Provider) error {
-		h, e := s.fetchHeader(ctx, p, shard, id)
+	e = s.try(ctx, func(ctx context.Context, p Provider) error {
+		h, e := s.fetchHeader(ctx, p, shard, id, height)
 		out = h
 		return e
 	})
@@ -183,7 +204,7 @@ func (s *Sync) Discover(ctx context.Context, shard uint64, height uint64) error 
 		first := fmt.Errorf("%w: shard %d has no candidate at height %d", ErrUnavailable, shard, height)
 		ok := false
 		for _, id := range cand.IDs[:min(len(cand.IDs), s.c.MaxCandidates)] {
-			h, e := s.fetchHeader(ctx, p, shard, id)
+			h, e := s.fetchHeader(ctx, p, shard, id, height)
 			if e == nil && h.Height != height {
 				e = fmt.Errorf("%w: candidate %x is at height %d, not %d", ErrProvider, id, h.Height, height)
 			}
@@ -199,7 +220,7 @@ func (s *Sync) Discover(ctx context.Context, shard uint64, height uint64) error 
 		// The provider's head reveals branches above or beside this height,
 		// such as a higher-view rebuild that is shorter than the local head.
 		if _, known := s.header(shard, cand.Head); cand.Head != "" && !known {
-			if _, e := s.fetchHeader(ctx, p, shard, cand.Head); localFault(e) || errors.Is(e, ErrProvider) || errors.Is(e, ErrSafetyHalt) {
+			if _, e := s.fetchHeader(ctx, p, shard, cand.Head, cand.HeadHeight); localFault(e) || errors.Is(e, ErrProvider) || errors.Is(e, ErrSafetyHalt) {
 				return e
 			}
 		}
