@@ -79,7 +79,7 @@ func notFound(e error) error {
 func (l *Local) Height(ctx context.Context, height uint64) (Candidate, error) {
 	head, e := l.chain.Head(ctx)
 	if e != nil {
-		return Candidate{}, e
+		return Candidate{}, localFailure(e)
 	}
 	hb, e := l.chain.Block(ctx, head)
 	if e != nil {
@@ -130,7 +130,7 @@ func (l *Local) LocalCandidate(ctx context.Context, height uint64) (shardcap.Nei
 	}
 	head, e := l.chain.Head(ctx)
 	if e != nil {
-		return shardcap.NeighborCandidate{}, e
+		return shardcap.NeighborCandidate{}, localFailure(e)
 	}
 	top, e := idx.LedgerHeight(ctx, head)
 	if e == chaincap.ErrNoHeightIndex {

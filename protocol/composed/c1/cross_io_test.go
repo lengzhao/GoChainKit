@@ -6,11 +6,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/api/height"
+	"github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/cap/shard"
+	dbcap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
+	"github.com/lengzhao/GoChainKit/replication/neighbor"
 )
 
 func TestCrossLocalReads(t *testing.T) {
@@ -35,6 +39,9 @@ func TestCrossLocalReads(t *testing.T) {
 	}
 	check := func(op string, err, cause error, local bool) {
 		t.Helper()
+		if cause == core.ErrNotFound && errors.Is(err, chain.ErrDependency) {
+			t.Errorf("%s: missing required head classified as dependency: %v", op, err)
+		}
 		var fault *replication.LocalServiceError
 		if !errors.Is(err, cause) || errors.As(err, &fault) != local || errors.Is(err, core.ErrNoProposal) {
 			t.Errorf("%s: want local=%v cause=%v, got %v", op, local, cause, err)
@@ -53,12 +60,23 @@ func TestCrossLocalReads(t *testing.T) {
 	})
 	l, err := a.group.Lookup(2)
 	must(t, err)
+	// Hide the optional ancestor index to exercise the Height fallback
+	// against the same Bolt ledger as the indexed provider.
+	idx, err := height.New(height.Config{}, height.Deps{Protocol: b.protocols[0], Ledger: b.ledger})
+	must(t, err)
+	fallback, err := neighbor.NewLocal(struct{ core.ChainStore }{b.ledger}, idx, b.protocols[0])
+	must(t, err)
+	_, err = a.service.Reference(ctx, 2, 24)
+	check("ahead", err, shard.ErrUnavailable, false)
+	_, err = a.service.Header(ctx, 2, "missing")
+	check("missing block", err, shard.ErrUnavailable, false)
 	normal, empty := a.build(parent.ID(), false), a.build(parent.ID(), true)
 	for _, tc := range []struct {
 		key   core.ID
 		cause error
 		local bool
 	}{
+		{"head", core.ErrNotFound, true},
 		{"head", interrupted, true},
 		{"head", errors.Join(shard.ErrUnavailable, interrupted), true},
 		{"head", context.Canceled, false},
@@ -66,9 +84,15 @@ func TestCrossLocalReads(t *testing.T) {
 		{"finalityCursor", errors.Join(shard.ErrUnavailable, interrupted), true},
 		{"finalityCursor", context.DeadlineExceeded, false},
 	} {
-		inject("meta", tc.key, tc.cause, func() {
+		fault := tc.cause
+		if fault == core.ErrNotFound {
+			// KV translates a missing storage key to core.ErrNotFound.
+			fault = dbcap.ErrNotFound
+		}
+		inject("meta", tc.key, fault, func() {
 			if tc.key == "head" {
 				check("second height", l.CheckDraft(ctx, h, 60), tc.cause, tc.local)
+				check("fallback", fallback.CheckDraft(ctx, h, 60), tc.cause, tc.local)
 			}
 			check("ready", p.NextReady(ctx, parent), tc.cause, tc.local)
 			_, err := p.Draft(ctx, parent, nil)
@@ -111,6 +135,7 @@ func TestCrossLocalReads(t *testing.T) {
 		_, err := a.service.Sync().Wait(wait, 61)
 		check("wait", err, fault, true)
 	})
+	must(t, fallback.CheckDraft(ctx, h, 60))
 	must(t, p.NextReady(ctx, parent))
 	must(t, a.importer.Import(ctx, empty, nil))
 	must(t, a.importer.Import(ctx, normal, nil))
