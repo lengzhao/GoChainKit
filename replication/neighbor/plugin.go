@@ -604,12 +604,15 @@ func (s *Server) source(shard uint64) (Serving, bool) {
 }
 
 func (s *Server) Routes() []httpcap.Route {
+	return append(s.RecoveryRoutes(), httpcap.Route{Pattern: "GET /v1/neighbor/status", Handler: http.HandlerFunc(s.status)})
+}
+
+func (s *Server) RecoveryRoutes() []httpcap.Route {
 	h := Handler(s.source, s.cfg.PageItems)
 	return []httpcap.Route{
 		{Pattern: "GET /v1/shards/{shard}/heights/{height}", Handler: h},
 		{Pattern: "GET /v1/shards/{shard}/blocks/{hash}", Handler: h},
 		{Pattern: "GET /v1/shards/{shard}/blocks/{hash}/outbox/{nextHop}", Handler: h},
-		{Pattern: "GET /v1/neighbor/status", Handler: http.HandlerFunc(s.status)},
 	}
 }
 

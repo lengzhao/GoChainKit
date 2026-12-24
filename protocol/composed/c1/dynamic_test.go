@@ -202,7 +202,20 @@ func TestDynamicStartup(t *testing.T) {
 					}
 				}
 				if n == c && h == 120 && run == 1 {
-					n.decide(id)
+					// Deliver the final old-round vote only after a round jump.
+					// Member 20 already precommitted locally. Add 13 peers before the jump.
+					proof := n.proof(t, Position{0, Precommit}, id)
+					for _, v := range proof[:Quorum-2] {
+						must(t, n.batch.Receive(n.ctx, v))
+					}
+					reject(t, n.batch.Publish(n.ctx))
+					n.check(id, n.point.Anchor, false)
+					must(t, n.batch.Accept(n.ctx, n.proof(t, Position{4, Prevote}, "")))
+					must(t, n.batch.Receive(n.ctx, proof[Quorum-2]))
+					st := status(t, n.batch.journal)
+					if st.Floor.Round != 4 || st.Decision != (Evidence{0, id}) {
+						t.Fatal(st)
+					}
 					n.chainDB.db.at, n.chainDB.db.committed = 1, true
 					if err := n.batch.Publish(n.ctx); !errors.Is(err, core.ErrCommitUnknown) {
 						t.Fatal(err)

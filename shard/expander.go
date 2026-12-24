@@ -14,6 +14,7 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/cap/startup"
 	"github.com/lengzhao/GoChainKit/core"
 
 	"github.com/lengzhao/pluginkit"
@@ -159,6 +160,10 @@ func (x *Expander) Start(ctx context.Context) error {
 	if !ok {
 		return errors.New("checkpoint recovery requires a coordinated hub")
 	}
+	gate := startup.From(ctx)
+	if gate != nil {
+		gate.Reserve(len(ids))
+	}
 	abort := hub.ExpectShards(ids)
 	launch := x.children.launch
 	x.children.launch = func(ctx context.Context, id uint64, ep Endpoint, ready func(bool)) error {
@@ -167,7 +172,11 @@ func (x *Expander) Start(ctx context.Context) error {
 			if err == nil {
 				err = errors.New("child stopped during startup")
 			}
-			abort(fmt.Errorf("restore shard %d: %w", id, err))
+			failure := fmt.Errorf("restore shard %d: %w", id, err)
+			if gate != nil {
+				gate.Fail(failure)
+			}
+			abort(failure)
 		}
 		return err
 	}

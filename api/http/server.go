@@ -12,9 +12,12 @@ import (
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	"github.com/lengzhao/GoChainKit/cap/query"
+	"github.com/lengzhao/GoChainKit/cap/startup"
 	"github.com/lengzhao/GoChainKit/core"
 	"io"
 	"net/http"
+	"strings"
+	"sync/atomic"
 )
 
 type Config struct {
@@ -39,6 +42,7 @@ type Deps struct {
 	Observer observe.HTTPObserver `json:"observer,omitempty"`
 }
 type Server struct {
+	gate    atomic.Pointer[startup.Group]
 	cfg     Config
 	deps    Deps
 	handler http.Handler
@@ -65,6 +69,10 @@ func New(c Config, d Deps) (out *Server, err error) {
 		s.deps.Network = nil
 	}
 	mux := http.NewServeMux()
+	recovery := http.NewServeMux()
+	recovery.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "node recovering", http.StatusServiceUnavailable)
+	})
 	defer func() {
 		if r := recover(); r != nil {
 			out = nil
@@ -87,6 +95,16 @@ func New(c Config, d Deps) (out *Server, err error) {
 		if m.LedgerID() != s.LedgerID() {
 			return nil, core.ErrLedgerMismatch
 		}
+		// Only explicitly designated read-only recovery endpoints are
+		// available while admission is pending.
+		if provider, ok := m.(interface{ RecoveryRoutes() []httpcap.Route }); ok {
+			for _, route := range provider.RecoveryRoutes() {
+				if !strings.HasPrefix(route.Pattern, "GET ") {
+					return nil, fmt.Errorf("recovery requires GET routes")
+				}
+				recovery.Handle(route.Pattern, route.Handler)
+			}
+		}
 		for _, route := range m.Routes() {
 			mux.Handle(route.Pattern, route.Handler)
 		}
@@ -97,6 +115,14 @@ func New(c Config, d Deps) (out *Server, err error) {
 		handler = recordRoute(mux)
 		wrap = append(wrap, observeRequests(d.Observer))
 	}
+	business := handler
+	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if gate := s.gate.Load(); gate != nil && !gate.Ready() {
+			recovery.ServeHTTP(w, r)
+			return
+		}
+		business.ServeHTTP(w, r)
+	})
 	h, err := host.New(host.Config{
 		Listen: c.Listen, MaxRequestBytes: c.MaxRequestBytes, MaxResponseBytes: c.MaxResponseBytes, MaxConcurrent: c.MaxConcurrent,
 		ReadHeaderTimeout: c.ReadHeaderTimeout, ReadTimeout: c.ReadTimeout, WriteTimeout: c.WriteTimeout, IdleTimeout: c.IdleTimeout,
@@ -113,9 +139,12 @@ func (s *Server) Protocol() core.ProtocolDescriptor { return s.deps.Query.Protoc
 func (s *Server) LedgerID() *core.LedgerIdentity    { return s.deps.Query.LedgerID() }
 func (s *Server) Handler() http.Handler             { return s.handler }
 func (s *Server) Addresses() []string               { return s.host.Addresses() }
-func (s *Server) Start(ctx context.Context) error   { return s.host.Start(ctx) }
-func (s *Server) Run(ctx context.Context) error     { return s.host.Run(ctx) }
-func (s *Server) Stop(ctx context.Context) error    { return s.host.Stop(ctx) }
+func (s *Server) Start(ctx context.Context) error {
+	s.gate.CompareAndSwap(nil, startup.From(ctx))
+	return s.host.Start(ctx)
+}
+func (s *Server) Run(ctx context.Context) error  { return s.host.Run(ctx) }
+func (s *Server) Stop(ctx context.Context) error { return s.host.Stop(ctx) }
 
 func (s *Server) routes() []httpcap.Route {
 	wrap := func(pattern string, f http.HandlerFunc) httpcap.Route {

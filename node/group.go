@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
+	"github.com/lengzhao/GoChainKit/cap/startup"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -33,6 +34,15 @@ func NewGroup(_ struct{}, d GroupDeps) (core.Node, error) {
 func (g *group) Run(ctx context.Context) (out error) {
 	run, cancel := context.WithCancel(ctx)
 	defer cancel()
+	count := 0
+	for _, n := range g.nodes {
+		if _, ok := n.(*runner); ok {
+			count++
+		}
+	}
+	if count > 0 {
+		run = startup.WithGroup(run, count)
+	}
 	results := make(chan error, len(g.nodes))
 	for _, n := range g.nodes {
 		go func(n core.Node) { results <- n.Run(run) }(n)

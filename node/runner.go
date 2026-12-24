@@ -10,6 +10,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/replication"
+	"github.com/lengzhao/GoChainKit/cap/startup"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -115,9 +116,15 @@ func (r *runner) RunReady(ctx context.Context, ready func(bool)) (out error) {
 	if err := ctx.Err(); err != nil {
 		return nil
 	}
+	// A later dynamic adoption starts a new admission cycle.
+	if g := startup.From(ctx); g == nil || g.Ready() {
+		ctx = startup.WithGroup(ctx, 1)
+	}
+	gate := startup.From(ctx)
 	started := []Lifecycle{}
 	seen := map[Lifecycle]bool{}
 	defer func() {
+		gate.Fail(out)
 		stopCtx, cancel := context.WithTimeout(context.Background(), r.shutdown)
 		defer cancel()
 		for i := len(started) - 1; i >= 0; i-- {
@@ -140,6 +147,12 @@ func (r *runner) RunReady(ctx context.Context, ready func(bool)) (out error) {
 				return fmt.Errorf("node start: %w", err)
 			}
 		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err := gate.Arrive(ctx); err != nil {
+		return err
 	}
 	if ctx.Err() != nil {
 		return nil
