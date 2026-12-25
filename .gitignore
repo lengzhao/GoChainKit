@@ -38,3 +38,4 @@ go.work.sum
 # Locally built wallet CLI
 /gochainkit-wallet
 .DS_Store
+/runbin/
