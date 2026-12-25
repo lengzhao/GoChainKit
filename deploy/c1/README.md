@@ -7,11 +7,11 @@ L=scripts/c1-local.sh
 $L init
 $L start
 $L status
-curl -fsS http://127.0.0.1:31880/v1/shards
+curl -fsS http://127.0.0.1:31900/v1/shards
 grep stage=installed data/c1-local/net/nodes/s1-v00/node.log | tail
 B=$(python3 -c 'import json; print(json.load(open("data/c1-local/net/network.json"))["shards"][0]["faucet"]["accounts"][1]["address"])')
 $L wallet balance --shard 1 --key account-000
-$L wallet transfer --shard 1 --key account-000 --to "$B" --amount 100 --wait
+$L wallet transfer --shard 1 --key account-000 --to "$B" --amount-gck 10000 --wait
 # 将返回的交易 ID 赋给 TX，等包含交易的检查点 installed 后复查
 $L wallet receipt --shard 1 --id "$TX"
 $L restart
@@ -25,7 +25,10 @@ API 31600–31620，P2P 31700–31720。内部沿用全互联，对外提供 v00
 
 本地域名模板用 `C1_DOMAIN=gateway.test caddy run --config deploy/c1/Caddyfile`，需要 Caddy 及本地 443 监听权限。使用内部 CA，客户端指定其根证书及 `curl --resolve gateway.test:443:127.0.0.1 --cacert "$ROOT_CA" https://gateway.test/v1/shards`。未配置公网 DNS 或公有证书。
 
-## 2026-12-25 本机实测
+新网每个创世账户 1000000000 GCK。水龙头每次转 10000 GCK，另扣手续费。钱包来源 http://localhost:18725，浏览器 http://localhost:18727，容器内设置 C1_GATEWAY=http://c1:31900（需容器网络可达）。
+账户 CLI 的 --amount-gck 为正十进制，最多 18 位小数。旧 --amount 和 --fee 的纯整数均为最小单位，带 coin 后缀表示 GCK。JSON 中 balance、amount、fee 保留最小单位，balanceGCK、amountGCK、feeGCK 和本片转账 totalGCK 为十进制 GCK 字符串。
+
+## 旧网络 2026-12-25 本机实测（最小单位，不代表新网）
 
 Darwin arm64，Go 1.27.3，基线 0d912c2。21 个节点先后安装 23、47、71，全停重启恢复 F=71 后 21 个节点均安装 95。独立观察节点也安装到 95。
 交易 f6572a4c5a8138d1d0f077cf56846d3e962d72249f1bb922f89f06b912491499 金额 100，费用 1。重启前后回执 success，区块 4eeb5e9f412daa9808a2606965386e676a5343175ac29b01623fdb173f67d879，余额分别为 999999999899 和 1000000000100，nonce 分别为 1 和 0。仅本机测试资产。未实测 Caddy、异机和公网。

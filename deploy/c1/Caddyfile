@@ -1,5 +1,5 @@
 https://{$C1_DOMAIN:gateway.test} {
     bind 127.0.0.1
     tls internal
-    reverse_proxy 127.0.0.1:31880
+    reverse_proxy 127.0.0.1:31900
 }

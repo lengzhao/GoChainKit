@@ -16,13 +16,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
 
-var gateway = "http://host.docker.internal:31890/v1/shards/1/"
+var gateway = "http://host.docker.internal:31900/v1/shards/1/"
 
 var client = http.Client{Timeout: 3 * time.Second}
 
@@ -46,6 +47,9 @@ type wire struct {
 	ID, BlockID, Status string
 	Data                []byte
 }
+
+func money(a asset.Amount) string { return a.Coins() + " GCK（" + a.String() + " 最小单位）" }
+
 type tx struct {
 	Signature, ID, From, To, Amount, Fee, Status string
 	Height                                       uint64
@@ -90,7 +94,7 @@ func decode(w wire) (block, error) {
 		}
 		if amount, e := a.TransferAmount(); e == nil && len(a.Args) >= 32 {
 			t.To = hex.EncodeToString(a.Args[:32])
-			t.Amount = amount.String()
+			t.Amount = money(amount)
 		}
 		b.Txs = append(b.Txs, t)
 	}
@@ -161,7 +165,7 @@ func detail(ctx context.Context, id string) (page, error) {
 			if get(ctx, "receipts/"+id, &receipt) == nil && receipt.ID == id && receipt.BlockID == b.ID {
 				if result, err := account.DecodeReceipt(receipt.Data); err == nil {
 					t.Status = result.Status
-					t.Fee = result.Fee.String()
+					t.Fee = money(result.Fee)
 				}
 			}
 			return page{Title: "交易详情", Tx: &t, Block: &b}, nil
@@ -215,9 +219,14 @@ func load(ctx context.Context, kind, q string) page {
 	if kind == "address" {
 		p.Title = "地址详情"
 		p.Address = q
-		if get(ctx, "accounts/"+q, &p) != nil {
+		var state struct {
+			Balance *asset.Amount
+			Nonce   string
+		}
+		if get(ctx, "accounts/"+q, &state) != nil || state.Balance == nil {
 			return bad
 		}
+		p.Balance, p.Nonce = money(*state.Balance), state.Nonce
 	}
 	if kind == "height" && (height > b.Height || b.Height-height >= 512) {
 		return bad

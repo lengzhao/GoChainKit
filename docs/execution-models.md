@@ -39,14 +39,14 @@ Lock/Release 是可信系统操作，调用的质押、托管或其他规则层�
 
 ### C1 本地 SPC 转账
 
-根片 1 的账户模型版本追加 `+spc-localhost-18715/v1`，须使用独立创世。
+根片 1 的账户模型版本追加 `+spc-localhost-18725-gck18/v2`，须使用独立创世。
 原 32 字节 Ed25519 公钥继续走原验签路径。65 字节 SEC1 未压缩 P-256 公钥仅可签署片内 Asset.Transfer，
 地址为 SHA-256(公钥)，凭据 ID 由钱包用于选取凭据。节点按公钥验证，无法据此证明硬件来源。
 
 挑战为 SHA-256(wirecodec.Marshal([域字节串, 创世链 ID 原始字节, SigningPayload 原始字节]))，
-域为 `gochainkit/account/spc/v1`。无签名交易包含片号、公钥、nonce、收款方、金额和 MaxFee。
+域为 `gochainkit/account/spc/gck18/v2`。无签名交易包含片号、公钥、nonce、收款方、金额和 MaxFee。
 Signature 字段存储规范 CBOR 的 SPCAssertion。节点校验 payment.get、localhost、
-http://localhost:18715、支付对象中的收款地址小写 hex、GCK 整数金额、费用说明与图标。
+http://localhost:18725、支付对象中的收款地址小写 hex、GCK 十进制金额（最小单位为 10^-18 GCK，去除小数尾零）、费用说明与图标。
 验证器要求 UP 和 UV，允许符合 WebAuthn 规则的备份标记，仅接受 37 字节无扩展认证器数据。
 ES256 DER 签名覆盖 authenticatorData 与 SHA-256(clientDataJSON) 的拼接，重放沿用账户 nonce 规则。
 

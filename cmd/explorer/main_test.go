@@ -1,6 +1,7 @@
 package main
 
 import (
+	"github.com/lengzhao/GoChainKit/cap/asset"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -22,5 +23,11 @@ func TestFinalityUnknown(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "最终性</dt><dd>未知") || !strings.Contains(out.String(), "#117") {
 		t.Fatal(out.String())
+	}
+}
+
+func TestMoney(t *testing.T) {
+	if got := money(asset.Units(1)); got != "0.000000000000000001 GCK（1 最小单位）" {
+		t.Fatal(got)
 	}
 }

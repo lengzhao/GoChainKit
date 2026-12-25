@@ -26,7 +26,7 @@ section div{flex:1}b{display:block;font-size:23px}article{margin:9px 0}small,p,d
 {{end}}
 {{if not .Tx}}{{if .Block}}<h2>区块交易</h2>{{end}}
 {{range .Txs}}<article>#{{.Height}}　<a href="/tx/{{.ID}}"><code>{{.ID}}</code></a>　金额 {{.Amount}}</article>{{else}}<p>范围内没有匹配交易</p>{{end}}{{end}}
-<p>金额与费用为最小单位。仅解析本分片普通转账的接收方与金额。网关未提供可核验的最终性证据。</p>
+<p>1 GCK = 10¹⁸ 最小单位。仅解析本分片普通转账的接收方与金额。网关未提供可核验的最终性证据。</p>
 {{end}}<script>
-if(parent!==window) parent.postMessage(location.pathname+location.search,'http://localhost:18715')
+if(parent!==window) parent.postMessage(location.pathname+location.search,'http://localhost:18725')
 </script></html>

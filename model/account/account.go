@@ -320,7 +320,7 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 	}
 	version += e.native.Binding()
 	if e.shard != nil && e.shard.ID == 1 {
-		version += "+spc-localhost-18715/v1"
+		version += "+spc-localhost-18725-gck18/v2"
 	}
 	return core.ProtocolDescriptor{Name: "account", Version: version, Network: e.network}
 }

@@ -43,7 +43,7 @@ func TestSPCTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(e.Protocol().Version, "+spc-localhost-18715/v1") {
+	if !strings.Contains(e.Protocol().Version, "+spc-localhost-18725-gck18/v2") {
 		t.Fatal(e.Protocol())
 	}
 	chain := core.ID(strings.Repeat("a", 32))
@@ -56,8 +56,8 @@ func TestSPCTransfer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	origin := "http://localhost:18715"
-	display := map[string]any{"rpId": "localhost", "topOrigin": origin, "payeeName": hex.EncodeToString(to[:]), "total": map[string]string{"currency": "GCK", "value": "7"}, "instrument": map[string]any{"displayName": "C1 test units · fee " + payment.Fee.String(), "icon": origin + "/icon.png", "iconMustBeShown": true}}
+	origin := "http://localhost:18725"
+	display := map[string]any{"rpId": "localhost", "topOrigin": origin, "payeeName": hex.EncodeToString(to[:]), "total": map[string]string{"currency": "GCK", "value": "0.000000000000000007"}, "instrument": map[string]any{"displayName": "C1 · fee " + payment.Fee.Coins() + " GCK", "icon": origin + "/icon.png", "iconMustBeShown": true}}
 	raw, err := json.Marshal(map[string]any{"type": "payment.get", "origin": origin, "crossOrigin": false, "challenge": base64.RawURLEncoding.EncodeToString(payment.Challenge), "payment": display})
 	if err != nil {
 		t.Fatal(err)
@@ -101,7 +101,7 @@ func TestSPCTransfer(t *testing.T) {
 		v.Signature = proof
 		reject(name, v)
 	}
-	for _, field := range []string{"payment.get", origin, base64.RawURLEncoding.EncodeToString(payment.Challenge), payment.PayeeName, "GCK", `"value":"7`, "fee ", "icon.png", `"rpId":"localhost`, `"topOrigin":"` + origin} {
+	for _, field := range []string{"payment.get", origin, base64.RawURLEncoding.EncodeToString(payment.Challenge), payment.PayeeName, "GCK", `"value":"0.000000000000000007`, "fee ", "icon.png", `"rpId":"localhost`, `"topOrigin":"` + origin} {
 		c := bytes.Replace(raw, []byte(field), []byte(field+"x"), 1)
 		if !json.Valid(c) || bytes.Equal(raw, c) {
 			t.Fatal(field)

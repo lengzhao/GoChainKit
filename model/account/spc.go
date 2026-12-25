@@ -16,7 +16,7 @@ import (
 	"github.com/lengzhao/GoChainKit/model/system"
 )
 
-const spcOrigin = "http://localhost:18715"
+const spcOrigin = "http://localhost:18725"
 
 func (t Transaction) validKeyShape() bool {
 	return len(t.PublicKey) == ed25519.PublicKeySize || (len(t.PublicKey) == 65 && t.PublicKey[0] == 4 && t.IsTransfer())
@@ -45,12 +45,18 @@ func (t Transaction) SPC(chain core.ID) (SPCDisplay, error) {
 		return SPCDisplay{}, err
 	}
 	v := call.Args.(*system.Transfer)
-	domain, err := wirecodec.Marshal([][]byte{[]byte("gochainkit/account/spc/v1"), []byte(chain), payload})
+	if v.Amount.IsZero() {
+		return SPCDisplay{}, errors.New("SPC amount must be positive")
+	}
+	if _, err := v.Amount.Add(t.MaxFee); err != nil {
+		return SPCDisplay{}, err
+	}
+	domain, err := wirecodec.Marshal([][]byte{[]byte("gochainkit/account/spc/gck18/v2"), []byte(chain), payload})
 	if err != nil {
 		return SPCDisplay{}, err
 	}
 	h := sha256.Sum256(domain)
-	return SPCDisplay{Challenge: h[:], PayeeName: hex.EncodeToString(v.To[:]), Currency: "GCK", Value: v.Amount.String(), InstrumentName: "C1 test units · fee " + t.MaxFee.String(), InstrumentIcon: spcOrigin + "/icon.png"}, nil
+	return SPCDisplay{Challenge: h[:], PayeeName: hex.EncodeToString(v.To[:]), Currency: "GCK", Value: v.Amount.Coins(), InstrumentName: "C1 · fee " + t.MaxFee.Coins() + " GCK", InstrumentIcon: spcOrigin + "/icon.png"}, nil
 }
 
 // VerifySPC accepts ES256 assertions with no authenticator extensions or attested data.

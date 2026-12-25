@@ -56,7 +56,7 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   platform   shard count, networks and chains from the gateway (--out saves it for offline signing)
   balance    balance and nonce of the key (or --address) on --shard k, or on every chain with --all
   fees       fee table entry of --shard k, or of every chain with --all
-  transfer   sign and submit a transfer on --shard (--to --amount [--fee] [--dst-shard d for cross-shard])
+  transfer   sign and submit a transfer on --shard (--to --amount-gck DECIMAL or --amount UNITS [--fee] [--dst-shard d for cross-shard])
   compile    compile Go contract source into a package (--source --out)
   deploy     sign and submit a contract deployment on --shard (--package --gas [--fee])
   call       sign and submit a contract call on --shard (--contract --function [--arg type:value]... [--allowance amount] --gas [--fee])
@@ -167,6 +167,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	address := f.String("address", "", "account to query (balance)")
 	to := f.String("to", "", "recipient address (transfer)")
 	var amount, fee, allowance amountcli.Flag
+	gck := f.String("amount-gck", "", "positive GCK transfer amount, up to 18 decimal places")
 	f.Var(&allowance, "allowance", "maximum amount the directly called contract can collect in this transaction")
 	f.Var(&amount, "amount", "amount (transfer): smallest units (10^18 per coin), or coins with the \"coin\" suffix, e.g. 1.25coin")
 	f.Var(&fee, "fee", "fee in smallest units or with the \"coin\" suffix; for contracts the fee cap (default when omitted: the executing chain's quote; an explicit value below it is refused)")
@@ -204,6 +205,21 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	// before any request, signature or broadcast.
 	given := map[string]bool{}
 	f.Visit(func(fl *flag.Flag) { given[fl.Name] = true })
+	if given["amount-gck"] {
+		if command != "transfer" || given["amount"] {
+			return errors.New("--amount-gck requires transfer without --amount")
+		}
+		v, err := assetcap.ParseCoins(*gck)
+		if err != nil {
+			return err
+		}
+		if v.IsZero() {
+			return errors.New("--amount-gck must be positive")
+		}
+		amount.Amount = v
+	} else if command == "transfer" && given["amount"] {
+		fmt.Fprintf(os.Stderr, "--amount: %s smallest units = %s GCK (use --amount-gck for GCK)\n", amount.String(), amount.Coins())
+	}
 	hasShard, hasDst := given["shard"], given["dst-shard"]
 	for name, v := range map[string]uint64{"shard": *shardFlag, "dst-shard": *dstFlag, "origin": *originFlag} {
 		if given[name] && v == 0 {
@@ -306,14 +322,18 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			}
 			a = w.Addr
 		}
+		type balanceView struct {
+			gateway.AccountState
+			BalanceGCK string `json:"balanceGCK"`
+		}
 		if *all {
-			var rows []gateway.AccountState
+			var rows []balanceView
 			for _, s := range p.IDs() {
 				st, e := gw.Account(ctx, s, a)
 				if e != nil {
 					return fmt.Errorf("shard %d: %w", s, e)
 				}
-				rows = append(rows, st)
+				rows = append(rows, balanceView{st, st.Balance.Coins()})
 			}
 			return print(rows)
 		}
@@ -325,7 +345,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e != nil {
 			return e
 		}
-		return print(st)
+		return print(balanceView{st, st.Balance.Coins()})
 	case "fees":
 		p, e := platform()
 		if e != nil {
@@ -504,11 +524,16 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e != nil {
 			return e
 		}
+		if command == "transfer" {
+			if _, err := amount.Add(signed.Fee); err != nil {
+				return err
+			}
+		}
 		if command == "deploy" {
 			signed.Contract = hex.EncodeToString(deployed[:])
 		}
 		if *offline {
-			return print(signed)
+			return print(displaySigned(signed))
 		}
 		return submit(ctx, gw, signed, *wait, *observe, *until, *result, print)
 	case "submit":
@@ -579,11 +604,35 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e = r.Decode(*result); e != nil {
 			return e
 		}
-		return print(r)
+		return print(displayReceipt(r))
 	}
 	return fmt.Errorf("unknown account command %q\n%s", command, accountUsage)
 }
 
+func displaySigned(s query.Signed) any {
+	return struct {
+		query.Signed
+		AmountGCK string `json:"amountGCK"`
+		FeeGCK    string `json:"feeGCK"`
+		TotalGCK  string `json:"totalGCK,omitempty"`
+	}{s, s.Amount.Coins(), s.Fee.Coins(), transferTotal(s)}
+}
+func transferTotal(s query.Signed) string {
+	if s.Kind != "transfer" {
+		return ""
+	}
+	total, err := s.Amount.Add(s.Fee)
+	if err != nil {
+		return ""
+	}
+	return total.Coins()
+}
+func displayReceipt(r accountclient.Receipt) any {
+	return struct {
+		accountclient.Receipt
+		FeeGCK string `json:"feeGCK"`
+	}{r, r.Fee.Coins()}
+}
 func submit(ctx context.Context, gw *gateway.Gateway, signed query.Signed, wait bool, observe time.Duration, until, result string, print func(any) error) error {
 	// The signed bytes, not the summary fields, say where value goes.
 	t, e := accountwallet.DecodeSigned(signed)
@@ -611,7 +660,7 @@ func submit(ctx context.Context, gw *gateway.Gateway, signed query.Signed, wait 
 		return e
 	}
 	if !wait {
-		return print(map[string]any{"submitted": signed, "admission": a})
+		return print(map[string]any{"submitted": displaySigned(signed), "admission": a})
 	}
 	rawReceipt, e := gw.Wait(ctx, signed.ID, signed.Shard)
 	if e != nil {
@@ -626,7 +675,7 @@ func submit(ctx context.Context, gw *gateway.Gateway, signed query.Signed, wait 
 	if e = r.Decode(result); e != nil {
 		return e
 	}
-	out := map[string]any{"submitted": signed, "receipt": r}
+	out := map[string]any{"submitted": displaySigned(signed), "receipt": displayReceipt(r)}
 	if vote {
 		vctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), observe)
 		defer cancel()

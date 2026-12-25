@@ -13,7 +13,7 @@ func TestGatewayReadOnly(t *testing.T) {
 	}
 	old := gateway
 	defer func() { gateway = old }()
-	gateway = "http://127.0.0.1:31890/v1/shards/1/"
+	gateway = "http://127.0.0.1:31900/v1/shards/1/"
 	p, err := detail(context.Background(), id)
 	if err != nil || p.Tx.Status != "success" || p.Tx.Fee == "未知" || p.Tx.To == "" {
 		t.Fatalf("%+v %v", p.Tx, err)

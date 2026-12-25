@@ -401,6 +401,36 @@ func TestCLIExplicitChains(t *testing.T) {
 		t.Fatal(err)
 	}
 	to := hex.EncodeToString(bytes.Repeat([]byte{9}, 32))
+	transfer := func(flags ...string) (string, error) {
+		return run(append([]string{"transfer", "--offline", "--platform", platformFile, "--shard", "1", "--nonce", "5", "--to", to}, flags...)...)
+	}
+	for input, want := range map[string]string{"0.1": "100000000000000000", "1.2500": "1250000000000000000", "0.000000000000000001": "1", "1.123456789012345678": "1123456789012345678", "10000": "10000000000000000000000"} {
+		out, err := transfer("--amount-gck", input)
+		var v struct {
+			query.Signed
+			AmountGCK, FeeGCK, TotalGCK string
+		}
+		if err != nil || json.Unmarshal([]byte(out), &v) != nil {
+			t.Fatal(input, out, err)
+		}
+		tx, err := accountwallet.DecodeSigned(v.Signed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a, err := tx.TransferAmount()
+		total, addErr := a.Add(tx.MaxFee)
+		if err != nil || addErr != nil || a.String() != want || v.AmountGCK != a.Coins() || v.FeeGCK != tx.MaxFee.Coins() || v.TotalGCK != total.Coins() {
+			t.Fatal(input, out, err)
+		}
+	}
+	for _, input := range []string{"0", "-1", "1e3", "1.0000000000000000000", "340282366920938463463.374607431768211456"} {
+		if _, err := transfer("--amount-gck", input); err == nil {
+			t.Fatal(input)
+		}
+	}
+	if _, err := transfer("--amount", "1", "--amount-gck", "1"); err == nil {
+		t.Fatal("mixed units")
+	}
 	for _, args := range [][]string{
 		{"balance"},
 		{"transfer", "--to", to, "--amount", "3"},
