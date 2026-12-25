@@ -1,7 +1,6 @@
 package c1
 
 import (
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
@@ -145,7 +144,7 @@ func checkRejectedCandidates(t *testing.T, src, dst *participant, high, low core
 	// Exhaust a different peer's budget. Retrying cannot switch to ordinary
 	// side admission or leave behind a partially trusted candidate.
 	full := replication.WithPeer(ctx, "full")
-	must(t, dst.r.budget.ReserveCandidate(full, repl.DefaultPeerSideBlocks))
+	must(t, dst.r.deps.Importer.ReserveCandidate(full, repl.DefaultPeerSideBlocks))
 	var side *chain.SideBranchError
 	if err := dst.r.stage(full, path); !errors.As(err, &side) || side.Reason != chain.SidePeerQuota {
 		t.Fatal("ignored peer quota", err)
@@ -162,13 +161,13 @@ func checkRejectedCandidates(t *testing.T, src, dst *participant, high, low core
 // The pre-decision anchor remains the original F throughout the restart.
 func restartCandidateLedger(t *testing.T, m *participant) {
 	t.Helper()
-	d := m.r.deps
+	d := m.r.host
 	anchor := m.r.batch.Checkpoint().Anchor
 	must(t, m.r.Stop(m.ctx))
 	must(t, m.ledger.Stop(m.ctx))
 	m.start()
 	d.Ledger, d.Importer = m.ledger, m.importer.(BlockInstaller)
-	r, err := NewReactor(ReactorConfig{RecoverAnchor: hex.EncodeToString([]byte(anchor)), Poll: "10ms"}, d)
+	r, err := testBatch(d, anchor, 10*time.Millisecond)
 	must(t, err)
 	m.r = r
 	must(t, r.Start(m.ctx))

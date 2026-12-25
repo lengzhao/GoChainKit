@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/shard/accountc1"
+
 	_ "github.com/lengzhao/GoChainKit/api"
 	_ "github.com/lengzhao/GoChainKit/api/height"
 	_ "github.com/lengzhao/GoChainKit/api/http"
@@ -42,7 +44,8 @@ import (
 	_ "github.com/lengzhao/GoChainKit/replication"
 	_ "github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/shard"
-	"github.com/lengzhao/GoChainKit/shard/accountpoa"
+	shardaccount "github.com/lengzhao/GoChainKit/shard/account"
+	_ "github.com/lengzhao/GoChainKit/shard/accountpoa"
 	_ "github.com/lengzhao/GoChainKit/storage"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
 	_ "github.com/lengzhao/GoChainKit/storage/journal"
@@ -183,7 +186,7 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint64) {
 	}
 	// The binding derived offline (wallets) is the one the
 	// assembled node signs under, and the model runs in shard mode.
-	bindings, e := shard.Bindings(mf)
+	_, bindings, e := shard.Identities(mf)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -195,8 +198,15 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint64) {
 		if got := p.Protocol().Network; got != mf.Network(j) {
 			t.Fatalf("assembled network %q, want %q", got, mf.Network(j))
 		}
+		block, _, err := p.Genesis(t.Context())
+		if err != nil || block.ID() != bindings[j].ID {
+			t.Fatalf("shard %d offline/online genesis mismatch: %v", j, err)
+		}
+		if mf.Profile == accountc1.Name {
+			checkC1Wrapper(t, result, strings.TrimSuffix(name, "protocol"), p)
+		}
 		engine := p.ExecutionModel().(*account.Engine)
-		if string(engine.Chain()) != string(bindings[j-1].Binding) {
+		if string(engine.Chain()) != string(bindings[j].Binding) {
 			t.Fatalf("shard %d: assembled chain differs from the derived binding", j)
 		}
 		if engine.PlatformID() == nil {
@@ -342,10 +352,10 @@ func TestInitElection(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if c := accountpoa.ChainConfig(mf, 1).Election; c.MinSelfStake != assetcap.Units(1000) {
+	if c := (shardaccount.Assembly{}).ChainConfig(mf, 1).Election; c.MinSelfStake != assetcap.Units(1000) {
 		t.Fatalf("root threshold %+v", c)
 	}
-	if c := accountpoa.ChainConfig(mf, 3).Election; c.MinSelfStake != assetcap.Units(100) || c.TermSlots != 20 || c.Seats != 4 {
+	if c := (shardaccount.Assembly{}).ChainConfig(mf, 3).Election; c.MinSelfStake != assetcap.Units(100) || c.TermSlots != 20 || c.Seats != 4 {
 		t.Fatalf("shard 3 election %+v", c)
 	}
 	// Full verification binds every shard's members under its prefix; the
@@ -384,9 +394,9 @@ func TestInitElection(t *testing.T) {
 func TestInitC1(t *testing.T) {
 	t.Setenv(shardkeys.PasswordEnv, "test-password")
 	out := filepath.Join(t.TempDir(), "net")
-	args := []string{"--out", out, "--profile", "account-c1", "--election", "240:21:1:1", "--accounts", "0", "--publicity-slots", "24"}
-	if err := runInit(t.Context(), append(args, "--delay-seconds", "60")); err == nil {
-		t.Fatal("accepted K=30")
+	args := []string{"--out", out, "--profile", "account-c1", "--election", "default:21:1:1", "--accounts", "0", "--publicity-slots", "24"}
+	if err := runInit(t.Context(), append(args, "--delay-seconds", "40")); err == nil {
+		t.Fatal("accepted K below batch size")
 	}
 	if err := runInit(t.Context(), args); err != nil {
 		t.Fatal(err)
@@ -395,8 +405,33 @@ func TestInitC1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mf.Profile != shard.C1Profile || mf.Delay() != 60 || mf.Quorum != 15 {
+	if mf.Profile != accountc1.Name || mf.Delay() != 150 || mf.CheckpointSlots != 24 || mf.Election.TermSlots != 480 || mf.Quorum != 15 {
 		t.Fatal("unexpected C1 manifest")
+	}
+	assemble(t, filepath.Join(out, "nodes", "s1-v00", "node.yaml"), mf, 1)
+}
+
+func TestInitCustomC1Timing(t *testing.T) {
+	t.Setenv(shardkeys.PasswordEnv, "test-password")
+	out := filepath.Join(t.TempDir(), "custom")
+	args := []string{"--out", out, "--profile", "account-c1", "--election", "320:21:1:1", "--accounts", "0", "--slot-seconds", "3", "--delay-seconds", "225", "--checkpoint-slots", "8", "--publicity-slots", "8"}
+	for _, bad := range [][]string{{"--delay-seconds", "0"}, {"--publicity-slots", "0"}, {"--election", "0:21:1:1"}, {"--checkpoint-slots", "0"}, {"--delay-seconds", "224"}, {"--election", "321:21:1:1"}, {"--publicity-slots", "7"}} {
+		if err := runInit(t.Context(), append(args, bad...)); err == nil {
+			t.Fatal("accepted", bad)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Fatal("created output before timing validation")
+		}
+	}
+	if err := runInit(t.Context(), args); err != nil {
+		t.Fatal(err)
+	}
+	mf, err := shard.Load(filepath.Join(out, "platform.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mf.SlotSeconds != 3 || mf.Delay() != 75 || mf.CheckpointSlots != 8 || mf.Election.TermSlots != 320 {
+		t.Fatal("custom timing lost")
 	}
 	assemble(t, filepath.Join(out, "nodes", "s1-v00", "node.yaml"), mf, 1)
 }

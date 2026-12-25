@@ -71,14 +71,14 @@ Network Handler 签名为 `func(ctx, from, payload)`，`from` 是传输层认证
 
 成功保存但未切换到主链的合法分支，其交易若尚未被当前主链确认，也会尝试回收到交易池；否则源节点确认后停止传播交易，而独立矿工又可能长期保持各自同工作量分支，交易会滞留侧链。该回收与重组回收共享逻辑，不改变选链或交易执行规则；交易池容量及本地状态相关构块校验仍生效。保存后维护失败仍返回 CommittedError。
 
-## C1 固定名单单检查点同步
+## C1 多批次终局与恢复
 
-显式导入 `protocol/composed/c1` 并选择 `protocol/composed/c1/choice` 和 `protocol/composed/c1/reactor`。这是固定初始片、21 人等权、15 票门槛下的单个 F→H 实例。现有预设不自动启用。普通 PoA voter 与 C1 票的签名域、轮次和终局语义不同，不能混用。
+宿主显式导入 `shard/accountc1` 和 `protocol/composed/c1`。选择 `account-c1` 后，静态片和动态子片都使用 `protocol/composed/c1/choice` 和 `protocol/composed/c1/host`。普通 PoA voter 与 C1 票的签名域、轮次和终局语义不同，不能混用。
 
-- 在同一 PluginKit 图注入 `protocol`、`ledger`、`importer`、`signer`、`journal`、`peers`、`router`。`journal` 使用本成员本实例独占的持久 Backend，须与账本分库。`peers` 指向链网络，`router` 指向该网络的消息路由器。导入器必须同时支持普通导块、决定安装和 `CandidateBudget`，账本须支持 `CandidateLedger`。包装器须保留这两项能力，缺失时 reactor 拒绝装配。
-- 将同一个 reactor 放到 Runner 的 `resources` 和 `workers`。先启动账本、网络和路由，再启动 reactor，最后启动业务资源。账本在 Hub.Join 内只做本地协调。reactor 在 Start 中开放恢复取数路由，重放本地决定、补齐缺块并确认交易池后才返回。所有资源启动后，Runner 调用已启动资源提供的可选检查 `PreReady() error`。若 reactor 在后续资源启动期间已记录读取故障，Runner 返回原错并清理资源。检查通过后才发布就绪并运行出块、投票和裁剪协程。退出时先停止协程，再注销路由、等待请求并关闭日志。
-- 仅在受信的首次创建时设置 `bootstrap: true`。记录原始 F 的区块 ID。重启时移除 bootstrap，设置 `recoverAnchor` 为原始 ID 的十六进制串，即使发布应答丢失而账本 F 已推进。缺失、损坏、错成员或错实例的签名日志均须停止排查。禁止重新初始化代替恢复。
-- `poll` 默认 200ms，`timeout` 默认 1s，第 r 轮的阶段等待时间为 `(r + 1) × timeout`。`skew` 默认 1s，投票在 H 槽结束加偏差之后启动。网络请求复用路由超时。投票定时与远端取数独立，预投和预提交各自等待同轮 15 个不同身份的参与票，允许混合值。业务头变化不触发换轮。
+- Host 注入协议、账本、导入器、专用持久日志、网络和路由。成员同时注入 signer 与 sealer，观察者省略两者。账本须提供 `c1.CandidateLedger` 和 `FreshLedger()`，导入器须实现含 `replication.CandidateBudget` 的 `c1.BlockInstaller`。协议返回的终局验证器还须实现 `c1.BatchRules`。Host 在装配时检查协议与账本身份，复用同一验证器处理当前批次和历史归档。
+- 将同一个 Host 放到 Runner 的 `resources` 和 `workers`。网络与路由先启动，Host 开放恢复取数路由，重放本地决定、补齐缺块并确认交易池，然后启动业务 API。所有资源通过 `PreReady()` 并完成启动协调后才开放业务。退出时先停协程，再注销路由、等待请求并关闭日志。
+- Host 依据账本首次创建标记选择初始化或恢复，重启从专用日志读取原始锚点。缺失、损坏、错成员或错实例的签名日志均须停止排查。禁止重新初始化代替恢复。
+- 单批次测试使用 `c1.CreateBatch` 或 `c1.RecoverBatch`。网络收发与批次轮换统一由 Host 管理，已移除 `c1.NewReactor`。轮询间隔默认 200ms，超时和时钟偏差默认各 1s。
 
 入站取块时，服务节点在本机记录首次区块或祖先查询故障，唤醒正在恢复或运行的 reactor。启动恢复期间发生故障时不开放业务。启动等待在途读取时，父上下文取消会触发路由注销，通知请求退出并等待清理。运行中发生故障时，Runner 撤销就绪。Runner 和 Group 在退出时保留显式本地故障和提交结果，即使它们包装了取消或超时。仅含缺块、取消、超时或三者组合的普通读取错误会原样返回请求方，与无效请求一样只影响该请求。请求方可改从其他节点取数。修复存储后使用原日志重启，保留已发布的终局。
 
@@ -99,4 +99,4 @@ Network Handler 签名为 `func(ctx, from, payload)`，`from` 是传输层认证
 
 网络取数期间不持有发布锁。若普通同步先补齐同一 H，迟到的决定后缀在发布锁内复核本地日志和账本。仅当日志已安装、终局证书的起止高度与区块 ID 均匹配本实例的决定、交易池已确认时，才跳过重复交付。
 
-发布完成后保持本实例在线提供历史。无可用正文副本时，恢复停在取数阶段，可取消后使用原日志再次启动。跨批实例调度、归档交接、跨片证明来源、换届和动态片装配由后续阶段负责。复现命令为 `go test -race -count=1 -run 'TestReactor|TestPendingHead|TestBatchPublicationCrash' ./protocol/composed/c1`。测试使用独立 Bolt 账本和真实 Router，传输层在进程内模拟断连和丢块。
+Host 在发布确认后切换到下一批。提供 `chain.DecisionArchive` 的节点可按高度响应已安装决议。无可用正文副本时，恢复停在取数阶段，可取消后使用原日志再次启动。复现命令为 `go test -race -count=1 -run 'TestReactor|TestPendingHead|TestBatchPublicationCrash' ./protocol/composed/c1`。测试使用独立 Bolt 账本和真实 Router，传输层在进程内模拟断连和丢块。

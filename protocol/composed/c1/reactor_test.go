@@ -2,7 +2,6 @@ package c1
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -10,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/cap/storage"
 
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
@@ -65,7 +66,7 @@ func (l *link) Request(ctx context.Context, peer string, raw []byte) ([]byte, er
 type participant struct {
 	*network
 	*link
-	r *Reactor
+	r *singleBatch
 }
 
 func member(t *testing.T, peers map[string]*link, i int) *participant {
@@ -78,8 +79,8 @@ func member(t *testing.T, peers map[string]*link, i int) *participant {
 	t.Cleanup(func() { must(t, rt.Stop(context.Background())) })
 	db, err := backend.NewBolt(backend.BoltConfig{Path: filepath.Join(t.TempDir(), "relay.db")})
 	must(t, err)
-	d := ReactorDeps{Protocol: n.protocols[0], Ledger: n.ledger, Importer: n.importer.(BlockInstaller), Signer: n.keys[i], Journal: db, Router: rt, Peers: l}
-	r, err := NewReactor(ReactorConfig{Bootstrap: true, Poll: "10ms"}, d)
+	d := HostDeps{Protocol: n.protocols[0], Ledger: n.ledger, Importer: n.importer.(BlockInstaller), Signer: n.keys[i], Journal: db, Router: rt, Peers: l}
+	r, err := testBatch(d, "", 10*time.Millisecond)
 	must(t, err)
 	must(t, r.Start(n.ctx))
 	m := &participant{n, l, r}
@@ -88,7 +89,7 @@ func member(t *testing.T, peers map[string]*link, i int) *participant {
 }
 func (m *participant) reopen() {
 	must(m.t, m.r.Stop(m.ctx))
-	r, err := NewReactor(ReactorConfig{RecoverAnchor: hex.EncodeToString([]byte(m.genesis)), Poll: "10ms"}, m.r.deps)
+	r, err := testBatch(m.r.host, m.genesis, 10*time.Millisecond)
 	must(m.t, err)
 	m.r = r
 }
@@ -396,14 +397,11 @@ func TestReactorRun(t *testing.T) {
 		t.Fatal("missing block or watermark check")
 	}
 	source.hideBlocks.Store(false)
-	wait(func() bool {
-		d, pending, err := dst.ledger.Finality(ctx)
+	select {
+	case err := <-done:
 		must(t, err)
-		return !pending && d.To.ID == target
-	})
-	cancel()
-	if err := <-done; err != nil && !core.PureCancellation(err) {
-		t.Fatal(err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("reactor did not exit after publication")
 	}
 	dst.check(target, target, false)
 }
@@ -425,18 +423,18 @@ func TestReactorRejectsInvalidEvidence(t *testing.T) {
 		t.Fatal("accepted forged evidence")
 	}
 	// An absent journal must not silently bootstrap even when F is known.
-	cfg := ReactorConfig{RecoverAnchor: hex.EncodeToString([]byte(a.genesis))}
-	d := a.r.deps
+
+	d := a.r.host
 	must(t, a.r.Stop(ctx))
 	d.Journal = backend.NewMemory()
-	r, err := NewReactor(cfg, d)
+	r, err := testBatch(d, a.genesis, 0)
 	must(t, err)
 	if err = r.Start(ctx); err == nil || r.reg != nil || r.db != nil {
 		t.Fatal("opened missing journal", err)
 	}
-	d = a.r.deps
+	d = a.r.host
 	d.Importer = b.r.deps.Importer
-	_, err = NewReactor(cfg, d)
+	_, err = testBatch(d, a.genesis, 0)
 	if !errors.Is(err, core.ErrLedgerMismatch) {
 		t.Fatal("accepted foreign importer")
 	}
@@ -466,4 +464,57 @@ func TestReactorPendingRestart(t *testing.T) {
 	if len(pool) != 1 || pool[0].ID() != tx.ID() {
 		t.Fatal("ready before pool replay")
 	}
+}
+
+// singleBatch owns a disposable journal for tests that inspect one checkpoint.
+type singleBatch struct {
+	*Reactor
+	host   HostDeps
+	anchor core.ID
+	db     storage.Database
+}
+
+func testBatch(d HostDeps, anchor core.ID, poll time.Duration) (*singleBatch, error) {
+	if _, err := d.bind(); err != nil {
+		return nil, err
+	}
+	r := newReactor(d)
+	if poll != 0 {
+		r.poll = poll
+	}
+	return &singleBatch{Reactor: r, host: d, anchor: anchor}, nil
+}
+func (r *singleBatch) Start(ctx context.Context) (err error) {
+	if r.db != nil {
+		return core.ErrClosed
+	}
+	if r.inbound != nil {
+		next := newReactor(r.host)
+		next.deps, next.poll, next.timeout = r.deps, r.poll, r.timeout
+		r.Reactor = next
+	}
+	r.db, err = r.host.Journal.Open(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, r.Stop(ctx))
+		}
+	}()
+	deps := r.host.batchDeps(r.db)
+	deps.Ledger = r.deps.Ledger
+	r.batch, err = openBatch(ctx, deps, r.anchor, batchLog)
+	if err != nil {
+		return err
+	}
+	return r.Reactor.Start(ctx)
+}
+func (r *singleBatch) Stop(ctx context.Context) error {
+	err := r.Reactor.Stop(ctx)
+	if r.db != nil {
+		err = errors.Join(err, r.db.Close())
+		r.db = nil
+	}
+	return err
 }

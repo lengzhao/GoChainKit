@@ -15,7 +15,8 @@ COMPOSITION = {
     "node/devnet/authority": {"keystore", "keystore/ed25519", "keystore/secret"},
     # Sharded platform composition: node graphs and genesis identities from
     # the manifest, and the shards a running node adopts from the root.
-    "shard/accountpoa": {"contract", "keystore/ed25519", "model/account", "model/system", "protocol/composed", "protocol/composed/poa",
+    "shard/accountc1": {"model/system", "protocol/composed/c1/timing"},
+    "shard/account": {"contract", "keystore/ed25519", "model/account", "model/system", "protocol/composed", "protocol/composed/poa",
               "storage/journal"},
 }
 # SDK packages have exact direct dependencies even within their own domain.

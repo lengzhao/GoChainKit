@@ -21,7 +21,7 @@ import (
 	"github.com/lengzhao/GoChainKit/storage/backend"
 )
 
-func dynamicNode(t *testing.T, x *elections, anchor, authorization core.ID) fullNode {
+func dynamicNode(t *testing.T, x *elections, anchor, authorization core.ID, delay uint64, timing ChoiceConfig) fullNode {
 	table := map[uint64]shard.Chain{1: {}}
 	count := 1
 	if anchor != "" {
@@ -34,11 +34,11 @@ func dynamicNode(t *testing.T, x *elections, anchor, authorization core.ID) full
 		table[id] = c
 	}
 	for i := range node {
-		n := &network{t: t, ctx: t.Context(), fixture: setup(t), now: 3000}
-		l := &shard.Layout{Platform: [32]byte{1}, Shard: uint64(i + 1), Delay: 60, PairMessages: 8, Chains: table}
+		n := &network{t: t, ctx: t.Context(), fixture: setup(t), timing: timing, now: 3000}
+		l := &shard.Layout{Platform: [32]byte{1}, Shard: uint64(i + 1), Delay: delay, PairMessages: 8, Chains: table}
 		var allocations []assetcap.Allocation
 		if i == 0 {
-			n.management = &system.Management{C1Handoff: true, CreateFee: assetcap.Units(1), PublicitySlots: 24, Members: 21, PairMessages: 8, MaxInbound: 4000, MaxShards: 100, Initial: map[uint64]uint64{1: 0}}
+			n.management = &system.Management{C1Handoff: true, CheckpointSlots: timing.CheckpointSlots, CreateFee: assetcap.Units(1), PublicitySlots: 24, Members: 21, PairMessages: 8, MaxInbound: 4000, MaxShards: 100, Initial: map[uint64]uint64{1: 0}}
 			for _, k := range x.rosters[1].keys {
 				allocations = append(allocations, assetcap.Allocation{Address: asset.AddressOf(k[32:]), Amount: assetcap.Units(1000000)})
 			}
@@ -51,7 +51,7 @@ func dynamicNode(t *testing.T, x *elections, anchor, authorization core.ID) full
 			g, err := poa.NewGoverned(poa.GovernedConfig{Members: x.rosters[0].set.Members})
 			must(t, err)
 			n.governed = g
-			n.configureMembers(l, refs, hub, g, &system.ElectionConfig{TermSlots: 240, Seats: 21, MinSelfStake: assetcap.Units(100)}, allocations)
+			n.configureMembers(l, refs, hub, g, &system.ElectionConfig{TermSlots: timing.TermSlots, Seats: 21, MinSelfStake: assetcap.Units(100)}, allocations)
 		}
 		hub, err := neighbor.NewHub(struct{}{}, struct{}{})
 		must(t, err)
@@ -106,7 +106,7 @@ func rootThrough167(t *testing.T, n *fullShard, x *elections) core.ID {
 			n.create()
 		}
 	}
-	anchor, err := n.ledger.AncestorAt(n.ctx, id, 120)
+	anchor, err := n.ledger.AncestorAt(n.ctx, id, 180-n.layout.Delay)
 	must(t, err)
 	return anchor
 }
@@ -117,36 +117,12 @@ func TestDynamicStartup(t *testing.T) {
 	var roots [121]core.Commitment
 	var receipts [121][]core.Receipt
 	for run := range 3 {
-		initial := dynamicNode(t, x, "", "")[0]
-		got := rootThrough167(t, initial, x)
+		node, got := dynamicPair(t, x, 60, ChoiceConfig{CheckpointSlots: 24, TermSlots: 240})
 		if run == 0 {
 			anchor = got
 		} else if anchor != got {
 			t.Fatal("anchor mismatch")
 		}
-		head := initial.tip()
-		snap, err := initial.ledger.Snapshot(initial.ctx, head)
-		must(t, err)
-		regs, err := system.ReadRegistrations(initial.ctx, snap)
-		must(t, err)
-		must(t, snap.Close())
-		if len(regs) != 1 || regs[0].Sequence != 1 || regs[0].Slot != 23 || regs[0].Activation != 180 {
-			t.Fatal(regs)
-		}
-		id, ms, err := initial.group.FinalizedRoster(initial.ctx, 1, 120)
-		must(t, err)
-		regs[0].ParentBlock = []byte(id)
-		regs[0].AnchorRoster = ms
-		data, err := wirecodec.Marshal(regs[0])
-		must(t, err)
-		digest := sha256.Sum256(append([]byte("c1/r2/registration/"), data...))
-		must(t, initial.ledger.Stop(context.Background()))
-		must(t, initial.deps.DB.Close())
-		node := dynamicNode(t, x, anchor, core.ID(digest[:]))
-		node[0].chainDB = initial.chainDB
-		node[0].journalDB = initial.journalDB
-		node[0].Committee = initial.Committee
-		reopenDynamic(t, node)
 		p, c := node[0], node[1]
 		if run == 2 {
 			checkChildHost(t, node, x)
@@ -252,6 +228,7 @@ func TestDynamicStartup(t *testing.T) {
 		oldJournal, oldAnchor := c.journalDB, c.point.Anchor
 		advance(c, 120)
 		stale := c.deps
+		var err error
 		stale.DB, err = oldJournal.Open(c.ctx)
 		must(t, err)
 		_, err = RecoverBatch(c.ctx, stale, oldAnchor)
@@ -280,4 +257,92 @@ func TestDynamicStartup(t *testing.T) {
 			}
 		}
 	}
+}
+
+func dynamicPair(t *testing.T, x *elections, delay uint64, timing ChoiceConfig) (fullNode, core.ID) {
+	t.Helper()
+	initial := dynamicNode(t, x, "", "", delay, timing)[0]
+	got := rootThrough167(t, initial, x)
+	head := initial.tip()
+	snap, err := initial.ledger.Snapshot(initial.ctx, head)
+	must(t, err)
+	regs, err := system.ReadRegistrations(initial.ctx, snap)
+	must(t, err)
+	must(t, snap.Close())
+	if len(regs) != 1 || regs[0].Sequence != 1 || regs[0].Slot != 23 || regs[0].Activation != 180 {
+		t.Fatal(regs)
+	}
+	id, ms, err := initial.group.FinalizedRoster(initial.ctx, 1, 180-delay)
+	must(t, err)
+	regs[0].ParentBlock = []byte(id)
+	regs[0].AnchorRoster = ms
+	data, err := wirecodec.Marshal(regs[0])
+	must(t, err)
+	digest := sha256.Sum256(append([]byte("c1/r2/registration/"), data...))
+	must(t, initial.ledger.Stop(context.Background()))
+	must(t, initial.deps.DB.Close())
+	node := dynamicNode(t, x, got, core.ID(digest[:]), delay, timing)
+	node[0].chainDB = initial.chainDB
+	node[0].journalDB = initial.journalDB
+	node[0].Committee = initial.Committee
+	reopenDynamic(t, node)
+
+	return node, got
+}
+
+func TestConfiguredDynamicHandoff(t *testing.T) {
+	// G=180, K=75. The startup roster comes from parent height 105.
+	// Child batch 144..151 splits at 150, then resumes at 151.
+	node, _ := dynamicPair(t, newElections(t), 75, ChoiceConfig{CheckpointSlots: 8, TermSlots: 320})
+	parent, child := node[0], node[1]
+	child.create()
+	advanceDynamic(t, parent, 247)
+	advanceDynamic(t, child, 135)
+	advanceDynamic(t, parent, 279)
+	advanceDynamic(t, child, 143)
+	if child.point.H != 150 {
+		t.Fatal(child.point)
+	}
+	advanceDynamic(t, child, 150)
+	node.close()
+	must(t, node.open())
+	if child.point.F != 150 || child.point.H != 151 || child.Proposer(0) != 18 {
+		t.Fatal(child.point)
+	}
+	advanceDynamic(t, child, 167)
+}
+
+func advanceDynamic(t *testing.T, n *fullShard, to uint64) {
+	t.Helper()
+	for n.point.F < to {
+		if n.point.H > to {
+			t.Fatalf("skipped checkpoint %d: %+v", to, n.point)
+		}
+		id := n.tip()
+		for i := n.point.F + 1; i <= n.point.H; i++ {
+			id = n.add(id, true)
+		}
+		n.confirm(id)
+		n.create()
+	}
+}
+
+func TestDefaultDynamicHandoff(t *testing.T) {
+	node, _ := dynamicPair(t, newElections(t), 150, ChoiceConfig{CheckpointSlots: 24, TermSlots: 480})
+	parent, child := node[0], node[1]
+	child.create()
+	advanceDynamic(t, parent, 311)
+	advanceDynamic(t, child, 263)
+	advanceDynamic(t, parent, 359)
+	advanceDynamic(t, child, 287)
+	if child.point.H != 300 {
+		t.Fatal(child.point)
+	}
+	advanceDynamic(t, child, 300)
+	node.close()
+	must(t, node.open())
+	if child.point.F != 300 || child.point.H != 311 {
+		t.Fatal(child.point)
+	}
+	advanceDynamic(t, child, 311)
 }

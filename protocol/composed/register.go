@@ -6,5 +6,6 @@ import (
 
 func init() {
 	pluginkit.Register("protocol/composed", NewComposed)
+	pluginkit.Register("protocol/composed/genesis", offlineGenesis)
 	pluginkit.Register("protocol/composed/executor", newExecutorPlugin)
 }

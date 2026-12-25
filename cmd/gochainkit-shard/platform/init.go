@@ -17,6 +17,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lengzhao/GoChainKit/shard/accountc1"
+
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cmd/amountcli"
 	shardkeys "github.com/lengzhao/GoChainKit/cmd/gochainkit-shard/keys"
@@ -112,7 +114,8 @@ func runInit(ctx context.Context, args []string) error {
 	shards := f.Uint("shards", 1, "number of shards")
 	validators := f.Int("validators", 21, "members per shard")
 	slot := f.Int64("slot-seconds", shard.DefaultSlotSeconds, "slot length")
-	refDelay := f.Int64("delay-seconds", shard.DefaultDelaySeconds, "neighbor reference delay D, a multiple of slot-seconds (K = D / slot)")
+	checkpoint := f.Uint64("checkpoint-slots", 0, "C1 finality batch size in slots (default 24)")
+	refDelay := f.Int64("delay-seconds", shard.DefaultDelaySeconds, "neighbor reference delay D, a multiple of slot-seconds (account-c1 default 300)")
 	genesis := f.Int64("genesis-time", 0, "genesis Unix time (default: now + genesis-delay)")
 	delay := f.Duration("genesis-delay", 30*time.Second, "genesis offset from now when genesis-time is 0")
 	host := f.String("host", "127.0.0.1", "IPv4 address the nodes listen and dial on")
@@ -126,7 +129,7 @@ func runInit(ctx context.Context, args []string) error {
 	followP2P := f.Int("follow-p2p-port", 29600, "first P2P port of followed shards on full nodes")
 	followAPI := f.Int("follow-api-port", 28600, "first API port of followed shards on full nodes")
 	expandPort := f.Int("expand-port", 40000, fmt.Sprintf("first port for shards registered at run time: full node n serves the k-th registration on P2P base+%d·n+k and API base+%d·n+%d+k (0: none)", 2*workspace.ExpandStride, 2*workspace.ExpandStride, workspace.ExpandStride))
-	elect := f.String("election", "", "enable candidate vaults and term elections as termSlots:seats:minSelfStake:rootMinSelfStake[:reward] (stakes and reward in smallest units or with the \"coin\" suffix; termSlots/2 > K)")
+	elect := f.String("election", "", "C1 accepts default for termSlots (480); enable candidate vaults and term elections as termSlots:seats:minSelfStake:rootMinSelfStake[:reward] (stakes and reward in smallest units or with the \"coin\" suffix; termSlots/2 > K)")
 	penalty := f.Uint64("absence-ppm", 100, "parts per million of the entire elected vault deducted per missed slot")
 	createFee := amountcli.Flag{Amount: assetcap.Units(shard.DefaultCreateFee)}
 	f.Var(&createFee, "create-fee", "amount a root shard-creation request burns: smallest units or coins with the \"coin\" suffix")
@@ -139,25 +142,36 @@ func runInit(ctx context.Context, args []string) error {
 	if *profile == shard.DefaultProfile {
 		*profile = ""
 	}
-	if *profile != "" && *profile != shard.C1Profile {
+	if *profile != "" && *profile != accountc1.Name {
 		return fmt.Errorf("unknown profile %q", *profile)
 	}
-	if *profile == shard.C1Profile {
-		if *slot != 2 || *locals != 0 || *validators != 21 {
-			return fmt.Errorf("account-c1 requires full verification, 21 validators and 2 second slots")
+	defaultTerm := false
+	if *profile == accountc1.Name {
+		if *locals != 0 || *validators != accountc1.Seats {
+			return fmt.Errorf("account-c1 requires full verification, 21 validators")
 		}
 		// Preserve explicit flags so an incompatible choice fails validation.
 		supplied := map[string]bool{}
 		f.Visit(func(flag *flag.Flag) { supplied[flag.Name] = true })
+		if supplied["delay-seconds"] && *refDelay <= 0 || supplied["checkpoint-slots"] && *checkpoint == 0 || supplied["publicity-slots"] && *publicity == 0 {
+			return fmt.Errorf("C1 delay, checkpoint and publicity must be positive")
+		}
 		if !supplied["delay-seconds"] {
-			*refDelay = 120
+			*refDelay = 0
 		}
 		if !supplied["absence-ppm"] {
 			*penalty = 0
 		}
-		if *refDelay != 120 || *elect == "" {
-			return fmt.Errorf("account-c1 requires --delay-seconds 120 and --election 240:21:minStake:rootMinStake")
+		defaultTerm = strings.HasPrefix(*elect, "default:")
+		if defaultTerm {
+			*elect = "0" + strings.TrimPrefix(*elect, "default")
 		}
+		if *elect == "" {
+			return fmt.Errorf("account-c1 requires --election default:21:minStake:rootMinStake")
+		}
+	}
+	if *profile != accountc1.Name && *checkpoint != 0 {
+		return fmt.Errorf("--checkpoint-slots requires account-c1")
 	}
 	if *shards == 0 || *shards > 64 || *validators < 1 || *validators > 100 {
 		return fmt.Errorf("shards must be 1..64 and validators 1..100")
@@ -186,12 +200,27 @@ func runInit(ctx context.Context, args []string) error {
 		if *slot <= 0 || *refDelay < 0 {
 			return fmt.Errorf("invalid slot or reference delay")
 		}
-		if err := el.Validate(uint64(*refDelay / *slot), *validators); err != nil {
-			return err
+		if el.TermSlots == 0 && !defaultTerm {
+			return fmt.Errorf("term slots must be positive")
 		}
 		election = &el
 	} else if *penalty != 100 {
 		return fmt.Errorf("--absence-ppm needs --election")
+	}
+	mf := shard.Manifest{Profile: *profile, Version: shard.Version, Name: *name, GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay, CheckpointSlots: *checkpoint, Election: election}
+	mf.Management.CreateFee, mf.Management.PublicitySlots = createFee.Amount, *publicity
+	if *profile == accountc1.Name {
+		if err := mf.Normalize(); err != nil {
+			return err
+		}
+		if err := accountc1.ValidateTiming(&mf); err != nil {
+			return err
+		}
+	}
+	if election != nil {
+		if err := election.Validate(mf.Delay(), *validators); err != nil {
+			return err
+		}
 	}
 	if e := requirePassword(ctx); e != nil {
 		return e
@@ -203,12 +232,11 @@ func runInit(ctx context.Context, args []string) error {
 	if e = newDir(root); e != nil {
 		return e
 	}
-	mf := shard.Manifest{Profile: *profile, Version: shard.Version, Name: *name, GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay}
+
 	if *contracts {
 		mf.Contracts.Runtime = shard.ContractRuntime
 	}
-	mf.Election = election
-	mf.Management.CreateFee, mf.Management.PublicitySlots = createFee.Amount, *publicity
+
 	layout := workspace.Layout{Manifest: filepath.Join(root, "platform.yaml")}
 	faucetDir := filepath.Join(root, "faucet")
 	if *accounts < 0 || *accounts > 4096 || *accounts > 0 && balance.IsZero() {
@@ -262,8 +290,7 @@ func runInit(ctx context.Context, args []string) error {
 		mf.Shards = append(mf.Shards, sh)
 		layout.Shards = append(layout.Shards, sl)
 	}
-	mf.Normalize()
-	if e = mf.Validate(); e != nil {
+	if e = mf.NormalizeAndValidate(); e != nil {
 		return e
 	}
 	data, e := mf.Marshal()

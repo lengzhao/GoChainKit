@@ -6,6 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"sync/atomic"
+
 	"github.com/lengzhao/GoChainKit/api"
 	host "github.com/lengzhao/GoChainKit/api/transport"
 	"github.com/lengzhao/GoChainKit/cap/capability"
@@ -14,10 +19,6 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/query"
 	"github.com/lengzhao/GoChainKit/cap/startup"
 	"github.com/lengzhao/GoChainKit/core"
-	"io"
-	"net/http"
-	"strings"
-	"sync/atomic"
 )
 
 type Config struct {
@@ -42,7 +43,7 @@ type Deps struct {
 	Observer observe.HTTPObserver `json:"observer,omitempty"`
 }
 type Server struct {
-	gate    atomic.Pointer[startup.Group]
+	gate    atomic.Pointer[startup.Readiness]
 	cfg     Config
 	deps    Deps
 	handler http.Handler
@@ -117,7 +118,7 @@ func New(c Config, d Deps) (out *Server, err error) {
 	}
 	business := handler
 	handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if gate := s.gate.Load(); gate != nil && !gate.Ready() {
+		if gate := s.gate.Load(); gate != nil && !(*gate).Ready() {
 			recovery.ServeHTTP(w, r)
 			return
 		}
@@ -140,7 +141,10 @@ func (s *Server) LedgerID() *core.LedgerIdentity    { return s.deps.Query.Ledger
 func (s *Server) Handler() http.Handler             { return s.handler }
 func (s *Server) Addresses() []string               { return s.host.Addresses() }
 func (s *Server) Start(ctx context.Context) error {
-	s.gate.CompareAndSwap(nil, startup.From(ctx))
+	if gate := startup.From(ctx); gate != nil {
+		var ready startup.Readiness = gate
+		s.gate.CompareAndSwap(nil, &ready)
+	}
 	return s.host.Start(ctx)
 }
 func (s *Server) Run(ctx context.Context) error  { return s.host.Run(ctx) }

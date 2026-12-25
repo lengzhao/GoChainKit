@@ -64,13 +64,22 @@ type topologyFile struct {
 
 // NewTopology loads the manifest and any persisted adoption.
 func NewTopology(c TopologyConfig, _ struct{}) (*Topology, error) {
-	mf, e := Parse([]byte(c.Manifest))
+	mf, e := decodeManifest([]byte(c.Manifest))
 	if e != nil {
 		return nil, fmt.Errorf("topology: %w", e)
 	}
 	if c.File == "" {
 		return nil, fmt.Errorf("topology: file required")
 	}
+	profile, e := resolveProfile(mf)
+	if e != nil {
+		return nil, e
+	}
+	profile.normalize(mf)
+	if err := profile.validate(mf); err != nil {
+		return nil, err
+	}
+	policy := profile.Registrations
 	t := &Topology{file: c.File, platform: PlatformHex(mf), publicity: mf.Management.PublicitySlots}
 	// Root finality starts at genesis (slot 0).
 	t.horizon = horizon(0, t.publicity)
@@ -87,24 +96,30 @@ func NewTopology(c TopologyConfig, _ struct{}) (*Topology, error) {
 		if f.Platform != t.platform {
 			return nil, fmt.Errorf("topology %s belongs to platform %s, not %s", c.File, f.Platform, t.platform)
 		}
-		if mf.Profile == C1Profile && f.Horizon > horizon(f.RootFinal, t.publicity) {
+		if err := policy.validate(f.Registrations); err != nil {
+			return nil, err
+		}
+		if err := policy.checkFinal(f.Registrations, f.RootFinal, t.publicity); err != nil {
+			return nil, err
+		}
+		if policy.Order == RootExecution && f.Horizon > horizon(f.RootFinal, t.publicity) {
 			return nil, fmt.Errorf("topology horizon exceeds root finality")
 		}
 		t.horizon = max(t.horizon, f.Horizon)
-		if mf, e = AdoptThrough(mf, f.Registrations, t.horizon); e != nil {
+		if mf, e = profile.adopt(mf, f.Registrations, t.horizon); e != nil {
 			return nil, fmt.Errorf("topology %s: %w", c.File, e)
 		}
 		t.regs = f.Registrations
 		t.version, t.final = f.Version, f.RootFinal
 	}
-	if mf.Profile == C1Profile {
+	if policy.Order == RootExecution {
 		for _, s := range mf.Shards {
 			if !s.Initial() && (s.Activation > t.horizon || !slices.ContainsFunc(t.regs, func(r shardcap.Registration) bool { return r.ID == s.ID && r.Sequence != 0 })) {
 				return nil, fmt.Errorf("shard %d lacks installed registration", s.ID)
 			}
 		}
 	}
-	t.plan, e = BuildPlatformPlan(mf)
+	t.plan, e = profile.plan(mf)
 	if e != nil {
 		return nil, e
 	}
@@ -140,13 +155,14 @@ func (t *Topology) Table(slot uint64) (map[uint64]shardcap.Chain, error) {
 	}
 	return snap.Copy(), nil
 }
+
 func (t *Topology) Snapshot(slot uint64) (*shardcap.TopologySnapshot, error) {
 	t.mu.RLock()
 	defer t.mu.RUnlock()
 	if slot > t.horizon {
 		return nil, shardcap.ErrBeyondHorizon(slot, t.horizon)
 	}
-	if len(t.regs) > 0 && t.regs[0].Sequence != 0 {
+	if t.plan.profile.Registrations.Order == RootExecution {
 		return t.snapshot.At(slot), nil
 	}
 	return t.snapshot, nil
@@ -193,6 +209,10 @@ func (t *Topology) Horizon() uint64 {
 }
 
 // Manifest returns the adopted manifest (do not modify).
+func (t *Topology) RegistrationOrder() RegistrationOrder {
+	return t.platformPlan().profile.Registrations.Order
+}
+
 func (t *Topology) Manifest() *Manifest { return t.platformPlan().mf }
 
 func (t *Topology) platformPlan() *PlatformPlan {
@@ -246,10 +266,14 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 	// A confirmed registration schedules relays immediately, even while
 	// its parent block is still in the future. No shard crosses H before
 	// the anchored genesis and the neighbor watchers are ready.
+	policy := plan.profile.Registrations
+	if err := policy.validate(regs); err != nil {
+		return nil, err
+	}
+	if err := policy.checkFinal(regs, final, t.publicity); err != nil {
+		return nil, err
+	}
 	for _, r := range regs {
-		if (mf.Profile == C1Profile) != (r.Sequence != 0) {
-			return nil, fmt.Errorf("registration version mismatch")
-		}
 		if !mf.Has(r.ID) && len(r.ParentBlock) == 0 {
 			if r.Activation <= oldHorizon {
 				return nil, fmt.Errorf("missing parent block for shard %d inside published horizon", r.ID)
@@ -258,19 +282,16 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 		}
 	}
 	// Never expose a partial activation group or bypass an earlier gap.
-	if len(regs) > 0 && regs[0].Sequence != 0 {
+	if policy.Order == RootExecution {
 		regs = slices.Clone(regs)
 		for i, r := range regs {
-			if r.Sequence != uint64(i+1) || r.Slot > final || r.Activation < horizon(r.Slot, t.publicity) || r.Parent != r.ID>>1 || r.ID < 2 || i > 0 && r.Slot < regs[i-1].Slot {
-				return nil, fmt.Errorf("invalid C1 registration prefix at %d", i)
-			}
 			if r.Activation > next && !mf.Has(r.ID) {
 				regs[i].AnchorRoster = nil
 				regs[i].ParentBlock = nil
 			}
 		}
 	}
-	grown, e := AdoptThrough(mf, regs, max(next, oldHorizon))
+	grown, e := plan.profile.adopt(mf, regs, max(next, oldHorizon))
 	if e != nil {
 		return nil, e
 	}
@@ -307,7 +328,7 @@ func (t *Topology) Advance(ctx context.Context, regs []shardcap.Registration, fi
 	}
 	if len(added) > 0 {
 		prev := plan
-		plan, e = BuildPlatformPlan(grown)
+		plan, e = prev.profile.plan(grown)
 		if e != nil {
 			return nil, e
 		}

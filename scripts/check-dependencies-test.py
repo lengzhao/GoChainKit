@@ -8,6 +8,13 @@ guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 
 class Boundaries(unittest.TestCase):
+    def test_c1_timing_direction(self):
+        timing = guard.MODULE + "protocol/composed/c1/timing"
+        self.assertFalse(guard.violation("shard/accountc1", timing))
+        self.assertTrue(guard.violation("shard/accountc1", guard.MODULE + "protocol/composed/c1"))
+        for source in ("shard", "model/system", "cap/shard"):
+            self.assertTrue(guard.violation(source, timing))
+
     def test_account_abi(self):
         for source in ("contract", "model/account", "wallet/account", "client/account"):
             self.assertFalse(guard.violation(source, guard.MODULE + "common/contractabi"))
@@ -23,7 +30,7 @@ class Boundaries(unittest.TestCase):
             self.assertFalse(guard.violation(source, guard.MODULE + "model/execution"))
             self.assertTrue(guard.violation("model/execution", guard.MODULE + source))
         self.assertTrue(guard.violation("model/system", guard.MODULE + "model/account"))
-        self.assertFalse(guard.violation("shard/accountpoa", guard.MODULE + "model/system"))
+        self.assertFalse(guard.violation("shard/account", guard.MODULE + "model/system"))
         for target in ("model/system", "model/account", "protocol/composed", "protocol/composed/poa", "replication/neighbor"):
             self.assertTrue(guard.violation("shard", guard.MODULE + target))
 

@@ -3,6 +3,7 @@ package c1
 import (
 	"context"
 	"errors"
+	"github.com/lengzhao/GoChainKit/storage/backend"
 	"testing"
 	"time"
 
@@ -24,14 +25,11 @@ type delayedDelivery struct {
 
 func (d *delayedDelivery) Request(ctx context.Context, peer, route string, raw []byte) ([]byte, error) {
 	data, err := d.ExchangeRouter.Request(ctx, peer, route, raw)
-	if err != nil {
-		return nil, err
-	}
 	var q query
-	if err = wirecodec.Unmarshal(raw, &q); err != nil {
+	if err := wirecodec.Unmarshal(raw, &q); err != nil {
 		return nil, err
 	}
-	if q.Block == d.id && !d.held {
+	if err == nil && q.Block == d.id && !d.held {
 		d.held = true
 		close(d.entered)
 		select {
@@ -45,7 +43,7 @@ func (d *delayedDelivery) Request(ctx context.Context, peer, route string, raw [
 		default:
 		}
 	}
-	return data, nil
+	return data, err
 }
 
 func TestReactorDelivery(t *testing.T) {
@@ -69,11 +67,14 @@ func TestReactorDelivery(t *testing.T) {
 				ExchangeRouter: dst.r.deps.Router, id: target,
 				entered: make(chan struct{}), release: make(chan struct{}), next: make(chan struct{}, 1),
 			}
-			dst.r.deps.Router = gate
+			d := dst.r.host
+			d.Router, d.Signer, d.Journal = gate, nil, backend.NewMemory()
+			host, err := NewHost(struct{}{}, d)
+			must(t, err)
 			biz := make(businessSignal)
 			runner, err := node.NewRunner(node.RunnerConfig{}, node.RunnerDeps{
 				Ledger: dst.importer, Host: testHost{LedgerBound: dst.ledger}, Consensus: biz,
-				Resources: []core.Lifecycle{dst.r}, Workers: []node.Worker{dst.r}})
+				Resources: []core.Lifecycle{host}, Workers: []node.Worker{host}})
 			must(t, err)
 			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			ready := make(chan bool, 2)
@@ -110,6 +111,7 @@ func TestReactorDelivery(t *testing.T) {
 			}
 			await(biz)
 			await(gate.entered)
+			first := host.active.batch
 			dst.check(prefix, dst.genesis, false)
 			published := func() {
 				t.Helper()
@@ -117,7 +119,7 @@ func TestReactorDelivery(t *testing.T) {
 					d, p, e := dst.ledger.Finality(ctx)
 					must(t, e)
 					if !p && d.To.ID == target {
-						if d.From != (chain.Point{ID: dst.genesis}) || d.To.Height != 23 || !dst.view().Installed {
+						if d.From != (chain.Point{ID: dst.genesis}) || d.To.Height != 23 || !status(t, first.journal).Installed {
 							t.Fatal("wrong checkpoint or missing install marker")
 						}
 						return
@@ -201,7 +203,7 @@ func TestReactorDelivery(t *testing.T) {
 
 type deliveryLedger struct {
 	BatchLedger
-	DecisionPreparer
+	chain.DecisionPreparer
 	decision chain.Decision
 	pending  bool
 	err      error

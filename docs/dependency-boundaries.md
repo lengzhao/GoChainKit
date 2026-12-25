@@ -57,13 +57,23 @@ protocols already advertise their own policy.
 ## Shard profiles
 
 The platform manifest selects a PluginKit constructor named
-`shard/profile/<profile>`. Both command binaries import `shard/accountpoa`
-to register the default `account-poa` profile. A binary embedding the shard
-package must import the chosen profile. Constructors return a fresh
-`*shard.Profile` and must not open resources. Missing profiles fail planning.
+`shard/profile/<profile>`. The node and shard CLI import `shard/accountpoa` and
+`shard/accountc1` independently. They register `account-poa` and `account-c1`. A host building a graph
+must import the selected profile. Constructors return a fresh
+`*shard.Profile` and must not open resources. Check the error from `Manifest.Normalize()` before deriving identities.
+Profile defaults run before the generic delay default. Reading or validating the default
+manifest uses the zero value of `ManifestRules` without loading a node plugin.
+Other formats require their profile even for validation. Planning resolves
+the full profile for every format. NewTopology resolves the profile once
+and reuses it for subsequent extensions. ManifestRules.Registrations
+selects ByShardID or RootExecution independently of ChildAuthority.
+A nil authority inherits the parent roster. C1 timing defaults and validation
+live in protocol/composed/c1/timing. The account-c1 profile imports just
+that subpackage for timing.
 
 The root `shard` package depends on core, cap and shared helpers within this
-module. Only `shard/accountpoa` has composition exceptions for the concrete
+module. `shard/accountc1` selects the management handoff rules, hub, choice
+and finalizer. `shard/account` has composition exceptions for the concrete
 model, signature verifier, composed protocol, PoA, VM and journal. It owns
 the matching offline genesis and online chain configuration. The planner
 opens a genesis builder once per plan, shares a frozen topology across shards
@@ -75,7 +85,12 @@ profile constructor, set `Plugins` and `Policy`, and register the constructor
 in every binary that derives identities or builds graphs. Roles must support
 the configuration and dependency types supplied by the graph. A new chain
 implementation must supply matching `OpenGenesis` and `ConfigureChain`
-functions. Full, local and dynamically adopted shards use the selected profile.
+functions. OpenGenesis receives the selected *Profile and *Manifest.
+The account profile shares its protocol graph with live nodes. Its offline
+protocol/composed/genesis builder only produces a genesis envelope and
+cannot serve as a live protocol. ConfigureChain receives fresh *NodeParts
+for each render. Declare bindings, recovery resources, workers, producer
+and API limits there before the graph renders the node. Full, local and dynamically adopted shards use the selected profile.
 The default and its explicit spelling share a platform ID. A different profile
 name changes the platform ID, including when it only changes local policy.
 

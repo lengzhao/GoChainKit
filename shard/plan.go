@@ -44,12 +44,16 @@ func BuildPlatformPlan(mf *Manifest) (*PlatformPlan, error) {
 	if mf == nil || len(mf.Shards) == 0 {
 		return nil, fmt.Errorf("platform manifest: no shards")
 	}
-	mf = mf.clone()
-	base, err := mf.Layout(mf.Shards[0].ID)
+	profile, err := resolveProfile(mf)
 	if err != nil {
 		return nil, err
 	}
-	profile, err := resolveProfile(mf)
+	return profile.plan(mf)
+}
+
+func (profile *Profile) plan(mf *Manifest) (*PlatformPlan, error) {
+	mf = mf.clone()
+	base, err := mf.Layout(mf.Shards[0].ID)
 	if err != nil {
 		return nil, err
 	}

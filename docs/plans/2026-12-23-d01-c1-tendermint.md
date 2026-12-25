@@ -10,7 +10,7 @@ v0.5 讨论稿。本文是 [D00](2026-12-22-d00-reliability.md) 中 D01 分片�
 
 - **正常块**由轮值生产者签名，允许零笔用户交易。
 - **占位块**在该槽未采用正常块时，按相同父块、槽位和邻片输入[确定性生成](../../protocol/composed/placeholder.go#L3)。无生产者签名、用户交易或超时证书，仍执行强制输入，有确切 ID。投票中的 nil 表示未支持具体值。
-- [分片配置](../../shard/accountpoa/profile.go#L122)启用 `PlaceholderBlocks`，与[超时证书补块](../../protocol/composed/poa/rules.go#L306)互斥。须经[完整校验](../../protocol/composed/poa/rules.go#L460)再分类。`IsPlaceholder` 只判断结构。
+- [分片配置](../../shard/account/profile.go#L126)启用 `PlaceholderBlocks`，与[超时证书补块](../../protocol/composed/poa/rules.go#L306)互斥。须经[完整校验](../../protocol/composed/poa/rules.go#L460)再分类。`IsPlaceholder` 只判断结构。
 
 首轮只验证固定拓扑、全量验证、直接相邻片、固定等权名单。每片 21 人，门槛 15，单届累计至多 6 个故障身份，包括密钥失守和丢失签名责任的实例。物理槽 2 秒，K=60，研究届长 240。另列换届与动态片的前置条件。测试建议关闭缺席扣罚，不改变现有配置。终局安全、恢复后能否继续、120 秒内能否完成、交易是否被公平纳入是四个独立判定。
 

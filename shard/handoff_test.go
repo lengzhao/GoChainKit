@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/cap/chain"
@@ -17,7 +18,7 @@ func TestActivationGroup(t *testing.T) {
 	m := sample(1, 21)
 	m.Management.PublicitySlots = 24
 	m.DelaySeconds = 120
-	m.Profile = C1Profile
+	m.Profile = "account-c1"
 	m.Election = &Election{TermSlots: 240, Seats: 21, MinSelfStake: m.Management.CreateFee, RootMinSelfStake: m.Management.CreateFee}
 	raw, err := m.Marshal()
 	if err != nil {
@@ -138,4 +139,55 @@ func (h *lateRoster) FinalizedRoster(_ context.Context, id, height uint64) (core
 		return "", nil, shardcap.ErrUnavailable
 	}
 	return h.anchor, h.roster, h.err
+}
+
+// A new parent needs two startup windows plus one reference delay.
+func TestProfileHandoffDelay(t *testing.T) {
+	m := sample(1, 21)
+	m.Profile = "account-c1"
+	m.DelaySeconds = 150
+	m.Election = &Election{Seats: 21, MinSelfStake: m.Management.CreateFee, RootMinSelfStake: m.Management.CreateFee}
+	m.Normalize()
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	anchor := bytes.Repeat([]byte{42}, 32)
+	roster := shardcap.AppendMembers(nil, m.Shards[0].Validators())
+	regs := []shardcap.Registration{
+		{Sequence: 1, ID: 2, Parent: 1, Activation: 300, ParentBlock: anchor, AnchorRoster: roster},
+		{Sequence: 2, ID: 4, Parent: 2, Activation: 300 + 3*m.Delay() - 1, ParentBlock: anchor, AnchorRoster: roster},
+	}
+	if _, err := Adopt(m, regs); err == nil {
+		t.Fatal("accepted child before parent completed startup")
+	}
+	regs[1].Activation++
+	if _, err := Adopt(m, regs); err != nil {
+		t.Fatal(err)
+	}
+	regs[0].Sequence = 0
+	if _, err := Adopt(m, regs[:1]); err == nil {
+		t.Fatal("accepted unordered registration")
+	}
+}
+
+func TestProfileResourceOrder(t *testing.T) {
+	m := sample(1, 21)
+	m.Profile = "account-c1"
+	m.Election = &Election{Seats: 21, MinSelfStake: m.Management.CreateFee, RootMinSelfStake: m.Management.CreateFee}
+	m.Normalize()
+	plan, err := BuildPlatformPlan(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph, err := plan.graph(1, "s0-v00", Node{Directory: "node", Verify: VerifyFull})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pre := ShardPrefix(1)
+	deps := graph[pre+"node"].(map[string]any)["deps"].(map[string]any)
+	resources := deps["resources"].([]string)
+	want := []string{"expander", pre + "ledger", pre + "neighbors", pre + "members-binding", pre + "network", pre + "router", pre + "finalizer", pre + "api"}
+	if !slices.Equal(resources, want) || !slices.Contains(deps["workers"].([]string), pre+"finalizer") {
+		t.Fatal(deps)
+	}
 }

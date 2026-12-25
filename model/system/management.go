@@ -78,6 +78,7 @@ func (c *CreateShard) checkShape() error {
 // binding enters the root genesis. Initial lists the shards of the platform
 // genesis (activation slot per ID) and Keys binds the original keys.
 type Management struct {
+	CheckpointSlots uint64 `json:",omitempty"`
 	// C1Handoff selects the r2 registration and startup rules.
 	C1Handoff      bool `json:",omitempty"`
 	Governor       assetcap.Address
@@ -94,9 +95,16 @@ type Management struct {
 	Keys     [][]byte
 }
 
+func (m *Management) checkpoint() uint64 {
+	if m.CheckpointSlots == 0 {
+		return shardcap.LegacyCheckpointSlots
+	}
+	return m.CheckpointSlots
+}
+
 func (m *Management) Validate() error {
-	if m.C1Handoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < 24) {
-		return fmt.Errorf("C1 requires 21 members and at least 24 slots of notice")
+	if m.C1Handoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < m.checkpoint() || m.checkpoint() < 2 || m.checkpoint() > shardcap.MaxCheckpointSlots) {
+		return fmt.Errorf("C1 requires 21 members and a valid checkpoint covered by notice")
 	}
 	if m.CreateFee.IsZero() || m.PublicitySlots == 0 || m.Members <= 0 || m.Members > MaxShardMembers || m.PairMessages == 0 || m.MaxInbound == 0 || m.MaxShards == 0 {
 		return fmt.Errorf("invalid shard management configuration")
@@ -118,7 +126,12 @@ func (m *Management) Binding() string {
 	slices.SortFunc(keys, bytes.Compare)
 	h := sha256.New()
 	if m.C1Handoff {
-		h.Write([]byte("parent-notice/v2/21/24/120\x00"))
+		if m.checkpoint() == shardcap.LegacyCheckpointSlots {
+			// Preserve the original domain for the implicit batch size. K is bound by the platform.
+			h.Write([]byte("parent-notice/v2/21/24/120\x00"))
+		} else {
+			fmt.Fprintf(h, "parent-notice/v3/21/%d\x00", m.checkpoint())
+		}
 	} else {
 		h.Write([]byte("parent-notice/v1\x00"))
 	}
@@ -313,8 +326,8 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 	if !m.C1Handoff && m.Members > shardcap.MaxMembers {
 		return fmt.Errorf("unsupported snapshot size %d", m.Members)
 	}
-	if m.C1Handoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < 24 || k != 60) {
-		return fmt.Errorf("C1 requires 21 members, K=60 and at least 24 slots of notice")
+	if m.C1Handoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < m.checkpoint() || k < m.checkpoint()) {
+		return fmt.Errorf("C1 requires 21 members and a checkpoint covered by both K and notice")
 	}
 	if k == 0 || k > ^uint64(0)/64 {
 		return fmt.Errorf("invalid creation delay")

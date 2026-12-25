@@ -1,6 +1,7 @@
 package composed
 
 import (
+	"context"
 	"encoding/hex"
 	"fmt"
 
@@ -38,6 +39,30 @@ func composedConfig(c ComposedConfig) (Config, error) {
 	return Config{Network: c.Network, ReferenceBody: c.ReferenceBody, GenesisTime: c.GenesisTime, Producer: producer, StateCommitment: c.StateCommitment, Shard: c.Shard}, nil
 }
 func NewComposed(c ComposedConfig, d ComposedDeps) (core.Protocol, error) {
+	return assembleProtocol(c, d, true)
+}
+
+// GenesisBuilder borrows the frozen plan layout without serializing every
+// shard's activation table once per genesis. It cannot serve live blocks.
+type GenesisBuilder func(context.Context, *shardcap.Layout) (Envelope, error)
+
+func offlineGenesis(c ComposedConfig, d ComposedDeps) (GenesisBuilder, error) {
+	return func(ctx context.Context, layout *shardcap.Layout) (Envelope, error) {
+		cfg := c
+		cfg.Shard = layout
+		p, err := assembleProtocol(cfg, d, false)
+		if err != nil {
+			return Envelope{}, err
+		}
+		b, _, err := p.Genesis(ctx)
+		if err != nil {
+			return Envelope{}, err
+		}
+		return Unwrap(b)
+	}, nil
+}
+
+func assembleProtocol(c ComposedConfig, d ComposedDeps, live bool) (core.Protocol, error) {
 	cfg, engine, err := prepareModel(c, d.Model)
 	if err != nil {
 		return nil, err
@@ -48,7 +73,7 @@ func NewComposed(c ComposedConfig, d ComposedDeps) (core.Protocol, error) {
 	if d.Topology != nil && cfg.Shard == nil {
 		return nil, fmt.Errorf("a dynamic topology needs a shard layout")
 	}
-	if cfg.Shard != nil && cfg.Shard.Start(cfg.Shard.Shard) > 0 {
+	if live && cfg.Shard != nil && cfg.Shard.Start(cfg.Shard.Shard) > 0 {
 		if _, ok := d.References.(ParentHeaderSource); !ok {
 			return nil, fmt.Errorf("dynamic shard startup requires verified parent headers")
 		}

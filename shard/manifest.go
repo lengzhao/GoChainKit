@@ -43,8 +43,9 @@ const MaxShards = 1 << 16
 
 // Defaults applied by Normalize before identity derivation.
 const (
-	DefaultSlotSeconds     = 2
-	DefaultDelaySeconds    = 60
+	DefaultSlotSeconds  = 2
+	DefaultDelaySeconds = 60
+
 	DefaultPairMessages    = 16
 	DefaultMaxInbound      = 4000
 	DefaultStateCommitment = "state-tree/v1"
@@ -66,6 +67,7 @@ type Manifest struct {
 	SlotSeconds int64  `yaml:"slotSeconds" json:"slotSeconds"`
 	// DelaySeconds (D) is the neighbor reference delay; K = D / SlotSeconds.
 	DelaySeconds    int64     `yaml:"delaySeconds" json:"delaySeconds"`
+	CheckpointSlots uint64    `yaml:"checkpointSlots,omitempty" json:"checkpointSlots,omitempty" cbor:",omitempty"`
 	Topology        string    `yaml:"topology" json:"topology"`
 	Quorum          int       `yaml:"quorum,omitempty" json:"quorum"`
 	StateCommitment string    `yaml:"stateCommitment" json:"stateCommitment"`
@@ -168,6 +170,7 @@ type Bytes []byte
 func (b Bytes) MarshalText() ([]byte, error) {
 	return []byte(base64.StdEncoding.EncodeToString(b)), nil
 }
+
 func (b *Bytes) UnmarshalText(t []byte) error {
 	v, e := base64.StdEncoding.DecodeString(string(t))
 	*b = v
@@ -183,6 +186,7 @@ type Allocation struct {
 type HexAddress assetcap.Address
 
 func (a HexAddress) MarshalText() ([]byte, error) { return []byte(hex.EncodeToString(a[:])), nil }
+
 func (a *HexAddress) UnmarshalText(b []byte) error {
 	if len(b) != 64 {
 		return fmt.Errorf("address must be 64 hex digits")
@@ -202,6 +206,17 @@ func Load(path string) (*Manifest, error) {
 
 // Parse rejects unknown fields and trailing documents.
 func Parse(data []byte) (*Manifest, error) {
+	m, err := decodeManifest(data)
+	if err != nil {
+		return nil, err
+	}
+	if err = m.NormalizeAndValidate(); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+func decodeManifest(data []byte) (*Manifest, error) {
 	var m Manifest
 	d := yaml.NewDecoder(bytes.NewReader(data))
 	d.KnownFields(true)
@@ -212,10 +227,6 @@ func Parse(data []byte) (*Manifest, error) {
 	if d.Decode(&extra) == nil {
 		return nil, fmt.Errorf("platform manifest: multiple documents")
 	}
-	m.Normalize()
-	if e := m.Validate(); e != nil {
-		return nil, e
-	}
 	return &m, nil
 }
 
@@ -224,9 +235,31 @@ func (m *Manifest) Marshal() ([]byte, error) { return yaml.Marshal(m) }
 
 // Normalize fills documented defaults, so equal platforms derive equal IDs
 // whether or not defaults were written out.
-func (m *Manifest) Normalize() {
+func (m *Manifest) Normalize() error {
+	rules, err := m.manifestRules()
+	if err != nil {
+		return err
+	}
+	rules.normalize(m)
+	return nil
+}
+
+// NormalizeAndValidate resolves a non-default profile once for both operations.
+func (m *Manifest) NormalizeAndValidate() error {
+	rules, err := m.manifestRules()
+	if err != nil {
+		return err
+	}
+	rules.normalize(m)
+	return rules.validate(m)
+}
+
+func (rules ManifestRules) normalize(m *Manifest) {
 	if m.SlotSeconds == 0 {
 		m.SlotSeconds = DefaultSlotSeconds
+	}
+	if rules.Defaults != nil {
+		rules.Defaults(m)
 	}
 	if m.DelaySeconds == 0 {
 		m.DelaySeconds = DefaultDelaySeconds
@@ -271,6 +304,14 @@ func (m *Manifest) Normalize() {
 
 // Validate checks the manifest rules of protocol.md §10.1.
 func (m *Manifest) Validate() error {
+	rules, err := m.manifestRules()
+	if err != nil {
+		return err
+	}
+	return rules.validate(m)
+}
+
+func (rules ManifestRules) validate(m *Manifest) error {
 	fail := func(f string, a ...any) error { return fmt.Errorf("platform manifest: "+f, a...) }
 	if m.Version != Version {
 		return fail("version %d unsupported, need %d (neighbor references); regenerate the platform", m.Version, Version)
@@ -311,8 +352,12 @@ func (m *Manifest) Validate() error {
 		return fail("contracts.runtime must be empty or %q", ContractRuntime)
 	}
 	n := len(m.Shards[0].Members)
-	if m.Profile == C1Profile && (m.Election == nil || m.Election.Seats != 21 || m.Election.TermSlots != 240 || n != 21 || m.Quorum != 15 || m.Delay() != 60 || m.Management.PublicitySlots < 24) {
-		return fail("C1 requires 21 seats, quorum 15, term 240, K=60 and P>=24")
+	if rules.Validate != nil {
+		if err := rules.Validate(m); err != nil {
+			return fail("%v", err)
+		}
+	} else if m.CheckpointSlots != 0 {
+		return fail("profile does not accept checkpointSlots")
 	}
 	if n == 0 || n > 1<<16 {
 		return fail("shards need 1..65536 members")
@@ -347,22 +392,8 @@ func (m *Manifest) Validate() error {
 			if err != nil || s.Activation-parent.Activation < m.Delay() {
 				return fail("shard %d lacks parent history", s.ID)
 			}
-			if (m.Profile == C1Profile) != (len(s.Authorization) > 0) {
-				return fail("shard %d authorization profile mismatch", s.ID)
-			}
-			if len(s.Authorization) > 0 {
-				if len(s.Authorization) != 32 || len(s.Members) != 21 || shardcap.CheckCommittee(s.Validators()) != nil {
-					return fail("invalid startup authority for shard %d", s.ID)
-				}
-				for _, v := range s.Members {
-					if len(v.Key.Bytes) != 32 || v.Key.Algorithm != KeyAlgorithm {
-						return fail("invalid startup key")
-					}
-				}
-			} else if !slices.EqualFunc(parent.Members, s.Members, func(a, b Member) bool {
-				return a.ID == b.ID && a.Key.Algorithm == b.Key.Algorithm && bytes.Equal(a.Key.Bytes, b.Key.Bytes)
-			}) {
-				return fail("shard %d must inherit parent members", s.ID)
+			if err := rules.Registrations.checkChild(parent, &s); err != nil {
+				return fail("%v", err)
 			}
 			continue
 		}
@@ -407,6 +438,10 @@ func (m *Manifest) Validate() error {
 // slot, so registering a shard never changes another chain's identity.
 func (m *Manifest) PlatformID() [32]byte {
 	stable := *m
+	// Old manifests implicitly used 24 slots. Preserve their canonical CBOR.
+	if stable.CheckpointSlots == shardcap.LegacyCheckpointSlots {
+		stable.CheckpointSlots = 0
+	}
 	if stable.Profile == DefaultProfile {
 		stable.Profile = ""
 	}
@@ -593,6 +628,14 @@ func (s *Shard) Initial() bool { return s.Activation == 0 }
 // is a no-op; a conflicting one is an error. Existing shards, and so their
 // genesis, signing domains and transaction IDs, are untouched.
 func (m *Manifest) Register(s Shard) (*Manifest, error) {
+	rules, err := m.manifestRules()
+	if err != nil {
+		return nil, err
+	}
+	return rules.register(m, s)
+}
+
+func (rules ManifestRules) register(m *Manifest, s Shard) (*Manifest, error) {
 	if old, e := m.Shard(s.ID); e == nil {
 		if !bytes.Equal(old.Authorization, s.Authorization) || old.Activation != s.Activation || !bytes.Equal(old.ParentBlock, s.ParentBlock) || !slices.EqualFunc(old.Members, s.Members, func(a, b Member) bool {
 			return a.ID == b.ID && a.Key.Algorithm == b.Key.Algorithm && bytes.Equal(a.Key.Bytes, b.Key.Bytes)
@@ -609,7 +652,7 @@ func (m *Manifest) Register(s Shard) (*Manifest, error) {
 	out.Shards = slices.Clone(m.Shards)
 	i, _ := slices.BinarySearchFunc(out.Shards, s.ID, func(x Shard, id uint64) int { return cmp.Compare(x.ID, id) })
 	out.Shards = slices.Insert(out.Shards, i, s)
-	if e := out.Validate(); e != nil {
+	if e := rules.validate(&out); e != nil {
 		return nil, e
 	}
 	return &out, nil

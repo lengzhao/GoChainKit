@@ -423,3 +423,83 @@ func TestNoticeRoundsUpToFullDay(t *testing.T) {
 		t.Fatal(m.Management.PublicitySlots)
 	}
 }
+
+func TestC1Timing(t *testing.T) {
+	m := sample(1, 21)
+	m.Profile = "account-c1"
+	m.DelaySeconds = 0
+	m.Election = &Election{Seats: 21, MinSelfStake: m.Management.CreateFee, RootMinSelfStake: m.Management.CreateFee}
+	m.Normalize()
+	if err := m.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if m.DelaySeconds != 300 || m.Delay() != 150 || m.CheckpointSlots != 24 || m.Election.TermSlots != 480 {
+		t.Fatal("C1 defaults")
+	}
+	m.Management.PublicitySlots = 24
+	base := m.PlatformID()
+	legacy := *m
+	legacy.DelaySeconds = 120
+	legacy.CheckpointSlots = 0
+	el := *m.Election
+	el.TermSlots = 240
+	legacy.Election = &el
+	raw, err := legacy.Marshal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := Parse(raw)
+	if err != nil || old.CheckpointSlots != 24 || old.PlatformID() != legacy.PlatformID() {
+		t.Fatalf("implicit legacy batch changed identity: %v", err)
+	}
+	for _, tc := range []struct {
+		slot, delay         int64
+		batch, term, notice uint64
+		valid               bool
+	}{
+		{2, 120, 24, 240, 24, true},
+		{2, 300, 16, 480, 24, true},
+		{2, 302, 24, 480, 24, true},
+		{2, 48, 24, 480, 24, true},
+		{2, 300, 16, 1 << 53, 24, false},
+		{3, 300, 24, 480, 24, true},
+		{2, 300, 24, 504, 24, true},
+		{2, 3600, 24, 3648, 24, true},
+		{0, 300, 24, 480, 24, false},
+		{2, 301, 24, 480, 24, false},
+		{2, 46, 24, 480, 24, false},
+		{2, 300, 1, 480, 24, false},
+		{2, 300, 24, 481, 24, false},
+		{2, 300, 24, 240, 24, false},
+		{2, 288, 24, 288, 24, false},
+		{2, 300, 24, 480, 23, false},
+		{1, 1025, 1025, 4100, 1025, false},
+	} {
+		n := *m
+		el := *m.Election
+		n.Election = &el
+		n.SlotSeconds, n.DelaySeconds, n.CheckpointSlots, el.TermSlots, n.Management.PublicitySlots = tc.slot, tc.delay, tc.batch, tc.term, tc.notice
+		if err := n.Validate(); (err == nil) != tc.valid {
+			t.Fatalf("%+v: %v", tc, err)
+		}
+		if !tc.valid {
+			continue
+		}
+		raw, err := n.Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		restored, err := Parse(raw)
+		if err != nil || restored.PlatformID() != n.PlatformID() || n.PlatformID() == base {
+			t.Fatalf("timing identity %+v: %v", tc, err)
+		}
+	}
+	poa := sample(1, 21)
+	if poa.DelaySeconds != 60 || poa.CheckpointSlots != 0 {
+		t.Fatal("changed PoA defaults")
+	}
+	poa.CheckpointSlots = 24
+	if poa.Validate() == nil {
+		t.Fatal("accepted C1 setting on PoA")
+	}
+}

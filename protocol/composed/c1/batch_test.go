@@ -56,6 +56,7 @@ func (g *testGroup) Join(ctx context.Context, l chain.LinkedLedger) (func(), err
 }
 
 type network struct {
+	timing     ChoiceConfig
 	management *system.Management
 	governed   *poa.Governed
 	config     storage.KVConfig
@@ -107,14 +108,18 @@ func (n *network) configureMembers(l *shard.Layout, refs shard.ReferenceSource, 
 	gt := int64(1000 + 2*l.Start(l.Shard))
 	var startup uint64
 	if l.Start(l.Shard) > 0 {
-		startup = 120
+		startup = 2 * l.Delay
 	}
 	rules, err := poa.New(poa.Config{Startup: startup, GenesisTime: gt, SlotSeconds: 2, PlaceholderBlocks: true, Clock: n.clock}, poa.Deps{Members: m, Verifier: verifier})
 	must(t, err)
 	n.schedule = rules
 	base, err := poa.NewChoice(poa.ChoiceConfig{}, poa.ChoiceDeps{Members: m, Verifier: verifier})
 	must(t, err)
-	choice, err := NewChoice(ChoiceConfig{}, ChoiceDeps{Base: base, Members: m, Verifier: verifier, References: final})
+	timing := n.timing
+	if timing.TermSlots == 0 {
+		timing.TermSlots = 240
+	}
+	choice, err := NewChoice(timing, ChoiceDeps{Base: base, Members: m, Verifier: verifier, References: final})
 	must(t, err)
 	net := account.ShardNetwork(l.Platform[:], l.Shard)
 	for i := range n.users {

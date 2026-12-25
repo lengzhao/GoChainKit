@@ -56,11 +56,11 @@ func (h *authorityHub) Prepare(ctx context.Context) error {
 	var ok bool
 	h.ReferenceChecker, ok = h.NeighborHub.(chaincap.ReferenceChecker)
 	if !ok {
-		return errors.New("C1 requires parent reference checker")
+		return errors.New("handoff requires parent reference checker")
 	}
 	h.FinalizedRosterReader, ok = h.NeighborHub.(shardcap.FinalizedRosterReader)
 	if !ok {
-		return errors.New("C1 requires parent roster reader")
+		return errors.New("handoff requires parent roster reader")
 	}
 	return nil
 }
@@ -120,20 +120,18 @@ func (plan *PlatformPlan) nestedGraph(id uint64, dir string, ep Endpoint, member
 	if !Governed(plan.mf) && !listed(s, member) {
 		member = ""
 	}
-	p, e := scope.shardGraph(plan.mf, id, member, sdir, ep)
+	p, e := scope.shardGraph(plan, id, member, sdir, ep, nil)
 	if e != nil {
-		return nil, e
-	}
-	if e := scope.neighborGraph(p, plan, id, sdir, nil, nil, true); e != nil {
 		return nil, e
 	}
 	for name, v := range plan.profile.Plugins.processPlugins(dir, member != "") {
 		p[name] = v
 	}
-	p["neighbor-hub"] = plugin("shard/attached-hub", nil, nil)
-	if plan.mf.Profile == C1Profile {
-		p["neighbor-hub"] = plugin("shard/attached-authority-hub", nil, nil)
+	attached := plan.profile.Plugins.AttachedHub
+	if attached == "" {
+		attached = "shard/attached-hub"
 	}
+	p["neighbor-hub"] = plugin(attached, nil, nil)
 	p["topology"] = plugin("shard/attached-topology", nil, nil)
 	// The same plain JSON shapes a node config decodes to.
 	raw, e := json.Marshal(p)

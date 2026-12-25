@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/lengzhao/GoChainKit/cap/signer"
 	"github.com/lengzhao/GoChainKit/cap/validator"
@@ -16,9 +17,8 @@ import (
 )
 
 const (
-	Members  = 21
-	Quorum   = 15
-	interval = 24
+	Members = 21
+	Quorum  = 15
 )
 
 type Checkpoint struct {
@@ -63,25 +63,54 @@ type Verifier interface {
 }
 
 type Committee struct {
-	point  Checkpoint
-	id     [32]byte
-	keys   [Members]signer.PublicKey
-	verify Verifier
+	schedule schedule
+	point    Checkpoint
+	id       [32]byte
+	keys     [Members]signer.PublicKey
+	verify   Verifier
 }
 
-// NewCommittee takes the trusted At(F+1) set from the executed F state.
-// Neither the peer nor a certificate supplies the authorization snapshot.
+// NewCommittee retains the original standalone 24/240 schedule. Configured
+// chains use the schedule bound to their choice and layout.
 func NewCommittee(p Checkpoint, set validator.Set, v Verifier) (*Committee, error) {
-	dynamic := p.dynamic()
-	h, valid := nextCheckpoint(p.F, dynamic)
+	s := schedule{ChoiceConfig: ChoiceConfig{CheckpointSlots: 24, TermSlots: 240}}
+	if strings.HasPrefix(p.Version, "c1/") {
+		if p.Version != s.version(0) {
+			s.handoff = 120
+		}
+		if p.Version != s.version(p.F) {
+			return nil, errors.New("C1 checkpoint requires matching timing")
+		}
+	}
+	return s.newCommittee(p, set, v)
+}
+
+// NewCommitteeWithTiming uses the trusted platform timing, layout delay and
+// shard activation mode. The set must come from the executed F state.
+func NewCommitteeWithTiming(p Checkpoint, set validator.Set, v Verifier, cfg ChoiceConfig, delay uint64, dynamic bool) (*Committee, error) {
+	if err := cfg.Validate(delay); err != nil {
+		return nil, err
+	}
+	s := schedule{ChoiceConfig: cfg}
+	if dynamic {
+		s.handoff = 2 * delay
+	}
+	if p.Version != s.version(p.F) || p.Term != (p.F+1)/cfg.TermSlots {
+		return nil, errors.New("C1 checkpoint schedule mismatch")
+	}
+	return s.newCommittee(p, set, v)
+}
+
+func (s schedule) newCommittee(p Checkpoint, set validator.Set, v Verifier) (*Committee, error) {
+	h, valid := s.next(p.F)
 	if p.Version == "" || p.Platform == [32]byte{} || p.Shard == 0 || p.Chain == "" || p.Anchor == "" ||
-		!valid || h != p.H || (dynamic && p.Version != checkpointVersion(p.F, true)) {
+		!valid || h != p.H || (s.handoff != 0 && p.Version != s.version(p.F)) {
 		return nil, errors.New("invalid C1 checkpoint")
 	}
 	if v == nil || set.Anchor != p.Anchor || set.ID == "" || len(set.Members) != Members {
 		return nil, errors.New("invalid C1 authority")
 	}
-	c := &Committee{point: p, verify: v}
+	c := &Committee{schedule: s, point: p, verify: v}
 	ids := map[core.ID]bool{}
 	keys := map[string]bool{}
 	for i, m := range set.Members {
@@ -106,7 +135,7 @@ func NewCommittee(p Checkpoint, set validator.Set, v Verifier) (*Committee, erro
 }
 
 func (c *Committee) Proposer(round uint64) uint8 {
-	return uint8((c.point.H/interval%Members + round%Members) % Members)
+	return uint8((c.point.H/c.schedule.CheckpointSlots%Members + round%Members) % Members)
 }
 
 func (c *Committee) message(b Ballot) (signer.Domain, []byte, error) {

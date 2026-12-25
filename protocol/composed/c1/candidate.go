@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 
+	"github.com/lengzhao/GoChainKit/protocol/composed/c1/timing"
+
 	"github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/replication"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
@@ -18,19 +20,13 @@ import (
 // replication.LocalServiceError. Other validation failures reject the history.
 type CandidateLedger interface {
 	BatchLedger
-	DecisionPreparer
-	VerifyCandidate(context.Context, chain.Point, []core.Block) error
-	CheckCandidateSpace(context.Context, int) error
-}
-
-// CandidateBudget reserves work against the authenticated peer's side quota.
-type CandidateBudget interface {
-	ReserveCandidate(context.Context, int) error
+	chain.DecisionPreparer
+	chain.CandidateVerifier
 }
 
 const (
 	maxTrialBytes  = 128 << 20 // cumulative encoded histories per journal
-	maxTrialBlocks = 1024
+	maxTrialBlocks = timing.MaxCheckpointSlots
 )
 
 var errCandidate = errors.New("unusable C1 candidate")
@@ -129,7 +125,7 @@ func (r *Reactor) stage(ctx context.Context, suffix []core.Block) error {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	p := b.Checkpoint()
-	l := r.candidates
+	l := r.deps.Ledger
 	if len(suffix) == 0 || len(suffix) > int(p.H-p.F) {
 		return errCandidate
 	}
@@ -152,7 +148,7 @@ func (r *Reactor) stage(ctx context.Context, suffix []core.Block) error {
 	if err = l.CheckCandidateSpace(ctx, j.state.trialBlocks+int(p.H-p.F)); err != nil {
 		return err
 	}
-	if err = r.budget.ReserveCandidate(ctx, len(suffix)); err != nil {
+	if err = r.deps.Importer.ReserveCandidate(ctx, len(suffix)); err != nil {
 		return err
 	}
 	raw := make([][]byte, p.H-p.F)
@@ -170,7 +166,7 @@ func (r *Reactor) stage(ctx context.Context, suffix []core.Block) error {
 				return err
 			}
 		}
-		raw[i], err = r.deps.Protocol.EncodeBlock(block)
+		raw[i], err = r.batch.deps.Protocol.EncodeBlock(block)
 		if err != nil {
 			return err
 		}
@@ -178,7 +174,7 @@ func (r *Reactor) stage(ctx context.Context, suffix []core.Block) error {
 		if remaining < 0 {
 			return errCandidate
 		}
-		cur, err = r.deps.Protocol.Parent(block)
+		cur, err = r.batch.deps.Protocol.Parent(block)
 		if err != nil {
 			return err
 		}

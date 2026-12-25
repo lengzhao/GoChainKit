@@ -161,3 +161,6 @@ func (r *Runtime) Identity() capcontract.RuntimeID { return r.identity }
 
 // Stop releases the vm graph. Calls in progress must have returned.
 func (r *Runtime) Stop(ctx context.Context) error { return r.vm.Stop(ctx) }
+
+// Close lets PluginKit release an offline graph that never started a node.
+func (r *Runtime) Close(ctx context.Context) error { return r.Stop(ctx) }

@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -36,7 +35,11 @@ type elections struct {
 }
 
 func newElections(t *testing.T) *elections {
-	n := &network{t: t, ctx: t.Context(), fixture: setup(t), now: 3000}
+	return timedElections(t, ChoiceConfig{CheckpointSlots: 24, TermSlots: 240})
+}
+
+func timedElections(t *testing.T, cfg ChoiceConfig) *elections {
+	n := &network{t: t, ctx: t.Context(), fixture: setup(t), now: 3000, timing: cfg}
 	x := &elections{network: n, slots: t.TempDir()}
 	x.rosters[0] = n.fixture
 	keys := make([]suite.Key, 2*Members)
@@ -84,7 +87,7 @@ func (x *elections) configure(term int) *poa.Governed {
 		}
 	}
 	n.fixture = x.rosters[term]
-	n.configureMembers(l, nil, nil, g, &system.ElectionConfig{TermSlots: 240, Seats: Members, MinSelfStake: assetcap.Units(100)}, alloc)
+	n.configureMembers(l, nil, nil, g, &system.ElectionConfig{TermSlots: n.timing.TermSlots, Seats: Members, MinSelfStake: assetcap.Units(100)}, alloc)
 	n.deps.Protocol = n.protocols[0]
 	for i, k := range n.keys {
 		cfg := poa.SealerConfig{Clock: n.clock, SlotFile: filepath.Join(x.slots, fmt.Sprintf("%d-%d", term, i))}
@@ -125,20 +128,20 @@ func (x *elections) advance(to uint64) core.ID {
 		if p.F == to {
 			return p.Anchor
 		}
-		if p.H > to || p.Term != (p.F+1)/240 {
+		if p.H > to || p.Term != (p.F+1)/n.timing.TermSlots {
 			x.t.Fatal(p)
 		}
 		head := p.Anchor
 		for h := p.F + 1; h <= p.H; h++ {
-			if h == 1 || h == 264 {
-				head = n.add(head, false, x.register(int(h/240)+1)...)
+			if h == 1 || h == n.timing.TermSlots+n.timing.CheckpointSlots {
+				head = n.add(head, false, x.register(int(h/n.timing.TermSlots)+1)...)
 			} else {
 				head = n.add(head, true)
 			}
 		}
 		n.decide(head)
 		must(n.t, n.batch.Publish(n.ctx))
-		if (p.H+1)%240 == 0 {
+		if (p.H+1)%n.timing.TermSlots == 0 {
 			g := x.configure(int(p.Term) + 1)
 			must(n.t, g.Bind(n.ledger))
 			n.deps.Signer = n.keys[20]
@@ -281,7 +284,7 @@ func TestHandoffFork(t *testing.T) {
 	n.check(head, head, false)
 }
 
-func (x *elections) peer(peers map[string]*link, name string) (*link, ReactorDeps) {
+func (x *elections) peer(peers map[string]*link, name string) (*link, HostDeps) {
 	n := x.network
 	l := &link{ProtocolBound: n.protocols[0], peers: peers, name: name, missing: make(chan struct{}, 1)}
 	peers[name] = l
@@ -289,7 +292,7 @@ func (x *elections) peer(peers map[string]*link, name string) (*link, ReactorDep
 	must(x.t, err)
 	must(x.t, rt.Start(n.ctx))
 	x.t.Cleanup(func() { must(x.t, rt.Stop(context.Background())) })
-	return l, ReactorDeps{Protocol: n.deps.Protocol, Ledger: n.ledger, Importer: n.importer.(BlockInstaller), Router: rt, Peers: l}
+	return l, HostDeps{Protocol: n.deps.Protocol, Ledger: n.ledger, Importer: n.importer.(BlockInstaller), Router: rt, Peers: l}
 }
 
 func TestHandoffOffline(t *testing.T) {
@@ -312,17 +315,17 @@ func TestHandoffOffline(t *testing.T) {
 	server, sd := src.peer(peers, "source")
 	sd.Signer = src.keys[0]
 	sd.Journal = backend.NewMemory()
-	r, err := NewReactor(ReactorConfig{Bootstrap: true}, sd)
+	r, err := testBatch(sd, "", 0)
 	must(t, err)
 	must(t, r.Start(ctx))
 	defer r.Stop(ctx)
 	_, d := dst.peer(peers, "offline")
 	at := dst.genesis
-	for h := uint64(23); h <= 503; h += interval {
+	for h := uint64(23); h <= 503; h += src.timing.CheckpointSlots {
 		db, err := backend.NewBolt(backend.BoltConfig{Path: filepath.Join(t.TempDir(), "observe.db")})
 		must(t, err)
 		d.Journal = db
-		obs, err := NewReactor(ReactorConfig{Observer: true, Bootstrap: true}, d)
+		obs, err := testBatch(d, "", 0)
 		must(t, err)
 		must(t, obs.Start(ctx))
 		p := obs.batch.Checkpoint()
@@ -353,8 +356,8 @@ func TestHandoffOffline(t *testing.T) {
 			dst.check(at, at, false)
 			must(t, obs.Stop(ctx))
 			server.hideBlocks.Store(false)
-			cfg := ReactorConfig{Observer: true, RecoverAnchor: hex.EncodeToString([]byte(at)), Poll: "1ms"}
-			obs, err = NewReactor(cfg, d)
+
+			obs, err = testBatch(d, at, time.Millisecond)
 			must(t, err)
 			recovery, cancel := context.WithTimeout(ctx, 15*time.Second)
 			err = obs.Start(recovery)
@@ -378,11 +381,11 @@ func TestHandoffOffline(t *testing.T) {
 	// New term can now sign on exactly this chain. The genesis key cannot.
 	d.Journal = backend.NewMemory()
 	d.Signer = dst.keys[0]
-	old, err := NewReactor(ReactorConfig{Bootstrap: true}, d)
+	old, err := testBatch(d, "", 0)
 	must(t, err)
 	reject(t, old.Start(ctx))
 	d.Signer = dst.rosters[2].keys[0]
-	signer, err := NewReactor(ReactorConfig{Bootstrap: true}, d)
+	signer, err := testBatch(d, "", 0)
 	must(t, err)
 	must(t, signer.Start(ctx))
 	defer signer.Stop(ctx)
@@ -479,5 +482,13 @@ func TestInstalledParentRosters(t *testing.T) {
 		if id != ancestor || !bytes.Equal(ms, shard.AppendMembers(nil, x.rosters[h/240].set.Members)) {
 			t.Fatalf("wrong authority at %d", h)
 		}
+	}
+}
+
+func TestConfiguredElection(t *testing.T) {
+	x := timedElections(t, ChoiceConfig{CheckpointSlots: 16, TermSlots: 128})
+	x.advance(143)
+	if x.point.F != 143 || x.point.H != 159 || x.point.Term != 1 || x.fixture != x.rosters[1] {
+		t.Fatal(x.point)
 	}
 }

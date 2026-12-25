@@ -1,4 +1,4 @@
-package accountpoa
+package account
 
 import (
 	"testing"

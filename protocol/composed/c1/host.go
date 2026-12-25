@@ -2,7 +2,6 @@ package c1
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"log"
@@ -23,7 +22,7 @@ const cursorNS = "c1/active"
 type HostDeps struct {
 	Protocol BatchProtocol `json:"protocol"`
 	Ledger   interface {
-		BatchLedger
+		CandidateLedger
 		FreshLedger() bool
 	} `json:"ledger"`
 	Importer BlockInstaller                      `json:"importer"`
@@ -39,17 +38,39 @@ type HostDeps struct {
 // after Run has returned. The database outlives individual reactors.
 type Host struct {
 	d      HostDeps
+	rules  BatchRules
 	db     storage.Database
 	active *Reactor
 }
 
 func init() { pluginkit.Register("protocol/composed/c1/host", NewHost) }
 
+func (d HostDeps) bind() (BatchRules, error) {
+	if capability.IsNil(d.Protocol) || capability.IsNil(d.Ledger) || capability.IsNil(d.Importer) || capability.IsNil(d.Journal) || capability.IsNil(d.Peers) || capability.IsNil(d.Router) {
+		return nil, errors.New("missing C1 reactor dependency")
+	}
+	if err := core.RequireCompatible(d.Protocol.Protocol(), d.Ledger, d.Importer, d.Router, d.Peers); err != nil {
+		return nil, err
+	}
+	if d.Ledger.LedgerID() == nil || d.Ledger.LedgerID() != d.Importer.LedgerID() {
+		return nil, core.ErrLedgerMismatch
+	}
+	return bindRules(d.Protocol)
+}
+
+func (d HostDeps) batchDeps(db storage.Database) BatchDeps {
+	return BatchDeps{Protocol: d.Protocol, Ledger: d.Ledger, Importer: d.Importer, Signer: d.Signer, Observer: capability.IsNil(d.Signer), DB: db, Skew: time.Second}
+}
+
 func NewHost(_ struct{}, d HostDeps) (*Host, error) {
-	if capability.IsNil(d.Sealer) != capability.IsNil(d.Signer) || capability.IsNil(d.Journal) || capability.IsNil(d.Ledger) {
+	if capability.IsNil(d.Sealer) != capability.IsNil(d.Signer) {
 		return nil, errors.New("invalid C1 host dependencies")
 	}
-	return &Host{d: d}, nil
+	rules, err := d.bind()
+	if err != nil {
+		return nil, err
+	}
+	return &Host{d: d, rules: rules}, nil
 }
 
 func (h *Host) LedgerID() *core.LedgerIdentity { return h.d.Ledger.LedgerID() }
@@ -73,7 +94,7 @@ func (h *Host) Start(ctx context.Context) (err error) {
 			err = errors.Join(err, h.Stop(ctx))
 		}
 	}()
-	var anchor string
+	var anchor core.ID
 	err = h.db.View(ctx, func(tx storage.Reader) error {
 		if fresh {
 			names, e := tx.Namespaces()
@@ -92,7 +113,7 @@ func (h *Host) Start(ctx context.Context) (err error) {
 		if len(raw) == 0 {
 			return core.ErrConflict
 		}
-		anchor = hex.EncodeToString(raw)
+		anchor = core.ID(raw)
 		return nil
 	})
 	if err != nil {
@@ -101,20 +122,18 @@ func (h *Host) Start(ctx context.Context) (err error) {
 	return h.activate(ctx, anchor)
 }
 
-func (h *Host) activate(ctx context.Context, anchor string) error {
-	d := h.d
+func (h *Host) activate(ctx context.Context, anchor core.ID) error {
 	for {
-		r, err := NewReactor(ReactorConfig{Observer: capability.IsNil(d.Signer), Bootstrap: anchor == "", RecoverAnchor: anchor}, ReactorDeps{
-			Protocol: d.Protocol, Ledger: d.Ledger, Importer: d.Importer, Signer: d.Signer,
-			Journal: d.Journal, Peers: d.Peers, Router: d.Router,
-		})
+		r := newReactor(h.d)
+		r.started = time.Now()
+		batch, err := openBoundBatch(ctx, h.d.batchDeps(h.db), anchor, hostLog, h.rules)
 		if err != nil {
 			return err
 		}
-		r.managed = true
-		r.started = time.Now()
-		r.db = h.db
-		if err = r.Start(ctx); err != nil {
+		r.batch = batch
+		batch.journal.progress = r.trace
+		batch.journal.reportProgress()
+		if err := r.Start(ctx); err != nil {
 			return err
 		}
 		h.active = r
@@ -123,7 +142,7 @@ func (h *Host) activate(ctx context.Context, anchor string) error {
 		if !r.complete {
 			return nil
 		}
-		if err = h.retire(ctx); err != nil {
+		if err := h.retire(ctx); err != nil {
 			return err
 		}
 		anchor = ""

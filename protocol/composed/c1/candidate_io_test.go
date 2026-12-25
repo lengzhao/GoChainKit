@@ -205,7 +205,6 @@ func TestReactorCandidateRetry(t *testing.T) {
 	dst.r.deps.Router = &badTipRouter{ExchangeRouter: dst.r.deps.Router, bad: bad.ID(), body: body}
 	l := &retryLedger{CandidateLedger: dst.ledger, results: make(chan error, 3)}
 	dst.r.deps.Ledger = l
-	dst.r.candidates = l
 	var ready atomic.Bool
 	cancel, done := runCandidate(t, dst, ready.Store)
 	for i := range 3 {

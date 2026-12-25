@@ -95,7 +95,7 @@ func TestRestoreMixedBlockLookup(t *testing.T) {
 }
 
 type ancestorFault struct {
-	BatchLedger
+	CandidateLedger
 	err error
 }
 

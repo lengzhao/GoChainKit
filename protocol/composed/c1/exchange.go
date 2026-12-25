@@ -119,7 +119,7 @@ func (r *Reactor) serve(ctx context.Context, from string, raw []byte) ([]byte, e
 	if anchor != p.Anchor {
 		return nil, core.ErrConflict
 	}
-	return r.deps.Protocol.EncodeBlock(b)
+	return r.batch.deps.Protocol.EncodeBlock(b)
 }
 
 func (r *Reactor) request(ctx context.Context, peer string, q query) ([]byte, error) {
@@ -293,7 +293,7 @@ func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bo
 		if err != nil {
 			return ctx.Err()
 		}
-		b, err := r.deps.Protocol.DecodeBlock(raw)
+		b, err := r.batch.deps.Protocol.DecodeBlock(raw)
 		if err != nil || b.ID() != id {
 			return nil
 		}
@@ -302,7 +302,7 @@ func (r *Reactor) fetch(ctx context.Context, peer string, id core.ID, decided bo
 			return nil
 		}
 		suffix = append(suffix, b)
-		id, err = r.deps.Protocol.Parent(b)
+		id, err = r.batch.deps.Protocol.Parent(b)
 		if err != nil {
 			return nil
 		}

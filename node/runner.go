@@ -118,7 +118,7 @@ func (r *runner) RunReady(ctx context.Context, ready func(bool)) (out error) {
 	}
 	// A later dynamic adoption starts a new admission cycle.
 	if g := startup.From(ctx); g == nil || g.Ready() {
-		ctx = startup.WithGroup(ctx, 1)
+		ctx = withBarrier(ctx, 1)
 	}
 	gate := startup.From(ctx)
 	started := []Lifecycle{}

@@ -25,11 +25,6 @@ type BatchLedger interface {
 	Finality(context.Context) (chain.Decision, bool, error)
 }
 
-// DecisionPreparer is optional for ledgers with local fork admission limits.
-type DecisionPreparer interface {
-	PrepareDecision(context.Context, chain.Decision, []core.Block) error
-}
-
 type Installer interface {
 	core.ProtocolBound
 	core.LedgerBound
@@ -52,12 +47,16 @@ type BatchDeps struct {
 type Batch struct {
 	mu      sync.Mutex
 	deps    BatchDeps
+	rules   BatchRules
 	journal *Journal
 	history historyReader
 	start   time.Time
 }
 
-type batchRules interface {
+// BatchRules is the protocol-bound decision verifier required by C1.
+// A wrapper must keep committee selection and slot timing on that same binding.
+type BatchRules interface {
+	chain.DecisionVerifier
 	CommitteeAt(context.Context, core.Block) (*Committee, error)
 	SlotEnd(uint64) (int64, error)
 }
@@ -85,10 +84,22 @@ func openBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID, mode log
 	if d.Ledger.LedgerID() == nil || d.Importer.LedgerID() != d.Ledger.LedgerID() {
 		return nil, core.ErrLedgerMismatch
 	}
-	rules, ok := d.Protocol.DecisionVerifier().(batchRules)
-	if !ok {
+	rules, err := bindRules(d.Protocol)
+	if err != nil {
+		return nil, err
+	}
+	return openBoundBatch(ctx, d, recoverAnchor, mode, rules)
+}
+
+func bindRules(p BatchProtocol) (BatchRules, error) {
+	rules, ok := p.DecisionVerifier().(BatchRules)
+	if !ok || capability.IsNil(rules) {
 		return nil, errors.New("protocol lacks C1 rules")
 	}
+	return rules, nil
+}
+
+func openBoundBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID, mode logMode, rules BatchRules) (*Batch, error) {
 	if d.Clock == nil {
 		d.Clock = time.Now
 	}
@@ -116,7 +127,7 @@ func openBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID, mode log
 		if err != nil {
 			return nil, err
 		}
-		if err := d.Protocol.DecisionVerifier().VerifyDecision(ctx, old, current); err != nil {
+		if err := rules.VerifyDecision(ctx, old, current); err != nil {
 			return nil, err
 		}
 		id, err := d.Ledger.AncestorAt(ctx, current.To.ID, current.From.Height)
@@ -148,7 +159,7 @@ func openBatch(ctx context.Context, d BatchDeps, recoverAnchor core.ID, mode log
 	if err != nil {
 		return nil, err
 	}
-	b := &Batch{deps: d, start: time.Unix(end, 0).Add(d.Skew), history: historyReader{d.Protocol, d.Ledger}}
+	b := &Batch{deps: d, rules: rules, start: time.Unix(end, 0).Add(d.Skew), history: historyReader{d.Protocol, d.Ledger}}
 	b.journal, err = openLog(ctx, c, Deps{d.DB, d.Signer, b.history}, create, mode)
 	if err == nil && mode == hostLog && b.journal.member == Members {
 		b.deps.Observer = true
@@ -389,7 +400,7 @@ func (p Checkpoint) matchesDecision(d chain.Decision, id core.ID) bool {
 }
 
 func (b *Batch) prepareRecovery(ctx context.Context, e Evidence, suffix []core.Block) error {
-	ledger, ok := b.deps.Ledger.(DecisionPreparer)
+	ledger, ok := b.deps.Ledger.(chain.DecisionPreparer)
 	if !ok {
 		if suffix == nil {
 			return nil // automatic registration only applies to participating ledgers

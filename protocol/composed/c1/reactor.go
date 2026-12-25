@@ -2,21 +2,15 @@ package c1
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
-	"fmt"
 	"math"
 	"sync"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/message"
 	networkcap "github.com/lengzhao/GoChainKit/cap/network"
 	"github.com/lengzhao/GoChainKit/cap/replication"
-	"github.com/lengzhao/GoChainKit/cap/signer"
-	"github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/pluginkit"
 )
 
 type ExchangeRouter interface {
@@ -27,44 +21,29 @@ type ExchangeRouter interface {
 
 type BlockInstaller interface {
 	replication.BlockImporter
+	replication.CandidateBudget
 	Installer
 }
 
-type ReactorDeps struct {
-	Protocol BatchProtocol       `json:"protocol"`
-	Ledger   BatchLedger         `json:"ledger"`
-	Importer BlockInstaller      `json:"importer"`
-	Signer   signer.Signer       `json:"signer,omitempty"`
-	Journal  storage.Backend     `json:"journal"`
-	Peers    networkcap.PeerView `json:"peers"`
-	Router   ExchangeRouter      `json:"router"`
+type exchangeDeps struct {
+	Ledger   CandidateLedger
+	Importer BlockInstaller
+	Peers    networkcap.PeerView
+	Router   ExchangeRouter
 }
 
-type ReactorConfig struct {
-	Observer      bool   `json:"observer,omitempty"`
-	Bootstrap     bool   `json:"bootstrap"`     // trusted first creation only
-	RecoverAnchor string `json:"recoverAnchor"` // hex original F, even after a lost ack
-	Poll          string `json:"poll"`
-	Timeout       string `json:"timeout"`
-	Skew          string `json:"skew"`
-}
-
-// Reactor serves one fixed checkpoint. Register as both a resource after
-// the transport/router and a worker. Start blocks business startup until
-// local recovery completes. Run continues serving after publication.
+// Reactor serves one fixed checkpoint. Start blocks business startup until
+// local recovery completes. Run returns after publication.
 type Reactor struct {
-	managed, complete   bool
-	started             time.Time
-	last                Position
-	decided             time.Time
-	deps                ReactorDeps
-	candidates          CandidateLedger
-	budget              CandidateBudget
-	anchor              core.ID
-	poll, timeout, skew time.Duration
-	batch               *Batch
-	db                  storage.Database
-	reg                 message.Registration
+	complete                         bool
+	started                          time.Time
+	last                             Position
+	decided                          time.Time
+	deps                             exchangeDeps
+	poll, timeoutpoll, timeout, skew time.Duration
+	batch                            *Batch
+
+	reg message.Registration
 	// One failure signal per registration. It spans recovery and Run and
 	// cannot be overwritten by cancellation of either caller.
 	inbound     context.Context
@@ -75,85 +54,23 @@ type Reactor struct {
 	deadline    time.Time
 }
 
-func init() { pluginkit.Register("protocol/composed/c1/reactor", NewReactor) }
-
-func NewReactor(c ReactorConfig, d ReactorDeps) (*Reactor, error) {
-	if capability.IsNil(d.Protocol) || capability.IsNil(d.Ledger) || capability.IsNil(d.Importer) || c.Observer != capability.IsNil(d.Signer) || capability.IsNil(d.Journal) || capability.IsNil(d.Peers) || capability.IsNil(d.Router) {
-		return nil, errors.New("missing C1 reactor dependency")
-	}
-	if err := core.RequireCompatible(d.Protocol.Protocol(), d.Ledger, d.Importer, d.Router, d.Peers); err != nil {
-		return nil, err
-	}
-	if d.Ledger.LedgerID() == nil || d.Ledger.LedgerID() != d.Importer.LedgerID() {
-		return nil, core.ErrLedgerMismatch
-	}
-	candidates, ok := d.Ledger.(CandidateLedger)
-	if !ok {
-		return nil, errors.New("C1 reactor requires isolated candidate verification and decision recovery")
-	}
-	budget, ok := d.Importer.(CandidateBudget)
-	if !ok {
-		return nil, errors.New("C1 reactor requires candidate peer accounting")
-	}
-	anchor, err := hex.DecodeString(c.RecoverAnchor)
-	if err != nil || c.Bootstrap == (c.RecoverAnchor != "") {
-		return nil, errors.New("choose C1 bootstrap or original recovery anchor")
-	}
-	r := &Reactor{deps: d, candidates: candidates, budget: budget, anchor: core.ID(anchor), poll: 200 * time.Millisecond, timeout: time.Second, skew: time.Second}
-	for _, v := range []struct {
-		raw  string
-		dest *time.Duration
-	}{{c.Poll, &r.poll}, {c.Timeout, &r.timeout}, {c.Skew, &r.skew}} {
-		if v.raw == "" {
-			continue
-		}
-		*v.dest, err = time.ParseDuration(v.raw)
-		if err != nil || *v.dest < 0 {
-			return nil, fmt.Errorf("invalid C1 duration %q", v.raw)
-		}
-	}
-	if r.poll == 0 || r.timeout == 0 {
-		return nil, errors.New("C1 poll and timeout must be positive")
-	}
-	return r, nil
+func newReactor(d HostDeps) *Reactor {
+	return &Reactor{deps: exchangeDeps{Ledger: d.Ledger, Importer: d.Importer, Peers: d.Peers, Router: d.Router}, poll: 200 * time.Millisecond, timeout: time.Second}
 }
 
-func (r *Reactor) LedgerID() *core.LedgerIdentity { return r.deps.Ledger.LedgerID() }
-
 func (r *Reactor) Start(ctx context.Context) (err error) {
-	if r.managed && r.batch != nil || !r.managed && r.db != nil {
+	if r.batch == nil || r.inbound != nil {
 		return core.ErrClosed
-	}
-	d := r.deps
-	if !r.managed {
-		if r.db, err = d.Journal.Open(ctx); err != nil {
-			return err
-		}
 	}
 	defer func() {
 		if err != nil {
-			err = errors.Join(err, r.Stop(ctx))
+			err = errors.Join(err, r.closeRoute())
 		}
 	}()
-	deps := BatchDeps{Protocol: d.Protocol, Ledger: d.Ledger, Importer: d.Importer, Signer: d.Signer, Observer: capability.IsNil(d.Signer), DB: r.db, Skew: r.skew}
-	if r.managed {
-		r.batch, err = openBatch(ctx, deps, r.anchor, hostLog)
-	} else if r.anchor == "" {
-		r.batch, err = CreateBatch(ctx, deps)
-	} else {
-		r.batch, err = RecoverBatch(ctx, deps, r.anchor)
-	}
-	if err != nil {
-		return err
-	}
-	if r.managed {
-		r.batch.journal.progress = r.trace
-		r.batch.journal.reportProgress()
-	}
 	r.inbound, r.failInbound = context.WithCancelCause(context.Background())
 	ctx, cancel := r.watchInbound(ctx)
 	defer cancel()
-	r.reg, err = d.Router.Register(route, r.serve)
+	r.reg, err = r.deps.Router.Register(route, r.serve)
 	if err != nil {
 		return err
 	}
@@ -243,12 +160,7 @@ func (r *Reactor) closeRoute() error {
 }
 
 func (r *Reactor) Stop(context.Context) error {
-	err := r.closeRoute()
-	if r.db != nil && !r.managed {
-		err = errors.Join(err, r.db.Close())
-		r.db = nil
-	}
-	return err
+	return r.closeRoute()
 }
 
 // Installed marks a journal entry, not a completed ledger/pool transition.
@@ -305,10 +217,10 @@ func (r *Reactor) Run(ctx context.Context) (err error) {
 		case err := <-done:
 			return err
 		case now := <-ticker.C:
-			if err := r.tick(ctx, now); err != nil || r.managed && r.complete {
+			if err := r.tick(ctx, now); err != nil || r.complete {
 				cancel()
 				workerErr := <-done
-				if r.managed && r.complete && replication.OnlyExpected(workerErr, func(e error) bool { return e == context.Canceled }) {
+				if r.complete && replication.OnlyExpected(workerErr, func(e error) bool { return e == context.Canceled }) {
 					workerErr = nil
 				}
 				return errors.Join(err, workerErr)

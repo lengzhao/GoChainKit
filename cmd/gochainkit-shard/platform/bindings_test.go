@@ -10,7 +10,8 @@ import (
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/shard"
-	"github.com/lengzhao/GoChainKit/shard/accountpoa"
+	shardaccount "github.com/lengzhao/GoChainKit/shard/account"
+	_ "github.com/lengzhao/GoChainKit/shard/accountpoa"
 )
 
 func layoutManifest(n uint64) *shard.Manifest {
@@ -90,11 +91,11 @@ func TestFeesEnterBindings(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if accountpoa.ModelFees(&mf.Shards[0]) != nil {
+	if shardaccount.ModelFees(&mf.Shards[0]) != nil {
 		t.Fatal("a manifest without fees yields a fee table")
 	}
 	mf.Shards[1].Fees = shard.Fees{GasPrice: assetcap.Units(2)}
-	got := accountpoa.ModelFees(&mf.Shards[1])
+	got := shardaccount.ModelFees(&mf.Shards[1])
 	if len(got) != 1 || got[0].From != 0 || got[0].GasPrice != assetcap.Units(2) {
 		t.Fatalf("fee table %+v", got)
 	}

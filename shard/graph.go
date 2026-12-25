@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"slices"
 
+	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+
 	"gopkg.in/yaml.v3"
 )
 
@@ -120,19 +122,20 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 	if n.Verify != VerifyFull && n.Verify != VerifyLocal {
 		return nil, fmt.Errorf("verify mode %q: want %s or %s", n.Verify, VerifyFull, VerifyLocal)
 	}
-	if n.Verify == VerifyLocal {
-		if mf.Profile == C1Profile {
-			return nil, fmt.Errorf("C1 requires full verification")
+	var hubConfig any
+	if plan.profile.HubConfig != nil {
+		hubConfig, e = plan.profile.HubConfig(n.Verify)
+		if e != nil {
+			return nil, e
 		}
+	}
+	if n.Verify == VerifyLocal {
 		scope := GraphScope{profile: plan.profile}
-		p, e := scope.shardGraph(mf, id, member, n.Directory, Endpoint{n.P2P, n.API, n.Seeds})
+		p, e := scope.shardGraph(plan, id, member, n.Directory, Endpoint{n.P2P, n.API, n.Seeds}, &n)
 		if e != nil {
 			return nil, e
 		}
 		maps.Copy(p, plan.profile.Plugins.processPlugins(n.Directory, member != ""))
-		if e := scope.neighborGraph(p, plan, id, n.Directory, n.Neighbors, n.Trusted, false); e != nil {
-			return nil, e
-		}
 		plan.profile.Plugins.application(p, "", []string{""})
 		return p, nil
 	}
@@ -140,10 +143,6 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 		return nil, fmt.Errorf("trusted nodes need local verification")
 	}
 	p := plan.profile.Plugins.processPlugins(n.Directory, member != "")
-	var hubConfig any
-	if mf.Profile == C1Profile {
-		hubConfig = map[string]any{"requireJoined": true}
-	}
 	p["neighbor-hub"] = plugin(plan.profile.Plugins.Hub, hubConfig, nil)
 	manifest, e := mf.Marshal()
 	if e != nil {
@@ -152,8 +151,11 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 	// Registrations of finalized root blocks grow the topology of every
 	// shard; the expander assembles the shards they create (§3).
 	p["topology"] = plugin(plan.profile.Plugins.Topology, map[string]any{"manifest": string(manifest), "file": filepath.Join(n.Directory, "topology.cbor")}, nil)
-	var prefixes []string
+	root := ShardPrefix(1)
+	p["shard-registry"] = plugin(plan.profile.Plugins.Registry, nil, nil)
 	endpoints := map[string]string{}
+	p["expander"] = plugin(plan.profile.Plugins.Expander, map[string]any{"member": member, "directory": n.Directory, "endpoints": endpoints, "expand": n.Expand}, m("registry", "shard-registry", "topology", "topology", "root", root+"ledger", "protocol", root+"protocol", "hub", "neighbor-hub"))
+	var prefixes []string
 	for _, j := range mf.IDs() {
 		ep, dir, signer := Endpoint{n.P2P, n.API, n.Seeds}, n.Directory, ""
 		if j != id {
@@ -171,11 +173,8 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 		}
 		pre := ShardPrefix(j)
 		scope := GraphScope{prefix: pre, shared: p, profile: plan.profile}
-		sub, e := scope.shardGraph(mf, j, signer, dir, ep)
+		sub, e := scope.shardGraph(plan, j, signer, dir, ep, nil)
 		if e != nil {
-			return nil, e
-		}
-		if e := scope.neighborGraph(sub, plan, j, dir, nil, nil, true); e != nil {
 			return nil, e
 		}
 		for k, v := range sub {
@@ -185,16 +184,6 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 		}
 		prefixes = append(prefixes, pre)
 	}
-	root := ShardPrefix(1)
-	p["shard-registry"] = plugin(plan.profile.Plugins.Registry, nil, nil)
-	p["expander"] = plugin(plan.profile.Plugins.Expander, map[string]any{"member": member, "directory": n.Directory, "endpoints": endpoints, "expand": n.Expand},
-		m("registry", "shard-registry", "topology", "topology", "root", root+"ledger", "protocol", root+"protocol", "hub", "neighbor-hub"))
-	rootAPI := p[root+"api"].(map[string]any)["deps"].(map[string]any)
-	rootAPI["modules"] = append(rootAPI["modules"].([]string), "expander")
-	rootNode := p[root+"node"].(map[string]any)["deps"].(map[string]any)
-	// Register checkpoint children before the root participates in recovery.
-	rootNode["resources"] = append([]string{"expander", root + "ledger"}, rootNode["resources"].([]string)...)
-	rootNode["workers"] = append(rootNode["workers"].([]string), "expander")
 	if len(n.Follow) != len(mf.Shards)-1 {
 		return nil, fmt.Errorf("full verification: follow endpoints for %d shards, platform has %d others", len(n.Follow), len(mf.Shards)-1)
 	}
@@ -302,9 +291,20 @@ func (names NodePlugins) application(p map[string]any, own string, prefixes []st
 	p["main"] = plugin(names.Application, nil, map[string]any{"capabilities": own + "api-ops", "node": node, "apis": apis, "networks": networks})
 }
 
+// NodeParts holds unqualified roles. The renderer scopes each name once.
+// Bindings precede transport. Recovery must finish before business admission.
+type NodeParts struct {
+	Layout                               *shardcap.Layout
+	References, Topology                 string
+	Bindings, Recovery, Workers          []string
+	Producer                             string
+	MaxTransactionBytes, MaxRequestBytes int
+}
+
 // shardGraph is one shard's chain: ledger, pool, execution, p2p sync and API.
 // member signs for the shard (sealer); empty member follows it.
-func (g GraphScope) shardGraph(mf *Manifest, id uint64, member string, dir string, ep Endpoint) (map[string]any, error) {
+func (g GraphScope) shardGraph(plan *PlatformPlan, id uint64, member, dir string, ep Endpoint, local *Node) (map[string]any, error) {
+	mf := plan.mf
 	s, e := mf.Shard(id)
 	if e != nil {
 		return nil, e
@@ -312,12 +312,18 @@ func (g GraphScope) shardGraph(mf *Manifest, id uint64, member string, dir strin
 	if ep.Seeds == nil {
 		ep.Seeds = []string{}
 	}
+	full := local == nil
+	root := full && g.prefix != "" && id == 1
+	ledgerDeps := m("protocol", "protocol", "backend", "backend", "observer", "metrics")
+	if full {
+		ledgerDeps["group"] = "neighbor-hub"
+	}
 	pol := g.profile.Policy(mf)
 	names := g.profile.Plugins
 	p := map[string]any{
 		"backend":     g.Plugin(names.Backend, map[string]any{"path": filepath.Join(dir, "chain.db")}, nil),
 		"metrics":     g.Plugin(names.Metrics, nil, nil),
-		"ledger":      g.Plugin(names.Ledger, nil, m("protocol", "protocol", "backend", "backend", "observer", "metrics")),
+		"ledger":      g.Plugin(names.Ledger, nil, ledgerDeps),
 		"pool":        g.Plugin(names.Pool, map[string]any{"maxTransactions": pol.PoolTransactions, "maxBytes": pol.PoolBytes, "maxPerSender": pol.PerSender, "nonceWindow": pol.PerSender}, m("protocol", "protocol", "ledger", "ledger", "observer", "metrics")),
 		"executor":    g.Plugin(names.Executor, nil, m("protocol", "protocol", "history", "ledger")),
 		"selector":    g.Plugin(names.Selector, nil, m("protocol", "protocol")),
@@ -327,21 +333,64 @@ func (g GraphScope) shardGraph(mf *Manifest, id uint64, member string, dir strin
 		"importer":    g.Plugin(names.Importer, nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "pool", "pool", "observer", "metrics")),
 		"router":      g.Plugin(names.Router, map[string]any{}, m("network", "network")),
 		"replication": g.Plugin(names.Sync, map[string]any{"interval": pol.SyncInterval}, m("protocol", "protocol", "ledger", "ledger", "pool", "pool", "network", "network", "router", "router", "importer", "importer", "observer", "metrics")),
-		"consensus":   g.Plugin(names.Consensus, map[string]any{"interval": pol.ConsensusTick}, m("protocol", "protocol", "ledger", "ledger", "builder", "builder", "importer", "importer", "replication", "replication")),
-		"api-query":   g.Plugin(names.Query, nil, m("protocol", "protocol", "ledger", "ledger", "pool", "pool")),
 		"api-model":   g.Plugin(names.ModelAPI, nil, m("protocol", "protocol", "query", "api-query")),
 		"api-ops":     g.Plugin(names.Ops, nil, map[string]any{"ledger": "ledger", "pool": "pool", "network": "network", "height": "protocol", "metrics": "metrics", "storage": []string{"backend"}}),
-		"api":         g.Plugin(names.HTTP, map[string]any{"listen": ep.API}, map[string]any{"query": "api-query", "network": "network", "modules": []string{"api-model"}, "observer": "metrics"}),
-		"node":        g.Plugin(names.Node, map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": []string{"network", "router", "api"}, "workers": []string{"api"}}),
+	}
+	parts := NodeParts{Layout: plan.layout(id), Workers: []string{"api"}}
+	neighbors := full || len(mf.Neighbors(id)) != 0
+	if full {
+		parts.Topology = "topology"
+	}
+	if neighbors {
+		parts.References = "neighbors"
 	}
 	if names.Placeholder != "" {
 		p["placeholder"] = g.Plugin(names.Placeholder, nil, m("protocol", "protocol", "ledger", "ledger", "executor", "executor", "importer", "importer", "rule", "rule"))
-		node := p["node"].(map[string]any)["deps"].(map[string]any)
-		node["workers"] = append(node["workers"].([]string), g.Name("placeholder"))
+		parts.Workers = append(parts.Workers, "placeholder")
 	}
-	if err := g.profile.ConfigureChain(g, p, mf, s, member, dir); err != nil {
+	if err := g.profile.ConfigureChain(g, p, &parts, mf, s, member, dir); err != nil {
 		return nil, err
 	}
+	resources := []string{}
+	modules := []string{"api-model"}
+	if root {
+		resources = append(resources, "expander", "ledger")
+	}
+	if neighbors {
+		if err := g.neighborGraph(p, plan, id, dir, local, parts.Layout); err != nil {
+			return nil, err
+		}
+		resources = append(resources, "neighbors")
+		modules = append(modules, "api-neighbor")
+		parts.Workers = append(parts.Workers, "neighbors")
+	}
+	if root {
+		modules = append(modules, "expander")
+		parts.Workers = append(parts.Workers, "expander")
+	}
+	resources = append(resources, parts.Bindings...)
+	resources = append(resources, "network", "router")
+	resources = append(resources, parts.Recovery...)
+	resources = append(resources, "api")
+	consensus := m("protocol", "protocol", "ledger", "ledger", "builder", "builder", "importer", "importer", "replication", "replication")
+	if parts.Producer != "" {
+		consensus["producer"] = parts.Producer
+		if full {
+			consensus["guard"] = "neighbor-hub"
+		}
+	}
+	var query any
+	if parts.MaxTransactionBytes > 0 {
+		query = map[string]any{"maxTransactionBytes": parts.MaxTransactionBytes}
+	}
+	api := map[string]any{"listen": ep.API}
+	if parts.MaxRequestBytes > 0 {
+		api["maxRequestBytes"] = parts.MaxRequestBytes
+	}
+	p["consensus"] = g.Plugin(names.Consensus, map[string]any{"interval": pol.ConsensusTick}, consensus)
+	p["api-query"] = g.Plugin(names.Query, query, m("protocol", "protocol", "ledger", "ledger", "pool", "pool"))
+	p["api"] = g.Plugin(names.HTTP, api, map[string]any{"query": "api-query", "network": "network", "modules": modules, "observer": "metrics"})
+	p["node"] = g.Plugin(names.Node, map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": resources, "workers": parts.Workers})
 	return p, nil
 }
 
@@ -355,42 +404,29 @@ func (g GraphScope) shardGraph(mf *Manifest, id uint64, member string, dir strin
 // read-only /v1/shards/{id}/... routes. Every shard binds its layout; a shard
 // without registered neighbors (a root-only platform) needs no neighbor
 // service until a child is registered.
-func (g GraphScope) neighborGraph(p map[string]any, plan *PlatformPlan, id uint64, dir string, endpoints, trusted map[uint64][]string, local bool) error {
+func (g GraphScope) neighborGraph(p map[string]any, plan *PlatformPlan, id uint64, dir string, remote *Node, self *shardcap.Layout) error {
+	local := remote == nil
 	mf := plan.mf
 	names := g.profile.Plugins
-	self := plan.layout(id)
-	proto, _ := p["protocol"].(map[string]any)
-	config, _ := proto["config"].(map[string]any)
-	protocolDeps, _ := proto["deps"].(map[string]string)
-	if config == nil || protocolDeps == nil {
-		return fmt.Errorf("shard %d: profile must supply protocol config and dependencies", id)
-	}
-	config["shard"] = self
-	// Full verification follows the adopted topology: a shard without
-	// neighbors yet still assembles the service its future children join.
-	if len(mf.Neighbors(id)) == 0 && !local {
-		return nil
-	}
 	var shards []map[string]any
 	urls, trust := map[string][]string{}, map[string][]string{}
 	for _, nb := range mf.Neighbors(id) {
 		switch {
 		case local:
-		case len(endpoints[nb]) == 0:
+		case len(remote.Neighbors[nb]) == 0:
 			return fmt.Errorf("shard %d: no API endpoints for neighbor shard %d", id, nb)
-		case len(trusted[nb]) == 0:
+		case len(remote.Trusted[nb]) == 0:
 			return fmt.Errorf("shard %d: local verification needs trusted full nodes for neighbor shard %d", id, nb)
 		default:
-			urls[fmt.Sprint(nb)], trust[fmt.Sprint(nb)] = endpoints[nb], trusted[nb]
+			urls[fmt.Sprint(nb)], trust[fmt.Sprint(nb)] = remote.Neighbors[nb], remote.Trusted[nb]
 		}
 		raw := bytes.Clone(plan.genesis[nb].Neighbor)
 		ns, _ := mf.Shard(nb)
 		shards = append(shards, map[string]any{"layout": plan.layout(nb), "members": ns.Validators(), "genesis": raw, "placeholderBlocks": names.Placeholder != ""})
 	}
-	protocolDeps["references"] = g.Name("neighbors")
+
 	vcfg, vdeps := map[string]any{"genesisTime": mf.GenesisTime, "slotSeconds": mf.SlotSeconds, "shards": shards}, m("verifier", "verifier")
 	if local {
-		protocolDeps["topology"] = "topology"
 		vcfg["self"], vdeps["topology"] = self, "topology"
 	}
 	if shards == nil {
@@ -401,10 +437,7 @@ func (g GraphScope) neighborGraph(p map[string]any, plan *PlatformPlan, id uint6
 	cfg := map[string]any{"layout": self, "endpoints": urls}
 	deps := map[string]any{"verifier": "neighbor-verifier", "backend": "neighbor-backend"}
 	if local {
-		p["ledger"].(map[string]any)["deps"].(map[string]string)["group"] = "neighbor-hub"
-		if deps := p["consensus"].(map[string]any)["deps"].(map[string]string); deps["producer"] != "" {
-			deps["guard"] = "neighbor-hub"
-		}
+
 		deps["hub"], deps["topology"] = "neighbor-hub", "topology"
 	} else {
 		cfg["trusted"] = trust
@@ -416,11 +449,6 @@ func (g GraphScope) neighborGraph(p map[string]any, plan *PlatformPlan, id uint6
 		srv["hub"] = "neighbor-hub"
 	}
 	p["api-neighbor"] = g.Plugin(names.NeighborAPI, map[string]any{"shard": id}, srv)
-	api := p["api"].(map[string]any)["deps"].(map[string]any)
-	api["modules"] = append(api["modules"].([]string), g.Name("api-neighbor"))
-	node := p["node"].(map[string]any)["deps"].(map[string]any)
-	node["resources"] = append([]string{g.Name("neighbors")}, node["resources"].([]string)...)
-	node["workers"] = append(node["workers"].([]string), g.Name("neighbors"))
 	return nil
 }
 

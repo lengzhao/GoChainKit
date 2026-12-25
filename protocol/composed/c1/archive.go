@@ -10,17 +10,12 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
 
-// DecisionArchive is optional for peers that only serve their live batch.
-type DecisionArchive interface {
-	DecisionAt(context.Context, uint64) (chain.Decision, error)
-}
-
 // Never serve a tentative fork as an archived decision. The requester
 // independently verifies the proof and executes the entire segment.
 func (r *Reactor) serveArchive(ctx context.Context, q query) ([]byte, error) {
 	l := r.deps.Ledger
-	archive, ok := l.(DecisionArchive)
-	if !ok || q.Offset != 0 || !isCheckpoint(q.H, r.batch.Checkpoint().dynamic()) || q.H > r.batch.Checkpoint().F || q.Block != "" && len(q.Block) != sha256.Size {
+	archive, ok := l.(chain.DecisionArchive)
+	if !ok || q.Offset != 0 || !r.batch.journal.committee.schedule.isCheckpoint(q.H) || q.H > r.batch.Checkpoint().F || q.Block != "" && len(q.Block) != sha256.Size {
 		return nil, core.ErrConflict
 	}
 	r.reads.RLock()
@@ -44,10 +39,7 @@ func (r *Reactor) serveArchive(ctx context.Context, q query) ([]byte, error) {
 	if err != nil {
 		return nil, required(err)
 	}
-	rules, ok := r.deps.Protocol.DecisionVerifier().(batchRules)
-	if !ok {
-		return nil, required(core.ErrConflict)
-	}
+	rules := r.batch.rules
 	c, err := rules.CommitteeAt(composed.WithHistory(ctx, l), parent)
 	if err != nil {
 		return nil, required(err)
@@ -82,7 +74,7 @@ func (r *Reactor) serveArchive(ctx context.Context, q query) ([]byte, error) {
 	if err != nil {
 		return nil, required(err)
 	}
-	raw, err := r.deps.Protocol.EncodeBlock(b)
+	raw, err := r.batch.deps.Protocol.EncodeBlock(b)
 	if err != nil {
 		return nil, required(err)
 	}

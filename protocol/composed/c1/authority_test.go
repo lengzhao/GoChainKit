@@ -116,12 +116,12 @@ func TestHandoffAuthorityReads(t *testing.T) {
 	p := x.batch.Checkpoint()
 	x.advance(287)
 	l := &rosterView{KVStore: x.ledger, anchor: p.Anchor, key: shard.MembersKey, err: errors.Join(core.ErrNotFound, ioErr)}
-	r := &Reactor{batch: x.batch, deps: ReactorDeps{Ledger: l, Protocol: x.deps.Protocol}}
+	r := &Reactor{batch: x.batch, deps: exchangeDeps{Ledger: l}}
 	r.inbound, r.failInbound = context.WithCancelCause(ctx)
 	defer r.failInbound(nil)
 	anchor, err := x.ledger.Block(ctx, p.Anchor)
 	must(t, err)
-	c, err := x.deps.Protocol.DecisionVerifier().(batchRules).CommitteeAt(composed.WithHistory(ctx, x.ledger), anchor)
+	c, err := x.deps.Protocol.DecisionVerifier().(BatchRules).CommitteeAt(composed.WithHistory(ctx, x.ledger), anchor)
 	must(t, err)
 	raw, err := r.serveArchive(ctx, query{H: p.H, Instance: c.id})
 	if raw != nil || !errors.Is(err, ioErr) || !errors.Is(context.Cause(r.inbound), ioErr) {
@@ -138,8 +138,7 @@ type authorityProtocol struct {
 func (p authorityProtocol) DecisionVerifier() chain.DecisionVerifier { return p.verifier }
 
 type narrowAuthority struct {
-	chain.DecisionVerifier
-	batchRules
+	BatchRules
 }
 type authorityAt interface {
 	VerifyDecisionAt(context.Context, core.LedgerReader, core.Block, chain.Decision) error
@@ -179,7 +178,7 @@ func TestHandoffAuthorityWrapper(t *testing.T) {
 		reject(t, v.VerifySegment(pin, x.ledger, wrong))
 	})
 	must(t, x.ledger.Stop(ctx))
-	narrow := narrowAuthority{v, v.(batchRules)}
+	narrow := narrowAuthority{v.(BatchRules)}
 	open := func(v chain.DecisionVerifier) (*storage.KVStore, error) {
 		return storage.NewKV(x.config, storage.KVDeps{Protocol: authorityProtocol{x.protocols[0], v}, Backend: x.chainDB})
 	}

@@ -4,6 +4,7 @@ import (
 	"github.com/lengzhao/GoChainKit/cmd/gochainkit-shard-test/checks"
 	"github.com/lengzhao/GoChainKit/cmd/gochainkit-shard-test/loadtest"
 	"github.com/lengzhao/GoChainKit/cmd/gochainkit-shard/command"
+	_ "github.com/lengzhao/GoChainKit/shard/accountc1"
 	_ "github.com/lengzhao/GoChainKit/shard/accountpoa"
 )
 

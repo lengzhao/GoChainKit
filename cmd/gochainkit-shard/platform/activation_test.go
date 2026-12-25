@@ -44,7 +44,8 @@ import (
 	_ "github.com/lengzhao/GoChainKit/replication"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 	"github.com/lengzhao/GoChainKit/shard"
-	"github.com/lengzhao/GoChainKit/shard/accountpoa"
+	shardaccount "github.com/lengzhao/GoChainKit/shard/account"
+	_ "github.com/lengzhao/GoChainKit/shard/accountpoa"
 	"github.com/lengzhao/GoChainKit/storage/backend"
 	"github.com/lengzhao/GoChainKit/tests/modeltest"
 	"github.com/lengzhao/pluginkit/build"
@@ -267,7 +268,7 @@ func TestDynamicTopologyConsumers(t *testing.T) {
 
 	// Protocol of shard 3 under the topology.
 	s3, _ := f.mf.Shard(3)
-	engine, e := account.New(account.Config{Network: f.mf.Network(3), Allocations: s3.AssetAllocations(), Signatures: &gcked.Verifier{}, Shard: accountpoa.ChainConfig(f.mf, 3), Fees: accountpoa.ModelFees(s3)})
+	engine, e := account.New(account.Config{Network: f.mf.Network(3), Allocations: s3.AssetAllocations(), Signatures: &gcked.Verifier{}, Shard: shardaccount.Assembly{}.ChainConfig(f.mf, 3), Fees: shardaccount.ModelFees(s3)})
 	if e != nil {
 		t.Fatal(e)
 	}

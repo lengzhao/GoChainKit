@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
-	"github.com/lengzhao/GoChainKit/cap/startup"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -41,7 +40,7 @@ func (g *group) Run(ctx context.Context) (out error) {
 		}
 	}
 	if count > 0 {
-		run = startup.WithGroup(run, count)
+		run = withBarrier(run, count)
 	}
 	results := make(chan error, len(g.nodes))
 	for _, n := range g.nodes {

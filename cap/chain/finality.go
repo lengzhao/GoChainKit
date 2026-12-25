@@ -31,3 +31,20 @@ type DecisionLedger interface {
 	PublishDecision(context.Context, Decision) (BranchChange, error)
 	AcknowledgeDecision(context.Context, Point) error
 }
+
+// CandidateVerifier checks a branch without admitting it to fork choice.
+type CandidateVerifier interface {
+	VerifyCandidate(context.Context, Point, []core.Block) error
+
+	CheckCandidateSpace(context.Context, int) error
+}
+
+// DecisionPreparer stages a decided branch under local admission limits.
+type DecisionPreparer interface {
+	PrepareDecision(context.Context, Decision, []core.Block) error
+}
+
+// DecisionArchive reads installed decisions by checkpoint height.
+type DecisionArchive interface {
+	DecisionAt(context.Context, uint64) (Decision, error)
+}

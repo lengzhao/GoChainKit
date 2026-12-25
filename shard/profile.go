@@ -9,15 +9,38 @@ import (
 	"github.com/lengzhao/pluginkit/build"
 )
 
-const C1Profile = "account-c1"
-
 const DefaultProfile = "account-poa"
+
+// ManifestRules describes the data needed to validate and extend a platform.
+// Its zero value is the original, inherited-membership manifest format.
+type ManifestRules struct {
+	// Defaults precedes generic defaults. Validate runs after basic manifest checks.
+	Defaults      func(*Manifest)
+	Validate      func(*Manifest) error
+	Registrations RegistrationPolicy
+}
+
+// Reading a default manifest does not require a node or a registered graph.
+// Planning always resolves the complete profile, including the default one.
+func (m *Manifest) manifestRules() (ManifestRules, error) {
+	if m != nil && (m.Profile == "" || m.Profile == DefaultProfile) {
+		return ManifestRules{}, nil
+	}
+	p, err := resolveProfile(m)
+	if err != nil {
+		return ManifestRules{}, err
+	}
+	return p.ManifestRules, nil
+}
 
 // Profile plugins are pure constructors. The returned configuration is shared
 // by concurrent graph renders. Only OpenGenesis may acquire resources.
 type Profile struct {
-	OpenGenesis    func(*Manifest) (GenesisBuilder, func(), error)
-	ConfigureChain func(GraphScope, map[string]any, *Manifest, *Shard, string, string) error
+	ManifestRules
+	// HubConfig validates the requested verification mode and supplies fresh hub settings.
+	HubConfig      func(verify string) (any, error)
+	OpenGenesis    func(*Profile, *Manifest) (GenesisBuilder, func(), error)
+	ConfigureChain func(GraphScope, map[string]any, *NodeParts, *Manifest, *Shard, string, string) error
 	Policy         func(*Manifest) NodePolicy
 	Plugins        NodePlugins
 }
@@ -37,6 +60,7 @@ type GenesisBuilder func(*Shard, *shardcap.Layout) (Genesis, error)
 // must accept that role's configuration and dependency contracts.
 type NodePlugins struct {
 	Hub              string
+	AttachedHub      string
 	Topology         string
 	Registry         string
 	Expander         string
@@ -87,7 +111,7 @@ type NodePolicy struct {
 }
 
 func (p *Profile) openGenesis(mf *Manifest) (GenesisBuilder, func(), error) {
-	buildGenesis, done, err := p.OpenGenesis(mf)
+	buildGenesis, done, err := p.OpenGenesis(p, mf)
 	if err != nil {
 		return nil, nil, err
 	}

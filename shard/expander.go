@@ -51,6 +51,7 @@ type ExpansionTopology interface {
 	Advance(context.Context, []shardcap.Registration, uint64) ([]uint64, error)
 	Horizon() uint64
 	Manifest() *Manifest
+	RegistrationOrder() RegistrationOrder
 	Registrations() []shardcap.Registration
 	Checkpoint() Checkpoint
 	NestedGraph(uint64, string, Endpoint, string) (map[string]any, error)
@@ -190,7 +191,7 @@ func (x *Expander) Start(ctx context.Context) error {
 // linked ledgers join. The topology file alone cannot authorize a restart.
 func (x *Expander) PreReady() error {
 	cp := x.d.Topology.Checkpoint()
-	if cp.Manifest.Profile != C1Profile {
+	if x.d.Topology.RegistrationOrder() != RootExecution {
 		return nil
 	}
 	final, id, err := x.rootFinal(x.startup)
@@ -274,11 +275,12 @@ func (x *Expander) Observe(ctx context.Context, final uint64, id core.ID) ([]uin
 func (x *Expander) resolve(ctx context.Context, regs []shardcap.Registration, final uint64) ([]uint64, error) {
 	mf := x.d.Topology.Manifest()
 	k := mf.Delay()
+	order := x.d.Topology.RegistrationOrder()
 	for i, r := range regs {
-		if (mf.Profile == C1Profile) != (r.Sequence != 0) {
-			return nil, fmt.Errorf("registry version mismatch for shard %d", r.ID)
+		if err := order.checkVersion(r); err != nil {
+			return nil, err
 		}
-		if r.Sequence != 0 {
+		if order == RootExecution {
 			source, ok := x.d.Hub.(shardcap.FinalizedRosterReader)
 			if !ok {
 				return nil, fmt.Errorf("missing finalized parent roster reader")
@@ -295,7 +297,7 @@ func (x *Expander) resolve(ctx context.Context, regs []shardcap.Registration, fi
 			if err != nil {
 				continue
 			}
-			if k != 60 || r.Activation < k || r.Activation-k < parent.Activation {
+			if k == 0 || r.Activation < k || r.Activation-k < parent.Activation {
 				return nil, core.ErrConflict
 			}
 			id, roster, err := source.FinalizedRoster(ctx, parent.ID, r.Activation-k-parent.Activation)

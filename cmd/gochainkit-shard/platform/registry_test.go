@@ -19,7 +19,8 @@ import (
 	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/shard"
-	"github.com/lengzhao/GoChainKit/shard/accountpoa"
+	shardaccount "github.com/lengzhao/GoChainKit/shard/account"
+	_ "github.com/lengzhao/GoChainKit/shard/accountpoa"
 	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
@@ -72,7 +73,7 @@ func (f *growFixture) engine(mf *shard.Manifest, id uint64) *account.Engine {
 	if e != nil {
 		f.t.Fatal(e)
 	}
-	en, e := account.New(account.Config{Network: mf.Network(id), Allocations: s.AssetAllocations(), Signatures: gcked.Verifier{}, Shard: accountpoa.ChainConfig(mf, id), Fees: accountpoa.ModelFees(s)})
+	en, e := account.New(account.Config{Network: mf.Network(id), Allocations: s.AssetAllocations(), Signatures: gcked.Verifier{}, Shard: shardaccount.Assembly{}.ChainConfig(mf, id), Fees: shardaccount.ModelFees(s)})
 	if e != nil {
 		f.t.Fatal(e)
 	}
@@ -153,7 +154,7 @@ func TestRootCreatesShardWithoutChangingIdentities(t *testing.T) {
 
 func checkGrowth(t *testing.T, governed bool) {
 	f := newGrowFixture(t, governed)
-	rootCfg := accountpoa.ChainConfig(f.mf, 1)
+	rootCfg := (shardaccount.Assembly{}).ChainConfig(f.mf, 1)
 	if rootCfg.Management == nil || (rootCfg.Election != nil) != governed {
 		t.Fatal("root lost management or election configuration")
 	}

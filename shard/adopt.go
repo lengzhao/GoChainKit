@@ -3,9 +3,7 @@ package shard
 import (
 	"bytes"
 	"cmp"
-	"crypto/sha256"
 	"fmt"
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"slices"
 
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
@@ -25,19 +23,26 @@ func Adopt(mf *Manifest, regs []shardcap.Registration) (*Manifest, error) {
 // root from genesis). It is an error only once the horizon reaches its
 // activation slot, because a registration activating there would be final.
 func AdoptThrough(mf *Manifest, regs []shardcap.Registration, horizon uint64) (*Manifest, error) {
+	rules, err := mf.manifestRules()
+	if err != nil {
+		return nil, err
+	}
+	if err = rules.Registrations.validate(regs); err != nil {
+		return nil, err
+	}
+	return rules.adopt(mf, regs, horizon)
+}
+
+// adopt consumes a structurally checked registry. Evidence is local and
+// must still be bounded by the visibility horizon at each entry point.
+func (rules ManifestRules) adopt(mf *Manifest, regs []shardcap.Registration, horizon uint64) (*Manifest, error) {
 	out := mf
-	if slices.ContainsFunc(regs, func(r shardcap.Registration) bool { return r.Sequence != 0 }) {
-		seen := map[uint64]bool{}
-		for i, r := range regs {
-			if r.Sequence != uint64(i+1) || seen[r.ID] || r.ID < 2 || r.Parent != r.ID>>1 || len(r.Members) > 0 || i > 0 && r.Slot < regs[i-1].Slot {
-				return nil, fmt.Errorf("invalid C1 registration at %d", i)
-			}
-			seen[r.ID] = true
+	if rules.Registrations.Order == RootExecution {
+		for _, r := range regs {
 			if r.Activation > horizon && (len(r.ParentBlock) > 0 || len(r.AnchorRoster) > 0) {
 				return nil, fmt.Errorf("premature authority for shard %d", r.ID)
 			}
 		}
-
 		regs = slices.Clone(regs)
 		slices.SortStableFunc(regs, func(a, b shardcap.Registration) int { return cmp.Compare(a.Activation, b.Activation) })
 	}
@@ -50,35 +55,15 @@ func AdoptThrough(mf *Manifest, regs []shardcap.Registration, horizon uint64) (*
 				continue
 			}
 		}
-		if len(r.Members) != 0 {
-			return nil, fmt.Errorf("shard %d cannot override inherited members", r.ID)
-		}
 		parent, err := out.Shard(r.ID >> 1)
 		if err != nil {
 			return nil, err
 		}
-		if r.Sequence != 0 && !parent.Initial() && (r.Activation < parent.Activation || r.Activation-parent.Activation < 180) {
-			return nil, fmt.Errorf("parent startup incomplete for shard %d", r.ID)
-		}
-		if r.Sequence == 0 {
-			s.Members = append([]Member(nil), parent.Members...)
-		} else {
-			ms, tail, err := shardcap.ReadCommittee(r.AnchorRoster)
-			if err != nil || len(tail) != 0 || len(ms) != 21 || len(r.ParentBlock) != 32 || r.Parent != parent.ID {
-				return nil, fmt.Errorf("invalid startup authority for shard %d", r.ID)
-			}
-			for _, v := range ms {
-				s.Members = append(s.Members, Member{ID: string(v.ID), Key: Key{Algorithm: v.Key.Algorithm, Bytes: v.Key.Bytes}})
-			}
-			raw, err := wirecodec.Marshal(r)
-			if err != nil {
-				return nil, err
-			}
-			digest := sha256.Sum256(append([]byte("c1/r2/registration/"), raw...))
-			s.Authorization = digest[:]
+		if err := rules.Registrations.derive(mf, parent, r, &s); err != nil {
+			return nil, err
 		}
 		var e error
-		if out, e = out.Register(s); e != nil {
+		if out, e = rules.register(out, s); e != nil {
 			return nil, e
 		}
 	}
