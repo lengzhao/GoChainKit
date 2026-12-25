@@ -1,0 +1,24 @@
+name: gck18-49262f
+services:
+  c1:
+    build: ./runtime
+    init: true
+    stop_grace_period: 60s
+    ports:
+      - "127.0.0.1:18725:28725"
+      - "127.0.0.1:31900:31901"
+    volumes:
+      - chain:/native/data
+  explorer:
+    build: ./explorer
+    environment:
+      C1_GATEWAY: http://c1:31901
+    ports:
+      - "127.0.0.1:18727:8080"
+volumes:
+  chain: {}
+networks:
+  default:
+    ipam:
+      config:
+        - subnet: 172.29.254.32/28
