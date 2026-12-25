@@ -124,7 +124,7 @@ func read(ctx context.Context, id string) (block, error) {
 	b, err := decode(w)
 	if err == nil {
 		cache.Lock()
-		if cache.blocks == nil || len(cache.blocks) >= 1024 {
+		if cache.blocks == nil || len(cache.blocks) >= 8192 {
 			cache.blocks = map[string]block{}
 		}
 		cache.blocks[b.ID] = b
@@ -222,7 +222,11 @@ func load(ctx context.Context, kind, q string) page {
 	if kind == "height" && (height > b.Height || b.Height-height >= 512) {
 		return bad
 	}
-	for i := 0; i < 512; i++ {
+	limit := 512
+	if kind == "address" {
+		limit = 4096
+	}
+	for i := 0; i < limit; i++ {
 		p.Low = b.Height
 		if kind == "height" && b.Height == height {
 			return page{Title: "区块详情", Block: &b, Txs: b.Txs}
@@ -235,7 +239,7 @@ func load(ctx context.Context, kind, q string) page {
 				p.Txs = append(p.Txs, t)
 			}
 		}
-		if b.Height <= 1 || i == 511 {
+		if b.Height <= 1 || i == limit-1 {
 			break
 		}
 		b, e = read(ctx, b.Parent)

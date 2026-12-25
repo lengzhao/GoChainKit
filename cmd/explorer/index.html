@@ -22,7 +22,7 @@ section div{flex:1}b{display:block;font-size:23px}article{margin:9px 0}small,p,d
 {{if .Address}}<article>{{.Address}}<b>余额 {{.Balance}}　Nonce {{.Nonce}}</b></article><small>按地址查询。全零结果不能证明账户存在。</small>
 {{else}}<h2>近期区块</h2>
 {{range .Blocks}}<article><a href="/block/{{.ID}}">#{{.Height}}　<code>{{.ID}}</code></a>　{{len .Txs}} 笔</article>{{end}}{{end}}
-<h2>近期交易</h2><small>回查高度 {{.Low}} 至 {{.Head}}，最多 512 块。{{if .Partial}}读取中断，仅显示部分结果。{{end}}</small>
+<h2>近期交易</h2><small>回查高度 {{.Low}} 至 {{.Head}}，最多 {{if .Address}}4096{{else}}512{{end}} 块。{{if .Partial}}读取中断，仅显示部分结果。{{end}}</small>
 {{end}}
 {{if not .Tx}}{{if .Block}}<h2>区块交易</h2>{{end}}
 {{range .Txs}}<article>#{{.Height}}　<a href="/tx/{{.ID}}"><code>{{.ID}}</code></a>　金额 {{.Amount}}</article>{{else}}<p>范围内没有匹配交易</p>{{end}}{{end}}
