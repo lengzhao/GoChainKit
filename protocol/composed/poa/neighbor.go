@@ -28,6 +28,8 @@ type NeighborShard struct {
 	Genesis []byte `json:"genesis"`
 	// PlaceholderBlocks matches the neighbor's poa.Config.PlaceholderBlocks.
 	PlaceholderBlocks bool `json:"placeholderBlocks,omitempty"`
+	// FixedMembers uses the static PoA roster, with no announcements.
+	FixedMembers bool `json:"fixedMembers,omitempty"`
 }
 
 // NeighborVerifierConfig carries the platform-wide PoA rule parameters;
@@ -54,6 +56,7 @@ type neighborShard struct {
 	topo    shardcap.TopologyReader
 	genesis composed.Envelope
 	members []valcap.Member // genesis set
+	fixed   bool
 	head    shardcap.NeighborHeader
 	rule    *Rules
 }
@@ -175,9 +178,19 @@ func (v *NeighborVerifier) add(s NeighborShard) error {
 	if e != nil || g.Header.Height != 0 || g.ID() != s.Layout.Genesis(id) {
 		return fmt.Errorf("neighbor verifier: shard %d genesis does not match its layout", id)
 	}
-	// The neighbor's set follows its header chain: every check runs
-	// under the set its parent header carries (WithSet).
-	members, e := NewGoverned(GovernedConfig{Members: s.Members})
+	// Static members are committed by genesis. Only governed neighbors
+	// can announce a different set in a subsequent header.
+	var members valcap.Provider
+	if s.FixedMembers {
+		members, e = NewMembers(MembersConfig{Members: s.Members})
+	} else {
+		var governed *Governed
+		governed, e = NewGoverned(GovernedConfig{Members: s.Members})
+		if e == nil {
+			governed.headerOnly = true
+			members = governed
+		}
+	}
 	if e != nil {
 		return e
 	}
@@ -207,7 +220,18 @@ func (v *NeighborVerifier) add(s NeighborShard) error {
 	if e != nil {
 		return e
 	}
-	n := &neighborShard{layout: s.Layout, topo: v.topo, genesis: g, members: clone(s.Members), rule: rule}
+	if s.FixedMembers {
+		header := g.Header
+		header.Timestamp = c.GenesisTime + int64(off)
+		expected, err := rule.Genesis(header)
+		if err != nil {
+			return err
+		}
+		if !bytes.Equal(expected, g.Header.Consensus) {
+			return fmt.Errorf("neighbor %d static roster differs from genesis", id)
+		}
+	}
+	n := &neighborShard{fixed: s.FixedMembers, layout: s.Layout, topo: v.topo, genesis: g, members: clone(s.Members), rule: rule}
 	if n.head, e = n.header(g, s.Genesis, shardcap.NeighborHeader{}, n.members); e != nil {
 		return e
 	}
@@ -241,9 +265,11 @@ func (n *neighborShard) header(env composed.Envelope, raw []byte, parent shardca
 	}
 	h := shardcap.NeighborHeader{
 		Shard: n.layout.Shard, ID: env.ID(), Parent: core.ID(string(env.Header.Parent)), Height: env.Header.Height, Placeholder: placeholder,
-		Members: shardcap.AppendMembers(nil, set),
-		Score:   shardcap.NeighborScore{View: env.Header.View, Height: env.Header.Height, Signed: signed},
-		Live:    map[uint64]bool{}, Refs: map[uint64]core.ID{}, Raw: bytes.Clone(raw),
+		Score: shardcap.NeighborScore{View: env.Header.View, Height: env.Header.Height, Signed: signed},
+		Live:  map[uint64]bool{}, Refs: map[uint64]core.ID{}, Raw: bytes.Clone(raw),
+	}
+	if !n.fixed {
+		h.Members = shardcap.AppendMembers(nil, set)
 	}
 	slot, err := n.layout.Slot(env.Header.Height)
 	if err != nil {
@@ -337,9 +363,12 @@ func (v *NeighborVerifier) Verify(ctx context.Context, shard uint64, raw []byte,
 // check it by executing the neighbor (governed.go), and local verification
 // trusts them (2026-12-16-architecture.md §1).
 func (n *neighborShard) set(parent shardcap.NeighborHeader, h composed.Header) ([]valcap.Member, error) {
+	if n.fixed {
+		return n.members, nil
+	}
 	set := n.members
 	if len(parent.Members) != 0 {
-		ms, rest, e := shardcap.ReadMembers(parent.Members)
+		ms, rest, e := shardcap.ReadCommittee(parent.Members)
 		if e != nil || len(rest) != 0 {
 			return nil, fmt.Errorf("parent header member set: %v", e)
 		}

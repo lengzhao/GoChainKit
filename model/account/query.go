@@ -39,11 +39,14 @@ func (e *Engine) QueryCall(ctx context.Context, s core.StateReader, env model.Ex
 		}
 		c := &execution.Context{Contract: call.Contract, Method: call.Method, GasLimit: call.GasLimit, Env: env, Store: snapshotStore{stateReader{s}}}
 		result, err := e.invoke(ctx, c, call.Args, &t, nil)
+		if err != nil {
+			return Receipt{}, err
+		}
 		r := result.Receipt
 		if r.Status == "" {
 			r.Status = StatusSuccess
 		}
-		return r, err
+		return r, nil
 	}
 	if e.contracts == nil || e.contracts.runtime == nil && !system.Reserved(call.Contract) {
 		return bad, nil

@@ -12,14 +12,27 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
-// MaxMembers bounds a governed member set.
+// MaxMembers bounds the original member encoding for legacy messages.
 const MaxMembers = 16
+
+// MaxCommitteeMembers is the limit for local elections, child snapshots and shard announcements.
+// The legacy member codec retains their own limit.
+const MaxCommitteeMembers = 21
 
 // CheckMembers validates an ordered member set: 1..MaxMembers members with
 // unique nonempty IDs and unique nonempty keys.
 func CheckMembers(ms []valcap.Member) error {
-	if len(ms) == 0 || len(ms) > MaxMembers {
-		return fmt.Errorf("member set needs 1..%d members", MaxMembers)
+	return checkMembers(ms, MaxMembers)
+}
+
+// CheckCommittee validates a roster for a governed shard.
+func CheckCommittee(ms []valcap.Member) error {
+	return checkMembers(ms, MaxCommitteeMembers)
+}
+
+func checkMembers(ms []valcap.Member, limit int) error {
+	if len(ms) == 0 || len(ms) > limit {
+		return fmt.Errorf("member set needs 1..%d members", limit)
 	}
 	ids, keys := map[core.ID]bool{}, map[string]bool{}
 	for _, m := range ms {
@@ -36,7 +49,7 @@ func CheckMembers(ms []valcap.Member) error {
 }
 
 // AppendMembers encodes ms as u8 count ‖ (u8 len ‖ id ‖ u8 len ‖ algorithm ‖
-// u8 len ‖ key)*. Callers validate with CheckMembers first.
+// u8 len ‖ key)*. Callers validate the roster for its destination first.
 func AppendMembers(out []byte, ms []valcap.Member) []byte {
 	out = append(out, byte(len(ms)))
 	for _, m := range ms {
@@ -49,6 +62,15 @@ func AppendMembers(out []byte, ms []valcap.Member) []byte {
 
 // ReadMembers decodes AppendMembers and returns the rest of data.
 func ReadMembers(data []byte) ([]valcap.Member, []byte, error) {
+	return readMembers(data, MaxMembers)
+}
+
+// ReadCommittee decodes a roster from local governance or a shard header.
+func ReadCommittee(data []byte) ([]valcap.Member, []byte, error) {
+	return readMembers(data, MaxCommitteeMembers)
+}
+
+func readMembers(data []byte, limit int) ([]valcap.Member, []byte, error) {
 	if len(data) == 0 {
 		return nil, nil, fmt.Errorf("member set truncated")
 	}
@@ -78,7 +100,7 @@ func ReadMembers(data []byte) ([]valcap.Member, []byte, error) {
 		}
 		out = append(out, valcap.Member{ID: core.ID(id), Key: signcap.PublicKey{Algorithm: string(alg), Bytes: key}})
 	}
-	if e := CheckMembers(out); e != nil {
+	if e := checkMembers(out, limit); e != nil {
 		return nil, nil, e
 	}
 	return out, data, nil
@@ -155,7 +177,7 @@ func ReadGoverned(ctx context.Context, get StateGetter) (Governed, error) {
 		if len(v) < 8 {
 			return g, fmt.Errorf("corrupt governed members")
 		}
-		ms, rest, e := ReadMembers(v[8:])
+		ms, rest, e := ReadCommittee(v[8:])
 		if e != nil || len(rest) != 0 {
 			return g, fmt.Errorf("corrupt governed members")
 		}
@@ -167,7 +189,7 @@ func ReadGoverned(ctx context.Context, get StateGetter) (Governed, error) {
 		if len(v) < 16 {
 			return g, fmt.Errorf("corrupt pending members")
 		}
-		ms, rest, e := ReadMembers(v[16:])
+		ms, rest, e := ReadCommittee(v[16:])
 		if e != nil || len(rest) != 0 {
 			return g, fmt.Errorf("corrupt pending members")
 		}

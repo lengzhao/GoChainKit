@@ -2,12 +2,12 @@ package storage
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -28,6 +28,15 @@ type linkedLedger struct {
 	chaincap.LinkedProtocol
 }
 
+// Reapply the protocol's dependency policy to persisted tips and promotions.
+// Join runs after each ledger has verified its own durable certificate chain.
+func (s linkedLedger) CheckReference(ctx context.Context, r chaincap.BranchReference) error {
+	if checker, ok := s.finality.(chaincap.ReferenceChecker); ok {
+		return checker.CheckReference(ctx, r)
+	}
+	return nil
+}
+
 func (s linkedLedger) PendingRewinds(ctx context.Context) ([]chaincap.Rewind, error) {
 	var intent rewindIntent
 	err := s.view(ctx, func(tx capstorage.Reader) error {
@@ -43,12 +52,12 @@ func (s linkedLedger) PendingRewinds(ctx context.Context) ([]chaincap.Rewind, er
 		}
 		return nil
 	})
-	if errors.Is(err, core.ErrNotFound) {
+	if replication.OnlyMissing(err) {
 		return nil, nil
 	}
 	return intent.Plan, err
 }
-func (s linkedLedger) update(ctx context.Context, fn func(capstorage.Writer) error) error {
+func (s *KVStore) update(ctx context.Context, fn func(capstorage.Writer) error) error {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.db == nil {
@@ -91,6 +100,9 @@ func (s linkedLedger) rewind(ctx context.Context, r chaincap.Rewind, apply bool)
 	if head == r.Target {
 		return nil
 	}
+	if err := s.view(ctx, s.checkSwitch); err != nil {
+		return err
+	}
 	plan, err := reorgPlan(v, head, r.Target)
 	if err != nil {
 		return err
@@ -114,7 +126,7 @@ func (s linkedLedger) Reconsider(ctx context.Context, id core.ID, publish chainc
 		return err
 	}
 	v := s.storedView(ctx)
-	if _, err = v.link(id); errors.Is(err, core.ErrNotFound) {
+	if _, err = v.link(id); replication.OnlyMissing(err) {
 		return nil
 	} else if err != nil {
 		return err
@@ -139,20 +151,10 @@ func (s linkedLedger) Reconsider(ctx context.Context, id core.ID, publish chainc
 // The records already exist. Update the same indices and intent as Import.
 func (s linkedLedger) switchStored(ctx context.Context, head core.ID, plan branchPlan, pending []chaincap.Rewind) error {
 	err := s.update(ctx, func(tx capstorage.Writer) error {
-		var actual core.ID
-		if err := get(tx, "meta", []byte("head"), &actual); err != nil {
+		if err := s.checkSwitch(tx); err != nil {
 			return err
 		}
-		if actual != head {
-			return core.ErrConflict
-		}
-		if err := putCanonicalHeights(tx, plan); err != nil {
-			return err
-		}
-		if err := putRewinds(tx, plan.Head, pending); err != nil {
-			return err
-		}
-		return applyCanonical(tx, plan)
+		return writeSwitch(tx, head, plan, pending)
 	})
 	s.sidesDirty.Store(true)
 	return err
@@ -162,4 +164,32 @@ func putRewinds(tx capstorage.Writer, head core.ID, plan []chaincap.Rewind) erro
 		return nil
 	}
 	return put(tx, "meta", rewindKey, rewindIntent{Head: head, Plan: plan})
+}
+
+func writeSwitch(tx capstorage.Writer, head core.ID, plan branchPlan, pending []chaincap.Rewind) error {
+	var actual core.ID
+	if err := get(tx, "meta", []byte("head"), &actual); err != nil {
+		return err
+	}
+	if actual != head {
+		return core.ErrConflict
+	}
+	if err := putCanonicalHeights(tx, plan); err != nil {
+		return err
+	}
+	if err := putRewinds(tx, plan.Head, pending); err != nil {
+		return err
+	}
+	return applyCanonical(tx, plan)
+}
+
+// ValidationRoster always reads through the ledger that verified this branch.
+func (s linkedLedger) ValidationRoster(ctx context.Context, shardID, height uint64, id core.ID) ([]byte, error) {
+	v, ok := s.finality.(interface {
+		ValidationRoster(context.Context, core.LedgerReader, uint64, uint64, core.ID) ([]byte, error)
+	})
+	if !ok {
+		return nil, fmt.Errorf("missing validation roster reader")
+	}
+	return v.ValidationRoster(ctx, s.KVStore, shardID, height, id)
 }

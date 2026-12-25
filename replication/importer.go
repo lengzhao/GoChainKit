@@ -210,7 +210,7 @@ func (p *branchImporter) precheckSeal(ctx context.Context, b core.Block) error {
 	}
 	pb, e := p.Ledger.Block(ctx, parent)
 	if e != nil {
-		if onlyExpected(e, func(e error) bool { return e == core.ErrNotFound }) {
+		if replicationcap.OnlyMissing(e) {
 			return e
 		}
 		return localService(e)
@@ -254,9 +254,13 @@ func rejectReason(e error) (string, bool) {
 func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.ExecutionResult, stored *bool) (returnErr error) {
 	// Every synced peer serves each new block, so most imports are duplicates.
 	// Stored blocks were fully validated; skip the seal check, re-execution and
-	// transaction signature checks for them. Read faults fall through to the
-	// normal path, which reports them.
-	if have, e := p.Ledger.Block(ctx, b.ID()); e == nil && have != nil && have.ID() == b.ID() {
+	// transaction signature checks for them. A failed probe may be the only
+	// read of this ID before import, so only a clean miss permits proceeding.
+	if have, e := p.Ledger.Block(ctx, b.ID()); e != nil {
+		if !replicationcap.OnlyMissing(e) {
+			return localService(e)
+		}
+	} else if have != nil && have.ID() == b.ID() {
 		return core.ErrAlreadyCommitted
 	}
 	if e := p.precheckSeal(ctx, b); e != nil {
@@ -286,7 +290,7 @@ func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.
 	}
 	pb, e := p.Ledger.Block(ctx, parent)
 	if e != nil {
-		if onlyExpected(e, func(e error) bool { return e == core.ErrNotFound }) {
+		if replicationcap.OnlyMissing(e) {
 			return e
 		}
 		return localService(e)
@@ -371,6 +375,37 @@ func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.
 	if change.OldHead == change.NewHead {
 		return p.requeue(ctx, []core.Block{b}, nil)
 	}
+	return p.updatePool(ctx, change)
+}
+
+// InstallDecision serializes the durable switch and pool reconciliation with
+// ordinary imports. Missing acknowledgement is replayable on the same proof.
+func (p *branchImporter) InstallDecision(ctx context.Context, d chaincap.Decision) error {
+	ledger, ok := p.Ledger.(chaincap.DecisionLedger)
+	if !ok {
+		return errors.New("ledger lacks independent finality")
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	change, err := ledger.PublishDecision(ctx, d)
+	if err != nil {
+		return err
+	}
+	if change.OldHead == change.NewHead {
+		return nil
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err = p.updatePool(cleanup, change); err == nil {
+		err = ledger.AcknowledgeDecision(cleanup, d.To)
+	}
+	if err != nil {
+		return &core.CommittedError{BlockID: d.To.ID, Cause: err}
+	}
+	return nil
+}
+
+func (p *branchImporter) updatePool(ctx context.Context, change chaincap.BranchChange) error {
 	attached := map[core.ID]bool{}
 	var ids []core.ID
 	for _, block := range change.Attached {
@@ -383,7 +418,7 @@ func (p *branchImporter) importBlock(ctx context.Context, b core.Block, r *core.
 			ids = append(ids, tx.ID())
 		}
 	}
-	if e = p.Pool.Remove(ctx, ids); e != nil {
+	if e := p.Pool.Remove(ctx, ids); e != nil {
 		return e
 	}
 	return p.requeue(ctx, change.Detached, attached)
@@ -400,15 +435,37 @@ func (p *branchImporter) requeue(ctx context.Context, blocks []core.Block, attac
 		}
 		for _, tx := range txs {
 			_, confirmedErr := p.Ledger.Transaction(ctx, tx.ID())
-			if confirmedErr != nil && !onlyExpected(confirmedErr, func(e error) bool { return e == core.ErrNotFound }) {
+			if confirmedErr != nil && !replicationcap.OnlyMissing(confirmedErr) {
 				return confirmedErr
 			}
-			if !attached[tx.ID()] && errors.Is(confirmedErr, core.ErrNotFound) {
+			if !attached[tx.ID()] && confirmedErr != nil {
 				if e = p.Pool.Add(ctx, tx); e != nil && !onlyExpected(e, func(e error) bool { return e == core.ErrFull || e == core.ErrInvalidTransaction }) {
 					return e
 				}
 			}
 		}
 	}
+	return nil
+}
+
+// ReserveCandidate charges a peer for a complete uncommitted branch trial.
+// Charge before execution, including invalid attempts. No branch admission
+// or permission to write the ledger is granted by this method.
+func (p *branchImporter) ReserveCandidate(ctx context.Context, count int) error {
+	peer, ok := replicationcap.PeerFrom(ctx)
+	if !ok || count <= 0 {
+		return core.ErrConflict
+	}
+	if p.quota == nil {
+		return nil
+	}
+	q := p.quota
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	v := q.entry(peer)
+	if v == nil || count > q.limit-v.used {
+		return &chaincap.SideBranchError{Reason: chaincap.SidePeerQuota}
+	}
+	v.used += count
 	return nil
 }

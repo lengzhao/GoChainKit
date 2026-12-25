@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -26,16 +27,32 @@ type branchGroup struct {
 	anchors   map[uint64]map[uint64]core.ID // child genesis dependencies
 }
 type joinRound struct {
+	checks   map[uint64]func(context.Context) error
 	expected []uint64
 	done     chan struct{}
 	err      error
 }
 type recovering struct{}
-type recoveryChecks struct{ preferred []core.ID }
+type recoveryChecks struct {
+	authority func(context.Context) error
+	preferred []core.ID
+	head      func(context.Context) error
+}
 type publishing struct{}
 
 func (h *Hub) RecoveryContext(ctx context.Context) context.Context {
-	return context.WithValue(ctx, recovering{}, new(recoveryChecks))
+	return context.WithValue(chaincap.WithHeadCheckScheduler(ctx, h), recovering{}, new(recoveryChecks))
+}
+
+// DeferHeadCheck schedules local validation after all certificate chains
+// have been verified, before any linked change or successful Join.
+func (h *Hub) DeferHeadCheck(ctx context.Context, check func(context.Context) error) error {
+	checks, _ := ctx.Value(recovering{}).(*recoveryChecks)
+	if checks == nil || checks.head != nil || check == nil {
+		return core.ErrConflict
+	}
+	checks.head = check
+	return nil
 }
 
 // CheckPreferredSide rejects a preferred side unless its dependencies
@@ -100,9 +117,6 @@ func (h *Hub) ExpectShards(ids []uint64) func(error) {
 func (h *Hub) Join(ctx context.Context, l chaincap.LinkedLedger) (func(), error) {
 	h.writer.Lock()
 	id := l.BranchShard()
-	if h.ledgers == nil {
-		h.ledgers = map[uint64]chaincap.LinkedLedger{}
-	}
 	if h.ledgers[id] != nil || h.halted.Load() {
 		h.writer.Unlock()
 		return nil, fmt.Errorf("cannot join shard %d", id)
@@ -111,25 +125,65 @@ func (h *Hub) Join(ctx context.Context, l chaincap.LinkedLedger) (func(), error)
 		h.writer.Unlock()
 		return nil, err
 	}
+	// Writers hold both locks. Reference checks also run during publication,
+	// under writer, so they take only mu and release it before ledger I/O.
+	h.mu.Lock()
+	if h.ledgers == nil {
+		h.ledgers = map[uint64]chaincap.LinkedLedger{}
+	}
 	h.ledgers[id] = l
-	if checks, _ := ctx.Value(recovering{}).(*recoveryChecks); checks != nil && len(checks.preferred) > 0 {
+	count := len(h.shards)
+	h.mu.Unlock()
+	checks, _ := ctx.Value(recovering{}).(*recoveryChecks)
+	if checks != nil && len(checks.preferred) > 0 {
 		if h.preferred == nil {
 			h.preferred = make(map[uint64][]core.ID)
 		}
 		h.preferred[id] = checks.preferred
 	}
 	ctx = context.WithValue(ctx, recovering{}, nil)
-	leave := sync.OnceFunc(func() { h.writer.Lock(); delete(h.ledgers, id); delete(h.preferred, id); h.writer.Unlock() })
-	h.mu.RLock()
-	count := len(h.shards)
-	h.mu.RUnlock()
 	if h.startup == nil {
 		h.startup = &joinRound{done: make(chan struct{})}
 	}
 	round := h.startup
+	if checks != nil && (checks.head != nil || checks.authority != nil) {
+		if round.checks == nil {
+			round.checks = make(map[uint64]func(context.Context) error)
+		}
+		round.checks[id] = func(ctx context.Context) error {
+			if checks.authority != nil {
+				if err := checks.authority(ctx); err != nil {
+					return err
+				}
+			}
+			if checks.head != nil {
+				return checks.head(ctx)
+			}
+			return nil
+		}
+	}
+	leave := sync.OnceFunc(func() {
+		h.writer.Lock()
+		h.mu.Lock()
+		delete(h.ledgers, id)
+		h.mu.Unlock()
+		delete(h.preferred, id)
+		delete(round.checks, id)
+		h.writer.Unlock()
+	})
 	if round.err == nil && len(h.ledgers) >= count && !slices.ContainsFunc(round.expected, func(id uint64) bool { return h.ledgers[id] == nil }) {
 		h.gate.Lock()
-		round.err = h.recoverLinked(context.WithValue(ctx, publishing{}, h))
+		ctx = context.WithValue(ctx, publishing{}, h)
+		for _, id := range slices.Sorted(maps.Keys(round.checks)) {
+			if err := round.checks[id](ctx); err != nil {
+				round.err = fmt.Errorf("shard %d recovered head: %w", id, err)
+				break
+			}
+		}
+		round.checks = nil
+		if round.err == nil {
+			round.err = h.recoverLinked(ctx)
+		}
 		h.gate.Unlock()
 		h.startup = nil
 		close(round.done)
@@ -223,7 +277,7 @@ func (h *Hub) reselect(ctx context.Context) error {
 					changed = true
 					return nil
 				})
-				if errors.Is(err, chaincap.ErrDependency) && !errors.Is(err, core.ErrCommitUnknown) {
+				if onlyDependency(err) {
 					h.preferred[id] = append(h.preferred[id], candidate)
 					continue
 				}
@@ -389,10 +443,30 @@ func (h *Hub) plan(ctx context.Context, source uint64, detached []core.Block) ([
 	return plan, nil
 }
 
+func onlyDependency(err error) bool {
+	return replication.OnlyExpected(err, func(e error) bool { return e == chaincap.ErrDependency })
+}
+
 func (h *Hub) compatible(ctx context.Context, l chaincap.LinkedLedger, b core.Block, targets map[uint64]core.ID) (bool, error) {
 	refs, err := l.BranchReferences(b)
 	if err != nil {
 		return false, err
+	}
+	// As in protocol validation, a missing proof must not mask a conflict
+	// or local fault on another edge. Check all proofs before projection.
+	if checker, ok := l.(chaincap.ReferenceChecker); ok {
+		var waiting error
+		for _, ref := range refs {
+			if err := checker.CheckReference(ctx, ref); err != nil {
+				if !onlyDependency(err) {
+					return false, err
+				}
+				waiting = err
+			}
+		}
+		if waiting != nil {
+			return false, waiting
+		}
 	}
 	for _, ref := range refs {
 		peer := h.ledgers[ref.Shard]
@@ -403,21 +477,21 @@ func (h *Hub) compatible(ctx context.Context, l chaincap.LinkedLedger, b core.Bl
 		if head == "" {
 			head, err = peer.Head(ctx)
 			if err != nil {
-				return false, err
+				return false, localFailure(err)
 			}
 		}
 		top, err := peer.LedgerHeight(ctx, head)
 		if err != nil {
-			return false, err
+			return false, localFailure(err)
 		}
 		if ref.Height > top {
 			// Missing local history alone is never evidence for a rollback.
 			height, e := peer.LedgerHeight(ctx, ref.ID)
-			if errors.Is(e, core.ErrNotFound) {
+			if replication.OnlyMissing(e) {
 				return false, ErrUnavailable
 			}
 			if e != nil {
-				return false, e
+				return false, localFailure(e)
 			}
 			if height != ref.Height {
 				return false, core.ErrConflict
@@ -426,7 +500,7 @@ func (h *Hub) compatible(ctx context.Context, l chaincap.LinkedLedger, b core.Bl
 		}
 		got, err := peer.AncestorAt(ctx, head, ref.Height)
 		if err != nil {
-			return false, err
+			return false, localFailure(err)
 		}
 		if got != ref.ID {
 			return false, nil
@@ -532,5 +606,16 @@ func (h *Hub) checkAnchors(ctx context.Context, l chaincap.LinkedLedger, old cor
 		}
 		return fmt.Errorf("shard %d conflicts with child genesis at height %d: %w", l.BranchShard(), at, chaincap.ErrDependency)
 	}
+	return nil
+}
+
+// DeferAuthorityCheck runs after all local proof chains have been verified
+// and before any ledger can leave the recovery barrier.
+func (h *Hub) DeferAuthorityCheck(ctx context.Context, check func(context.Context) error) error {
+	checks, _ := ctx.Value(recovering{}).(*recoveryChecks)
+	if checks == nil || checks.authority != nil || check == nil {
+		return core.ErrConflict
+	}
+	checks.authority = check
 	return nil
 }

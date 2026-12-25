@@ -9,6 +9,8 @@ import (
 	"github.com/lengzhao/pluginkit/build"
 )
 
+const C1Profile = "account-c1"
+
 const DefaultProfile = "account-poa"
 
 // Profile plugins are pure constructors. The returned configuration is shared

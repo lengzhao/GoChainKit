@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/core"
@@ -34,10 +35,11 @@ type StateLedger interface {
 // h−1, or the genesis set while no change was accepted. Historical blocks
 // keep verifying with the set of their own parent's state.
 type Governed struct {
-	genesis []valcap.Member
-	gid     core.ID
-	id      core.ID
-	ledger  atomic.Pointer[StateLedger]
+	headerOnly bool // the neighbor verifier has no local execution state for this chain
+	genesis    []valcap.Member
+	gid        core.ID
+	id         core.ID
+	ledger     atomic.Pointer[StateLedger]
 
 	mu    sync.Mutex
 	cache map[core.ID]valcap.Set
@@ -45,7 +47,7 @@ type Governed struct {
 
 // NewGoverned builds the provider; Bind attaches the ledger.
 func NewGoverned(c GovernedConfig) (*Governed, error) {
-	if e := shardcap.CheckMembers(c.Members); e != nil {
+	if e := shardcap.CheckCommittee(c.Members); e != nil {
 		return nil, fmt.Errorf("governed validators: %w", e)
 	}
 	gid := shardcap.SetID(c.Members)
@@ -75,7 +77,7 @@ func (g *Governed) Bind(l StateLedger) error {
 
 type setKey struct{}
 
-// WithSet makes every provider consulted under ctx return s (anchored at the
+// WithSet supplies a header-only roster when no full local state view is in use (anchored at the
 // requested block): the neighbor verifier checks a neighbor header against
 // the set its header chain carries, without that neighbor's state.
 func WithSet(ctx context.Context, members []valcap.Member) context.Context {
@@ -99,6 +101,11 @@ func (g *Governed) Members(ctx context.Context, parent core.Block) (valcap.Set, 
 		return valcap.Set{}, fmt.Errorf("governed validators: parent required")
 	}
 	id := parent.ID()
+	// Header-only pins must never replace a full execution view, including
+	// the private reader used to reopen a finality ledger.
+	if _, full := composed.History(ctx).(StateLedger); full && !g.headerOnly {
+		return g.load(ctx, parent)
+	}
 	if s, ok := pinned(ctx, id); ok {
 		return s, nil
 	}
@@ -162,12 +169,18 @@ func (g *Governed) load(ctx context.Context, parent core.Block) (valcap.Set, err
 	}
 	gov, e := shardcap.ReadGoverned(ctx, func(ctx context.Context, k string) ([]byte, bool, error) {
 		v, e := st.Get(ctx, []byte(k))
-		if errors.Is(e, core.ErrNotFound) {
+		// An absent key selects a different authority. A joined storage
+		// fault must never be interpreted as that default.
+		if replication.OnlyMissing(e) {
 			return nil, false, nil
 		}
 		return v, e == nil, e
 	})
 	if e = errors.Join(e, st.Close()); e != nil {
+		var local *replication.LocalServiceError
+		if !core.PureCancellation(e) && !errors.As(e, &local) {
+			e = &replication.LocalServiceError{Cause: e}
+		}
 		return valcap.Set{}, e
 	}
 	_, ms := gov.At(env.Header.Height + 1)

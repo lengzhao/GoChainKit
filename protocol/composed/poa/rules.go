@@ -541,3 +541,6 @@ var _ composed.ViewRule = (*Rules)(nil)
 // AllowsSideBranchPruning declares that authority validation reads only the
 // parent envelope and never other historical blocks (cap/chain.SideBranchPruning).
 func (r *Rules) AllowsSideBranchPruning() bool { return true }
+
+// MembershipID binds a checkpoint committee to the production roster.
+func (r *Rules) MembershipID() core.ID { return r.deps.Members.Identity() }

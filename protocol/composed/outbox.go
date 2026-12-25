@@ -77,6 +77,19 @@ func (p *Protocol) draftLinks(ctx context.Context, parent *Header, height uint64
 		return NeighborRefs{}, e
 	}
 	var links NeighborRefs
+	if height > 2*l.Delay && l.Start(l.Shard) > 0 && p.decisions != nil {
+		reader, ok := p.choice.(shardcap.FinalizedRosterReader)
+		if !ok {
+			return links, fmt.Errorf("missing startup authority")
+		}
+		id, _, err := reader.FinalizedRoster(ctx, l.Shard, 2*l.Delay)
+		if err != nil {
+			return links, err
+		}
+		if height == 2*l.Delay+1 && (parent == nil || (Envelope{Header: *parent}).ID() != id) {
+			return links, core.ErrConflict
+		}
+	}
 	if height == 0 && slot != 0 && l.Edge(slot, shardcap.Parent).State != shardcap.Referencing {
 		return links, fmt.Errorf("genesis precedes parent history")
 	}
@@ -160,6 +173,11 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	// Draft, NextReady and execution share this path. Check before even a
+	// cache hit: a cached list does not attest to an installed decision.
+	if err := p.checkReferences(ctx, h); err != nil {
+		return nil, err
+	}
 	refs := h.NeighborRefs
 	cache := &p.inputs
 	cache.Lock()
@@ -168,7 +186,7 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 		prev.Layout.Platform == l.Platform && prev.Layout.Shard == l.Shard &&
 		prev.Layout.Delay == l.Delay && prev.Layout.PairMessages == l.PairMessages && prev.Layout.SameTopology(l)
 	cache.Unlock()
-	if hit {
+	if hit && !(p.decisions != nil && l.Start(l.Shard) > 0 && h.Height == 2*l.Delay) {
 		return copyInput(prev, l, h), nil
 	}
 	var lists [shardcap.Directions][]shardcap.Envelope
@@ -220,6 +238,19 @@ func (p *Protocol) shardBlock(ctx context.Context, h Header) (*shardcap.Block, e
 		}
 		if ph.ID != b.ParentRef || ph.Shard != parent || ph.Height != slot-l.Delay-l.Start(parent) || ph.Refs[l.Shard] != l.Genesis(l.Shard) || len(ph.Members) == 0 {
 			return nil, fmt.Errorf("invalid parent startup snapshot")
+		}
+		if p.decisions != nil {
+			reader, ok := p.choice.(shardcap.FinalizedRosterReader)
+			if !ok {
+				return nil, fmt.Errorf("missing startup authority")
+			}
+			id, ms, err := reader.FinalizedRoster(ctx, parent, ph.Height)
+			if err != nil {
+				return nil, err
+			}
+			if id != ph.ID || !bytes.Equal(ms, ph.Members) {
+				return nil, fmt.Errorf("startup roster differs from installed parent: %w", core.ErrConflict)
+			}
 		}
 		b.ParentSnapshot = bytes.Clone(ph.Members)
 	}

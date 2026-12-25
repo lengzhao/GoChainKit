@@ -252,15 +252,34 @@ type failingAddPool struct {
 
 func (p failingAddPool) Add(context.Context, core.Transaction) error { return p.failure }
 
-type parentLookupFault struct {
+type blockLookupFault struct {
 	chaincap.BranchLedger
+	id      core.ID
 	failure error
 }
 
-func (l parentLookupFault) Block(context.Context, core.ID) (core.Block, error) { return nil, l.failure }
+func (l blockLookupFault) Block(_ context.Context, id core.ID) (core.Block, error) {
+	if id == l.id {
+		return nil, l.failure
+	}
+	return nil, core.ErrNotFound
+}
+
+func TestImporterMixedDuplicateProbeIsLocal(t *testing.T) {
+	disk := errors.New("view close failed")
+	imp := &branchImporter{ImportDeps: ImportDeps{Rules: importRules{}, Ledger: blockLookupFault{
+		id: "candidate", failure: fmt.Errorf("read: %w", errors.Join(core.ErrNotFound, disk)),
+	}}}
+	err := imp.Import(t.Context(), powTestBlock("candidate"), nil)
+	var local *replicationcap.LocalServiceError
+	if !errors.As(err, &local) || !errors.Is(err, disk) || !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("failed duplicate probe lost: %v", err)
+	}
+}
+
 func TestImporterMixedMissingParentIsLocal(t *testing.T) {
 	failure := errors.New("disk read failed")
-	imp := &branchImporter{ImportDeps: ImportDeps{Rules: importRules{}, Ledger: parentLookupFault{failure: errors.Join(core.ErrNotFound, failure)}}}
+	imp := &branchImporter{ImportDeps: ImportDeps{Rules: importRules{}, Ledger: blockLookupFault{id: "parent", failure: errors.Join(core.ErrNotFound, failure)}}}
 	err := imp.Import(context.Background(), powTestBlock("candidate"), nil)
 	var local *replicationcap.LocalServiceError
 	if !errors.As(err, &local) || !errors.Is(err, failure) {

@@ -6,6 +6,12 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 )
 
+// ReferenceChecker verifies an exact dependency before using or restoring
+// a linked branch. A missing proof wraps ErrDependency.
+type ReferenceChecker interface {
+	CheckReference(context.Context, BranchReference) error
+}
+
 // BranchReference names an exact dependency. Height is relative to the
 // referenced ledger's genesis, even when the two activations differ.
 type BranchReference struct {
@@ -51,4 +57,24 @@ type BranchGroup interface {
 	BeginWrite() (func(), error)
 	BeginRead(context.Context) (func(), error)
 	Publish(context.Context, uint64, BranchChange, func([]Rewind) error) error
+}
+
+// HeadCheckScheduler lets a BranchGroup coordinate validation of recovered
+// decision heads after all members have verified their local certificates.
+// It is carried by RecoveryContext so wrappers need only forward BranchGroup.
+type HeadCheckScheduler interface {
+	DeferHeadCheck(context.Context, func(context.Context) error) error
+}
+
+type headCheckKey struct{}
+
+// WithHeadCheckScheduler binds the scheduler for a single recovery round.
+func WithHeadCheckScheduler(ctx context.Context, group HeadCheckScheduler) context.Context {
+	return context.WithValue(ctx, headCheckKey{}, group)
+}
+
+// HeadCheckSchedulerFrom returns nil for groups that validate immediately.
+func HeadCheckSchedulerFrom(ctx context.Context) HeadCheckScheduler {
+	group, _ := ctx.Value(headCheckKey{}).(HeadCheckScheduler)
+	return group
 }

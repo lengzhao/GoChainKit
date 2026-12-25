@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/cap/replication"
 )
 
 func TestSupervisorRetryAndStop(t *testing.T) {
@@ -69,5 +71,20 @@ func TestSupervisorShutdownError(t *testing.T) {
 	}
 	if !errors.Is(s.running[6].err, failure) {
 		t.Fatal("lost shutdown error")
+	}
+}
+
+func TestSupervisorLocalCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	fault := &replication.LocalServiceError{Cause: context.Canceled}
+	s := newSupervisor(Expand{P2P: "/ip4/127.0.0.1/tcp/8000", API: "127.0.0.1:9000"}, func(ctx context.Context, _ uint64, _ Endpoint, ready func(bool)) error {
+		ready(true)
+		cancel()
+		return errors.Join(ctx.Err(), fault)
+	})
+	s.ensure(ctx, 2, 0)
+	if err := s.wait(); !errors.Is(err, fault) || s.running[2].api != "" {
+		t.Fatalf("shutdown=%v api=%q", err, s.running[2].api)
 	}
 }

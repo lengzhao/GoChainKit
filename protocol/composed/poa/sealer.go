@@ -84,6 +84,24 @@ func NewSealer(c SealerConfig, d SealerDeps) (*Sealer, error) {
 	return s, nil
 }
 
+// EnsureSlot initializes the durable watermark only alongside a new ledger.
+func (s *Sealer) EnsureSlot(fresh bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var pos slotRecord
+	exists, err := s.record.load(&pos)
+	if err != nil {
+		return err
+	}
+	if s.record.path == "" || exists == fresh || pos != s.signed {
+		return fmt.Errorf("sealer slot record inconsistent with ledger startup")
+	}
+	if fresh {
+		return s.record.store(pos)
+	}
+	return nil
+}
+
 // Signed returns the highest signed position.
 func (s *Sealer) Signed() (view, height uint64) {
 	s.mu.Lock()

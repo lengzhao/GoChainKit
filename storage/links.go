@@ -130,6 +130,7 @@ func getCanonical(tx capstorage.Reader, h uint64) (core.ID, error) {
 // parent links. Records are cached for the view's lifetime; branch records are
 // immutable once published, so a view needs no lock across policy callbacks.
 type branchView struct {
+	external func() (core.ID, error)
 	links    map[core.ID]branchLink
 	nodes    map[core.ID]branchNode
 	loadLink func(core.ID) (branchLink, error)
@@ -393,7 +394,15 @@ func mapView(graph map[core.ID]branchNode) *branchView {
 // storedView reads links, branch records, the canonical height index and the
 // confirmed-transaction index, each in its own read transaction.
 func (s *KVStore) storedView(ctx context.Context) *branchView {
-	return &branchView{
+	var external func() (core.ID, error)
+	if s.finality != nil {
+		external = func() (core.ID, error) {
+			var f chaincap.Point
+			err := s.view(ctx, func(tx capstorage.Reader) error { return get(tx, "meta", cursorKey, &f) })
+			return f.ID, err
+		}
+	}
+	return &branchView{external: external,
 		links:    map[core.ID]branchLink{},
 		nodes:    map[core.ID]branchNode{},
 		loadLink: func(id core.ID) (branchLink, error) { return s.loadLink(ctx, id) },

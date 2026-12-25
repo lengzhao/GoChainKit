@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/lengzhao/GoChainKit/cap/chain"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -48,7 +50,7 @@ func (p *Protocol) localPosition(parent Header, h *Header) {
 func (p *Protocol) draftBody(ctx context.Context, parent *Header, b *Envelope) error {
 	b.Header.TransactionsRoot = p.bodyRoot(*b)
 	links, err := p.draftLinks(ctx, parent, b.Header.Height)
-	if errors.Is(err, shardcap.ErrUnavailable) {
+	if errors.Is(err, shardcap.ErrUnavailable) && replication.OnlyExpected(err, func(e error) bool { return e == chain.ErrDependency }) {
 		// Missing neighbor data delays the proposal, never implies an empty list.
 		return fmt.Errorf("%w: %v", core.ErrNoProposal, err)
 	}

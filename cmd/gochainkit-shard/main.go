@@ -5,6 +5,7 @@ import (
 	"github.com/lengzhao/GoChainKit/cmd/gochainkit-shard/command"
 	"github.com/lengzhao/GoChainKit/cmd/gochainkit-shard/gateway"
 	"github.com/lengzhao/GoChainKit/cmd/gochainkit-shard/platform"
+	_ "github.com/lengzhao/GoChainKit/protocol/composed/c1"
 	_ "github.com/lengzhao/GoChainKit/shard/accountpoa"
 )
 

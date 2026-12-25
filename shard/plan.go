@@ -28,6 +28,7 @@ func (m *Manifest) clone() *Manifest {
 	for i := range out.Shards {
 		s := &out.Shards[i]
 		s.ParentBlock = bytes.Clone(s.ParentBlock)
+		s.Authorization = bytes.Clone(s.Authorization)
 		s.Allocations = slices.Clone(s.Allocations)
 		s.Members = slices.Clone(s.Members)
 		for j := range s.Members {

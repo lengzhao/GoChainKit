@@ -9,10 +9,23 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
+	"github.com/lengzhao/GoChainKit/cap/replication"
+	"github.com/lengzhao/GoChainKit/cap/startup"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
 type Lifecycle = core.Lifecycle
+
+// Resources already serving during startup can report failures that occurred
+// while later resources were starting. This check must not block on workers.
+type preReadyChecker interface{ PreReady() error }
+
+// A local service failure can itself wrap a deadline during shutdown.
+func pureCancellation(err error) bool {
+	return replication.OnlyExpected(err, func(e error) bool {
+		return e == context.Canceled || e == context.DeadlineExceeded
+	})
+}
 
 // Worker must return promptly after cancellation. A nil return before shutdown
 // is unexpected and stops the node just like a reported failure.
@@ -103,9 +116,15 @@ func (r *runner) RunReady(ctx context.Context, ready func(bool)) (out error) {
 	if err := ctx.Err(); err != nil {
 		return nil
 	}
+	// A later dynamic adoption starts a new admission cycle.
+	if g := startup.From(ctx); g == nil || g.Ready() {
+		ctx = startup.WithGroup(ctx, 1)
+	}
+	gate := startup.From(ctx)
 	started := []Lifecycle{}
 	seen := map[Lifecycle]bool{}
 	defer func() {
+		gate.Fail(out)
 		stopCtx, cancel := context.WithTimeout(context.Background(), r.shutdown)
 		defer cancel()
 		for i := len(started) - 1; i >= 0; i-- {
@@ -121,6 +140,19 @@ func (r *runner) RunReady(ctx context.Context, ready func(bool)) (out error) {
 			return fmt.Errorf("node start: %w", err)
 		}
 		started = append(started, resource)
+	}
+	for _, resource := range started {
+		if checker, ok := resource.(preReadyChecker); ok {
+			if err := checker.PreReady(); err != nil {
+				return fmt.Errorf("node start: %w", err)
+			}
+		}
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	if err := gate.Arrive(ctx); err != nil {
+		return err
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -146,7 +178,7 @@ func (r *runner) RunReady(ctx context.Context, ready func(bool)) (out error) {
 				}
 				out = errors.Join(out, err)
 				cancel()
-			} else if err != nil && !core.PureCancellation(err) {
+			} else if err != nil && !pureCancellation(err) {
 				out = errors.Join(out, err)
 			}
 		case <-ctx.Done():

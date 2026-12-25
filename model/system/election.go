@@ -57,8 +57,8 @@ type ElectionConfig struct {
 }
 
 func (c *ElectionConfig) Validate() error {
-	if c.TermSlots < 2 || c.Seats == 0 || c.Seats > shardcap.MaxMembers || c.MinSelfStake.IsZero() {
-		return fmt.Errorf("election needs termSlots >= 2, 1..%d seats and a positive minSelfStake", shardcap.MaxMembers)
+	if c.TermSlots < 2 || c.Seats == 0 || c.Seats > shardcap.MaxCommitteeMembers || c.MinSelfStake.IsZero() {
+		return fmt.Errorf("election needs termSlots >= 2, 1..%d seats and a positive minSelfStake", shardcap.MaxCommitteeMembers)
 	}
 	if _, err := c.bondShares(); err != nil {
 		return fmt.Errorf("registration bond: %w", err)
@@ -165,7 +165,7 @@ func (e *Engine) lock(ctx context.Context, st store, n, h uint64) error {
 		for i, r := range s.Members {
 			ms[i] = r.Member
 		}
-		if err := shardcap.CheckMembers(ms); err != nil {
+		if err := shardcap.CheckCommittee(ms); err != nil {
 			return err // registration keeps IDs and keys unique
 		}
 		if err := st.Set(ctx, shardcap.PendingKey, shardcap.EncodePending(s.Epoch, start, ms)); err != nil {

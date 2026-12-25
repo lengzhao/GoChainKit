@@ -107,6 +107,7 @@ func newDir(path string) error {
 func runInit(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("init", flag.ContinueOnError)
 	out := f.String("out", "data/shardnet", "new output directory (must not exist)")
+	profile := f.String("profile", "", "optional new chain profile account-c1")
 	name := f.String("name", "gck-local", "platform name")
 	shards := f.Uint("shards", 1, "number of shards")
 	validators := f.Int("validators", 21, "members per shard")
@@ -134,6 +135,29 @@ func runInit(ctx context.Context, args []string) error {
 	f.Var(&fees, "fee", "initial fees of one chain as shard:gasPrice, repeatable (default: model gas price)")
 	if e := f.Parse(args); e != nil {
 		return e
+	}
+	if *profile == shard.DefaultProfile {
+		*profile = ""
+	}
+	if *profile != "" && *profile != shard.C1Profile {
+		return fmt.Errorf("unknown profile %q", *profile)
+	}
+	if *profile == shard.C1Profile {
+		if *slot != 2 || *locals != 0 || *validators != 21 {
+			return fmt.Errorf("account-c1 requires full verification, 21 validators and 2 second slots")
+		}
+		// Preserve explicit flags so an incompatible choice fails validation.
+		supplied := map[string]bool{}
+		f.Visit(func(flag *flag.Flag) { supplied[flag.Name] = true })
+		if !supplied["delay-seconds"] {
+			*refDelay = 120
+		}
+		if !supplied["absence-ppm"] {
+			*penalty = 0
+		}
+		if *refDelay != 120 || *elect == "" {
+			return fmt.Errorf("account-c1 requires --delay-seconds 120 and --election 240:21:minStake:rootMinStake")
+		}
 	}
 	if *shards == 0 || *shards > 64 || *validators < 1 || *validators > 100 {
 		return fmt.Errorf("shards must be 1..64 and validators 1..100")
@@ -179,7 +203,7 @@ func runInit(ctx context.Context, args []string) error {
 	if e = newDir(root); e != nil {
 		return e
 	}
-	mf := shard.Manifest{Version: shard.Version, Name: *name, GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay}
+	mf := shard.Manifest{Profile: *profile, Version: shard.Version, Name: *name, GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay}
 	if *contracts {
 		mf.Contracts.Runtime = shard.ContractRuntime
 	}

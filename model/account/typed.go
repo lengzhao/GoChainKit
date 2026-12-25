@@ -1,15 +1,14 @@
 package account
 
 import (
-	"errors"
 	"fmt"
 	"reflect"
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	codec "github.com/lengzhao/GoChainKit/common/contractabi"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
 
@@ -154,7 +153,7 @@ func (g *GoContext) readSystem(method string, args capcontract.Arguments, indexe
 		h.exhausted = true
 		return nil, capcontract.ErrRejected
 	}
-	if errors.Is(err, core.ErrNotFound) {
+	if replication.OnlyMissing(err) {
 		return nil, capcontract.ErrRejected
 	}
 	if err != nil {

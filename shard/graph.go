@@ -121,6 +121,9 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 		return nil, fmt.Errorf("verify mode %q: want %s or %s", n.Verify, VerifyFull, VerifyLocal)
 	}
 	if n.Verify == VerifyLocal {
+		if mf.Profile == C1Profile {
+			return nil, fmt.Errorf("C1 requires full verification")
+		}
 		scope := GraphScope{profile: plan.profile}
 		p, e := scope.shardGraph(mf, id, member, n.Directory, Endpoint{n.P2P, n.API, n.Seeds})
 		if e != nil {
@@ -137,7 +140,11 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 		return nil, fmt.Errorf("trusted nodes need local verification")
 	}
 	p := plan.profile.Plugins.processPlugins(n.Directory, member != "")
-	p["neighbor-hub"] = plugin(plan.profile.Plugins.Hub, nil, nil)
+	var hubConfig any
+	if mf.Profile == C1Profile {
+		hubConfig = map[string]any{"requireJoined": true}
+	}
+	p["neighbor-hub"] = plugin(plan.profile.Plugins.Hub, hubConfig, nil)
 	manifest, e := mf.Marshal()
 	if e != nil {
 		return nil, e

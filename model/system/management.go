@@ -2,6 +2,7 @@ package system
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/binary"
@@ -13,6 +14,7 @@ import (
 	"slices"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
@@ -76,6 +78,8 @@ func (c *CreateShard) checkShape() error {
 // binding enters the root genesis. Initial lists the shards of the platform
 // genesis (activation slot per ID) and Keys binds the original keys.
 type Management struct {
+	// C1Handoff selects the r2 registration and startup rules.
+	C1Handoff      bool `json:",omitempty"`
 	Governor       assetcap.Address
 	CreateFee      assetcap.Amount
 	PublicitySlots uint64
@@ -91,6 +95,9 @@ type Management struct {
 }
 
 func (m *Management) Validate() error {
+	if m.C1Handoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < 24) {
+		return fmt.Errorf("C1 requires 21 members and at least 24 slots of notice")
+	}
 	if m.CreateFee.IsZero() || m.PublicitySlots == 0 || m.Members <= 0 || m.Members > MaxShardMembers || m.PairMessages == 0 || m.MaxInbound == 0 || m.MaxShards == 0 {
 		return fmt.Errorf("invalid shard management configuration")
 	}
@@ -110,7 +117,11 @@ func (m *Management) Binding() string {
 	keys := slices.Clone(m.Keys)
 	slices.SortFunc(keys, bytes.Compare)
 	h := sha256.New()
-	h.Write([]byte("parent-notice/v1\x00"))
+	if m.C1Handoff {
+		h.Write([]byte("parent-notice/v2/21/24/120\x00"))
+	} else {
+		h.Write([]byte("parent-notice/v1\x00"))
+	}
 	h.Write(binary.BigEndian.AppendUint64(nil, m.LastSlot))
 	h.Write(m.Governor[:])
 	fmt.Fprintf(h, "%s/%d/%d/%d/%d/%d/", m.CreateFee, m.PublicitySlots, m.Members, m.PairMessages, m.MaxInbound, m.MaxShards)
@@ -211,6 +222,9 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 	}
 	topo[id] = c.Activation
 	r := shardcap.Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
+	if e.shard.Management.C1Handoff {
+		r.Sequence = uint64(len(topo))
+	}
 	data, err := wirecodec.Marshal(r)
 	if err != nil {
 		return nil, assetcap.Amount{}, err
@@ -296,8 +310,11 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 	// Each hop consumes the preceding shard's block exactly K slots later.
 	// A dynamic parent must have installed its own roster before forwarding.
 	k := b.Layout.Delay
-	if m.Members > shardcap.MaxMembers {
-		return fmt.Errorf("parent roster exceeds snapshot capacity %d", shardcap.MaxMembers)
+	if !m.C1Handoff && m.Members > shardcap.MaxMembers {
+		return fmt.Errorf("unsupported snapshot size %d", m.Members)
+	}
+	if m.C1Handoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < 24 || k != 60) {
+		return fmt.Errorf("C1 requires 21 members, K=60 and at least 24 slots of notice")
 	}
 	if k == 0 || k > ^uint64(0)/64 {
 		return fmt.Errorf("invalid creation delay")
@@ -339,10 +356,10 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 }
 
 // ReadRegistrations returns every shard the root management contract has
-// registered in state s, ascending by ID.
+// registered in state s, in C1 execution order or legacy ID order.
 func ReadRegistrations(ctx context.Context, s core.StateReader) ([]shardcap.Registration, error) {
 	data, err := s.Get(ctx, []byte(topologyKey))
-	if errors.Is(err, core.ErrNotFound) {
+	if replication.OnlyMissing(err) {
 		return nil, nil
 	}
 	if err != nil {
@@ -368,6 +385,14 @@ func ReadRegistrations(ctx context.Context, s core.StateReader) ([]shardcap.Regi
 			return nil, fmt.Errorf("corrupt registration of shard %d", id)
 		}
 		out = append(out, r)
+	}
+	if slices.ContainsFunc(out, func(r shardcap.Registration) bool { return r.Sequence != 0 }) {
+		slices.SortFunc(out, func(a, b shardcap.Registration) int { return cmp.Compare(a.Sequence, b.Sequence) })
+		for i, r := range out {
+			if r.Sequence != uint64(i+1) || i > 0 && r.Slot < out[i-1].Slot {
+				return nil, fmt.Errorf("invalid root registration sequence")
+			}
+		}
 	}
 	return out, nil
 }

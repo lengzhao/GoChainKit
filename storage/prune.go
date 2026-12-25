@@ -5,13 +5,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
-	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
-	"github.com/lengzhao/GoChainKit/common/statetree"
+	"slices"
 	"sort"
 	"sync"
 	"time"
 
+	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
+	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
+	"github.com/lengzhao/GoChainKit/common/statetree"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -188,9 +189,37 @@ func (s *KVStore) Prune(ctx context.Context, retain uint64) error {
 		}); err != nil {
 			return err
 		}
+		if s.finality != nil {
+			if err := protectFinality(tx, graph, head); err != nil {
+				return err
+			}
+		}
 		candidates, err := pruneCandidates(ctx, graph, head, retain)
 		if err != nil {
 			return err
+		}
+		if s.finality != nil {
+			// Historical committee authorization reads the state following
+			// each installed checkpoint when replaying the proof chain.
+			anchors := map[core.ID]bool{}
+			if err := tx.Scan(decisionNS, nil, func(_, raw []byte) error {
+				var p publication
+				if err := decodeGob(raw, &p); err != nil {
+					return err
+				}
+				anchors[p.Decision.From.ID] = true
+				return ctx.Err()
+			}); err != nil {
+				return err
+			}
+			if policy, ok := s.finality.(interface{ RetainValidationStates() bool }); ok && policy.RetainValidationStates() {
+				// Registrations may select any canonical predecessor, including
+				// heights between checkpoints not yet known to this node.
+				for id := head; id != ""; id = graph[id].Parent {
+					anchors[id] = true
+				}
+			}
+			candidates = slices.DeleteFunc(candidates, func(id core.ID) bool { return anchors[id] })
 		}
 		// Without candidates no state is pruned, but the node sweep below still
 		// reclaims nodes only evicted side blocks referenced.

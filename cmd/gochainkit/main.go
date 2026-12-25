@@ -33,6 +33,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/node/capabilities"
 	startup "github.com/lengzhao/GoChainKit/node/startup"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed"
+	_ "github.com/lengzhao/GoChainKit/protocol/composed/c1"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	_ "github.com/lengzhao/GoChainKit/protocol/kv"

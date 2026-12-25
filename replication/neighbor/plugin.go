@@ -23,7 +23,7 @@ import (
 func init() {
 	pluginkit.Register("replication/neighbor", NewService)
 	pluginkit.Register("replication/neighbor/server", NewServer)
-	pluginkit.Register("replication/neighbor/hub", NewHub)
+	pluginkit.Register("replication/neighbor/hub", func(c HubConfig, _ struct{}) (*Hub, error) { return &Hub{requireJoined: c.RequireJoined}, nil })
 }
 
 // ServiceConfig assembles a node's NeighborSync. Endpoints maps each
@@ -166,7 +166,7 @@ func NewService(c ServiceConfig, d ServiceDeps) (*Service, error) {
 		if err != nil {
 			return nil, err
 		}
-		s.unsubscribe = stop
+		s.unsubscribe = sync.OnceFunc(stop)
 	}
 	return s, nil
 }
@@ -235,9 +235,14 @@ func (s *Service) adopt(ctx context.Context, u *shardcap.NeighborUpdate) (func(b
 // directly (a protocol needs its references at construction), so lookups
 // happen per request.
 type Hub struct {
+	requireJoined bool
 	branchGroup
 	mu     sync.RWMutex
 	shards map[uint64]shardcap.LocalChain
+}
+
+type HubConfig struct {
+	RequireJoined bool `json:"requireJoined,omitempty"`
 }
 
 func NewHub(struct{}, struct{}) (*Hub, error) { return &Hub{}, nil }
@@ -269,6 +274,16 @@ func (h *Hub) Lookup(shard uint64) (shardcap.LocalChain, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: shard %d is not executed in this process", ErrUnavailable, shard)
 	}
+	// Registration precedes Start for nested nodes. During that window a
+	// prefetch must wait instead of reading a yet unopened database.
+	if h.requireJoined && h.ledgers[shard] == nil {
+		return nil, fmt.Errorf("%w: shard %d not joined", ErrUnavailable, shard)
+	}
+	// Only the joined ledger can attest to installed decisions. The
+	// registered server may expose just the public codec and read APIs.
+	if peer, ok := h.ledgers[shard].(decisionLedger); ok {
+		return decidedChain{LocalChain: l, shard: shard, peer: peer}, nil
+	}
 	return l, nil
 }
 
@@ -283,18 +298,19 @@ func (p hubProvider) Name() string { return fmt.Sprintf("local/%d", p.shard) }
 func (p hubProvider) Height(ctx context.Context, _ uint64, h uint64) (Candidate, error) {
 	l, e := p.hub.Lookup(p.shard)
 	if e != nil {
-		return Candidate{}, e
+		return Candidate{}, localLookupError(e)
 	}
 	v, err := l.LocalCandidate(ctx, h)
-	return Candidate(v), err
+	return Candidate(v), localLookupError(err)
 }
 
 func (p hubProvider) Block(ctx context.Context, _ uint64, id core.ID) ([]byte, error) {
 	l, e := p.hub.Lookup(p.shard)
 	if e != nil {
-		return nil, e
+		return nil, localLookupError(e)
 	}
-	return l.Block(ctx, id)
+	raw, err := l.Block(ctx, id)
+	return raw, localLookupError(err)
 }
 
 func (p hubProvider) Outbox(ctx context.Context, _ uint64, id core.ID, hop uint64, page uint32) (Page, error) {
@@ -351,6 +367,9 @@ func (p scoped) Outbox(ctx context.Context, shard uint64, id core.ID, hop uint64
 // so the first query starts the service too; later calls are no-ops.
 func (s *Service) Start(ctx context.Context) error {
 	_, e := s.open(ctx)
+	if e != nil && s.unsubscribe != nil {
+		s.unsubscribe()
+	}
 	return e
 }
 
@@ -411,10 +430,17 @@ func (s *Service) Sync() *Sync {
 	return s.sync
 }
 
+func (s *Service) archiveError(err error) error {
+	if s.hub != nil {
+		return fmt.Errorf("neighbor archive: %w", localFailure(err))
+	}
+	return fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, err)
+}
+
 func (s *Service) Reference(ctx context.Context, shard uint64, slot uint64) (core.ID, error) {
 	y, e := s.open(ctx)
 	if e != nil {
-		return "", fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+		return "", s.archiveError(e)
 	}
 	id, e := y.Reference(ctx, shard, slot)
 	if e != nil || s.hub == nil {
@@ -424,14 +450,14 @@ func (s *Service) Reference(ctx context.Context, shard uint64, slot uint64) (cor
 	// committed locally while the archive still names a displaced placeholder.
 	l, e := s.hub.Lookup(shard)
 	if e != nil {
-		return "", e
+		return "", localLookupError(e)
 	}
 	h, ok := y.header(shard, id)
 	if !ok {
 		return "", ErrUnavailable
 	}
 	if e = l.CheckDraft(ctx, h, s.cfg.Delay); e != nil {
-		return "", e
+		return "", localLookupError(e)
 	}
 	return id, nil
 }
@@ -439,7 +465,7 @@ func (s *Service) Reference(ctx context.Context, shard uint64, slot uint64) (cor
 func (s *Service) VerifyReference(ctx context.Context, shard uint64, slot uint64, id, prev core.ID) error {
 	y, e := s.open(ctx)
 	if e != nil {
-		return fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+		return s.archiveError(e)
 	}
 	return y.VerifyReference(ctx, shard, slot, id, prev)
 }
@@ -447,7 +473,7 @@ func (s *Service) VerifyReference(ctx context.Context, shard uint64, slot uint64
 func (s *Service) BackReference(ctx context.Context, shard uint64, slot uint64, id core.ID, to uint64) (core.ID, error) {
 	y, e := s.open(ctx)
 	if e != nil {
-		return "", fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+		return "", s.archiveError(e)
 	}
 	return y.BackReference(ctx, shard, slot, id, to)
 }
@@ -455,7 +481,7 @@ func (s *Service) BackReference(ctx context.Context, shard uint64, slot uint64, 
 func (s *Service) List(ctx context.Context, shard uint64, id core.ID) ([][]byte, error) {
 	y, e := s.open(ctx)
 	if e != nil {
-		return nil, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+		return nil, s.archiveError(e)
 	}
 	return y.List(ctx, shard, id)
 }
@@ -464,7 +490,7 @@ func (s *Service) List(ctx context.Context, shard uint64, id core.ID) ([][]byte,
 func (s *Service) Header(ctx context.Context, shard uint64, id core.ID) (Header, error) {
 	y, e := s.open(ctx)
 	if e != nil {
-		return Header{}, fmt.Errorf("%w: neighbor archive: %v", ErrUnavailable, e)
+		return Header{}, s.archiveError(e)
 	}
 	return y.Header(ctx, shard, id)
 }
@@ -477,7 +503,8 @@ type ServerConfig struct {
 	PageItems int    `json:"pageItems,omitempty"`
 }
 
-// Ledger is the local read side the server needs.
+// Ledger identifies the local chain. NewServer also checks for the block
+// receipt reader needed to serve outputs after a cache miss.
 type Ledger interface {
 	core.ChainStore
 	core.LedgerBound
@@ -511,9 +538,9 @@ type ServingProtocol interface {
 	shardcap.NeighborCodec
 }
 
-// ServerDeps: the protocol (a shardcap.NeighborCodec), the ledger, its
-// height index and, optionally, the neighbor service whose verified archive
-// is served as well.
+// ServerDeps binds the codec to its ledger and height index. Ledger wrappers
+// must forward query.BlockReceipts from the same ledger. The neighbor service
+// optionally supplies a verified archive.
 type ServerDeps struct {
 	Protocol  ServingProtocol      `json:"protocol"`
 	Ledger    Ledger               `json:"ledger"`
@@ -541,6 +568,9 @@ func NewServer(c ServerConfig, d ServerDeps) (*Server, error) {
 	}
 	if owner, ok := d.Heights.(core.LedgerBound); ok && (owner.LedgerID() == nil || owner.LedgerID() != d.Ledger.LedgerID()) {
 		return nil, core.ErrLedgerMismatch
+	}
+	if _, ok := d.Ledger.(querycap.BlockReceipts); !ok {
+		return nil, fmt.Errorf("neighbor server: ledger must implement query.BlockReceipts (ReceiptBlock) to serve uncached outputs")
 	}
 	local, e := NewLocal(d.Ledger, d.Heights, d.Protocol)
 	if e != nil {
@@ -584,12 +614,15 @@ func (s *Server) source(shard uint64) (Serving, bool) {
 }
 
 func (s *Server) Routes() []httpcap.Route {
+	return append(s.RecoveryRoutes(), httpcap.Route{Pattern: "GET /v1/neighbor/status", Handler: http.HandlerFunc(s.status)})
+}
+
+func (s *Server) RecoveryRoutes() []httpcap.Route {
 	h := Handler(s.source, s.cfg.PageItems)
 	return []httpcap.Route{
 		{Pattern: "GET /v1/shards/{shard}/heights/{height}", Handler: h},
 		{Pattern: "GET /v1/shards/{shard}/blocks/{hash}", Handler: h},
 		{Pattern: "GET /v1/shards/{shard}/blocks/{hash}/outbox/{nextHop}", Handler: h},
-		{Pattern: "GET /v1/neighbor/status", Handler: http.HandlerFunc(s.status)},
 	}
 }
 

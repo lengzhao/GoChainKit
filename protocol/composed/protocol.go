@@ -46,6 +46,7 @@ type Config struct {
 	Topology shardcap.Topology
 }
 type Protocol struct {
+	decisions  chaincap.DecisionVerifier
 	inputs     inboundCache
 	outputs    outputCache
 	cfg        Config
@@ -218,6 +219,27 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 		}
 	}
 	p := &Protocol{cfg: c, engine: engine, economics: economics, currency: currency, rule: rule, choice: choice, binding: binding, scheme: sc, state: state, descriptor: core.ProtocolDescriptor{Name: "composed", Version: "1/" + hex.EncodeToString(binding), Network: c.Network}}
+	if dc, ok := choice.(DecisionChoice); ok {
+		if c.Shard == nil {
+			return nil, fmt.Errorf("decision choice requires a shard layout")
+		}
+		if c.Topology != nil {
+			source, ok := choice.(interface{ SupportsDynamicReferences() bool })
+			if !ok || !source.SupportsDynamicReferences() || capability.IsNil(c.References) {
+				return nil, fmt.Errorf("dynamic decisions require installed references")
+			}
+			if _, ok := c.References.(ParentHeaderSource); !ok {
+				return nil, fmt.Errorf("dynamic decisions require parent headers")
+			}
+		}
+		p.decisions, e = dc.BindDecisions(p, rule, c.Shard.Clone(), core.ID(binding))
+		if e != nil {
+			return nil, e
+		}
+		if capability.IsNil(p.decisions) {
+			return nil, fmt.Errorf("missing decision verifier")
+		}
+	}
 	p.genesis = Envelope{Header: Header{Type: GenericBlockType, Version: GenericHeaderVersion, Binding: bytes.Clone(binding), Timestamp: c.GenesisTime, StateRoot: root, TransactionsRoot: transactionRoot(nil), ReceiptsRoot: receiptRoot(nil)}}
 	if c.Shard != nil {
 		p.genesis.Header.Type = ShardBlockType
@@ -446,6 +468,9 @@ func (p *Protocol) ValidateSeal(ctx context.Context, history core.ChainStore, pa
 	if e = p.validateRuleHeader(v.Header); e != nil {
 		return e
 	}
+	if e = p.checkReferences(ctx, v.Header); e != nil {
+		return e
+	}
 	if e = p.validateLinks(ctx, history, old.Header, v.Header); e != nil {
 		return e
 	}
@@ -480,6 +505,9 @@ func (p *Protocol) common(ctx context.Context, history core.ChainStore, parent, 
 		return e
 	}
 	if e = p.validateRuleHeader(v.Header); e != nil {
+		return e
+	}
+	if e = p.checkReferences(ctx, v.Header); e != nil {
 		return e
 	}
 	if e = p.validateLinks(ctx, history, old.Header, v.Header); e != nil {

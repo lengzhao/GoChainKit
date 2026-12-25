@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
+	"github.com/lengzhao/GoChainKit/cap/chain"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/cap/startup"
 	"github.com/lengzhao/GoChainKit/core"
 
 	"github.com/lengzhao/pluginkit"
@@ -20,6 +23,7 @@ import (
 func init() {
 	pluginkit.Register("shard/expander", NewExpander)
 	pluginkit.Register("shard/attached-hub", attachedHub)
+	pluginkit.Register("shard/attached-authority-hub", attachedAuthorityHub)
 	pluginkit.Register("shard/attached-topology", attachedTopology)
 }
 
@@ -87,6 +91,7 @@ type Expander struct {
 	lastErr      string
 	children     *supervisor
 	stopChildren context.CancelFunc
+	startup      context.Context
 }
 
 func NewExpander(c ExpanderConfig, d ExpanderDeps) (*Expander, error) {
@@ -101,6 +106,11 @@ func NewExpander(c ExpanderConfig, d ExpanderDeps) (*Expander, error) {
 		var e error
 		if iv, e = time.ParseDuration(c.Interval); e != nil || iv <= 0 {
 			return nil, fmt.Errorf("shard expander: invalid interval %q", c.Interval)
+		}
+	}
+	if protocol, ok := d.Protocol.(interface{ DecisionVerifier() chain.DecisionVerifier }); ok && protocol.DecisionVerifier() != nil {
+		if _, ok := d.Hub.(shardcap.FinalizedRosterReader); !ok {
+			return nil, fmt.Errorf("missing installed roster reader")
 		}
 	}
 	if d.Registry == nil {
@@ -131,6 +141,7 @@ func (x *Expander) LedgerID() *core.LedgerIdentity    { return x.d.Root.LedgerID
 // Start launches already adopted shards before the root ledger joins.
 // Fresh registrations are still handled by the normal worker loop.
 func (x *Expander) Start(ctx context.Context) error {
+	x.startup = ctx
 	cp := x.d.Topology.Checkpoint()
 	var ids []uint64
 	for k, r := range cp.Registrations {
@@ -149,6 +160,10 @@ func (x *Expander) Start(ctx context.Context) error {
 	if !ok {
 		return errors.New("checkpoint recovery requires a coordinated hub")
 	}
+	gate := startup.From(ctx)
+	if gate != nil {
+		gate.Reserve(len(ids))
+	}
 	abort := hub.ExpectShards(ids)
 	launch := x.children.launch
 	x.children.launch = func(ctx context.Context, id uint64, ep Endpoint, ready func(bool)) error {
@@ -157,7 +172,11 @@ func (x *Expander) Start(ctx context.Context) error {
 			if err == nil {
 				err = errors.New("child stopped during startup")
 			}
-			abort(fmt.Errorf("restore shard %d: %w", id, err))
+			failure := fmt.Errorf("restore shard %d: %w", id, err)
+			if gate != nil {
+				gate.Fail(failure)
+			}
+			abort(failure)
 		}
 		return err
 	}
@@ -165,6 +184,24 @@ func (x *Expander) Start(ctx context.Context) error {
 	x.stopChildren = cancel
 	x.ensureChildren(run, cp)
 	return nil
+}
+
+// PreReady rechecks the persisted prefix against the installed root after
+// linked ledgers join. The topology file alone cannot authorize a restart.
+func (x *Expander) PreReady() error {
+	cp := x.d.Topology.Checkpoint()
+	if cp.Manifest.Profile != C1Profile {
+		return nil
+	}
+	final, id, err := x.rootFinal(x.startup)
+	if err != nil {
+		return err
+	}
+	if final < cp.RootFinal || cp.Horizon > horizon(final, cp.Manifest.Management.PublicitySlots) {
+		return core.ErrConflict
+	}
+	_, err = x.Observe(x.startup, final, id)
+	return err
 }
 
 func (x *Expander) Stop(context.Context) error {
@@ -238,6 +275,46 @@ func (x *Expander) resolve(ctx context.Context, regs []shardcap.Registration, fi
 	mf := x.d.Topology.Manifest()
 	k := mf.Delay()
 	for i, r := range regs {
+		if (mf.Profile == C1Profile) != (r.Sequence != 0) {
+			return nil, fmt.Errorf("registry version mismatch for shard %d", r.ID)
+		}
+		if r.Sequence != 0 {
+			source, ok := x.d.Hub.(shardcap.FinalizedRosterReader)
+			if !ok {
+				return nil, fmt.Errorf("missing finalized parent roster reader")
+			}
+			regs[i].ParentBlock = nil
+			regs[i].AnchorRoster = nil
+			if r.Activation > horizon(final, mf.Management.PublicitySlots) {
+				if mf.Has(r.ID) {
+					return nil, core.ErrConflict
+				}
+				continue
+			}
+			parent, err := mf.Shard(r.ID >> 1)
+			if err != nil {
+				continue
+			}
+			if k != 60 || r.Activation < k || r.Activation-k < parent.Activation {
+				return nil, core.ErrConflict
+			}
+			id, roster, err := source.FinalizedRoster(ctx, parent.ID, r.Activation-k-parent.Activation)
+			if replication.OnlyExpected(err, func(e error) bool { return e == chain.ErrDependency }) {
+				if mf.Has(r.ID) {
+					return nil, err
+				}
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if len(id) != 32 || len(roster) == 0 {
+				return nil, core.ErrConflict
+			}
+			regs[i].ParentBlock = []byte(id)
+			regs[i].AnchorRoster = roster
+			continue
+		}
 		if known, err := mf.Shard(r.ID); err == nil {
 			regs[i].ParentBlock = slices.Clone([]byte(known.ParentBlock))
 			continue
@@ -301,7 +378,7 @@ func (x *Expander) ensureChildren(ctx context.Context, cp Checkpoint) {
 // report logs an adoption error once per distinct message.
 func (x *Expander) report(e error) {
 	msg := ""
-	if e != nil && !errors.Is(e, context.Canceled) {
+	if e != nil && !pureChildCancellation(e) {
 		msg = e.Error()
 	}
 	x.mu.Lock()

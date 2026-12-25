@@ -422,12 +422,5 @@ func (v viewStore) Set(_ context.Context, k string, value []byte) error {
 type stateReader struct{ s core.StateReader }
 
 func (r stateReader) Get(ctx context.Context, k string) ([]byte, bool, error) {
-	if r.s == nil {
-		return nil, false, ctx.Err()
-	}
-	v, err := r.s.Get(ctx, []byte(k))
-	if errors.Is(err, core.ErrNotFound) {
-		return nil, false, nil
-	}
-	return v, err == nil, err
+	return view.Read(ctx, r.s, k)
 }

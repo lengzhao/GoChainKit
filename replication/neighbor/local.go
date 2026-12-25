@@ -7,6 +7,7 @@ import (
 
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	querycap "github.com/lengzhao/GoChainKit/cap/query"
+	"github.com/lengzhao/GoChainKit/cap/replication"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	storagecap "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/core"
@@ -44,21 +45,69 @@ func NewLocal(chain core.ChainStore, height querycap.HeightIndex, codec shardcap
 	return &Local{chain, height, codec}, nil
 }
 
+func localFailure(err error) error {
+	if err == nil || localFault(err) || core.PureCancellation(err) {
+		return err
+	}
+	return &replication.LocalServiceError{Cause: err}
+}
+
+// A lookup may legitimately miss a block that has not arrived yet.
+// Never turn a mixed failure or an existing service fault into a miss.
+func localLookupError(err error) error {
+	if err == nil {
+		return nil
+	}
+	if replication.OnlyExpected(err, func(e error) bool {
+		return e == core.ErrNotFound || e == storagecap.ErrNotFound || e == chaincap.ErrDependency
+	}) {
+		if errors.Is(err, ErrUnavailable) && onlyDependency(err) {
+			return err
+		}
+		return fmt.Errorf("%w: %v", ErrUnavailable, err)
+	}
+	return localFailure(err)
+}
+
 func notFound(e error) error {
-	if errors.Is(e, core.ErrNotFound) {
-		return fmt.Errorf("%w: %v", storagecap.ErrNotFound, e)
+	if replication.OnlyMissing(e) {
+		// HTTP maps the storage sentinel to 404. In-process readers also
+		// need the original cause to classify a missing finalized record.
+		return fmt.Errorf("%w: %w", storagecap.ErrNotFound, e)
 	}
 	return e
+}
+
+func missingRecord(err error) bool {
+	return replication.OnlyExpected(err, func(e error) bool {
+		return e == core.ErrNotFound || e == storagecap.ErrNotFound
+	})
+}
+
+// The head and its in-range ancestors must exist. Reads can span multiple
+// transactions, so a reorg may have pruned the old branch in between.
+// Only a pure miss can be explained by that race.
+func (l *Local) anchoredError(ctx context.Context, head core.ID, err error) error {
+	if missingRecord(err) {
+		current, e := l.chain.Head(ctx)
+		if e != nil {
+			return localFailure(e)
+		}
+		if current != head {
+			return fmt.Errorf("%w: local head changed during lookup", ErrUnavailable)
+		}
+	}
+	return localFailure(err)
 }
 
 func (l *Local) Height(ctx context.Context, height uint64) (Candidate, error) {
 	head, e := l.chain.Head(ctx)
 	if e != nil {
-		return Candidate{}, e
+		return Candidate{}, localFailure(e)
 	}
 	hb, e := l.chain.Block(ctx, head)
 	if e != nil {
-		return Candidate{}, e
+		return Candidate{}, l.anchoredError(ctx, head, e)
 	}
 	_, top, e := l.codec.NeighborHeader(hb)
 	if e != nil {
@@ -68,7 +117,7 @@ func (l *Local) Height(ctx context.Context, height uint64) (Candidate, error) {
 	if height <= top {
 		b, e := l.height.AtHeight(ctx, head, height)
 		if e != nil {
-			return Candidate{}, notFound(e)
+			return Candidate{}, l.anchoredError(ctx, head, e)
 		}
 		out.IDs = []core.ID{b.ID()}
 	}
@@ -85,12 +134,16 @@ func (l *Local) Block(ctx context.Context, id core.ID) ([]byte, error) {
 }
 
 func (l *Local) Outbox(ctx context.Context, id core.ID, nextHop uint64) ([][]byte, error) {
+	items, err := l.outbox(ctx, id, nextHop)
+	return items, notFound(err)
+}
+
+func (l *Local) outbox(ctx context.Context, id core.ID, nextHop uint64) ([][]byte, error) {
 	b, e := l.chain.Block(ctx, id)
 	if e != nil {
-		return nil, notFound(e)
+		return nil, e
 	}
-	items, e := l.codec.NeighborList(ctx, l.chain, b, nextHop)
-	return items, notFound(e)
+	return l.codec.NeighborList(ctx, l.chain, b, nextHop)
 }
 
 // LocalCandidate is for the full-verification hub. Its shards use local
@@ -105,7 +158,7 @@ func (l *Local) LocalCandidate(ctx context.Context, height uint64) (shardcap.Nei
 	}
 	head, e := l.chain.Head(ctx)
 	if e != nil {
-		return shardcap.NeighborCandidate{}, e
+		return shardcap.NeighborCandidate{}, localFailure(e)
 	}
 	top, e := idx.LedgerHeight(ctx, head)
 	if e == chaincap.ErrNoHeightIndex {
@@ -113,7 +166,7 @@ func (l *Local) LocalCandidate(ctx context.Context, height uint64) (shardcap.Nei
 		return shardcap.NeighborCandidate(v), err
 	}
 	if e != nil {
-		return shardcap.NeighborCandidate{}, e
+		return shardcap.NeighborCandidate{}, l.anchoredError(ctx, head, e)
 	}
 	out := shardcap.NeighborCandidate{Height: height, Head: head, HeadHeight: top}
 	if height == top {
@@ -121,12 +174,14 @@ func (l *Local) LocalCandidate(ctx context.Context, height uint64) (shardcap.Nei
 	} else if height < top {
 		id, e := idx.AncestorAt(ctx, head, height)
 		if e != nil {
-			return shardcap.NeighborCandidate{}, e
+			return shardcap.NeighborCandidate{}, l.anchoredError(ctx, head, e)
 		}
 		out.IDs = []core.ID{id}
 	}
 	return out, nil
 }
+
+var errPlaceholderTip = fmt.Errorf("%w: waiting for successor of placeholder tip", ErrUnavailable)
 
 // CheckDraft is local proposal scheduling only. Never apply it to imports
 // or recovery, where requiring a successor would change block validity.
@@ -136,13 +191,13 @@ func (l *Local) LocalCandidate(ctx context.Context, height uint64) (shardcap.Nei
 func (l *Local) CheckDraft(ctx context.Context, h Header, delay uint64) error {
 	c, e := l.LocalCandidate(ctx, h.Height)
 	if e != nil {
-		return fmt.Errorf("%w: local height %d: %v", ErrUnavailable, h.Height, e)
+		return fmt.Errorf("local height %d: %w", h.Height, localLookupError(e))
 	}
 	if len(c.IDs) != 1 || c.IDs[0] != h.ID {
 		return fmt.Errorf("%w: local branch changed at height %d", ErrUnavailable, h.Height)
 	}
 	if delay > 1 && h.Placeholder && c.HeadHeight == h.Height {
-		return fmt.Errorf("%w: waiting for successor of placeholder tip at height %d", ErrUnavailable, h.Height)
+		return fmt.Errorf("%w at height %d", errPlaceholderTip, h.Height)
 	}
 	return nil
 }
@@ -155,7 +210,7 @@ func (l *Local) ExecutedOutput(ctx context.Context, h shardcap.NeighborHeader, h
 	}
 	if idx, ok := l.chain.(chaincap.AncestorIndex); ok {
 		height, err := idx.LedgerHeight(ctx, h.ID)
-		if err != nil && !errors.Is(err, chaincap.ErrNoHeightIndex) {
+		if err != nil && !replication.OnlyExpected(err, func(e error) bool { return e == chaincap.ErrNoHeightIndex }) {
 			return nil, false, err
 		}
 		if err == nil {
@@ -171,6 +226,6 @@ func (l *Local) ExecutedOutput(ctx context.Context, h shardcap.NeighborHeader, h
 			}
 		}
 	}
-	items, err := l.Outbox(ctx, h.ID, hop)
+	items, err := l.outbox(ctx, h.ID, hop)
 	return items, false, err
 }

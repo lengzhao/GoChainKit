@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
 	"github.com/lengzhao/GoChainKit/cap/observe"
 	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
@@ -48,7 +49,14 @@ type KVDeps struct {
 	Observer observe.StorageObserver `json:"observer,omitempty"`
 }
 type TransactionRecord = core.ConfirmedTransaction
+
+// FreshLedger reports whether this Start initialized a new database.
+// Consumers must check it after successful startup, before enabling signing.
+func (s *KVStore) FreshLedger() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.fresh }
+
 type KVStore struct {
+	fresh       bool
+	finality    decisionViewVerifier
 	group       chaincap.BranchGroup
 	linked      chaincap.LinkedProtocol
 	leave       func()
@@ -75,9 +83,10 @@ type KVStore struct {
 	side       sideLimits
 	evictSides bool
 	// sideMu serializes branch imports and admission with the side index.
-	sideMu sync.Mutex
-	sides  sideIndex
-	blocks *blockCache
+	sideMu   sync.Mutex
+	recovery map[core.ID]uint64 // certified missing path, guarded by sideMu
+	sides    sideIndex
+	blocks   *blockCache
 	// sidesDirty asks the next admission to rebuild the side index; set by
 	// Prune without taking sideMu.
 	sidesDirty atomic.Bool
@@ -110,6 +119,22 @@ func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	policySafety, policyOK := policy.(chaincap.SideBranchPruning)
 	evict := protocolOK && policyOK && protocolSafety.AllowsSideBranchPruning() && policySafety.AllowsSideBranchPruning()
 	s := &KVStore{pins: make(map[statetree.NodeID]int), policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer, side: side, evictSides: evict, fullCheck: c.FullBranchCheck}
+	if source, ok := d.Protocol.(interface {
+		DecisionVerifier() chaincap.DecisionVerifier
+	}); ok {
+		if v := source.DecisionVerifier(); v != nil {
+			verifier, ok := v.(decisionViewVerifier)
+			if !ok || capability.IsNil(verifier) {
+				return nil, fmt.Errorf("external finality requires VerifyDecisionAt with the ledger view")
+			}
+			s.finality = verifier
+			if policy == nil {
+				return nil, fmt.Errorf("external finality requires branch policy")
+			}
+			// Admission cannot evict an undecided history based on head depth.
+			s.evictSides = false
+		}
+	}
 	if d.Group != nil {
 		linked, ok := d.Protocol.(chaincap.LinkedProtocol)
 		if !ok || linked.BranchShard() == 0 || policy == nil {
@@ -157,7 +182,13 @@ func (s *KVStore) Start(ctx context.Context) error {
 	if s.group == nil {
 		return nil
 	}
-	leave, err := s.group.Join(ctx, linkedLedger{s, s.linked})
+	var peer chaincap.LinkedLedger = linkedLedger{s, s.linked}
+	if s.finality == nil {
+		// KVStore also implements Finality when it is disabled. Only lend
+		// the group the base contract in that case.
+		peer = struct{ chaincap.LinkedLedger }{peer}
+	}
+	leave, err := s.group.Join(ctx, peer)
 	if err != nil {
 		return errors.Join(err, s.Stop(context.Background()))
 	}
@@ -225,6 +256,7 @@ func (s *KVStore) openLedger(ctx context.Context) (err error) {
 	if s.observer != nil {
 		database = observedDatabase{database, s.observer}
 	}
+	fresh := false
 	e = database.Update(ctx, func(tx capstorage.Writer) error {
 		if e := ctx.Err(); e != nil {
 			return e
@@ -232,6 +264,11 @@ func (s *KVStore) openLedger(ctx context.Context) (err error) {
 		if exists, e := tx.HasNamespace("meta"); e != nil {
 			return e
 		} else if exists {
+			if has, err := tx.HasNamespace(decisionNS); err != nil {
+				return err
+			} else if has != (s.finality != nil) {
+				return fmt.Errorf("database finality capability mismatch")
+			}
 			if s.group == nil {
 				if _, err := tx.Get("meta", rewindKey); err == nil {
 					return fmt.Errorf("pending rewinds require linked ledger recovery")
@@ -311,12 +348,21 @@ func (s *KVStore) openLedger(ctx context.Context) (err error) {
 		} else if len(names) != 0 {
 			return fmt.Errorf("unrecognized database")
 		}
+		fresh = true
 		for _, b := range buckets {
 			if e := tx.CreateNamespace(b); e != nil {
 				return e
 			}
 		}
 		if isWork {
+			if s.finality != nil {
+				if err := tx.CreateNamespace(decisionNS); err != nil {
+					return err
+				}
+				if err := put(tx, "meta", cursorKey, chaincap.Point{ID: g.ID}); err != nil {
+					return err
+				}
+			}
 			if e := tx.Put("meta", []byte("branchPolicy"), []byte(s.policy.PolicyID())); e != nil {
 				return e
 			}
@@ -353,6 +399,9 @@ func (s *KVStore) openLedger(ctx context.Context) (err error) {
 	if e != nil {
 		return e
 	}
+	s.mu.Lock()
+	s.fresh = fresh
+	s.mu.Unlock()
 	s.genesis = g
 	return s.verifyOpened(ctx, database, g, wp)
 }
