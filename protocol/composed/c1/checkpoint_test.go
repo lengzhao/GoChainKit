@@ -3,7 +3,7 @@ package c1
 import "testing"
 
 func TestStartupCheckpoints(t *testing.T) {
-	s := schedule{ChoiceConfig{24, 240}, 120}
+	s := schedule{ChoiceConfig{CheckpointSlots: 24, TermSlots: 240}, 120}
 	fixture := setup(t)
 	p := fixture.point
 	for _, want := range []uint64{23, 47, 71, 95, 119, 120, 143, 167, 191, 215, 239, 263} {
