@@ -5,7 +5,6 @@ package account
 import (
 	"bytes"
 	"context"
-	"crypto/ed25519"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -102,7 +101,7 @@ func (t Transaction) SigningPayload() ([]byte, error) {
 	return t.signingBytes()
 }
 func (t Transaction) signingBytes() ([]byte, error) {
-	if t.Nonce == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
+	if t.Nonce == 0 || !t.validKeyShape() {
 		return nil, fmt.Errorf("invalid account transaction")
 	}
 	t.Signature = nil
@@ -150,7 +149,7 @@ func prepare(t Transaction, chain core.ID, raw []byte) (*transaction, error) {
 	if err != nil {
 		return nil, err
 	}
-	if t.Nonce == 0 || len(t.PublicKey) != ed25519.PublicKeySize {
+	if t.Nonce == 0 || !t.validKeyShape() {
 		return nil, fmt.Errorf("invalid account transaction")
 	}
 	// decodeBinaryBody checked both layers. Keep private bytes because the
@@ -277,7 +276,11 @@ func (e *Engine) check(ctx context.Context, p *transaction) error {
 	}
 	domain := Domain(chain)
 	if e.verified.get(p.encoded) == nil {
-		if err = e.signatures.Verify(ctx, signcap.PublicKey{Algorithm: KeyAlgorithm, Bytes: t.PublicKey}, domain, payload, t.Signature); err != nil {
+		if len(t.PublicKey) == 65 {
+			if err = t.VerifySPC(chain); err != nil {
+				return err
+			}
+		} else if err = e.signatures.Verify(ctx, signcap.PublicKey{Algorithm: KeyAlgorithm, Bytes: t.PublicKey}, domain, payload, t.Signature); err != nil {
 			return fmt.Errorf("invalid account signature: %w", err)
 		}
 		if p.native != nil {
@@ -316,6 +319,9 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 		version += "+fees/" + e.fees.binding()
 	}
 	version += e.native.Binding()
+	if e.shard != nil && e.shard.ID == 1 {
+		version += "+spc-localhost-18715/v1"
+	}
 	return core.ProtocolDescriptor{Name: "account", Version: version, Network: e.network}
 }
 
