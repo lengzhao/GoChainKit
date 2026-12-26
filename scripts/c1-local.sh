@@ -52,7 +52,7 @@ wallet() {
 }
 case ${1:-} in
 wallet) shift; wallet "$@" ;;
-init) net init --profile account-c1 --shards 1 --validators 21 --election default:21:1:1 --absence-ppm 0 --accounts 2 --balance 1000000000coin --api-port 31600 --p2p-port 31700 --expand-port 0 --genesis-delay 15s
+init) net init --profile account-batchbft --shards 1 --validators 21 --election default:21:1:1 --absence-ppm 0 --accounts 2 --balance 1000000000coin --api-port 31600 --p2p-port 31700 --expand-port 0 --genesis-delay 15s
   python3 -c 'import json,sys
 for n in json.load(open(sys.argv[1]))["shards"][0]["nodes"][:2]:
     print(n["p2p"]+"/p2p/"+n["peerId"])' "$D/net/network.json" > "$D/seeds" ;;

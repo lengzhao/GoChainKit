@@ -9,9 +9,9 @@ spec.loader.exec_module(guard)
 
 class Boundaries(unittest.TestCase):
     def test_c1_timing_direction(self):
-        timing = guard.MODULE + "protocol/composed/c1/timing"
-        self.assertFalse(guard.violation("shard/accountc1", timing))
-        self.assertTrue(guard.violation("shard/accountc1", guard.MODULE + "protocol/composed/c1"))
+        timing = guard.MODULE + "protocol/composed/batchbft/timing"
+        self.assertFalse(guard.violation("shard/accountbatchbft", timing))
+        self.assertTrue(guard.violation("shard/accountbatchbft", guard.MODULE + "protocol/composed/batchbft"))
         for source in ("shard", "model/system", "cap/shard"):
             self.assertTrue(guard.violation(source, timing))
 

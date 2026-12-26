@@ -71,18 +71,18 @@ Network Handler 签名为 `func(ctx, from, payload)`，`from` 是传输层认证
 
 成功保存但未切换到主链的合法分支，其交易若尚未被当前主链确认，也会尝试回收到交易池；否则源节点确认后停止传播交易，而独立矿工又可能长期保持各自同工作量分支，交易会滞留侧链。该回收与重组回收共享逻辑，不改变选链或交易执行规则；交易池容量及本地状态相关构块校验仍生效。保存后维护失败仍返回 CommittedError。
 
-## C1 多批次终局与恢复
+## BatchBFT 多批次终局与恢复
 
-宿主显式导入 `shard/accountc1` 和 `protocol/composed/c1`。选择 `account-c1` 后，静态片和动态子片都使用 `protocol/composed/c1/choice` 和 `protocol/composed/c1/host`。普通 PoA voter 与 C1 票的签名域、轮次和终局语义不同，不能混用。
+宿主显式导入 `shard/accountbatchbft` 和 `protocol/composed/batchbft`。选择 `account-batchbft` 后，静态片和动态子片都使用 `protocol/composed/batchbft/choice` 和 `protocol/composed/batchbft/host`。普通 PoA voter 与 BatchBFT 票的签名域、轮次和终局语义不同，不能混用。
 
-- Host 注入协议、账本、导入器、专用持久日志、网络和路由。成员同时注入 signer 与 sealer，观察者省略两者。账本须提供 `c1.CandidateLedger` 和 `FreshLedger()`，导入器须实现含 `replication.CandidateBudget` 的 `c1.BlockInstaller`。协议返回的终局验证器还须实现 `c1.BatchRules`。Host 在装配时检查协议与账本身份，复用同一验证器处理当前批次和历史归档。
+- Host 注入协议、账本、导入器、专用持久日志、网络和路由。成员同时注入 signer 与 sealer，观察者省略两者。账本须提供 `batchbft.CandidateLedger` 和 `FreshLedger()`，导入器须实现含 `replication.CandidateBudget` 的 `batchbft.BlockInstaller`。协议返回的终局验证器还须实现 `batchbft.BatchRules`。Host 在装配时检查协议与账本身份，复用同一验证器处理当前批次和历史归档。
 - 将同一个 Host 放到 Runner 的 `resources` 和 `workers`。网络与路由先启动，Host 开放恢复取数路由，重放本地决定、补齐缺块并确认交易池，然后启动业务 API。所有资源通过 `PreReady()` 并完成启动协调后才开放业务。退出时先停协程，再注销路由、等待请求并关闭日志。
 - Host 依据账本首次创建标记选择初始化或恢复，重启从专用日志读取原始锚点。缺失、损坏、错成员或错实例的签名日志均须停止排查。禁止重新初始化代替恢复。
-- 单批次测试使用 `c1.CreateBatch` 或 `c1.RecoverBatch`。网络收发与批次轮换统一由 Host 管理，已移除 `c1.NewReactor`。轮询间隔默认 200ms，超时和时钟偏差默认各 1s。
+- 单批次测试使用 `batchbft.CreateBatch` 或 `batchbft.RecoverBatch`。网络收发与批次轮换统一由 Host 管理，已移除 `batchbft.NewReactor`。轮询间隔默认 200ms，超时和时钟偏差默认各 1s。
 
 入站取块时，服务节点在本机记录首次区块或祖先查询故障，唤醒正在恢复或运行的 reactor。启动恢复期间发生故障时不开放业务。启动等待在途读取时，父上下文取消会触发路由注销，通知请求退出并等待清理。运行中发生故障时，Runner 撤销就绪。Runner 和 Group 在退出时保留显式本地故障和提交结果，即使它们包装了取消或超时。仅含缺块、取消、超时或三者组合的普通读取错误会原样返回请求方，与无效请求一样只影响该请求。请求方可改从其他节点取数。修复存储后使用原日志重启，保留已发布的终局。
 
-路由 `c1/exchange/v1` 按实例轮询。每页最多 64 张原始签名，包含提案、冲突票、旧轮推进票，同时提供决定证书、有效 POL 和本地最高分历史的 ID。接收方按本地 F 对应的名单验签，重放不会重复计票。页上限 512 KiB，使用 composed 的 32 字节块 ID，单票签名最多 4096 字节。按 ID 每次取一个块，网络和路由限额须覆盖单块及封装。完整后缀从 H 逆查至本地祖先，再按正序带上来源 peer 交给导入器。只有本地已验决定对应的精确路径可申请恢复准入。候选按本地重执行结果评分，普通分支容量、深度和 peer 配额仍然适用。
+路由 `batchbft/exchange/v1` 按实例轮询。每页最多 64 张原始签名，包含提案、冲突票、旧轮推进票，同时提供决定证书、有效 POL 和本地最高分历史的 ID。接收方按本地 F 对应的名单验签，重放不会重复计票。页上限 512 KiB，使用 composed 的 32 字节块 ID，单票签名最多 4096 字节。按 ID 每次取一个块，网络和路由限额须覆盖单块及封装。完整后缀从 H 逆查至本地祖先，再按正序带上来源 peer 交给导入器。只有本地已验决定对应的精确路径可申请恢复准入。候选按本地重执行结果评分，普通分支容量、深度和 peer 配额仍然适用。
 
 ### 决定前的深叉候选
 
@@ -99,4 +99,4 @@ Network Handler 签名为 `func(ctx, from, payload)`，`from` 是传输层认证
 
 网络取数期间不持有发布锁。若普通同步先补齐同一 H，迟到的决定后缀在发布锁内复核本地日志和账本。仅当日志已安装、终局证书的起止高度与区块 ID 均匹配本实例的决定、交易池已确认时，才跳过重复交付。
 
-Host 在发布确认后切换到下一批。提供 `chain.DecisionArchive` 的节点可按高度响应已安装决议。无可用正文副本时，恢复停在取数阶段，可取消后使用原日志再次启动。复现命令为 `go test -race -count=1 -run 'TestReactor|TestPendingHead|TestBatchPublicationCrash' ./protocol/composed/c1`。测试使用独立 Bolt 账本和真实 Router，传输层在进程内模拟断连和丢块。
+Host 在发布确认后切换到下一批。提供 `chain.DecisionArchive` 的节点可按高度响应已安装决议。无可用正文副本时，恢复停在取数阶段，可取消后使用原日志再次启动。复现命令为 `go test -race -count=1 -run 'TestReactor|TestPendingHead|TestBatchPublicationCrash' ./protocol/composed/batchbft`。测试使用独立 Bolt 账本和真实 Router，传输层在进程内模拟断连和丢块。

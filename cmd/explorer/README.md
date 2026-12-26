@@ -1,4 +1,4 @@
-# C1 本机只读浏览器
+# BatchBFT 本机只读浏览器
 
 在本目录运行（Apple Silicon，Gateway 为 host.docker.internal:31900，分片 1，需空闲容器名及端口）。
 

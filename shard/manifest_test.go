@@ -426,7 +426,7 @@ func TestNoticeRoundsUpToFullDay(t *testing.T) {
 
 func TestC1Timing(t *testing.T) {
 	m := sample(1, 21)
-	m.Profile = "account-c1"
+	m.Profile = "account-batchbft"
 	m.DelaySeconds = 0
 	m.Election = &Election{Seats: 21, MinSelfStake: m.Management.CreateFee, RootMinSelfStake: m.Management.CreateFee}
 	m.Normalize()
@@ -434,7 +434,7 @@ func TestC1Timing(t *testing.T) {
 		t.Fatal(err)
 	}
 	if m.DelaySeconds != 300 || m.Delay() != 150 || m.CheckpointSlots != 24 || m.Election.TermSlots != 480 {
-		t.Fatal("C1 defaults")
+		t.Fatal("BatchBFT defaults")
 	}
 	m.Management.PublicitySlots = 24
 	base := m.PlatformID()
@@ -500,6 +500,6 @@ func TestC1Timing(t *testing.T) {
 	}
 	poa.CheckpointSlots = 24
 	if poa.Validate() == nil {
-		t.Fatal("accepted C1 setting on PoA")
+		t.Fatal("accepted BatchBFT setting on PoA")
 	}
 }

@@ -189,7 +189,7 @@ func (l *Layout) Binding() []byte {
 	self := l.table()[l.Shard]
 	out = binary.BigEndian.AppendUint64(out, self.Activation)
 	if self.Authorization != "" {
-		out = append(out, "/c1/r2/"...)
+		out = append(out, "/batchbft/r2/"...)
 		out = append(out, self.Authorization...)
 	}
 	return out

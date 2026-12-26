@@ -1,4 +1,4 @@
-# 单机 C1 根片
+# 单机 BatchBFT 根片
 
 在无空格路径的仓库根目录执行。需要 Bash、Go、Python 3、OpenSSL、curl。新目录只初始化一次，保留 data/c1-local 全目录，勿上传密码、签名库或节点数据。同一时间只运行一个管理命令。
 

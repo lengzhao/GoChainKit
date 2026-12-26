@@ -15,7 +15,7 @@ COMPOSITION = {
     "node/devnet/authority": {"keystore", "keystore/ed25519", "keystore/secret"},
     # Sharded platform composition: node graphs and genesis identities from
     # the manifest, and the shards a running node adopts from the root.
-    "shard/accountc1": {"model/system", "protocol/composed/c1/timing"},
+    "shard/accountbatchbft": {"model/system", "protocol/composed/batchbft/timing"},
     "shard/account": {"contract", "keystore/ed25519", "model/account", "model/system", "protocol/composed", "protocol/composed/poa",
               "storage/journal"},
 }

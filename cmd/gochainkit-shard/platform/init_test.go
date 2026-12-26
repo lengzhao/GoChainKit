@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/shard/accountc1"
+	"github.com/lengzhao/GoChainKit/shard/accountbatchbft"
 
 	_ "github.com/lengzhao/GoChainKit/api"
 	_ "github.com/lengzhao/GoChainKit/api/height"
@@ -39,7 +39,7 @@ import (
 	"github.com/lengzhao/GoChainKit/node/assembly"
 	_ "github.com/lengzhao/GoChainKit/node/capabilities"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
-	_ "github.com/lengzhao/GoChainKit/protocol/composed/c1"
+	_ "github.com/lengzhao/GoChainKit/protocol/composed/batchbft"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	_ "github.com/lengzhao/GoChainKit/replication"
 	_ "github.com/lengzhao/GoChainKit/replication/neighbor"
@@ -202,8 +202,8 @@ func assemble(t *testing.T, path string, mf *shard.Manifest, id uint64) {
 		if err != nil || block.ID() != bindings[j].ID {
 			t.Fatalf("shard %d offline/online genesis mismatch: %v", j, err)
 		}
-		if mf.Profile == accountc1.Name {
-			checkC1Wrapper(t, result, strings.TrimSuffix(name, "protocol"), p)
+		if mf.Profile == accountbatchbft.Name {
+			checkBatchBFTWrapper(t, result, strings.TrimSuffix(name, "protocol"), p)
 		}
 		engine := p.ExecutionModel().(*account.Engine)
 		if string(engine.Chain()) != string(bindings[j].Binding) {
@@ -391,10 +391,10 @@ func TestInitElection(t *testing.T) {
 	}
 }
 
-func TestInitC1(t *testing.T) {
+func TestInitBatchBFT(t *testing.T) {
 	t.Setenv(shardkeys.PasswordEnv, "test-password")
 	out := filepath.Join(t.TempDir(), "net")
-	args := []string{"--out", out, "--profile", "account-c1", "--election", "default:21:1:1", "--accounts", "0", "--publicity-slots", "24"}
+	args := []string{"--out", out, "--profile", "account-batchbft", "--election", "default:21:1:1", "--accounts", "0", "--publicity-slots", "24"}
 	if err := runInit(t.Context(), append(args, "--delay-seconds", "40")); err == nil {
 		t.Fatal("accepted K below batch size")
 	}
@@ -405,16 +405,16 @@ func TestInitC1(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if mf.Profile != accountc1.Name || mf.Delay() != 150 || mf.CheckpointSlots != 24 || mf.Election.TermSlots != 480 || mf.Quorum != 15 {
-		t.Fatal("unexpected C1 manifest")
+	if mf.Profile != accountbatchbft.Name || mf.Delay() != 150 || mf.CheckpointSlots != 24 || mf.Election.TermSlots != 480 || mf.Quorum != 15 {
+		t.Fatal("unexpected BatchBFT manifest")
 	}
 	assemble(t, filepath.Join(out, "nodes", "s1-v00", "node.yaml"), mf, 1)
 }
 
-func TestInitCustomC1Timing(t *testing.T) {
+func TestInitCustomBatchBFTTiming(t *testing.T) {
 	t.Setenv(shardkeys.PasswordEnv, "test-password")
 	out := filepath.Join(t.TempDir(), "custom")
-	args := []string{"--out", out, "--profile", "account-c1", "--election", "320:21:1:1", "--accounts", "0", "--slot-seconds", "3", "--delay-seconds", "225", "--checkpoint-slots", "8", "--publicity-slots", "8"}
+	args := []string{"--out", out, "--profile", "account-batchbft", "--election", "320:21:1:1", "--accounts", "0", "--slot-seconds", "3", "--delay-seconds", "225", "--checkpoint-slots", "8", "--publicity-slots", "8"}
 	for _, bad := range [][]string{{"--delay-seconds", "0"}, {"--publicity-slots", "0"}, {"--election", "0:21:1:1"}, {"--checkpoint-slots", "0"}, {"--delay-seconds", "224"}, {"--election", "321:21:1:1"}, {"--publicity-slots", "7"}} {
 		if err := runInit(t.Context(), append(args, bad...)); err == nil {
 			t.Fatal("accepted", bad)

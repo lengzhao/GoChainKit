@@ -11,7 +11,7 @@ import (
 
 func TestRegistrationNotice(t *testing.T) {
 	ctx := context.Background()
-	m := &Management{C1Handoff: true, Initial: map[uint64]uint64{1: 0}, PublicitySlots: 24, Members: 21, PairMessages: 1, MaxInbound: 100, MaxShards: 10}
+	m := &Management{BatchBFTHandoff: true, Initial: map[uint64]uint64{1: 0}, PublicitySlots: 24, Members: 21, PairMessages: 1, MaxInbound: 100, MaxShards: 10}
 	e := New(&ShardConfig{ID: 1, Management: m}, nil)
 	raw, err := wirecodec.Marshal(shard.Registration{ID: 2, Parent: 1, Slot: 100, Activation: 180})
 	if err != nil {

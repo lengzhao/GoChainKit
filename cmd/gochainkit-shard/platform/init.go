@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/shard/accountc1"
+	"github.com/lengzhao/GoChainKit/shard/accountbatchbft"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cmd/amountcli"
@@ -109,13 +109,13 @@ func newDir(path string) error {
 func runInit(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("init", flag.ContinueOnError)
 	out := f.String("out", "data/shardnet", "new output directory (must not exist)")
-	profile := f.String("profile", "", "optional new chain profile account-c1")
+	profile := f.String("profile", "", "optional new chain profile account-batchbft")
 	name := f.String("name", "gck-local", "platform name")
 	shards := f.Uint("shards", 1, "number of shards")
 	validators := f.Int("validators", 21, "members per shard")
 	slot := f.Int64("slot-seconds", shard.DefaultSlotSeconds, "slot length")
-	checkpoint := f.Uint64("checkpoint-slots", 0, "C1 finality batch size in slots (default 24)")
-	refDelay := f.Int64("delay-seconds", shard.DefaultDelaySeconds, "neighbor reference delay D, a multiple of slot-seconds (account-c1 default 300)")
+	checkpoint := f.Uint64("checkpoint-slots", 0, "BatchBFT finality batch size in slots (default 24)")
+	refDelay := f.Int64("delay-seconds", shard.DefaultDelaySeconds, "neighbor reference delay D, a multiple of slot-seconds (account-batchbft default 300)")
 	genesis := f.Int64("genesis-time", 0, "genesis Unix time (default: now + genesis-delay)")
 	delay := f.Duration("genesis-delay", 30*time.Second, "genesis offset from now when genesis-time is 0")
 	host := f.String("host", "127.0.0.1", "IPv4 address the nodes listen and dial on")
@@ -129,7 +129,7 @@ func runInit(ctx context.Context, args []string) error {
 	followP2P := f.Int("follow-p2p-port", 29600, "first P2P port of followed shards on full nodes")
 	followAPI := f.Int("follow-api-port", 28600, "first API port of followed shards on full nodes")
 	expandPort := f.Int("expand-port", 40000, fmt.Sprintf("first port for shards registered at run time: full node n serves the k-th registration on P2P base+%d·n+k and API base+%d·n+%d+k (0: none)", 2*workspace.ExpandStride, 2*workspace.ExpandStride, workspace.ExpandStride))
-	elect := f.String("election", "", "C1 accepts default for termSlots (480); enable candidate vaults and term elections as termSlots:seats:minSelfStake:rootMinSelfStake[:reward] (stakes and reward in smallest units or with the \"coin\" suffix; termSlots/2 > K)")
+	elect := f.String("election", "", "BatchBFT accepts default for termSlots (480); enable candidate vaults and term elections as termSlots:seats:minSelfStake:rootMinSelfStake[:reward] (stakes and reward in smallest units or with the \"coin\" suffix; termSlots/2 > K)")
 	penalty := f.Uint64("absence-ppm", 100, "parts per million of the entire elected vault deducted per missed slot")
 	createFee := amountcli.Flag{Amount: assetcap.Units(shard.DefaultCreateFee)}
 	f.Var(&createFee, "create-fee", "amount a root shard-creation request burns: smallest units or coins with the \"coin\" suffix")
@@ -142,19 +142,20 @@ func runInit(ctx context.Context, args []string) error {
 	if *profile == shard.DefaultProfile {
 		*profile = ""
 	}
-	if *profile != "" && *profile != accountc1.Name {
+	batchBFT := *profile == accountbatchbft.Name
+	if *profile != "" && !batchBFT {
 		return fmt.Errorf("unknown profile %q", *profile)
 	}
 	defaultTerm := false
-	if *profile == accountc1.Name {
-		if *locals != 0 || *validators != accountc1.Seats {
-			return fmt.Errorf("account-c1 requires full verification, 21 validators")
+	if batchBFT {
+		if *locals != 0 || *validators != accountbatchbft.Seats {
+			return fmt.Errorf("account-batchbft requires full verification, 21 validators")
 		}
 		// Preserve explicit flags so an incompatible choice fails validation.
 		supplied := map[string]bool{}
 		f.Visit(func(flag *flag.Flag) { supplied[flag.Name] = true })
 		if supplied["delay-seconds"] && *refDelay <= 0 || supplied["checkpoint-slots"] && *checkpoint == 0 || supplied["publicity-slots"] && *publicity == 0 {
-			return fmt.Errorf("C1 delay, checkpoint and publicity must be positive")
+			return fmt.Errorf("BatchBFT delay, checkpoint and publicity must be positive")
 		}
 		if !supplied["delay-seconds"] {
 			*refDelay = 0
@@ -167,11 +168,11 @@ func runInit(ctx context.Context, args []string) error {
 			*elect = "0" + strings.TrimPrefix(*elect, "default")
 		}
 		if *elect == "" {
-			return fmt.Errorf("account-c1 requires --election default:21:minStake:rootMinStake")
+			return fmt.Errorf("account-batchbft requires --election default:21:minStake:rootMinStake")
 		}
 	}
-	if *profile != accountc1.Name && *checkpoint != 0 {
-		return fmt.Errorf("--checkpoint-slots requires account-c1")
+	if !batchBFT && *checkpoint != 0 {
+		return fmt.Errorf("--checkpoint-slots requires account-batchbft")
 	}
 	if *shards == 0 || *shards > 64 || *validators < 1 || *validators > 100 {
 		return fmt.Errorf("shards must be 1..64 and validators 1..100")
@@ -209,11 +210,11 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	mf := shard.Manifest{Profile: *profile, Version: shard.Version, Name: *name, GenesisTime: *genesis, SlotSeconds: *slot, DelaySeconds: *refDelay, CheckpointSlots: *checkpoint, Election: election}
 	mf.Management.CreateFee, mf.Management.PublicitySlots = createFee.Amount, *publicity
-	if *profile == accountc1.Name {
+	if batchBFT {
 		if err := mf.Normalize(); err != nil {
 			return err
 		}
-		if err := accountc1.ValidateTiming(&mf); err != nil {
+		if err := accountbatchbft.ValidateTiming(&mf); err != nil {
 			return err
 		}
 	}

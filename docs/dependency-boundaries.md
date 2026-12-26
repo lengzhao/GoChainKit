@@ -58,7 +58,7 @@ protocols already advertise their own policy.
 
 The platform manifest selects a PluginKit constructor named
 `shard/profile/<profile>`. The node and shard CLI import `shard/accountpoa` and
-`shard/accountc1` independently. They register `account-poa` and `account-c1`. A host building a graph
+`shard/accountbatchbft` independently. They register `account-poa` and `account-batchbft`. A host building a graph
 must import the selected profile. Constructors return a fresh
 `*shard.Profile` and must not open resources. Check the error from `Manifest.Normalize()` before deriving identities.
 Profile defaults run before the generic delay default. Reading or validating the default
@@ -67,12 +67,12 @@ Other formats require their profile even for validation. Planning resolves
 the full profile for every format. NewTopology resolves the profile once
 and reuses it for subsequent extensions. ManifestRules.Registrations
 selects ByShardID or RootExecution independently of ChildAuthority.
-A nil authority inherits the parent roster. C1 timing defaults and validation
-live in protocol/composed/c1/timing. The account-c1 profile imports just
+A nil authority inherits the parent roster. BatchBFT timing defaults and validation
+live in protocol/composed/batchbft/timing. The account-batchbft profile imports just
 that subpackage for timing.
 
 The root `shard` package depends on core, cap and shared helpers within this
-module. `shard/accountc1` selects the management handoff rules, hub, choice
+module. `shard/accountbatchbft` selects the management handoff rules, hub, choice
 and finalizer. `shard/account` has composition exceptions for the concrete
 model, signature verifier, composed protocol, PoA, VM and journal. It owns
 the matching offline genesis and online chain configuration. The planner

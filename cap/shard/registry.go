@@ -17,7 +17,7 @@ type ShardMember struct {
 
 // Registration is a shard the root management contract registered.
 type Registration struct {
-	// Sequence is the one-based root execution order for C1 registrations.
+	// Sequence is the one-based root execution order for BatchBFT registrations.
 	Sequence   uint64 `json:",omitempty" cbor:",omitempty"`
 	ID, Parent uint64
 	Activation uint64

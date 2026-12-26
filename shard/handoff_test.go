@@ -18,7 +18,7 @@ func TestActivationGroup(t *testing.T) {
 	m := sample(1, 21)
 	m.Management.PublicitySlots = 24
 	m.DelaySeconds = 120
-	m.Profile = "account-c1"
+	m.Profile = "account-batchbft"
 	m.Election = &Election{TermSlots: 240, Seats: 21, MinSelfStake: m.Management.CreateFee, RootMinSelfStake: m.Management.CreateFee}
 	raw, err := m.Marshal()
 	if err != nil {
@@ -144,7 +144,7 @@ func (h *lateRoster) FinalizedRoster(_ context.Context, id, height uint64) (core
 // A new parent needs two startup windows plus one reference delay.
 func TestProfileHandoffDelay(t *testing.T) {
 	m := sample(1, 21)
-	m.Profile = "account-c1"
+	m.Profile = "account-batchbft"
 	m.DelaySeconds = 150
 	m.Election = &Election{Seats: 21, MinSelfStake: m.Management.CreateFee, RootMinSelfStake: m.Management.CreateFee}
 	m.Normalize()
@@ -172,7 +172,7 @@ func TestProfileHandoffDelay(t *testing.T) {
 
 func TestProfileResourceOrder(t *testing.T) {
 	m := sample(1, 21)
-	m.Profile = "account-c1"
+	m.Profile = "account-batchbft"
 	m.Election = &Election{Seats: 21, MinSelfStake: m.Management.CreateFee, RootMinSelfStake: m.Management.CreateFee}
 	m.Normalize()
 	plan, err := BuildPlatformPlan(m)

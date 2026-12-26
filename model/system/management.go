@@ -79,11 +79,11 @@ func (c *CreateShard) checkShape() error {
 // genesis (activation slot per ID) and Keys binds the original keys.
 type Management struct {
 	CheckpointSlots uint64 `json:",omitempty"`
-	// C1Handoff selects the r2 registration and startup rules.
-	C1Handoff      bool `json:",omitempty"`
-	Governor       assetcap.Address
-	CreateFee      assetcap.Amount
-	PublicitySlots uint64
+	// BatchBFTHandoff selects the r2 registration and startup rules.
+	BatchBFTHandoff bool `json:",omitempty"`
+	Governor        assetcap.Address
+	CreateFee       assetcap.Amount
+	PublicitySlots  uint64
 	// Members is the required member count of a created shard.
 	Members int
 	// PairMessages and MaxInbound bound the grown topology like the manifest.
@@ -103,8 +103,8 @@ func (m *Management) checkpoint() uint64 {
 }
 
 func (m *Management) Validate() error {
-	if m.C1Handoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < m.checkpoint() || m.checkpoint() < 2 || m.checkpoint() > shardcap.MaxCheckpointSlots) {
-		return fmt.Errorf("C1 requires 21 members and a valid checkpoint covered by notice")
+	if m.BatchBFTHandoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < m.checkpoint() || m.checkpoint() < 2 || m.checkpoint() > shardcap.MaxCheckpointSlots) {
+		return fmt.Errorf("BatchBFT requires 21 members and a valid checkpoint covered by notice")
 	}
 	if m.CreateFee.IsZero() || m.PublicitySlots == 0 || m.Members <= 0 || m.Members > MaxShardMembers || m.PairMessages == 0 || m.MaxInbound == 0 || m.MaxShards == 0 {
 		return fmt.Errorf("invalid shard management configuration")
@@ -125,7 +125,7 @@ func (m *Management) Binding() string {
 	keys := slices.Clone(m.Keys)
 	slices.SortFunc(keys, bytes.Compare)
 	h := sha256.New()
-	if m.C1Handoff {
+	if m.BatchBFTHandoff {
 		if m.checkpoint() == shardcap.LegacyCheckpointSlots {
 			// Preserve the original domain for the implicit batch size. K is bound by the platform.
 			h.Write([]byte("parent-notice/v2/21/24/120\x00"))
@@ -235,7 +235,7 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 	}
 	topo[id] = c.Activation
 	r := shardcap.Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
-	if e.shard.Management.C1Handoff {
+	if e.shard.Management.BatchBFTHandoff {
 		r.Sequence = uint64(len(topo))
 	}
 	data, err := wirecodec.Marshal(r)
@@ -323,11 +323,11 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 	// Each hop consumes the preceding shard's block exactly K slots later.
 	// A dynamic parent must have installed its own roster before forwarding.
 	k := b.Layout.Delay
-	if !m.C1Handoff && m.Members > shardcap.MaxMembers {
+	if !m.BatchBFTHandoff && m.Members > shardcap.MaxMembers {
 		return fmt.Errorf("unsupported snapshot size %d", m.Members)
 	}
-	if m.C1Handoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < m.checkpoint() || k < m.checkpoint()) {
-		return fmt.Errorf("C1 requires 21 members and a checkpoint covered by both K and notice")
+	if m.BatchBFTHandoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < m.checkpoint() || k < m.checkpoint()) {
+		return fmt.Errorf("BatchBFT requires 21 members and a checkpoint covered by both K and notice")
 	}
 	if k == 0 || k > ^uint64(0)/64 {
 		return fmt.Errorf("invalid creation delay")
@@ -369,7 +369,7 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 }
 
 // ReadRegistrations returns every shard the root management contract has
-// registered in state s, in C1 execution order or legacy ID order.
+// registered in state s, in BatchBFT execution order or legacy ID order.
 func ReadRegistrations(ctx context.Context, s core.StateReader) ([]shardcap.Registration, error) {
 	data, err := s.Get(ctx, []byte(topologyKey))
 	if replication.OnlyMissing(err) {
