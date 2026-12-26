@@ -1,5 +1,7 @@
 # Go 合约运行时（contract/vm）
 
+本文描述现有产物包部署流程。源码发布与延迟激活的提案见 [Go 源码合约设计与三仓开发任务](plans/2026-12-26-source-contracts.md)。
+
 [账户模型 v1](sharding/data-structures.md) 允许同一代码地址在各片独立持有状态。账户交易 v1 通过签名指定执行片，各片独立计费。
 
 `contract` 包把 [github.com/lengzhao/vm](https://github.com/lengzhao/vm) 的 Go 合约虚拟机接成 `cap/contract.Runtime`。合约代码、部署记录和合约状态都写在调用方传入的 `cap/state.Journal` 里，是否提交、何时回滚只由链决定。
