@@ -104,6 +104,11 @@ def check(packages):
         if not name.startswith(MODULE):
             continue
         source = name[len(MODULE):]
+        # Presets describe graphs. Only a host may link concrete VM plugins.
+        if source == "contract/vmpreset":
+            for dep in package.get("Deps", []):
+                if dep.startswith("github.com/lengzhao/vm/plugins/"):
+                    failures.append(f"{source} -> {dep} (Deps)")
         if source in {"cmd/gochainkit-wallet", "contract/compiler", "contract"}:
             for dep in package.get("Deps", []):
                 if source == "contract":

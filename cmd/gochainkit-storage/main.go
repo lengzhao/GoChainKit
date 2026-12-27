@@ -57,6 +57,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/storage/archive"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
 	_ "github.com/lengzhao/GoChainKit/storage/journal"
+	"github.com/lengzhao/pluginkit"
 	"github.com/lengzhao/pluginkit/build"
 )
 
@@ -206,19 +207,39 @@ func prune(ctx context.Context, path, ledgerID string, retain uint64, out io.Wri
 
 // Build returns dependencies before their dependants; start them in that order.
 func runMaintenance(ctx context.Context, result *build.Result, work func() error) (out error) {
-	var started []core.Lifecycle
-	defer func() {
-		for i := len(started) - 1; i >= 0; i-- {
-			out = errors.Join(out, started[i].Stop(context.WithoutCancel(ctx)))
-		}
-	}()
+	cleanup := context.WithoutCancel(ctx)
 	for _, instance := range result.Instances {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// An instance may implement both protocols. Own it only once, and
+		// register cleanup before starting so partial initialization rolls back.
+		var start, stop func(context.Context) error
 		if component, ok := instance.Value.(core.Lifecycle); ok {
-			if err := component.Start(ctx); err != nil {
+			start, stop = component.Start, component.Stop
+		} else {
+			if p, ok := instance.Value.(pluginkit.Preparer); ok {
+				start = p.Prepare
+			}
+			if c, ok := instance.Value.(pluginkit.Closer); ok {
+				stop = c.Close
+			}
+		}
+		if stop != nil {
+			defer func() {
+				if err := stop(cleanup); err != nil {
+					out = errors.Join(out, fmt.Errorf("stop %s: %w", instance.ID, err))
+				}
+			}()
+		}
+		if start != nil {
+			if err := start(ctx); err != nil {
 				return fmt.Errorf("start %s: %w", instance.ID, err)
 			}
-			started = append(started, component)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	return work()
 }

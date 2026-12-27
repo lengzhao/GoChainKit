@@ -151,8 +151,8 @@ github.com/lengzhao/binary v0.4.0 h1:JoDVLx7H77joDIpHIrGVNIA9TtIb+4IlItcRlLVN1tg
 github.com/lengzhao/binary v0.4.0/go.mod h1:PtYgrp/quYUK7qgga6HKoSexkPMXsmMuGJdoAH/5NSY=
 github.com/lengzhao/pluginkit v0.2.1 h1:BQGpW9RVyUAxP6u7gcmADbrMALIMrolZyM8hWVZlUHg=
 github.com/lengzhao/pluginkit v0.2.1/go.mod h1:S5MLIgPYaRcG9zw1jRqF2RxTZwrE2DUC0rLWslk1Wm4=
-github.com/lengzhao/vm v0.2.0 h1:MmUnC601t12Q6Io5JTM5OWpUEFpMaf5mKyMj/ZzCN3c=
-github.com/lengzhao/vm v0.2.0/go.mod h1:5uMxK1kg4f/xAvsxz1o3Mf8ly/6OBbvtoaQTOSnpXhQ=
+github.com/lengzhao/vm v0.3.0 h1:/IBAXxBstuR7t5ZAp65c6oeGC2g0fMYQCfyciLZh0xk=
+github.com/lengzhao/vm v0.3.0/go.mod h1:ocM0At5fwe70HYTofisMT2Pjvn7hzXOL5vnT99YtShg=
 github.com/libp2p/go-buffer-pool v0.1.0 h1:oK4mSFcQz7cTQIfqbe4MIj9gLW+mnanjyFtc6cdF0Y8=
 github.com/libp2p/go-buffer-pool v0.1.0/go.mod h1:N+vh8gMqimBzdKkSMVuydVDq+UV5QTWy5HSiZacSbPg=
 github.com/libp2p/go-flow-metrics v0.3.0 h1:q31zcHUvHnwDO0SHaukewPYgwOBSxtt830uJtUx6784=

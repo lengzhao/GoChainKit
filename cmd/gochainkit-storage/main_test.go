@@ -212,3 +212,35 @@ func TestVerifyBuildsContractShardLedgers(t *testing.T) {
 		}
 	}
 }
+
+type managedProbe struct {
+	events  *[]string
+	failure error
+}
+
+func (p *managedProbe) Prepare(context.Context) error {
+	*p.events = append(*p.events, "prepare")
+	return p.failure
+}
+func (p *managedProbe) Close(ctx context.Context) error {
+	*p.events = append(*p.events, "close")
+	return ctx.Err()
+}
+
+type dualProbe struct{ *lifecycleProbe }
+
+func (p *dualProbe) Close(ctx context.Context) error { return p.Stop(ctx) }
+
+func TestMaintenanceMixedRollback(t *testing.T) {
+	var events []string
+	fail := errors.New("partial setup")
+	graph := &build.Result{Instances: []build.Instance{
+		{ID: "store", Value: &dualProbe{&lifecycleProbe{events: &events, name: "store"}}},
+		{ID: "service", Value: &managedProbe{events: &events, failure: fail}},
+		{ID: "unused", Value: &lifecycleProbe{events: &events, name: "unused"}},
+	}}
+	err := runMaintenance(t.Context(), graph, func() error { t.Fatal("work after failed prepare"); return nil })
+	if !errors.Is(err, fail) || strings.Join(events, ",") != "start:store,prepare,close,stop:store" {
+		t.Fatalf("%v: %v", events, err)
+	}
+}

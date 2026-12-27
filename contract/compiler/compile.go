@@ -10,7 +10,8 @@ import (
 
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/contract/artifact"
-	"github.com/lengzhao/vm/assembly"
+	"github.com/lengzhao/GoChainKit/contract/vmpreset"
+	"github.com/lengzhao/pluginkit/build"
 	capcompiler "github.com/lengzhao/vm/cap/compiler"
 	_ "github.com/lengzhao/vm/plugins/abi"
 	integrity "github.com/lengzhao/vm/plugins/artifact"
@@ -50,24 +51,20 @@ func compile(ctx context.Context, source, workDir string, warn func(string), pre
 	if workDir == "" {
 		return nil, errors.New("contract: workDir required")
 	}
-	node := func(use string, config, deps map[string]any) map[string]any {
-		return map[string]any{"use": use, "config": config, "deps": deps}
-	}
-	cfg := assembly.Config{Root: "compiler", Plugins: map[string]any{
-		"security": node("security/go", nil, nil),
-		"policy":   node("policy/go", map[string]any{"enableSecurity": true, "deterministic": true}, map[string]any{"reviewer": "security"}),
-		"abi":      node("abi/go", nil, nil),
-		"injector": node("gas/injector", nil, nil),
-		"profiler": node("gas/profiler", nil, nil),
-		"frontend": node("frontend/go", map[string]any{"requireDeterminism": true}, map[string]any{"policy": "policy", "abi": "abi", "injector": "injector", "profiler": "profiler"}),
-		"builder":  node("builder/local", nil, nil),
-		"compiler": node("compiler/wasip1", map[string]any{"outputDir": workDir, "requireDeterminism": true}, map[string]any{"frontend": "frontend", "builder": "builder"}),
-	}}
-	compiler, rt, err := assembly.BuildAs[capcompiler.ContractCompiler](ctx, cfg)
+	cfg := vmpreset.Compiler(workDir)
+	var pkg []byte
+	err := build.WithRoot(ctx, cfg.Plugins, cfg.Root, func(ctx context.Context, compiler capcompiler.ContractCompiler) error {
+		var err error
+		pkg, err = compilePackage(ctx, compiler, source, warn, preview)
+		return err
+	})
 	if err != nil {
-		return nil, fmt.Errorf("contract: assemble compiler: %w", err)
+		return nil, err
 	}
-	defer rt.Stop(context.Background())
+	return pkg, nil
+}
+
+func compilePackage(ctx context.Context, compiler capcompiler.ContractCompiler, source string, warn func(string), preview *Preview) ([]byte, error) {
 	linked, err := link(source)
 	if err != nil {
 		return nil, err

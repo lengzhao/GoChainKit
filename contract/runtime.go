@@ -31,6 +31,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
+	"github.com/lengzhao/GoChainKit/contract/vmpreset"
 )
 
 // RuntimeID binds the artifact target, controller runtime and gas rules. A vm
@@ -84,6 +85,9 @@ type Deps struct {
 }
 
 type services struct {
+	Security  cappolicy.SecurityReviewer   `json:"security"`
+	Policy    cappolicy.SourcePolicy       `json:"policy"`
+	Wasm      caprunner.Runner             `json:"wasm"`
 	Binding   vmcontract.ContractValidator `json:"binding"`
 	Runner    caprunner.Runner             `json:"runner"`
 	Meters    capgas.GasMeterFactory       `json:"meters"`
@@ -91,7 +95,6 @@ type services struct {
 }
 
 func init() {
-	pluginkit.Register("contract/vm/services", func(_ struct{}, d services) (*services, error) { return &d, nil })
 	pluginkit.Register("contract/vm", func(c Config, d Deps) (*Runtime, error) { return OpenWithDeps(context.Background(), c, d) })
 }
 
@@ -144,27 +147,10 @@ func OpenWithDeps(ctx context.Context, c Config, d Deps) (*Runtime, error) {
 	if c.Engine == "" {
 		c.Engine = "compiler"
 	}
-	node := func(use string, config, deps map[string]any) map[string]any {
-		n := map[string]any{"use": use}
-		if config != nil {
-			n["config"] = config
-		}
-		if deps != nil {
-			n["deps"] = deps
-		}
-		return n
-	}
-	cfg := assembly.Config{Root: "services", Plugins: map[string]any{
-		"security":  node("security/go", nil, nil),
-		"policy":    node("policy/go", map[string]any{"enableSecurity": true, "deterministic": true}, map[string]any{"reviewer": "security"}),
-		"validator": node("policy/artifact", map[string]any{"targetOS": "wasip1", "targetArch": "wasm", "requireDeterminism": true}, map[string]any{"policy": "policy"}),
-		"binding":   node("contract/vm/binding", nil, nil),
-		"meters":    node("gas/meters", nil, nil),
-		"wasm":      node("runner/wazero", map[string]any{"timeout": timeout.String(), "memoryMB": c.MemoryMB, "engine": c.Engine}, nil),
-		"runner":    node(runnerPlugin, nil, map[string]any{"inner": "wasm"}),
-		"services":  node("contract/vm/services", nil, map[string]any{"runner": "runner", "meters": "meters", "validator": "validator", "binding": "binding"}),
-	}}
-	deps, vm, err := assembly.BuildAs[*services](ctx, cfg)
+	plugins := vmpreset.Execution(timeout, c.MemoryMB, c.Engine)
+	plugins["binding"] = map[string]any{"use": "contract/vm/binding"}
+	plugins["runner"] = map[string]any{"use": runnerPlugin, "deps": map[string]any{"inner": "wasm"}}
+	deps, vm, err := assembly.BuildInto[services](ctx, plugins)
 	if err != nil {
 		return nil, fmt.Errorf("contract: assemble vm: %w", err)
 	}

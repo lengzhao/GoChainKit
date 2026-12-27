@@ -64,6 +64,7 @@ func withCrossChain(ctx context.Context, host capcontract.Host) context.Context 
 	return ctx
 }
 
+// The VM graph owns inner and stops it once, even under nested wrappers.
 type runner struct{ inner caprunner.Runner }
 
 func newRunner(_ struct{}, d struct {
@@ -124,14 +125,6 @@ func (r *runner) Run(ctx context.Context, a *capartifact.Artifact, req caprunner
 		res.Events = append(f.pending, res.Events...)
 	}
 	return res, err
-}
-
-// Stop releases the inner runner when it holds resources.
-func (r *runner) Stop(ctx context.Context) error {
-	if s, ok := r.inner.(interface{ Stop(context.Context) error }); ok {
-		return s.Stop(ctx)
-	}
-	return nil
 }
 
 func viewMethod(a *capartifact.Artifact, name string) bool {
