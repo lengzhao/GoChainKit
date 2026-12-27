@@ -131,7 +131,7 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 	}
 	if n.Verify == VerifyLocal {
 		scope := GraphScope{profile: plan.profile}
-		p, e := scope.shardGraph(plan, id, member, n.Directory, Endpoint{n.P2P, n.API, n.Seeds}, &n)
+		p, e := scope.shardGraph(plan, id, member, n.Directory, Endpoint{n.P2P, n.API, n.Seeds}, &n, true)
 		if e != nil {
 			return nil, e
 		}
@@ -173,12 +173,14 @@ func (plan *PlatformPlan) graph(id uint64, member string, n Node) (map[string]an
 		}
 		pre := ShardPrefix(j)
 		scope := GraphScope{prefix: pre, shared: p, profile: plan.profile}
-		sub, e := scope.shardGraph(plan, j, signer, dir, ep, nil)
+		sub, e := scope.shardGraph(plan, j, signer, dir, ep, nil, j == id)
 		if e != nil {
 			return nil, e
 		}
 		for k, v := range sub {
-			if k != "api-ops" || j == id {
+			if k == "capability-snapshot" {
+				p[k] = v
+			} else if k != "api-ops" || j == id {
 				p[pre+k] = v
 			}
 		}
@@ -273,14 +275,6 @@ func (g GraphScope) Plugin(use string, config, deps any) map[string]any {
 // application adds the process entry: capability report of the member's
 // shard (prefix own) and one node per shard prefix.
 func (names NodePlugins) application(p map[string]any, own string, prefixes []string) {
-	sources := []string{own + "ledger", own + "pool", own + "importer", own + "replication", own + "api"}
-	if _, ok := p[own+"sourcequeue"]; ok {
-		sources = append(sources, own+"sourcequeue")
-	}
-	if _, ok := p[own+"producer"]; ok {
-		sources = append(sources, own+"producer")
-	}
-	p["capability-snapshot"] = plugin(names.Capabilities, map[string]any{"names": sources}, map[string]any{"sources": sources})
 	p[own+"api-ops"].(map[string]any)["deps"].(map[string]any)["capabilities"] = "capability-snapshot"
 	var apis, networks, nodes []string
 	for _, pre := range prefixes {
@@ -295,18 +289,21 @@ func (names NodePlugins) application(p map[string]any, own string, prefixes []st
 }
 
 // NodeParts holds unqualified roles. The renderer scopes each name once.
+// BeforeLedger resources must be ready for recovery. CapabilitySources adds
+// local reporters to the member shard snapshot.
 // Bindings precede transport. Recovery must finish before business admission.
 type NodeParts struct {
 	Layout                               *shardcap.Layout
 	References, Topology                 string
 	Bindings, Recovery, Workers          []string
+	BeforeLedger, CapabilitySources      []string
 	Producer                             string
 	MaxTransactionBytes, MaxRequestBytes int
 }
 
 // shardGraph is one shard's chain: ledger, pool, execution, p2p sync and API.
 // member signs for the shard (sealer); empty member follows it.
-func (g GraphScope) shardGraph(plan *PlatformPlan, id uint64, member, dir string, ep Endpoint, local *Node) (map[string]any, error) {
+func (g GraphScope) shardGraph(plan *PlatformPlan, id uint64, member, dir string, ep Endpoint, local *Node, report bool) (map[string]any, error) {
 	mf := plan.mf
 	s, e := mf.Shard(id)
 	if e != nil {
@@ -354,10 +351,13 @@ func (g GraphScope) shardGraph(plan *PlatformPlan, id uint64, member, dir string
 	if err := g.profile.ConfigureChain(g, p, &parts, mf, s, member, dir); err != nil {
 		return nil, err
 	}
-	resources := []string{}
+	resources := slices.Clone(parts.BeforeLedger)
 	modules := []string{"api-model"}
 	if root {
-		resources = append(resources, "expander", "ledger")
+		resources = append(resources, "expander")
+	}
+	if root || len(parts.BeforeLedger) > 0 {
+		resources = append(resources, "ledger")
 	}
 	if neighbors {
 		if err := g.neighborGraph(p, plan, id, dir, local, parts.Layout); err != nil {
@@ -394,6 +394,20 @@ func (g GraphScope) shardGraph(plan *PlatformPlan, id uint64, member, dir string
 	p["api-query"] = g.Plugin(names.Query, query, m("protocol", "protocol", "ledger", "ledger", "pool", "pool"))
 	p["api"] = g.Plugin(names.HTTP, api, map[string]any{"query": "api-query", "network": "network", "modules": modules, "observer": "metrics"})
 	p["node"] = g.Plugin(names.Node, map[string]any{"shutdownTimeout": "5s"}, map[string]any{"ledger": "ledger", "host": "host", "consensus": "consensus", "resources": resources, "workers": parts.Workers})
+	if report {
+		roles := append([]string{"ledger", "pool", "importer", "replication", "api"}, parts.CapabilitySources...)
+		if parts.Producer != "" {
+			roles = append(roles, parts.Producer)
+		}
+		sources := make([]string, 0, len(roles))
+		for _, role := range roles {
+			if role == "" || p[role] == nil || slices.Contains(sources, g.Name(role)) {
+				return nil, fmt.Errorf("missing or duplicate capability source %q", role)
+			}
+			sources = append(sources, g.Name(role))
+		}
+		p["capability-snapshot"] = plugin(names.Capabilities, map[string]any{"names": sources}, map[string]any{"sources": sources})
+	}
 	return p, nil
 }
 

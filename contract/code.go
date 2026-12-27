@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
@@ -32,7 +33,6 @@ const (
 )
 
 const (
-	codePlugin    = "contract/vm/code"
 	maxCacheEntry = 1024
 )
 
@@ -43,26 +43,58 @@ var (
 	ErrNotDeployed = errors.New("contract: contract not deployed")
 )
 
-func init() { pluginkit.Register(codePlugin, newCodeStore) }
-
-// codeStore resolves contracts from the journal bound to the current call and
-// keeps a digest-verified executable cache. The cache is an optimization only.
-type codeStore struct {
-	dir string
-	mu  sync.Mutex
-	hot map[string]*capartifact.Artifact
+// ArtifactMaterializer checks canonical package bytes and executable integrity.
+// Malformed packages wrap ErrRejected. Local I/O failures must remain retryable.
+type ArtifactMaterializer interface {
+	Materialize(context.Context, []byte) (*capartifact.Artifact, error)
 }
 
-func newCodeStore(c struct {
+func materialize(ctx context.Context, m ArtifactMaterializer, pkg []byte) (*capartifact.Artifact, error) {
+	a, err := m.Materialize(ctx, pkg)
+	if err == nil && a == nil {
+		return nil, errors.New("contract: materializer returned nil artifact")
+	}
+	return a, err
+}
+
+type MaterializerConfig struct {
 	Directory string `json:"directory"`
-}) (*codeStore, error) {
+}
+type diskMaterializer struct{ dir string }
+
+func init() {
+	pluginkit.Register("contract/vm/materializer", NewMaterializer)
+	pluginkit.Register("contract/vm/code", func(_ struct{}, d struct {
+		Materializer ArtifactMaterializer `json:"materializer"`
+	}) (vmcontract.ContractReader, error) {
+		return NewReader(d.Materializer)
+	})
+}
+
+type codeStore struct {
+	materializer ArtifactMaterializer
+	mu           sync.Mutex
+	hot          map[string]*capartifact.Artifact
+}
+
+// NewReader resolves deployments and active source bindings against the journal
+// of each call. Wrappers should pass the supplied context through unchanged.
+func NewReader(m ArtifactMaterializer) (vmcontract.ContractReader, error) {
+	if capability.IsNil(m) {
+		return nil, errors.New("contract: materializer required")
+	}
+	return &codeStore{materializer: m, hot: map[string]*capartifact.Artifact{}}, nil
+}
+
+// NewMaterializer creates a local digest-verified executable cache.
+func NewMaterializer(c MaterializerConfig) (ArtifactMaterializer, error) {
 	if c.Directory == "" || !filepath.IsAbs(c.Directory) {
 		return nil, errors.New("contract: absolute cache directory required")
 	}
 	if err := os.MkdirAll(c.Directory, 0o755); err != nil {
 		return nil, err
 	}
-	return &codeStore{dir: c.Directory, hot: map[string]*capartifact.Artifact{}}, nil
+	return &diskMaterializer{dir: c.Directory}, nil
 }
 
 type stateKey struct{}
@@ -90,7 +122,7 @@ func (s *codeStore) Get(ctx context.Context, address string) (*vmcontract.Contra
 			if pkg == nil {
 				return nil, &capprotocol.ExecutionError{Code: capprotocol.CodeInvalidRequest, Message: "source inactive", Cause: ErrNotDeployed}
 			}
-			a, err := s.materialize(ctx, pkg)
+			a, err := materialize(ctx, s.materializer, pkg)
 			if err == nil && a.ManifestSHA256 != digest {
 				err = errors.New("active source manifest mismatch")
 			}
@@ -140,20 +172,26 @@ func (s *codeStore) artifact(ctx context.Context, r capstate.Reader, id string) 
 	if !found {
 		return nil, fmt.Errorf("contract: code %s missing from chain state", id)
 	}
-	a, err = s.materialize(ctx, pkg)
+	a, err = materialize(ctx, s.materializer, pkg)
 	if err != nil {
 		return nil, fmt.Errorf("contract: code %s: %w", id, err)
 	}
 	if a.ManifestSHA256 != id {
 		return nil, fmt.Errorf("contract: code %s identity mismatch", id)
 	}
+	s.mu.Lock()
+	if len(s.hot) >= maxCacheEntry {
+		clear(s.hot)
+	}
+	s.hot[a.ManifestSHA256] = a
+	s.mu.Unlock()
 	return a, nil
 }
 
-// materialize decodes a package, writes its executable under the cache by
+// Materialize decodes a package, writes its executable under the cache by
 // manifest digest and validates the result. Integrity errors are deterministic
 // properties of the package bytes; filesystem errors are local faults.
-func (s *codeStore) materialize(ctx context.Context, pkg []byte) (*capartifact.Artifact, error) {
+func (s *diskMaterializer) Materialize(ctx context.Context, pkg []byte) (*capartifact.Artifact, error) {
 	meta, code, err := artifact.Split(pkg)
 	if err != nil {
 		return nil, err
@@ -196,12 +234,6 @@ func (s *codeStore) materialize(ctx context.Context, pkg []byte) (*capartifact.A
 		}
 		return nil, fmt.Errorf("%w: %v", ErrRejected, err)
 	}
-	s.mu.Lock()
-	if len(s.hot) >= maxCacheEntry {
-		clear(s.hot)
-	}
-	s.hot[a.ManifestSHA256] = &a
-	s.mu.Unlock()
 	return &a, nil
 }
 
@@ -220,7 +252,7 @@ func (r *Runtime) Deploy(ctx context.Context, j capstate.Journal, pkg []byte) (c
 	if j == nil {
 		return "", errors.New("contract: journal required")
 	}
-	a, err := r.code.materialize(ctx, pkg)
+	a, err := materialize(ctx, r.materializer, pkg)
 	if err != nil {
 		return "", err
 	}
@@ -284,7 +316,7 @@ func (r *Runtime) Deploy(ctx context.Context, j capstate.Journal, pkg []byte) (c
 
 // Inspect decodes and verifies a package offline (tooling and admission).
 func (r *Runtime) Inspect(ctx context.Context, pkg []byte) (PackageInfo, error) {
-	a, err := r.code.materialize(ctx, pkg)
+	a, err := materialize(ctx, r.materializer, pkg)
 	if err != nil {
 		return PackageInfo{}, err
 	}

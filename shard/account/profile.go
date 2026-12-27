@@ -8,7 +8,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/lengzhao/GoChainKit/shard/account/sourcequeue"
 	"os"
 	"path/filepath"
 
@@ -21,6 +20,7 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	"github.com/lengzhao/GoChainKit/shard"
+	"github.com/lengzhao/GoChainKit/shard/account/sourcequeue"
 	_ "github.com/lengzhao/GoChainKit/storage/journal"
 	"github.com/lengzhao/pluginkit/build"
 )
@@ -190,7 +190,20 @@ func (a Assembly) protocolGraph(g shard.GraphScope, p map[string]any, parts *sha
 	if w := mf.Contracts.SourceWindow; w != 0 {
 		src := account.SourceConfig{Compiler: sha256.Sum256([]byte("gck/source/compiler/v1")), Runtime: sha256.Sum256([]byte("gck/source/runtime/v1")), Window: &w, BaseGas: 100, ByteGas: 2, StoreByteGas: 1, CompileGas: 500, MaxSourceBytes: 8192, BlockCount: 2, BlockBytes: 16384, PendingCount: 16, PendingBytes: 131072, Work: 1, ABIBytes: 8192, DueWork: 2, DueABIBytes: 16384}
 		cfg["source"] = src
-		p["sourcequeue"] = g.Plugin("shard/account/sourcequeue", sourcequeue.Config{Compiler: fmt.Sprintf("%x", src.Compiler), Runtime: fmt.Sprintf("%x", src.Runtime), Limit: int(src.MaxSourceBytes)}, nil)
+		compiler, runtime := fmt.Sprintf("%x", src.Compiler), fmt.Sprintf("%x", src.Runtime)
+		builder := "source-builder"
+		if a.SourceBuilder != nil {
+			builder = a.SourceBuilder(g, p, compiler, runtime)
+			if builder == "" || p[builder] == nil {
+				return fmt.Errorf("unknown source builder %q", builder)
+			}
+		} else {
+			p[builder] = g.Plugin("shard/account/docker", sourcequeue.DockerConfig{Compiler: compiler, Runtime: runtime}, nil)
+		}
+		p["source-builds"] = g.Plugin("shard/account/buildqueue", sourcequeue.Config{Limit: int(src.MaxSourceBytes), Workers: 1, MaxRecords: 4096, Timeout: "90s", Retry: "1s"}, map[string]string{"builder": builder})
+		p["sourcequeue"] = g.Plugin("shard/account/sourcequeue", nil, map[string]string{"queue": "source-builds"})
+		parts.BeforeLedger = append(parts.BeforeLedger, "source-builds")
+		parts.CapabilitySources = append(parts.CapabilitySources, "sourcequeue")
 		modelDeps["resolver"] = "sourcequeue"
 	}
 	p["model"] = g.Plugin("model/account", cfg, modelDeps)
@@ -243,7 +256,13 @@ func defaultPolicy(m *shard.Manifest) shard.NodePolicy {
 }
 
 // Assembly shares the account model, PoA slot rules and graph between profiles.
-type Assembly struct{ Finality Finality }
+type Assembly struct {
+	Finality Finality
+	// SourceBuilder installs local build plugins for genesis and live graphs.
+	// Return an unqualified role implementing buildqueue.Builder for these digests.
+	// A nil hook selects the pinned Docker worker.
+	SourceBuilder func(g shard.GraphScope, plugins map[string]any, compiler, runtime string) string
+}
 
 // Finality binds consensus choice, runtime and governance as one profile decision.
 type Finality interface {

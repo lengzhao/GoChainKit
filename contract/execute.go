@@ -82,6 +82,9 @@ func (r *Runtime) run(ctx context.Context, req capcontract.Request, in codec.Cal
 		if err != nil {
 			return classify(nil, err, req.Budget)
 		}
+		if c == nil || c.Artifact == nil || c.Address != address {
+			return capcontract.Result{}, errors.New("contract: invalid reader binding")
+		}
 		if query && c.Deployment == nil && !viewMethod(c.Artifact, in.Function) {
 			return capcontract.Result{Status: capcontract.Revert}, nil
 		}

@@ -120,7 +120,7 @@ func (plan *PlatformPlan) nestedGraph(id uint64, dir string, ep Endpoint, member
 	if !Governed(plan.mf) && !listed(s, member) {
 		member = ""
 	}
-	p, e := scope.shardGraph(plan, id, member, sdir, ep, nil)
+	p, e := scope.shardGraph(plan, id, member, sdir, ep, nil, false)
 	if e != nil {
 		return nil, e
 	}

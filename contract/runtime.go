@@ -13,20 +13,23 @@ import (
 	"time"
 
 	"github.com/lengzhao/pluginkit"
-	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/vm/assembly"
 	capartifact "github.com/lengzhao/vm/cap/artifact"
+	vmcontract "github.com/lengzhao/vm/cap/contract"
 	capexecution "github.com/lengzhao/vm/cap/execution"
+	capgas "github.com/lengzhao/vm/cap/gas"
 	cappolicy "github.com/lengzhao/vm/cap/policy"
+	caprunner "github.com/lengzhao/vm/cap/runner"
 
 	// Exactly the vm plugins of the execution graph built by Open.
 	_ "github.com/lengzhao/vm/plugins/deployment"
-	_ "github.com/lengzhao/vm/plugins/execution"
+	"github.com/lengzhao/vm/plugins/execution"
 	_ "github.com/lengzhao/vm/plugins/gas"
 	_ "github.com/lengzhao/vm/plugins/policy"
 	_ "github.com/lengzhao/vm/plugins/runner/wazero"
 	_ "github.com/lengzhao/vm/plugins/security"
 
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 )
 
@@ -44,7 +47,7 @@ const (
 	DefaultTimeout      = 30 * time.Second
 )
 
-// Config configures one runtime. CacheDir is required and node-local; relative
+// Config configures one runtime. CacheDir is required for the default materializer; relative
 // paths are resolved by the caller (normally against the node data directory).
 type Config struct {
 	CacheDir     string `json:"cacheDir"`
@@ -60,30 +63,68 @@ type Config struct {
 // Runtime executes deployed contracts against the journal supplied per call.
 // It holds no ledger, global code table or chain state of its own.
 type Runtime struct {
-	exec      capexecution.TransactionExecutor
-	validator cappolicy.ArtifactValidator
-	code      *codeStore
-	maxGas    uint64
-	maxDepth  int
-	identity  capcontract.RuntimeID
-	vm        *assembly.Runtime
+	exec         capexecution.TransactionExecutor
+	validator    cappolicy.ArtifactValidator
+	code         vmcontract.ContractReader
+	materializer ArtifactMaterializer
+	maxGas       uint64
+	maxDepth     int
+	identity     capcontract.RuntimeID
+	vm           *assembly.Runtime
 }
 
 var _ capcontract.Engine = (*Runtime)(nil)
 
+// Deps replaces local code access without changing the chain's artifact policy.
+// Readers must preserve the call journal, source binding and execution context.
+// Injected dependencies are owned by the enclosing graph.
+type Deps struct {
+	Reader       vmcontract.ContractReader `json:"reader,omitempty"`
+	Materializer ArtifactMaterializer      `json:"materializer,omitempty"`
+}
+
+type services struct {
+	Binding   vmcontract.ContractValidator `json:"binding"`
+	Runner    caprunner.Runner             `json:"runner"`
+	Meters    capgas.GasMeterFactory       `json:"meters"`
+	Validator cappolicy.ArtifactValidator  `json:"validator"`
+}
+
 func init() {
-	pluginkit.Register("contract/vm", func(c Config) (*Runtime, error) { return Open(context.Background(), c) })
+	pluginkit.Register("contract/vm/services", func(_ struct{}, d services) (*services, error) { return &d, nil })
+	pluginkit.Register("contract/vm", func(c Config, d Deps) (*Runtime, error) { return OpenWithDeps(context.Background(), c, d) })
 }
 
 // Open assembles the vm execution graph: deterministic wasip1 artifact policy,
 // gas metering, the wazero runner and a chain-state contract reader.
 func Open(ctx context.Context, c Config) (*Runtime, error) {
-	if c.CacheDir == "" {
-		return nil, errors.New("contract: cacheDir required")
+	return OpenWithDeps(ctx, c, Deps{})
+}
+
+// OpenWithDeps uses the same reader for preflight and all VM call frames.
+func OpenWithDeps(ctx context.Context, c Config, d Deps) (*Runtime, error) {
+	if (d.Reader != nil && capability.IsNil(d.Reader)) || (d.Materializer != nil && capability.IsNil(d.Materializer)) {
+		return nil, errors.New("contract: nil code dependency")
 	}
-	cacheDir, err := filepath.Abs(c.CacheDir)
-	if err != nil {
-		return nil, fmt.Errorf("contract: cacheDir: %w", err)
+	var err error
+	if d.Materializer == nil {
+		if c.CacheDir == "" {
+			return nil, errors.New("contract: cacheDir required")
+		}
+		dir, err := filepath.Abs(c.CacheDir)
+		if err != nil {
+			return nil, fmt.Errorf("contract: cacheDir: %w", err)
+		}
+		d.Materializer, err = NewMaterializer(MaterializerConfig{Directory: dir})
+		if err != nil {
+			return nil, err
+		}
+	}
+	if d.Reader == nil {
+		d.Reader, err = NewReader(d.Materializer)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if c.MaxGas == 0 {
 		c.MaxGas = DefaultMaxGas
@@ -113,45 +154,36 @@ func Open(ctx context.Context, c Config) (*Runtime, error) {
 		}
 		return n
 	}
-	cfg := assembly.Config{Root: "kernel", Plugins: map[string]any{
+	cfg := assembly.Config{Root: "services", Plugins: map[string]any{
 		"security":  node("security/go", nil, nil),
 		"policy":    node("policy/go", map[string]any{"enableSecurity": true, "deterministic": true}, map[string]any{"reviewer": "security"}),
 		"validator": node("policy/artifact", map[string]any{"targetOS": "wasip1", "targetArch": "wasm", "requireDeterminism": true}, map[string]any{"policy": "policy"}),
 		"binding":   node("contract/vm/binding", nil, nil),
 		"meters":    node("gas/meters", nil, nil),
-		"contracts": node(codePlugin, map[string]any{"directory": cacheDir}, nil),
 		"wasm":      node("runner/wazero", map[string]any{"timeout": timeout.String(), "memoryMB": c.MemoryMB, "engine": c.Engine}, nil),
 		"runner":    node(runnerPlugin, nil, map[string]any{"inner": "wasm"}),
-		"kernel": node("execution/default",
-			map[string]any{"maxCallDepth": c.MaxCallDepth, "maxGasLimit": c.MaxGas, "enableGasMetering": true, "executionTimeout": timeout.String()},
-			map[string]any{"contracts": "contracts", "runner": "runner", "meters": "meters", "validator": "validator", "binding": "binding"}),
+		"services":  node("contract/vm/services", nil, map[string]any{"runner": "runner", "meters": "meters", "validator": "validator", "binding": "binding"}),
 	}}
-	exec, vm, err := assembly.BuildAs[capexecution.TransactionExecutor](ctx, cfg)
+	deps, vm, err := assembly.BuildAs[*services](ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("contract: assemble vm: %w", err)
+	}
+	// The outer graph owns code access. Bind it directly to the same VM
+	// services used by deployment, without resolving instances by name.
+	exec, err := execution.NewKernel(execution.Options{
+		MaxCallDepth: c.MaxCallDepth, MaxGasLimit: c.MaxGas,
+		EnableGasMetering: true, ExecutionTimeout: timeout,
+	}, execution.Deps{
+		Contracts: d.Reader, Runner: deps.Runner, Meters: deps.Meters,
+		Validator: deps.Validator, Binding: deps.Binding,
+	})
+	if err != nil {
+		return nil, errors.Join(err, vm.Stop(context.Background()))
 	}
 	// The consensus parameters are part of the identity, so chains binding it
 	// cannot mix nodes that would execute the same call differently.
 	id := capcontract.RuntimeID(fmt.Sprintf("%s/crosschain=v1/maxGas=%d/memoryMB=%d/maxCallDepth=%d", RuntimeID, c.MaxGas, c.MemoryMB, c.MaxCallDepth))
-	r := &Runtime{exec: exec, maxGas: c.MaxGas, maxDepth: c.MaxCallDepth, identity: id, vm: vm}
-	r.code, _ = instance[*codeStore](vm.Result, "contracts")
-	r.validator, _ = instance[cappolicy.ArtifactValidator](vm.Result, "validator")
-	if r.code == nil || r.validator == nil {
-		_ = vm.Stop(context.Background())
-		return nil, errors.New("contract: incomplete vm graph")
-	}
-	return r, nil
-}
-
-func instance[T any](result *build.Result, id string) (T, bool) {
-	var zero T
-	for _, i := range result.Instances {
-		if i.ID == id {
-			v, ok := i.Value.(T)
-			return v, ok
-		}
-	}
-	return zero, false
+	return &Runtime{exec: exec, code: d.Reader, materializer: d.Materializer, validator: deps.Validator, maxGas: c.MaxGas, maxDepth: c.MaxCallDepth, identity: id, vm: vm}, nil
 }
 
 // Identity is RuntimeID followed by the consensus parameters maxGas,

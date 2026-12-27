@@ -14,7 +14,7 @@
 
 | 组件 | 版本 | 说明 |
 | --- | --- | --- |
-| github.com/lengzhao/vm | v0.1.0（e3a5767） | go.mod 固定正式版本，无 `replace ../vm` |
+| github.com/lengzhao/vm | v0.2.0 | go.mod 固定正式版本，无 `replace ../vm` |
 | github.com/lengzhao/pluginkit | v0.2.1 | vm 声明 v0.1.6，按 MVS 统一到 v0.2.1；vm 在 v0.2.1 下 build/vet/全量测试通过 |
 | github.com/tetratelabs/wazero | v1.12.0 | 由 vm 引入 |
 
@@ -23,7 +23,7 @@
 `Open` 只装配 vm 的执行图：
 
 - `policy/go` + `policy/artifact`：强制确定性源码策略，产物目标为 wasip1/wasm
-- `gas/meters` + `execution/default`：开启 Gas 计量，单次调用不超过 `maxGas`
+- `gas/meters` + `execution.NewKernel`：开启 Gas 计量，单次调用不超过 `maxGas`
 - `runner/wazero`：进程内 Wasm 执行，不提供文件系统、网络、时钟或随机源
 - `contract/vm/code`：本包实现的合约读取器，从当前调用的 Journal 读代码和部署记录
 
@@ -39,6 +39,26 @@ contracts:
     maxCallDepth: 8             # 共识参数：跨合约调用深度
     timeout: 30s                # 本地保护，不影响链上结果
 ```
+
+### 替换读取器与物化器
+
+`contract.OpenWithDeps` 和 `contract/vm` 接收相同的 `contract.Deps`。省略 reader 时用 `contract.NewReader` 读取当前调用的 Journal，省略 materializer 时用 cacheDir 创建默认磁盘缓存。显式装配时可以让读取、部署、检查共用一个物化器。
+
+```yaml
+disk:
+  use: contract/vm/materializer
+  config: {directory: /var/lib/gochainkit/contract-cache}
+journal-reader:
+  use: contract/vm/code
+  deps: {materializer: disk}
+contracts:
+  use: contract/vm
+  deps: {reader: journal-reader, materializer: disk}
+```
+
+原先直接给 `contract/vm/code` 设置 directory 的配置需将该字段移到物化器。只使用 `contract/vm` 和 cacheDir 的配置保持不变。注入的插件由外层图管理生命周期。
+
+读取包装器实现 VM 的 `ContractReader`，必须透传调用上下文，保留源码激活证明和跨合约调用绑定。物化器实现 `contract.ArtifactMaterializer`，必须验证规范编码和可执行文件完整性，区分确定性拒绝和本地故障。部署与执行共用 VM 的产物校验策略。仅保持相同链语义的本地替换可以沿用运行时身份。外部包的两层包装示例见 [replacement_test.go](../contract/replacement_test.go)。
 
 ## 链状态布局
 

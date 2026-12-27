@@ -5,8 +5,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-
 	"fmt"
+
 	q "github.com/lengzhao/GoChainKit/contract/buildqueue"
 	"github.com/lengzhao/GoChainKit/contract/settlement"
 	"github.com/lengzhao/GoChainKit/core"
@@ -14,7 +14,13 @@ import (
 	cc "github.com/lengzhao/vm/cap/compiler"
 )
 
-type Resolver struct{ *q.Queue }
+type Queue interface {
+	Await(context.Context, q.Record) (q.Result, error)
+	Prefetch(q.Record)
+}
+type Resolver struct {
+	Queue Queue `json:"queue"`
+}
 
 var _ account.SourceResolver = Resolver{}
 
@@ -32,7 +38,7 @@ func (s Resolver) Resolve(ctx context.Context, chain core.ID, shard uint64, r ac
 		return out, err
 	}
 	job := Record(chain, shard, r)
-	v, err := s.Await(ctx, job)
+	v, err := s.Queue.Await(ctx, job)
 	if err != nil {
 		switch cc.Classify(err) {
 		case cc.SourceSyntax:
@@ -71,7 +77,7 @@ func (s Resolver) Package(ctx context.Context, chain core.ID, shard uint64, r ac
 		return nil, q.ErrMismatch
 	}
 	job := Record(chain, shard, r)
-	v, err := s.Await(ctx, job)
+	v, err := s.Queue.Await(ctx, job)
 	if err != nil {
 		return nil, err
 	}

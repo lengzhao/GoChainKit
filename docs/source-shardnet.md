@@ -41,7 +41,37 @@ chain data and verify its proof. Allow time for Docker on each member.
 Check /capabilities for source.compile, source.settle and source.load.
 GET /v1/contracts/{address} reports the due height and canQuery.
 
+## Source worker plugins
+
+The account profile installs three roles per shard when sourceWindow is enabled.
+
+| Role | Plugin | Dependency |
+| --- | --- | --- |
+| source-builder | shard/account/docker | GCK_WORKER and the compiler and runtime digests |
+| source-builds | shard/account/buildqueue | builder → source-builder |
+| sourcequeue | shard/account/sourcequeue | queue → source-builds |
+
+The queue uses workers=1, maxRecords=4096, timeout=90s and retry=1s by default.
+The source byte limit comes from the model. The node starts the queue before
+ledger recovery and stops it after the ledger. Offline assembly starts no workers.
+Profiles declare local role names in NodeParts.BeforeLedger and
+NodeParts.CapabilitySources. The renderer scopes names for each shard.
+
+To change the builder for both genesis and live nodes, set
+[account.Assembly.SourceBuilder](../shard/account/profile.go) to install a
+buildqueue.Builder or a chain of wrappers and return its unqualified role.
+Preserve the supplied compiler and runtime profiles and the distinction between
+source diagnostics and local failures. See the [external builder test](../shard/account/sourcequeue/plugin_test.go).
+With the pinned image available, run `go test -count=1 ./shard -run '^TestSourceWorkerGraph$'`
+to check the generated YAML, cold compilation and proof matching.
+
 ## Migration
+
+Regenerate older source-enabled node YAML from the same manifest and preserve
+local overrides, keys and ledger data. The old single sourcequeue configuration
+does not include the new builder, queue dependencies or startup order. This
+local wiring change alone does not require a new genesis.
+
 
 Keep existing manifests and data directories unchanged. With no sourceWindow
 the legacy contract runtime remains optional and no source worker is built.
