@@ -95,6 +95,10 @@ type shardChain struct {
 
 func newShard(t *testing.T, id uint64, gas account.GasSchedule, native ...account.GoContract) *shardChain {
 	t.Helper()
+	return newSourceShard(t, id, gas, nil, nil, native...)
+}
+func newSourceShard(t *testing.T, id uint64, gas account.GasSchedule, source *account.SourceConfig, resolver account.SourceResolver, native ...account.GoContract) *shardChain {
+	t.Helper()
 	rt, err := contract.Open(context.Background(), contract.Config{CacheDir: t.TempDir(), Timeout: testTimeout})
 	if err != nil {
 		t.Fatal(err)
@@ -105,7 +109,7 @@ func newShard(t *testing.T, id uint64, gas account.GasSchedule, native ...accoun
 	e, err := newBoundEngine(account.Config{Network: account.ShardNetwork(xPlatform[:], id),
 		Allocations: []assetcap.Allocation{{Address: asset.AddressOf(key.Public().(ed25519.PublicKey)), Amount: assetcap.Units(funds)}},
 		Shard:       &account.ShardConfig{Platform: xPlatform[:], ID: id},
-		Contracts:   &account.ContractConfig{Native: native, Runtime: rt, Journals: journals, Gas: gas}})
+		Contracts:   &account.ContractConfig{Source: source, Resolver: resolver, Native: native, Runtime: rt, Journals: journals, Gas: gas}})
 	if err != nil {
 		t.Fatal(err)
 	}

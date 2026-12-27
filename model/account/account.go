@@ -203,6 +203,9 @@ func New(c Config) (*Engine, error) {
 			return nil, err
 		}
 	}
+	if c.Contracts != nil && c.Contracts.Source != nil && c.Shard == nil {
+		return nil, fmt.Errorf("source publishing requires explicit shard")
+	}
 	if err := checkShardConfig(c); err != nil {
 		return nil, err
 	}
@@ -214,6 +217,7 @@ func New(c Config) (*Engine, error) {
 		}
 	}
 	if e.contracts != nil {
+		e.contracts.engine = e
 		e.directory = e.contracts.directory
 	} else {
 		methods, _, err := registerGo(nil)
@@ -467,6 +471,12 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 	}
 	if a.Nonce == ^uint64(0) || t.Nonce <= a.Nonce {
 		return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("nonce already consumed")}
+	}
+	if t.IsPublish() {
+		height, ok := execution.(model.HeightContext)
+		if !ok || !e.contracts.source.validHeight(height.Height()) {
+			return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("invalid publish height")}
+		}
 	}
 	rule, err := e.feesAt(execution)
 	if err == nil {

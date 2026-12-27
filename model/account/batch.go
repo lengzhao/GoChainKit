@@ -21,6 +21,8 @@ import (
 // One batch owns all mutable execution state for a single block. The engine
 // can execute other blocks concurrently with independent gas and quota limits.
 type blockBatch struct {
+	sourceHeight  uint64
+	published     sourceUsage
 	engine        *Engine
 	st            store
 	env           model.ExecutionContext
@@ -73,6 +75,11 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 
 func (batch *blockBatch) begin(ctx context.Context, b *shardcap.Block, journal capstate.Journal) error {
 	e := batch.engine
+	if e.contracts != nil && e.contracts.source != nil {
+		if err := batch.settleSources(ctx); err != nil {
+			return err
+		}
+	}
 	if b != nil {
 		b.Output = new(shardcap.OutputBuilder)
 		batch.cross = &blockCross{e: e, b: b, quota: b.Layout.Quota(), gas: map[uint64]uint64{}, limit: e.crossGas()}
@@ -135,11 +142,20 @@ func (batch *blockBatch) execute(ctx context.Context, tx core.Transaction) error
 			return err
 		}
 	}
+	var result execution.Result
+	if t.IsPublish() {
+		result.Receipt, err = batch.publish(ctx, prepared)
+		if err != nil {
+			return err
+		}
+	}
 	batch.gas += t.GasLimit
 	if err = batch.st.Set(ctx, key(prepared.sender), encodeAccount(left, t.Nonce)); err != nil {
 		return err
 	}
-	result, err := batch.call(ctx, prepared, prepaid)
+	if !t.IsPublish() {
+		result, err = batch.call(ctx, prepared, prepaid)
+	}
 	if err != nil {
 		return err
 	}

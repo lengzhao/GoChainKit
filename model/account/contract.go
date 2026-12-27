@@ -111,6 +111,8 @@ func (g GasSchedule) withDefaults() GasSchedule {
 // Journals provides per-block rollback journals (normally storage/journal,
 // whose limits must be identical on every node).
 type ContractConfig struct {
+	Source       *SourceConfig
+	Resolver     SourceResolver
 	MaxCallDepth int
 	Native       []GoContract
 	Runtime      capcontract.Engine
@@ -119,6 +121,9 @@ type ContractConfig struct {
 }
 
 type contracts struct {
+	engine    *Engine
+	source    *SourceConfig
+	resolver  SourceResolver
 	depth     int
 	directory *goDirectory
 	runtime   capcontract.Engine
@@ -171,8 +176,21 @@ func newContracts(c ContractConfig) (*contracts, error) {
 	if err != nil {
 		return nil, err
 	}
+	source, err := c.Source.normalized()
+	if err != nil {
+		return nil, err
+	}
+	if source != nil {
+		if capability.IsNil(c.Resolver) || capability.IsNil(c.Runtime) {
+			return nil, errors.New("source publishing requires runtime and resolver")
+		}
+		data, err = wirecodec.Marshal([]any{"source/v1", data, source})
+		if err != nil {
+			return nil, err
+		}
+	}
 	sum := sha256.Sum256(data)
-	return &contracts{depth: depth, directory: &goDirectory{methods: native}, runtime: c.Runtime, journals: c.Journals, gas: g, binding: hex.EncodeToString(sum[:])}, nil
+	return &contracts{source: source, resolver: c.Resolver, depth: depth, directory: &goDirectory{methods: native}, runtime: c.Runtime, journals: c.Journals, gas: g, binding: hex.EncodeToString(sum[:])}, nil
 }
 
 // validate applies the stateless contract rules; price is the gas price when
@@ -181,7 +199,7 @@ func (c *contracts) validate(t Transaction, price assetcap.Amount) error {
 	if c.runtime == nil && (t.IsDeploy() || !system.Reserved(t.Contract)) {
 		return fmt.Errorf("VM disabled")
 	}
-	if system.Reserved(t.Contract) && !t.IsDeploy() && c.directory.methods[t.Contract][t.Method].Gas == 0 {
+	if system.Reserved(t.Contract) && !t.IsDeploy() && !t.IsPublish() && c.directory.methods[t.Contract][t.Method].Gas == 0 {
 		return fmt.Errorf("unknown native method")
 	}
 	least, err := gasFee(t.Gas(), price)
@@ -192,6 +210,8 @@ func (c *contracts) validate(t Transaction, price assetcap.Amount) error {
 		return fmt.Errorf("fee below gas limit times gas price %d", price)
 	case len(t.code()) > MaxCodeBytes:
 		return fmt.Errorf("deploy code too large")
+	case t.IsPublish():
+		return c.source.validate(t.Args)
 	case len(t.input()) > MaxInputBytes:
 		return fmt.Errorf("call input too large")
 	}
@@ -373,6 +393,18 @@ func (c *contracts) deploy(ctx context.Context, j capstate.Journal, call *execut
 	if a, decodeErr := ContractAddress(address); decodeErr == nil && system.Reserved(a) {
 		r.Status = StatusRevert
 		return nil
+	}
+	if c.source != nil {
+		a, err := ContractAddress(address)
+		if err != nil {
+			return err
+		}
+		if _, found, err := j.Get(ctx, SourceKey(a)); err != nil {
+			return err
+		} else if found {
+			r.Status = StatusRevert
+			return nil
+		}
 	}
 	r.Contract = string(address)
 	return nil

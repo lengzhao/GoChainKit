@@ -117,6 +117,8 @@ func (w *Wallet) Sign(ctx context.Context, p *query.Platform, shard uint64, t ac
 	kind := "call"
 	if t.IsDeploy() {
 		kind = "deploy"
+	} else if t.IsPublish() {
+		kind = "publish"
 	} else if t.IsTransfer() {
 		kind = "transfer"
 	}

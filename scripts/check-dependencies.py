@@ -16,6 +16,7 @@ COMPOSITION = {
     # Sharded platform composition: node graphs and genesis identities from
     # the manifest, and the shards a running node adopts from the root.
     "shard/accountbatchbft": {"model/system", "protocol/composed/batchbft/timing"},
+    "shard/account/sourcequeue": {"model/account", "contract/buildqueue", "contract/settlement"},
     "shard/account": {"contract", "keystore/ed25519", "model/account", "model/system", "protocol/composed", "protocol/composed/poa",
               "storage/journal"},
 }

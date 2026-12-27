@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lengzhao/GoChainKit/api"
 	httpcap "github.com/lengzhao/GoChainKit/cap/http"
@@ -301,5 +302,51 @@ func TestEmptyReceiptIsBase64String(t *testing.T) {
 	json.Unmarshal(w.Body.Bytes(), &got)
 	if w.Code != 200 || got["data"] != "" {
 		t.Fatal(w.Code, w.Body)
+	}
+}
+
+type deadlineWriter struct {
+	*httptest.ResponseRecorder
+	deadline time.Time
+}
+
+func (w *deadlineWriter) SetWriteDeadline(d time.Time) error { w.deadline = d; return nil }
+
+func TestQueryDeadlines(t *testing.T) {
+	for _, tc := range []struct {
+		method, path   string
+		cfg            Config
+		request, write time.Duration
+	}{
+		{"POST", "/v1/contracts/query", Config{}, 30, 35},
+		{"GET", "/v1/contracts/query", Config{}, 10, 0},
+		{"POST", "/ordinary", Config{}, 10, 0},
+		{"POST", "/v1/contracts/query", Config{RequestTimeout: "2s"}, 2, 0},
+		{"POST", "/v1/contracts/query", Config{WriteTimeout: "4s"}, 30, 0},
+	} {
+		t.Run(tc.method+tc.path, func(t *testing.T) {
+			q := service(t)
+			var deadline time.Time
+			m := module{q, []httpcap.Route{{Pattern: tc.method + " " + tc.path, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				deadline, _ = r.Context().Deadline()
+			})}}}
+			s, err := New(tc.cfg, Deps{Query: q, Modules: []httpcap.RouteProvider{m}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := &deadlineWriter{ResponseRecorder: httptest.NewRecorder()}
+			s.Handler().ServeHTTP(w, httptest.NewRequest(tc.method, tc.path+"?at=ab", nil))
+			check := func(d time.Time, sec time.Duration) {
+				t.Helper()
+				if sec == 0 && d.IsZero() {
+					return
+				}
+				if left := time.Until(d); left > sec*time.Second || left < sec*time.Second-time.Second {
+					t.Fatalf("deadline %v, want %ds", left, sec)
+				}
+			}
+			check(deadline, tc.request)
+			check(w.deadline, tc.write)
+		})
 	}
 }

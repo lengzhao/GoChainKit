@@ -1,6 +1,7 @@
 package account
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -14,8 +15,24 @@ import (
 
 func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 	raw, err := io.ReadAll(http.MaxBytesReader(w, req.Body, 256<<10))
-	var call query.Call
+	var call struct {
+		query.Call
+		Address string
+		Params  []json.RawMessage
+	}
 	if err != nil || jsoncodec.Strict(raw, &call) != nil {
+		wire.WriteError(w, api.ErrInvalidInput)
+		return
+	}
+	reader, ok := r.sourceReader()
+	if call.Address != "" {
+		id, e := wire.ParseID(call.Address, 32)
+		if !ok || e != nil || len(id) != 32 || call.Args != nil || call.Contract != [32]byte{} {
+			wire.WriteError(w, api.ErrInvalidInput)
+			return
+		}
+		copy(call.Contract[:], id)
+	} else if call.Params != nil {
 		wire.WriteError(w, api.ErrInvalidInput)
 		return
 	}
@@ -32,10 +49,19 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 	}
 	env, err := r.calls.QueryContext(ctx, api.AnchoredHistory{Query: r.blocks, Decoder: r.calls, Anchor: anchor}, anchor)
 	var result query.Receipt
+	var value any
 	if err == nil {
-		result, err = r.engine.(query.CallReader).QueryCall(ctx, s, env, call)
+		if call.Address != "" {
+			result, value, err = reader.QueryView(ctx, s, env, call.Call, call.Params)
+		} else {
+			result, err = r.engine.(query.CallReader).QueryCall(ctx, s, env, call.Call)
+		}
 	}
-	if errors.Is(err, core.ErrInvalidTransaction) {
+	// Await can join local unavailability with the caller's deadline.
+	// Classify the request cancellation before joining snapshot close errors.
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	} else if errors.Is(err, core.ErrInvalidTransaction) {
 		err = api.ErrInvalidInput
 	}
 	if err = errors.Join(err, s.Close()); err != nil {
@@ -45,5 +71,6 @@ func (r *Routes) call(w http.ResponseWriter, req *http.Request) {
 	wire.WriteJSON(w, http.StatusOK, struct {
 		At     string        `json:"at"`
 		Result query.Receipt `json:"result"`
-	}{wire.Hex(anchor), result})
+		Value  any           `json:"value,omitempty"`
+	}{wire.Hex(anchor), result, value})
 }

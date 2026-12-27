@@ -17,6 +17,7 @@ package main
 import (
 	"context"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,10 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   balance    balance and nonce of the key (or --address) on --shard k, or on every chain with --all
   fees       fee table entry of --shard k, or of every chain with --all
   transfer   sign and submit a transfer on --shard (--to --amount-gck DECIMAL or --amount UNITS [--fee] [--dst-shard d for cross-shard])
+  preview    preview local ABI (--source [--out])
+  contract | contract-source | export-abi  online --shard --contract [--at] [--out]
+  view       --shard --contract --function --gas [--params JSON-array] [--at]
+  export-abi offline Active CBOR (--record --out)
   compile    compile Go contract source into a package (--source --out)
   deploy     sign and submit a contract deployment on --shard (--package --gas [--fee])
   call       sign and submit a contract call on --shard (--contract --function [--arg type:value]... [--allowance amount] --gas [--fee])
@@ -173,6 +178,9 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	f.Var(&fee, "fee", "fee in smallest units or with the \"coin\" suffix; for contracts the fee cap (default when omitted: the executing chain's quote; an explicit value below it is refused)")
 	gas := f.Uint64("gas", 0, "gas limit (deploy, call)")
 	pkgFile := f.String("package", "", "contract package from `compile` (deploy)")
+	anchor := f.String("at", "", "hex block anchor")
+	params := f.String("params", "[]", "JSON view arguments")
+	record := f.String("record", "", "offline G01 Active state value")
 	source := f.String("source", "", "Go contract source file, one package contract file (compile)")
 	out := f.String("out", "", "output file (platform, compile)")
 	contractAddr := f.String("contract", "", "contract address or contract_<hex> (call)")
@@ -277,6 +285,75 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	}
 
 	switch command {
+	case "contract", "contract-source", "view", "export-abi":
+		if command == "export-abi" && *contractAddr == "" {
+			break
+		}
+		if !hasShard || *offline || *source != "" || *record != "" {
+			return errors.New("online contract read requires --shard and --contract without offline inputs")
+		}
+		a, e := parseContract(*contractAddr)
+		if e != nil {
+			return e
+		}
+		if _, e = hex.DecodeString(*anchor); e != nil {
+			return e
+		}
+		addr := hex.EncodeToString(a[:])
+		var response json.RawMessage
+		if command == "view" {
+			var args []json.RawMessage
+			if *gas == 0 || *function == "" || json.Unmarshal([]byte(*params), &args) != nil || args == nil {
+				return errors.New("view needs --gas --function and JSON array parameters")
+			}
+			e = gw.ContractView(ctx, *shardFlag, *anchor, map[string]any{"address": addr, "gasLimit": *gas, "method": *function, "params": args}, &response)
+		} else {
+			path := fmt.Sprintf("/v1/shards/%d/contracts/%s", *shardFlag, addr)
+			if command == "contract-source" {
+				path += "/source"
+			} else if command == "export-abi" {
+				path += "/abi"
+			}
+			if *anchor != "" {
+				path += "?at=" + *anchor
+			}
+			e = gw.Query(ctx, path, &response)
+		}
+		if e != nil {
+			return e
+		}
+		var v struct {
+			At       string
+			ABI      json.RawMessage
+			Source   []byte
+			Contract query.Source
+		}
+		if json.Unmarshal(response, &v) != nil || v.At == "" || (*anchor != "" && !strings.EqualFold(*anchor, v.At)) {
+			return errors.New("invalid response anchor")
+		}
+		if command != "view" && v.Contract.Address != addr {
+			return errors.New("contract address mismatch")
+		}
+		if command == "contract-source" || command == "export-abi" {
+			data, h := v.Source, v.Contract.SourceHash
+			if command == "export-abi" {
+				data, h = v.ABI, v.Contract.ABIHash
+				if v.Contract.Status != "Active" {
+					return errors.New("ABI unavailable")
+				}
+			}
+			if len(data) == 0 || fmt.Sprintf("%x", sha256.Sum256(data)) != h {
+				return errors.New("contract digest mismatch")
+			}
+			if *out != "" {
+				if e := writeExport(*out, data); e != nil {
+					return e
+				}
+			}
+		}
+		return print(response)
+	}
+	switch command {
 	case "create":
 		s, e := store()
 		if e != nil {
@@ -360,6 +437,30 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		}
 		ps, _ := p.Shard(s)
 		return print(ps)
+	case "preview", "export-abi":
+		path, read := *source, compiler.PreviewSource
+		if command == "export-abi" {
+			if *record == "" || *out == "" || *source != "" {
+				return errors.New("export-abi requires --record and --out only")
+			}
+			path, read = *record, compiler.ReadActive
+		} else if path == "" || *record != "" {
+			return errors.New("preview needs --source without --record")
+		}
+		data, e := os.ReadFile(path)
+		if e != nil {
+			return e
+		}
+		v, e := read(data)
+		if e != nil {
+			return e
+		}
+		if *out != "" {
+			if e := writeExport(*out, v.ABI); e != nil {
+				return e
+			}
+		}
+		return print(v)
 	case "compile":
 		if *source == "" || *out == "" {
 			return errors.New("compile needs --source and --out")
@@ -793,4 +894,13 @@ func openAccountWallet(ctx context.Context, store keycap.Store, id string) (*acc
 		return nil, err
 	}
 	return accountwallet.New(ctx, s)
+}
+
+func writeExport(path string, data []byte) error {
+	file, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+	if e != nil {
+		return e
+	}
+	_, e = file.Write(data)
+	return errors.Join(e, file.Close())
 }

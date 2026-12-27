@@ -287,6 +287,12 @@ func main() {
 	if base := os.Getenv("C1_GATEWAY"); base != "" {
 		gateway = strings.TrimRight(base, "/") + "/v1/shards/1/"
 	}
+	addr := os.Getenv("C1_LISTEN")
+	if addr == "" {
+		addr = ":8080"
+	}
+	http.HandleFunc("GET /contracts", contracts)
+	http.HandleFunc("POST /contracts", contracts)
 	http.HandleFunc("GET /", serve)
-	log.Fatal((&http.Server{Addr: ":8080", ReadHeaderTimeout: 5 * time.Second}).ListenAndServe())
+	log.Fatal((&http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second}).ListenAndServe())
 }

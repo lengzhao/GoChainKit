@@ -17,17 +17,20 @@ import (
 var ErrResponseLimit = errors.New("HTTP response limit exceeded")
 
 type Config struct {
-	Listen            string `json:"listen"`
-	MaxRequestBytes   int64  `json:"maxRequestBytes"`
-	MaxResponseBytes  int    `json:"maxResponseBytes"`
-	MaxConcurrent     int    `json:"maxConcurrent"`
-	MaxHeaderBytes    int    `json:"maxHeaderBytes"`
-	ReadHeaderTimeout string `json:"readHeaderTimeout"`
-	ReadTimeout       string `json:"readTimeout"`
-	WriteTimeout      string `json:"writeTimeout"`
-	IdleTimeout       string `json:"idleTimeout"`
-	RequestTimeout    string `json:"requestTimeout"`
-	ShutdownTimeout   string `json:"shutdownTimeout"`
+	// DefaultRouteTimeouts extends defaults for selected method and path pairs.
+	// Explicit request and write limits always take precedence.
+	DefaultRouteTimeouts map[string]time.Duration `json:"-"`
+	Listen               string                   `json:"listen"`
+	MaxRequestBytes      int64                    `json:"maxRequestBytes"`
+	MaxResponseBytes     int                      `json:"maxResponseBytes"`
+	MaxConcurrent        int                      `json:"maxConcurrent"`
+	MaxHeaderBytes       int                      `json:"maxHeaderBytes"`
+	ReadHeaderTimeout    string                   `json:"readHeaderTimeout"`
+	ReadTimeout          string                   `json:"readTimeout"`
+	WriteTimeout         string                   `json:"writeTimeout"`
+	IdleTimeout          string                   `json:"idleTimeout"`
+	RequestTimeout       string                   `json:"requestTimeout"`
+	ShutdownTimeout      string                   `json:"shutdownTimeout"`
 }
 
 // Errors renders domain-specific wire errors. Nil callbacks use plain HTTP
@@ -276,7 +279,20 @@ func (s *Server) bound(handler std.Handler) std.Handler {
 			s.policy.Status(w, 429, "capacity")
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), s.requestTimeout)
+		timeout := s.requestTimeout
+		if s.cfg.RequestTimeout == "" && s.cfg.DefaultRouteTimeouts != nil {
+			if d := s.cfg.DefaultRouteTimeouts[r.Method+" "+r.URL.Path]; d > timeout {
+				timeout = d
+				if s.cfg.WriteTimeout == "" && d >= s.server.WriteTimeout {
+					// The socket must remain writable when the handler reports a timeout.
+					if err := std.NewResponseController(w).SetWriteDeadline(time.Now().Add(d + 5*time.Second)); err != nil && !errors.Is(err, std.ErrNotSupported) {
+						s.policy.Failure(w, err)
+						return
+					}
+				}
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		r = r.WithContext(ctx)
 		r.Body = std.MaxBytesReader(w, r.Body, s.cfg.MaxRequestBytes)

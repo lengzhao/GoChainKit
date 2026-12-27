@@ -32,6 +32,21 @@ func Compile(ctx context.Context, source, workDir string) ([]byte, error) {
 
 // CompileWithWarnings reports visual ambiguities without making them consensus rules.
 func CompileWithWarnings(ctx context.Context, source, workDir string, warn func(string)) ([]byte, error) {
+	return compile(ctx, source, workDir, warn, nil)
+}
+
+// CompileSource builds a V05 candidate and returns metadata from the actual artifact.
+// Errors are local diagnostics, never a consensus rejection decision.
+func CompileSource(ctx context.Context, source, workDir string, warn func(string)) ([]byte, Preview, error) {
+	var p Preview
+	pkg, err := compile(ctx, source, workDir, warn, &p)
+	if err != nil {
+		return nil, Preview{}, err
+	}
+	return pkg, p, nil
+}
+
+func compile(ctx context.Context, source, workDir string, warn func(string), preview *Preview) ([]byte, error) {
 	if workDir == "" {
 		return nil, errors.New("contract: workDir required")
 	}
@@ -72,7 +87,7 @@ func CompileWithWarnings(ctx context.Context, source, workDir string, warn func(
 		names = append(names, fn.Name)
 	}
 	if err := capcontract.CheckMethods(names); err != nil {
-		return nil, err
+		return nil, &capcompiler.SourceError{Code: capcompiler.SourcePolicy, Cause: err}
 	}
 	if warn != nil {
 		warnSimilar(names, warn)
@@ -80,6 +95,12 @@ func CompileWithWarnings(ctx context.Context, source, workDir string, warn func(
 	code, err := os.ReadFile(a.ExecutablePath)
 	if err != nil {
 		return nil, err
+	}
+	if preview != nil {
+		*preview, err = describe([]byte(source), linked, a.ABI)
+		if err != nil {
+			return nil, err
+		}
 	}
 	return artifact.Encode(a, code)
 }

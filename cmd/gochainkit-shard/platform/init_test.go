@@ -435,3 +435,35 @@ func TestInitCustomBatchBFTTiming(t *testing.T) {
 	}
 	assemble(t, filepath.Join(out, "nodes", "s1-v00", "node.yaml"), mf, 1)
 }
+
+func TestSourcePreset(t *testing.T) {
+	t.Setenv(shardkeys.PasswordEnv, "test-password")
+	run := func(path string, flags ...string) error {
+		return runInit(t.Context(), append([]string{"--out", path, "--validators", "1", "--accounts", "0", "--source", "--genesis-time", "1700000000"}, flags...))
+	}
+	dir := t.TempDir()
+	t.Setenv("GCK_WORKER", "")
+	if err := run(filepath.Join(dir, "missing")); err == nil || !strings.Contains(err.Error(), "GCK_WORKER") {
+		t.Fatalf("expected missing worker, got %v", err)
+	}
+	t.Setenv("GCK_WORKER", "sha256:"+strings.Repeat("a", 64))
+	if err := run(filepath.Join(dir, "zero"), "--source-window", "0"); err == nil {
+		t.Fatal("accepted zero window")
+	}
+	path := filepath.Join(dir, "default")
+	if err := run(path); err != nil {
+		t.Fatal(err)
+	}
+	mf, err := shard.Load(filepath.Join(path, "platform.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mf.Contracts.SourceWindow != 30 || mf.Contracts.Runtime != shard.ContractRuntime {
+		t.Fatal(mf.Contracts)
+	}
+	id := mf.PlatformID()
+	mf.Contracts.SourceWindow = 4
+	if mf.PlatformID() == id {
+		t.Fatal("unbound window")
+	}
+}

@@ -117,7 +117,7 @@ func Open(ctx context.Context, c Config) (*Runtime, error) {
 		"security":  node("security/go", nil, nil),
 		"policy":    node("policy/go", map[string]any{"enableSecurity": true, "deterministic": true}, map[string]any{"reviewer": "security"}),
 		"validator": node("policy/artifact", map[string]any{"targetOS": "wasip1", "targetArch": "wasm", "requireDeterminism": true}, map[string]any{"policy": "policy"}),
-		"binding":   node("deployment/validator", nil, nil),
+		"binding":   node("contract/vm/binding", nil, nil),
 		"meters":    node("gas/meters", nil, nil),
 		"contracts": node(codePlugin, map[string]any{"directory": cacheDir}, nil),
 		"wasm":      node("runner/wazero", map[string]any{"timeout": timeout.String(), "memoryMB": c.MemoryMB, "engine": c.Engine}, nil),

@@ -14,6 +14,9 @@ type hostStackKey struct{}
 
 // One synchronous call tree shares the same root context across VM frames.
 type hostStack struct {
+	source sourceHost
+	bound  map[string]string
+
 	assets       contract.NativeHost
 	depth, limit int
 	failed       bool

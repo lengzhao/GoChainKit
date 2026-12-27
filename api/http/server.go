@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/lengzhao/GoChainKit/api"
 	host "github.com/lengzhao/GoChainKit/api/transport"
@@ -125,7 +126,9 @@ func New(c Config, d Deps) (out *Server, err error) {
 		business.ServeHTTP(w, r)
 	})
 	h, err := host.New(host.Config{
-		Listen: c.Listen, MaxRequestBytes: c.MaxRequestBytes, MaxResponseBytes: c.MaxResponseBytes, MaxConcurrent: c.MaxConcurrent,
+		// A cold view may wait behind another build on the shard's single worker.
+		DefaultRouteTimeouts: map[string]time.Duration{"POST /v1/contracts/query": 30 * time.Second},
+		Listen:               c.Listen, MaxRequestBytes: c.MaxRequestBytes, MaxResponseBytes: c.MaxResponseBytes, MaxConcurrent: c.MaxConcurrent,
 		ReadHeaderTimeout: c.ReadHeaderTimeout, ReadTimeout: c.ReadTimeout, WriteTimeout: c.WriteTimeout, IdleTimeout: c.IdleTimeout,
 		RequestTimeout: c.RequestTimeout, ShutdownTimeout: c.ShutdownTimeout,
 	}, handler, host.Errors{Status: writeError, Failure: WriteError, NormalizeMuxErrors: true}, wrap...)

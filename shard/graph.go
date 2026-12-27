@@ -274,6 +274,9 @@ func (g GraphScope) Plugin(use string, config, deps any) map[string]any {
 // shard (prefix own) and one node per shard prefix.
 func (names NodePlugins) application(p map[string]any, own string, prefixes []string) {
 	sources := []string{own + "ledger", own + "pool", own + "importer", own + "replication", own + "api"}
+	if _, ok := p[own+"sourcequeue"]; ok {
+		sources = append(sources, own+"sourcequeue")
+	}
 	if _, ok := p[own+"producer"]; ok {
 		sources = append(sources, own+"producer")
 	}

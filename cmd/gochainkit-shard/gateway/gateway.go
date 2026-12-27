@@ -233,6 +233,7 @@ func (g *Gateway) Handler() http.Handler {
 	handle("GET /v1/messages/{id}", (*routes).messageByID)
 	handle("GET /v1/messages/{origin}/{tx}/{seq}", (*routes).message)
 	handle("GET /v1/shards", (*routes).list)
+	handle("POST /v1/shards/{id}/contracts/query", (*routes).contractQuery)
 	handle("GET /v1/shards/{id}/{path...}", (*routes).perShard)
 	handle("GET /v1/accounts/{address}", (*routes).account)
 	handle("GET /v1/fees", (*routes).fees)
@@ -577,4 +578,25 @@ func runGateway(ctx context.Context, args []string) error {
 		return e
 	}
 	return nil
+}
+
+func (g *routes) contractQuery(w http.ResponseWriter, r *http.Request) {
+	id, ok := g.shardID(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
+	if err != nil {
+		gatewayError(w, 400, "invalid_input", "invalid query body")
+		return
+	}
+	// A cold view may rebuild the package within the node's 30s request
+	// deadline. Share one budget across members, including response reads.
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
+	defer cancel()
+	queryRoutes := *g
+	client := *g.http
+	client.Timeout = 0 // ctx bounds the entire operation
+	queryRoutes.http = &client
+	queryRoutes.forward(w, r.WithContext(ctx), id, "POST", withQuery("/v1/contracts/query", r), body)
 }

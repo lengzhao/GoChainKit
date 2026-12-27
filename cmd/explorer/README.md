@@ -10,3 +10,15 @@ dir=$(mktemp -d) && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$dir/c1we
 
 从当前链头按父哈希最多回查 512（地址列表 4096） 块（不含创世块），内存缓存最多 8192 个按哈希读取的区块。高度搜索及地址列表受此窗口限制。哈希和交易直查取决于网关留存。只解码普通本分片转账金额和接收方。最终高度与交易最终性无直接证据时显示未知。
 C1_GATEWAY sets the gateway origin (default http://host.docker.internal:31900). Signature labels follow the native account public key format.
+
+## 源码合约
+
+从导航进入 /contracts，输入分片号和合约地址。查看最新状态会获取新锚点，原文、ABI 和调用固定在详情锚点。参数逐项输入 JSON（字符串带双引号），结果保留 JSON 类型。仅 Active 且有 ABI 时显示只读入口。
+
+双片回归按 docs/source-shardnet.md 操作，init 增加 --shards 2，在 TestSourceNetwork 通过后保持网络运行。以下命令从仓库根目录分终端执行，浏览器测试需要本机 Chrome 和可由 Node 加载的 playwright-core。
+
+    "$SHARDNET_BIN/gochainkit-shard" gateway --network "$SOURCE_NETWORK" --listen 127.0.0.1:38888
+    C1_LISTEN=127.0.0.1:38889 C1_GATEWAY=http://127.0.0.1:38888 go run ./cmd/explorer
+    node cmd/explorer/contracts.cjs
+
+完成后停止 Explorer、网关并执行 net stop。

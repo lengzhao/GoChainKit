@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
@@ -248,5 +250,67 @@ func TestRejectNonAdjacentBeforeForwarding(t *testing.T) {
 		if status != 422 || fakes[1].hits.Load() != 0 {
 			t.Fatal(status, dst)
 		}
+	}
+}
+
+type queryTransport func(*http.Request) (*http.Response, error)
+
+func (f queryTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func TestColdQueryBudget(t *testing.T) {
+	mf, _, _, _ := gatewayFixture(t)
+	for _, mode := range []string{"node error", "internal", "cancel", "deadline"} {
+		t.Run(mode, func(t *testing.T) {
+			status := 422
+			if mode == "internal" {
+				status = 500
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if mode == "deadline" {
+				var stop context.CancelFunc
+				ctx, stop = context.WithTimeout(ctx, 50*time.Millisecond)
+				defer stop()
+			}
+			calls := 0
+			c := &http.Client{Timeout: 5 * time.Second, Transport: queryTransport(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.URL.RequestURI() != "/v1/contracts/query?at=abc" {
+					t.Error(r.URL)
+				}
+				d, ok := r.Context().Deadline()
+				if !ok || time.Until(d) > 35*time.Second || mode != "deadline" && time.Until(d) < 34*time.Second {
+					t.Errorf("budget %v", time.Until(d))
+				}
+				if mode == "node error" || mode == "internal" {
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader("invalid"))}, nil
+				}
+				if mode == "cancel" {
+					cancel()
+				}
+				select {
+				case <-r.Context().Done():
+					return nil, r.Context().Err()
+				case <-time.After(time.Second):
+					t.Fatal("lost cancellation")
+					return nil, context.Canceled
+				}
+			})}
+			g := routes{mf: mf, http: c, by: map[uint64]*upstream{1: {nodes: []string{"http://one", "http://two"}}}}
+			r := httptest.NewRequestWithContext(ctx, "POST", "/v1/shards/1/contracts/query?at=abc", strings.NewReader("{}"))
+			r.SetPathValue("id", "1")
+			w := httptest.NewRecorder()
+			g.contractQuery(w, r)
+			if calls != 1 || c.Timeout != 5*time.Second || g.http != c {
+				t.Fatal(calls, c.Timeout)
+			}
+			if mode == "node error" || mode == "internal" {
+				if w.Code != status || w.Body.String() != "invalid" {
+					t.Fatal(w)
+				}
+			} else if w.Code != 502 || !strings.Contains(w.Body.String(), ctx.Err().Error()) {
+				t.Fatal(w)
+			}
+		})
 	}
 }

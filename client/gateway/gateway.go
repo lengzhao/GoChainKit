@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -207,4 +208,13 @@ func (g *Gateway) interval() time.Duration {
 }
 func (g *Gateway) Query(ctx context.Context, path string, out any) error {
 	return g.do(ctx, "GET", path, nil, out)
+}
+
+// ContractView executes a read on exactly one shard.
+func (g *Gateway) ContractView(ctx context.Context, shard uint64, at string, in, out any) error {
+	path := fmt.Sprintf("/v1/shards/%d/contracts/query", shard)
+	if at != "" {
+		path += "?at=" + url.QueryEscape(at)
+	}
+	return g.do(ctx, "POST", path, in, out)
 }

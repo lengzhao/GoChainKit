@@ -53,6 +53,7 @@ func (r *Runtime) Execute(ctx context.Context, req capcontract.Request, host cap
 		return capcontract.Result{}, err
 	}
 	stack := &hostStack{limit: r.maxDepth}
+	stack.source, _ = host.(sourceHost)
 	stack.assets, _ = host.(capcontract.NativeHost)
 	ctx = context.WithValue(ctx, hostStackKey{}, stack)
 	result, err := r.run(withCrossChain(withState(ctx, j), host), req, in, host)
@@ -74,12 +75,17 @@ func (r *Runtime) Execute(ctx context.Context, req capcontract.Request, host cap
 
 func (r *Runtime) run(ctx context.Context, req capcontract.Request, in codec.Call, host capcontract.Host) (capcontract.Result, error) {
 	address := string(req.Contract)
-	if req.Code != "" {
+	stack, _ := ctx.Value(hostStackKey{}).(*hostStack)
+	query := stack != nil && stack.source != nil && stack.source.SourceQuery()
+	if req.Code != "" || query {
 		c, err := r.code.Get(ctx, address)
 		if err != nil {
 			return classify(nil, err, req.Budget)
 		}
-		if c.ManifestSHA256 != string(req.Code) {
+		if query && c.Deployment == nil && !viewMethod(c.Artifact, in.Function) {
+			return capcontract.Result{Status: capcontract.Revert}, nil
+		}
+		if req.Code != "" && c.ManifestSHA256 != string(req.Code) {
 			return capcontract.Result{Status: capcontract.Revert}, nil
 		}
 	}

@@ -18,6 +18,7 @@ func init() {
 
 // newFactory defers network-bound construction to the composed protocol.
 type pluginConfig struct {
+	Source      *SourceConfig `json:"source,omitempty"`
 	Allocations []assetcap.Allocation
 	// Shard enables cross-shard transfers: under the neighbor protocol
 	// through verified neighbor input.
@@ -31,6 +32,7 @@ type pluginConfig struct {
 // Contract transactions are enabled by the optional contracts dependency
 // (contract/vm), which then requires journals (storage/journal).
 type pluginDeps struct {
+	Resolver SourceResolver `json:"resolver,omitempty"`
 	// Signatures verifies transaction signatures (keystore/ed25519/verifier).
 	Signatures signcap.Verifier `json:"signatures"`
 
@@ -40,8 +42,8 @@ type pluginDeps struct {
 
 func newFactory(c pluginConfig, d pluginDeps) (model.Factory, error) {
 	var contracts *ContractConfig
-	if d.Contracts != nil || d.Journals != nil {
-		contracts = &ContractConfig{Runtime: d.Contracts, Journals: d.Journals, Gas: c.Gas}
+	if c.Source != nil || d.Contracts != nil || d.Journals != nil {
+		contracts = &ContractConfig{Source: c.Source, Resolver: d.Resolver, Runtime: d.Contracts, Journals: d.Journals, Gas: c.Gas}
 		if _, err := newContracts(*contracts); err != nil {
 			return nil, err
 		}

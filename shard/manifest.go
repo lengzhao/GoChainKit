@@ -132,6 +132,7 @@ const ContractRuntime = "contract/vm"
 // ContractRuntime; empty leaves contracts off. It is part of the platform
 // identity, so all shards agree.
 type Contracts struct {
+	SourceWindow      uint64 `yaml:"sourceWindow,omitempty" json:"sourceWindow,omitempty" cbor:",omitempty"`
 	Runtime           string `yaml:"runtime,omitempty" json:"runtime,omitempty"`
 	DeterminismPolicy string `yaml:"determinismPolicy,omitempty" json:"determinismPolicy,omitempty"`
 	MaxArtifactBytes  int    `yaml:"maxArtifactBytes,omitempty" json:"maxArtifactBytes,omitempty"`
@@ -347,6 +348,9 @@ func (rules ManifestRules) validate(m *Manifest) error {
 	}
 	if e := m.checkCapacity(); e != nil {
 		return e
+	}
+	if m.Contracts.SourceWindow != 0 && m.Contracts.Runtime != ContractRuntime {
+		return fail("sourceWindow requires contract/vm")
 	}
 	if r := m.Contracts.Runtime; r != "" && r != ContractRuntime {
 		return fail("contracts.runtime must be empty or %q", ContractRuntime)

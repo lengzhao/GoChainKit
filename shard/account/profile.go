@@ -4,9 +4,11 @@ package account
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"github.com/lengzhao/GoChainKit/shard/account/sourcequeue"
 	"os"
 	"path/filepath"
 
@@ -184,7 +186,14 @@ func (a Assembly) protocolGraph(g shard.GraphScope, p map[string]any, parts *sha
 		modelDeps["contracts"] = "contracts"
 		modelDeps["journals"] = "journals"
 	}
-	p["model"] = g.Plugin("model/account", map[string]any{"allocations": modelCfg.Allocations, "fees": modelCfg.Fees, "shard": modelCfg.Shard}, modelDeps)
+	cfg := map[string]any{"allocations": modelCfg.Allocations, "fees": modelCfg.Fees, "shard": modelCfg.Shard}
+	if w := mf.Contracts.SourceWindow; w != 0 {
+		src := account.SourceConfig{Compiler: sha256.Sum256([]byte("gck/source/compiler/v1")), Runtime: sha256.Sum256([]byte("gck/source/runtime/v1")), Window: &w, BaseGas: 100, ByteGas: 2, StoreByteGas: 1, CompileGas: 500, MaxSourceBytes: 8192, BlockCount: 2, BlockBytes: 16384, PendingCount: 16, PendingBytes: 131072, Work: 1, ABIBytes: 8192, DueWork: 2, DueABIBytes: 16384}
+		cfg["source"] = src
+		p["sourcequeue"] = g.Plugin("shard/account/sourcequeue", sourcequeue.Config{Compiler: fmt.Sprintf("%x", src.Compiler), Runtime: fmt.Sprintf("%x", src.Runtime), Limit: int(src.MaxSourceBytes)}, nil)
+		modelDeps["resolver"] = "sourcequeue"
+	}
+	p["model"] = g.Plugin("model/account", cfg, modelDeps)
 	// Contracts (contract-vm.md): deploy and call transactions run in
 	// contract/vm against the block journal. Requests and pool entries must
 	// fit a compressed deploy package.

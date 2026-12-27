@@ -1,4 +1,4 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+{{define "header"}}<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Title}} · BatchBFT 浏览器</title>
 <style>
 body{margin:auto;max-width:960px;padding:4vw;color:#172f44;background:#f2f6fa;font:16px/1.7 system-ui;overflow-wrap:anywhere}
@@ -8,7 +8,8 @@ header a{font-size:21px;font-weight:750}form{margin:26px 0}input,button,article,
 input{flex:1;min-width:0}button{background:#006c78;color:white;padding-inline:22px;cursor:pointer}
 section div{flex:1}b{display:block;font-size:23px}article{margin:9px 0}small,p,dt{color:#566c81}dd{margin:0 0 10px}h1{font-size:26px}h2{font-size:19px;margin-top:28px}code{font-size:14px}
 </style>
-<header><a href="/">BatchBFT　区块浏览器</a><small>GoChainKit · 本机只读</small></header>
+<header><a href="/">BatchBFT　区块浏览器</a><a href="/contracts">源码合约</a><small>GoChainKit · 本机只读</small></header>
+{{end}}{{template "header" .}}
 <form action="/search"><input required name="q" placeholder="高度、区块哈希、交易 ID 或地址"><button>搜索</button></form>
 <h1>{{.Title}}</h1>
 {{if .Error}}{{.Error}}{{else}}
@@ -30,3 +31,25 @@ section div{flex:1}b{display:block;font-size:23px}article{margin:9px 0}small,p,d
 {{end}}<script>
 if(parent!==window) parent.postMessage(location.pathname+location.search,'http://localhost:18725')
 </script></html>
+
+{{define "contracts"}}{{template "header" .}}
+<style>pre{white-space:pre-wrap}form{flex-wrap:wrap}label input{max-width:100%;box-sizing:border-box}output{font-size:20px;color:#006c78}</style>
+<h1>源码合约</h1>
+<form action="/contracts">
+<label>分片 <input name="shard" type="number" min="1" required value="{{.Shard}}" style="width:7em"></label>
+<input required name="address" placeholder="64 位十六进制合约地址" value="{{.Address}}">
+<button>查看最新状态</button></form>
+{{if .Error}}<article role="alert">{{.Error}}</article>{{end}}
+{{with .Contract}}
+<article><b>分片 {{$.Shard}} · {{.Status}}</b>高度 {{$.Height}} · 发布 {{.Published}} · 窗口 {{.Window}} · 结算 {{.Due}} · 状态码 {{.Code}}
+<p>锚点 <code id="anchor">{{$.At}}</code></p>源码哈希 {{.SourceHash}}</article>
+<h2>合约原文</h2><article><pre>{{$.Source}}</pre></article>
+{{if $.ABI}}<a download href="/contracts?address={{$.Address}}&shard={{$.Shard}}&at={{$.At}}&download=abi">下载 ABI</a>
+<h2>只读调用</h2>
+{{range $.Views}}<article><b>{{.Name}}</b>
+<form method="post" action="/contracts?address={{$.Address}}&shard={{$.Shard}}&at={{$.At}}">
+<input type="hidden" name="method" value="{{.Name}}">
+{{range .Inputs}}<label>{{.Name}} ({{.Type}})<input name="param" required placeholder="JSON 值"></label>{{end}}
+<button>调用 {{.Name}}</button></form></article>{{else}}无只读方法{{end}}
+{{if $.Result}}<article><output>{{$.Method}} 返回值 <code>{{$.Result}}</code></output></article>{{end}}
+{{end}}{{end}}{{end}}

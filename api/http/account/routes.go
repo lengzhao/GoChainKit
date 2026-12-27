@@ -85,6 +85,12 @@ func (r *Routes) Routes() []httpcap.Route {
 		routes = append(routes, httpcap.Route{Pattern: "GET /v1/system/{contract}/{method}", Handler: http.HandlerFunc(r.system)})
 	}
 	if _, ok := r.engine.(query.CallReader); ok && r.calls != nil && r.blocks != nil {
+
+		if _, ok := r.sourceReader(); ok {
+			for _, suffix := range []string{"", "/source", "/abi"} {
+				routes = append(routes, httpcap.Route{Pattern: "GET /v1/contracts/{address}" + suffix, Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) { r.contractSource(w, req, suffix) })})
+			}
+		}
 		routes = append(routes, httpcap.Route{Pattern: "POST /v1/contracts/query", Handler: http.HandlerFunc(r.call)})
 	}
 	return routes
@@ -303,4 +309,12 @@ func (r *Routes) system(w http.ResponseWriter, req *http.Request) {
 		At     string `json:"at"`
 		Result any    `json:"result"`
 	}{wire.Hex(anchor), v})
+}
+
+func (r *Routes) sourceReader() (query.SourceReader, bool) {
+	if enabled, ok := r.engine.(interface{ SourceEnabled() bool }); ok && !enabled.SourceEnabled() {
+		return nil, false
+	}
+	reader, ok := r.engine.(query.SourceReader)
+	return reader, ok
 }

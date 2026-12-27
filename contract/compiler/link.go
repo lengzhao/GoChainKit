@@ -3,6 +3,8 @@ package compiler
 import (
 	"bytes"
 	"fmt"
+	"github.com/lengzhao/vm/abi"
+	cc "github.com/lengzhao/vm/cap/compiler"
 	"go/ast"
 	"go/parser"
 	"go/printer"
@@ -35,12 +37,33 @@ func link(source string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return linkLibrary(s, AssetImport, "asset", asset.Source())
+	linked, err := linkLibrary(s, AssetImport, "asset", asset.Source())
+	if err != nil || linked == s {
+		return linked, err
+	}
+	f, err := parser.ParseFile(token.NewFileSet(), "linked.go", linked, parser.SkipObjectResolution)
+	if err != nil {
+		return "", err
+	}
+	if err := checkState(f); err != nil {
+		return "", err
+	}
+	return linked, nil
+}
+
+func checkState(f *ast.File) error {
+	if err := abi.CheckPackageState(f); err != nil {
+		return &cc.SourceError{Code: cc.SourcePolicy, Cause: err}
+	}
+	return nil
 }
 func linkLibrary(source, importPath, prefix, librarySource string) (string, error) {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "contract.go", source, parser.SkipObjectResolution)
+	file, err := parser.ParseFile(fset, "contract.go", source, parser.SkipObjectResolution|parser.ParseComments)
 	if err != nil {
+		return "", &cc.SourceError{Code: cc.SourceSyntax, Cause: err}
+	}
+	if err := checkState(file); err != nil {
 		return "", err
 	}
 	var (
@@ -57,14 +80,14 @@ func linkLibrary(source, importPath, prefix, librarySource string) (string, erro
 			haveAPI = true
 		case path == importPath:
 			if imported {
-				return "", fmt.Errorf("contract: %s imported twice", importPath)
+				return "", &cc.SourceError{Code: cc.SourcePolicy, Cause: fmt.Errorf("contract: %s imported twice", importPath)}
 			}
 			imported, name = true, prefix
 			if spec.Name != nil {
 				name = spec.Name.Name
 			}
 			if name == "_" || name == "." {
-				return "", fmt.Errorf("contract: %s must be imported by name", importPath)
+				return "", &cc.SourceError{Code: cc.SourcePolicy, Cause: fmt.Errorf("contract: %s must be imported by name", importPath)}
 			}
 			var node ast.Node = spec
 			for _, d := range file.Decls {
@@ -118,11 +141,27 @@ func linkLibrary(source, importPath, prefix, librarySource string) (string, erro
 		return false
 	})
 	if bad != nil {
-		return "", bad
+		return "", &cc.SourceError{Code: cc.SourceType, Cause: bad}
 	}
 	slices.SortFunc(edits, func(a, b edit) int { return a.from - b.from })
 	var out strings.Builder
 	at := 0
+	// Both edits and comments are in source order. Never erase a misplaced directive.
+	next := 0
+	for _, group := range file.Comments {
+		for _, c := range group.List {
+			if !strings.HasPrefix(c.Text, "//vm:") {
+				continue
+			}
+			pos := fset.Position(c.Pos()).Offset
+			for next < len(edits) && edits[next].to <= pos {
+				next++
+			}
+			if next < len(edits) && edits[next].from <= pos {
+				return "", &cc.SourceError{Code: cc.SourcePolicy, Cause: fmt.Errorf("%s: misplaced VM directive", fset.Position(c.Pos()))}
+			}
+		}
+	}
 	for _, e := range edits {
 		out.WriteString(source[at:e.from])
 		out.WriteString(e.text)
@@ -140,6 +179,9 @@ func library(prefix, librarySource string) (string, map[string]bool, error) {
 	fset := token.NewFileSet()
 	file, err := parser.ParseFile(fset, prefix+".go", librarySource, 0)
 	if err != nil {
+		return "", nil, err
+	}
+	if err := checkState(file); err != nil {
 		return "", nil, err
 	}
 	names := map[string]bool{}

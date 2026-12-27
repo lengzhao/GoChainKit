@@ -1,0 +1,6 @@
+package contract
+type Item struct { Amount uint64; Data []byte }
+type Batch struct { Items []Item; Delta int64 }
+// Echo returns the original batch.
+//vm:view
+func Echo(batch Batch) Batch { return batch }

@@ -80,6 +80,32 @@ func (s *codeStore) Get(ctx context.Context, address string) (*vmcontract.Contra
 	if !ok {
 		return nil, errors.New("contract: no chain state bound to call")
 	}
+	if st, ok := ctx.Value(hostStackKey{}).(*hostStack); ok && st.source != nil {
+		pkg, digest, found, err := st.source.SourcePackage(ctx, core.ID(address))
+		if err != nil {
+			st.fault = err
+			return nil, err
+		}
+		if found {
+			if pkg == nil {
+				return nil, &capprotocol.ExecutionError{Code: capprotocol.CodeInvalidRequest, Message: "source inactive", Cause: ErrNotDeployed}
+			}
+			a, err := s.materialize(ctx, pkg)
+			if err == nil && a.ManifestSHA256 != digest {
+				err = errors.New("active source manifest mismatch")
+			}
+			if err != nil {
+				st.fault = err
+				return nil, err
+			}
+			if st.bound == nil {
+				st.bound = make(map[string]string)
+			}
+			st.bound[address] = digest
+
+			return &vmcontract.Contract{Address: address, Artifact: a}, nil
+		}
+	}
 	raw, found, err := r.Get(ctx, contractPrefix+address)
 	if err != nil {
 		return nil, err
@@ -266,4 +292,28 @@ func (r *Runtime) Inspect(ctx context.Context, pkg []byte) (PackageInfo, error) 
 		return PackageInfo{}, fmt.Errorf("%w: %v", ErrRejected, err)
 	}
 	return PackageInfo{ID: a.ManifestSHA256, Artifact: a}, nil
+}
+
+type sourceHost interface {
+	SourceQuery() bool
+	SourcePackage(context.Context, core.ID) (pkg []byte, digest string, found bool, err error)
+}
+
+// Only contracts authenticated by Get in this execution may use a source
+// address. Legacy deployments retain the VM deployment-v1 derivation.
+type chainBinding struct{}
+
+func (chainBinding) ValidateContract(ctx context.Context, c *vmcontract.Contract) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c != nil && c.Deployment == nil && c.Artifact != nil {
+		if st, ok := ctx.Value(hostStackKey{}).(*hostStack); ok && st.bound[c.Address] == c.ManifestSHA256 && c.ManifestSHA256 != "" {
+			return nil
+		}
+	}
+	return deployment.ValidateRecord(c)
+}
+func init() {
+	pluginkit.Register("contract/vm/binding", func(struct{}) (vmcontract.ContractValidator, error) { return chainBinding{}, nil })
 }

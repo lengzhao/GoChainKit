@@ -83,7 +83,9 @@ func TransferCall(to asset.Address, amount asset.Amount) Call {
 func DeployCall(code []byte, gas uint64) Call {
 	return Call{Contract: system.ContractManager.Address(), Method: "Deploy", Args: code, GasLimit: gas}
 }
-func (t Transaction) IsDeploy() bool { return t.Contract == system.ContractManager.Address() }
+func (t Transaction) IsDeploy() bool {
+	return t.Contract == system.ContractManager.Address() && t.Method == "Deploy"
+}
 func (t Transaction) IsTransfer() bool {
 	return t.Contract == system.Asset.Address() && t.Method == "Transfer"
 }
@@ -103,7 +105,7 @@ func (t Transaction) metadata() execution.Metadata {
 	return execution.Metadata{Shard: t.Shard, Nonce: t.Nonce, Allowance: t.Allowance, PublicKey: t.PublicKey, Signature: t.Signature}
 }
 func (t Transaction) nativeAddress() bool {
-	return system.IsSystemAddress(t.Contract) && !t.IsDeploy() && t.Contract != system.Asset.Address()
+	return system.IsSystemAddress(t.Contract) && !t.IsDeploy() && !t.IsPublish() && t.Contract != system.Asset.Address()
 }
 func (t Transaction) decodeNative() (system.Invocation, error) {
 	return system.Decode(t.metadata(), t.Call)
@@ -117,7 +119,7 @@ func (t Transaction) Native() (system.Invocation, bool) {
 }
 
 func (t Transaction) isContract() bool {
-	return t.IsDeploy() || !system.IsSystemAddress(t.Contract)
+	return t.IsPublish() || t.IsDeploy() || !system.IsSystemAddress(t.Contract)
 }
 func (t Transaction) Gas() uint64 { return t.GasLimit }
 func (t Transaction) code() []byte {
@@ -148,9 +150,18 @@ func (t Transaction) describe() (*transaction, error) {
 	}
 	switch {
 	case t.IsDeploy():
-		if t.Method != "Deploy" || len(t.Args) == 0 {
+		if len(t.Args) == 0 {
 			return nil, fmt.Errorf("invalid deploy")
 		}
+	case t.IsPublish():
+		if t.Shard == nil || *t.Shard == 0 || !t.Allowance.IsZero() || t.MaxFee.IsZero() {
+			return nil, fmt.Errorf("invalid publish envelope")
+		}
+		if _, err := DecodePublish(t.Args); err != nil {
+			return nil, err
+		}
+	case t.Contract == system.ContractManager.Address():
+		return nil, fmt.Errorf("unknown contract manager method")
 	case system.IsSystemAddress(t.Contract):
 		v, err := t.decodeNative()
 		if err != nil {

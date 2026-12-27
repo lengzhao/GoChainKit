@@ -124,6 +124,8 @@ func runInit(ctx context.Context, args []string) error {
 	accounts := f.Int("accounts", 32, "funded test accounts per shard (0: none)")
 	balance := amountcli.Flag{Amount: assetcap.Units(1_000_000_000_000)}
 	f.Var(&balance, "balance", "genesis balance of each test account: smallest units (10^18 per coin) or coins with the \"coin\" suffix")
+	source := f.Bool("source", false, "enable source v1 on a new contract network")
+	window := f.Uint64("source-window", 30, "source settlement window in blocks")
 	contracts := f.Bool("contracts", false, "enable Go contract transactions (contract/vm) on every shard")
 	locals := f.Int("local", 0, "members per shard (the last ones) running local verification against the full members; the rest verify every shard")
 	followP2P := f.Int("follow-p2p-port", 29600, "first P2P port of followed shards on full nodes")
@@ -234,7 +236,13 @@ func runInit(ctx context.Context, args []string) error {
 		return e
 	}
 
-	if *contracts {
+	if *source {
+		if *window == 0 {
+			return fmt.Errorf("source-window must be positive")
+		}
+		mf.Contracts.SourceWindow = *window
+	}
+	if *contracts || *source {
 		mf.Contracts.Runtime = shard.ContractRuntime
 	}
 

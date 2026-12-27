@@ -89,7 +89,7 @@ func (r *runner) Run(ctx context.Context, a *capartifact.Artifact, req caprunner
 		stack.depth++
 		defer func() { stack.depth-- }()
 	}
-	f := &crossFrame{parent: parent, x: x, stack: stack}
+	f := &crossFrame{readOnly: viewMethod(a, req.Function), parent: parent, x: x, stack: stack}
 	if cc, ok := callcontext.CallContextFrom(ctx); ok && cc != nil {
 		if cc.GasLimit != nil {
 			f.limit = *cc.GasLimit
@@ -134,7 +134,17 @@ func (r *runner) Stop(ctx context.Context) error {
 	return nil
 }
 
+func viewMethod(a *capartifact.Artifact, name string) bool {
+	for _, fn := range a.ABI.Functions {
+		if fn.Name == name {
+			return fn.View != nil && *fn.View
+		}
+	}
+	return false
+}
+
 type crossFrame struct {
+	readOnly bool
 	stack    *hostStack
 	limit    uint64
 	floor    uint64
@@ -150,6 +160,13 @@ func crossError(format string, a ...any) error {
 }
 
 func (f *crossFrame) Call(ctx context.Context, req capcall.CrossCallRequest) (*caprunner.CallResult, error) {
+	// Native and shard routes bypass the VM's child dispatcher.
+	if f.readOnly && (len(req.Events) > 0 || strings.HasPrefix(req.Address, "go:") || req.Address == capcontract.AssetAddress && req.Function != "BalanceOf" || req.Address == CrossChainAddress && req.Function == "Send") {
+		if f.stack != nil {
+			f.stack.failed = true
+		}
+		return nil, crossError("read-only frame violation")
+	}
 	if req.Address == capcontract.AssetAddress {
 		return f.nativeCall(ctx, req, 6)
 	}
