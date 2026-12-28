@@ -332,10 +332,10 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 	}
 	version += e.native.Binding()
 	if e.shard != nil && e.shard.ID == 1 {
-		version += "+spc-localhost-18725-gck18/v2"
+		version += "+spc-localhost-18725-gck18/v3"
 	}
 	if e.spcContracts {
-		version += fmt.Sprintf("+spc-contract-localhost-18725-gck18-max-debit/v1/S%d", e.shard.ID)
+		version += fmt.Sprintf("+spc-contract-localhost-18725-gck18-max-debit/v2/S%d", e.shard.ID)
 	}
 	return core.ProtocolDescriptor{Name: "account", Version: version, Network: e.network}
 }

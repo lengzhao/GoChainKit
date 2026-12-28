@@ -284,10 +284,10 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func main() {
-	if base := os.Getenv("C1_GATEWAY"); base != "" {
+	if base := os.Getenv("GCK_GATEWAY"); base != "" {
 		gateway = strings.TrimRight(base, "/") + "/v1/shards/1/"
 	}
-	addr := os.Getenv("C1_LISTEN")
+	addr := os.Getenv("GCK_LISTEN")
 	if addr == "" {
 		addr = ":8080"
 	}

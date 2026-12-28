@@ -71,7 +71,7 @@ func (t Transaction) SPC(chain core.ID) (SPCDisplay, error) {
 		if op == "CALL" {
 			payee = fmt.Sprintf("CALL %x %s %x", h[:4], t.Method, t.Contract[:])
 		}
-		return SPCDisplay{Challenge: h[:], PayeeName: payee, Currency: "GCK", Value: total.Coins(), InstrumentName: fmt.Sprintf(SPCInstrumentBrand+" S%d Max debit", *t.Shard), InstrumentIcon: spcOrigin + "/icon.png"}, nil
+		return SPCDisplay{Challenge: h[:], PayeeName: payee, Currency: "GCK", Value: total.Coins(), InstrumentName: fmt.Sprintf("GCK S%d Max debit", *t.Shard), InstrumentIcon: spcOrigin + "/icon.png"}, nil
 	}
 	call, err := t.decodeNative()
 	if err != nil {
@@ -89,7 +89,7 @@ func (t Transaction) SPC(chain core.ID) (SPCDisplay, error) {
 		return SPCDisplay{}, err
 	}
 	h := sha256.Sum256(domain)
-	return SPCDisplay{Challenge: h[:], PayeeName: hex.EncodeToString(v.To[:]), Currency: "GCK", Value: v.Amount.Coins(), InstrumentName: SPCInstrumentBrand + " · fee " + t.MaxFee.Coins() + " GCK", InstrumentIcon: spcOrigin + "/icon.png"}, nil
+	return SPCDisplay{Challenge: h[:], PayeeName: hex.EncodeToString(v.To[:]), Currency: "GCK", Value: v.Amount.Coins(), InstrumentName: "GCK · fee " + t.MaxFee.Coins() + " GCK", InstrumentIcon: spcOrigin + "/icon.png"}, nil
 }
 
 // VerifySPC accepts ES256 assertions with no authenticator extensions or attested data.
@@ -140,15 +140,5 @@ func (d SPCDisplay) matches(raw []byte) bool {
 		c.Origin == spcOrigin && !c.CrossOrigin && (c.TopOrigin == "" || c.TopOrigin == spcOrigin) &&
 		p.RPID == "localhost" && p.TopOrigin == spcOrigin && p.PayeeName == d.PayeeName && p.PayeeOrigin == "" &&
 		p.Total.Currency == d.Currency && p.Total.Value == d.Value &&
-		d.matchesInstrument(p.Instrument.DisplayName) && p.Instrument.Icon == d.InstrumentIcon && (p.Instrument.IconMustBeShown == nil || *p.Instrument.IconMustBeShown)
-}
-
-// Old assertions contain the original label in signed client data. Compare
-// complete labels and always verify the signature over the original bytes.
-func (d SPCDisplay) matchesInstrument(name string) bool {
-	if name == d.InstrumentName {
-		return true
-	}
-	const prefix = "GCK "
-	return SPCInstrumentBrand == "GCK" && len(d.InstrumentName) > len(prefix) && d.InstrumentName[:len(prefix)] == prefix && name == "C1 "+d.InstrumentName[len(prefix):]
+		p.Instrument.DisplayName == d.InstrumentName && p.Instrument.Icon == d.InstrumentIcon && (p.Instrument.IconMustBeShown == nil || *p.Instrument.IconMustBeShown)
 }

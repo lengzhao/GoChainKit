@@ -56,7 +56,7 @@ func TestSPCVectors(t *testing.T) {
 				x = tx
 				x.Shard = account.ShardID(2)
 				child, err := x.SPC(v.Chain)
-				if err != nil || child.InstrumentName != account.SPCInstrumentBrand+" S2 Max debit" {
+				if err != nil || child.InstrumentName != "GCK S2 Max debit" {
 					t.Fatal(child, err)
 				}
 			}
@@ -68,8 +68,6 @@ func TestSPCVectors(t *testing.T) {
 			}
 
 			d, err := tx.SPC(v.Chain)
-			// The fixture signature and payload must remain byte-for-byte unchanged.
-			v.Display.InstrumentName = strings.Replace(v.Display.InstrumentName, "C1 ", account.SPCInstrumentBrand+" ", 1)
 			if err != nil || !reflect.DeepEqual(d, v.Display) {
 				t.Fatal(d, err)
 			}
@@ -131,10 +129,10 @@ func checkSPCPolicy(t *testing.T, raw []byte, chain core.ID) {
 		version := e.Protocol().Version
 		if !enabled {
 			legacy = version
-			if !strings.HasSuffix(legacy, "+spc-localhost-18725-gck18/v2") {
+			if !strings.HasSuffix(legacy, "+spc-localhost-18725-gck18/v3") {
 				t.Fatal(legacy)
 			}
-		} else if version != legacy+"+spc-contract-localhost-18725-gck18-max-debit/v1/S1" {
+		} else if version != legacy+"+spc-contract-localhost-18725-gck18-max-debit/v2/S1" {
 			t.Fatal(version)
 		}
 		tx, err := e.DecodeTransaction(raw)

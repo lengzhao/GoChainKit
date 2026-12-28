@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-D=$PWD/data/c1-local
+D=$PWD/data/gck-local
 J=$D/observer/node
 mkdir -p "$D/observer"
 if [[ ! -f $D/observer/password ]]; then openssl rand -hex 24 >"$D/observer/password"; fi

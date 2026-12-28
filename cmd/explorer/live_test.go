@@ -7,9 +7,9 @@ import (
 )
 
 func TestGatewayReadOnly(t *testing.T) {
-	id := os.Getenv("C1_TEST_TX")
+	id := os.Getenv("GCK_TEST_TX")
 	if id == "" {
-		t.Skip("set C1_TEST_TX to a local successful transfer")
+		t.Skip("set GCK_TEST_TX to a local successful transfer")
 	}
 	old := gateway
 	defer func() { gateway = old }()

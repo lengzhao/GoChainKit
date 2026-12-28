@@ -2,7 +2,7 @@
 set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
-D=$PWD/data/c1-local
+D=$PWD/data/gck-local
 export SHARDNET_DIR=$D/net SHARDNET_BIN=$PWD/runbin GOMAXPROCS=2
 mkdir -p "$D"
 if [[ ${1:-} == init ]]; then

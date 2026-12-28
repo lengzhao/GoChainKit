@@ -1,8 +1,10 @@
-name: gck18-49262f
+name: gck-explorer-local
 services:
-  c1:
+  localnet:
     build: ./runtime
     init: true
+    environment:
+      GCK_EXPLORER: http://explorer:8080
     stop_grace_period: 60s
     ports:
       - "127.0.0.1:18725:28725"
@@ -12,9 +14,7 @@ services:
   explorer:
     build: ./explorer
     environment:
-      C1_GATEWAY: http://c1:31901
-    ports:
-      - "127.0.0.1:18727:8080"
+      GCK_GATEWAY: http://localnet:31901
 volumes:
   chain: {}
 networks:

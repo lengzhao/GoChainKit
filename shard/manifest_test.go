@@ -424,7 +424,7 @@ func TestNoticeRoundsUpToFullDay(t *testing.T) {
 	}
 }
 
-func TestC1Timing(t *testing.T) {
+func TestBatchBFTTiming(t *testing.T) {
 	m := sample(1, 21)
 	m.Profile = "account-batchbft"
 	m.DelaySeconds = 0

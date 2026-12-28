@@ -1,4 +1,4 @@
 FROM scratch
-COPY c1web /c1web
+COPY gckweb /gckweb
 USER 65532:65532
-ENTRYPOINT ["/c1web"]
+ENTRYPOINT ["/gckweb"]
