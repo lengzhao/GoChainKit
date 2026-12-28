@@ -1,7 +1,6 @@
 package accountwallet
 
 import (
-	"bytes"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"encoding/base64"
@@ -34,7 +33,20 @@ func PrepareSPC(p *query.Platform, shard, nonce uint64, pub []byte, to assetcap.
 	if p == nil {
 		return SPCPayment{}, errors.New("missing signing platform")
 	}
-	t := account.Transaction{Shard: account.ShardID(shard), Nonce: nonce, PublicKey: bytes.Clone(pub), Call: account.TransferCall(to, amount)}
+	t := account.Transaction{Shard: account.ShardID(shard), Nonce: nonce, PublicKey: pub, Call: account.TransferCall(to, amount)}
+	return PrepareSPCTransaction(p, t)
+}
+
+// Transaction returns an independent copy for preview.
+func (p SPCPayment) Transaction() account.Transaction { return p.tx.Clone() }
+
+// PrepareSPCTransaction freezes an unsigned transaction at the quoted fee.
+func PrepareSPCTransaction(p *query.Platform, t account.Transaction) (SPCPayment, error) {
+	if p == nil || t.Shard == nil || *t.Shard == 0 || len(t.Signature) != 0 {
+		return SPCPayment{}, errors.New("unsigned transaction and signing shard required")
+	}
+	t = t.Clone()
+	shard := *t.Shard
 	fee, err := Quote(p, shard, t)
 	if err != nil {
 		return SPCPayment{}, err
@@ -66,9 +78,13 @@ func (p SPCPayment) Finish(authenticatorData, clientDataJSON, signature []byte) 
 	if err != nil {
 		return query.Signed{}, err
 	}
-	amount, err := t.TransferAmount()
-	if err != nil {
-		return query.Signed{}, err
+	kind := transactionKind(t)
+	var amount assetcap.Amount
+	if t.IsTransfer() {
+		amount, err = t.TransferAmount()
+		if err != nil {
+			return query.Signed{}, err
+		}
 	}
-	return query.Signed{ID: hex.EncodeToString([]byte(tx.ID())), Shard: *t.Shard, Kind: "transfer", Operation: "transfer", Nonce: t.Nonce, Fee: t.MaxFee, Amount: amount, Data: base64.StdEncoding.EncodeToString(data)}, nil
+	return query.Signed{ID: hex.EncodeToString([]byte(tx.ID())), Shard: *t.Shard, Kind: kind, Operation: kind, Nonce: t.Nonce, Fee: t.MaxFee, Amount: amount, Data: base64.StdEncoding.EncodeToString(data)}, nil
 }

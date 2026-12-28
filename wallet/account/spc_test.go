@@ -9,15 +9,19 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"os"
+	"reflect"
 	"strings"
 	"testing"
 
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
+	"github.com/lengzhao/GoChainKit/contract"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/GoChainKit/storage/journal"
 	"github.com/lengzhao/GoChainKit/tests/modeltest"
 )
 
@@ -157,5 +161,155 @@ func TestSPCTransfer(t *testing.T) {
 	}
 	if _, err = e.CheckAdmission(ctx, modeltest.Reader(next), accepted, nil); err == nil {
 		t.Fatal("replay")
+	}
+
+	// Same credential, sequential transfer and call in one block. The missing
+	// target reverts, retaining only fees and nonce.
+	rt, err := contract.Open(ctx, contract.Config{CacheDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Stop(ctx)
+	j, err := journal.New(journal.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enabled, err := account.New(account.Config{Network: account.ShardNetwork(platform, 1), Shard: &account.ShardConfig{Platform: platform, ID: 1}, Signatures: gcked.Verifier{}, SPCContracts: true, Contracts: &account.ContractConfig{Runtime: rt, Journals: j}, Allocations: []asset.Allocation{{Address: addr, Amount: asset.Units(10000000)}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = enabled.BindChain(chain); err != nil {
+		t.Fatal(err)
+	}
+	input := account.Transaction{Shard: account.ShardID(1), Nonce: 2, PublicKey: bytes.Clone(pub), Allowance: asset.Units(42), Call: account.Call{Contract: asset.Address{8}, Method: "Charge", Args: []byte{128}, GasLimit: 1000000}}
+	cp, err := PrepareSPCTransaction(&p, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := input.Clone()
+	want.MaxFee = cp.Fee
+	for _, x := range []account.Transaction{input, cp.Transaction()} {
+		*x.Shard = 9
+		x.PublicKey[1] ^= 1
+		x.Args[0] ^= 1
+	}
+	if !reflect.DeepEqual(cp.Transaction(), want) {
+		t.Fatal("aliased preview")
+	}
+	display["payeeName"] = cp.PayeeName
+	display["total"] = map[string]string{"currency": "GCK", "value": cp.Value}
+	display["instrument"].(map[string]any)["displayName"] = cp.InstrumentName
+	client, err := json.Marshal(map[string]any{"type": "payment.get", "origin": origin, "crossOrigin": false, "challenge": base64.RawURLEncoding.EncodeToString(cp.Challenge), "payment": display})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{cp.PayeeName, cp.InstrumentName, cp.Value, cp.Currency, cp.InstrumentIcon} {
+		changed := bytes.Replace(client, []byte(field), []byte(field+"x"), 1)
+		if _, err := cp.Finish(auth, changed, sign(auth, changed)); err == nil {
+			t.Error(field)
+		}
+	}
+	cs, err := cp.Finish(auth, client, sign(auth, client))
+	if err != nil || cs.Kind != "call" {
+		t.Fatal(cs, err)
+	}
+	ct, err := DecodeSigned(cs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ct.Signature = nil
+	if !reflect.DeepEqual(ct, want) {
+		t.Fatal("finish changed transaction")
+	}
+	cb, err := base64.StdEncoding.DecodeString(cs.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call, err := enabled.DecodeTransaction(cb)
+	if err != nil {
+		t.Fatal(err)
+	}
+	transfer, err := enabled.DecodeTransaction(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	initial, err := enabled.Genesis(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = enabled.Execute(ctx, modeltest.Reader(initial), []core.Transaction{call, transfer}); err == nil {
+		t.Fatal("nonce gap")
+	}
+	mixed, err := enabled.Execute(ctx, modeltest.Reader(initial), []core.Transaction{transfer, call})
+	if err != nil {
+		t.Fatal(err)
+	}
+	final, err := core.ApplyStateChanges(ctx, initial, mixed.Writes, mixed.Deletes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payer, err := account.ReadAccount(ctx, modeltest.Reader(final), addr)
+	if err != nil || len(mixed.Receipts) != 2 {
+		t.Fatal(err)
+	}
+	receipt, err := account.DecodeReceipt(mixed.Receipts[1].Data)
+	if err != nil || receipt.Status != account.StatusRevert || cp.Fee.Less(receipt.Fee) {
+		t.Fatal(receipt, err)
+	}
+	restored, err := payer.Balance.Add(receipt.Fee)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err = restored.Add(payment.Fee)
+	if err != nil || payer.Nonce != 2 || restored != asset.Units(9999993) {
+		t.Fatal(payer, err)
+	}
+}
+
+func TestSPCContractFinishVectors(t *testing.T) {
+	raw, err := os.ReadFile("../../model/account/testdata/spc.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var vectors map[string]struct {
+		Chain           string
+		Payload, Signed []byte
+	}
+	if err = json.Unmarshal(raw, &vectors); err != nil {
+		t.Fatal(err)
+	}
+	for _, op := range []string{"CALL", "PUBLISH", "DEPLOY"} {
+		t.Run(op, func(t *testing.T) {
+			v := vectors[op]
+			var tx, signed account.Transaction
+			if err := wirecodec.Unmarshal(v.Payload, &tx); err != nil {
+				t.Fatal(err)
+			}
+			if err := wirecodec.Unmarshal(v.Signed, &signed); err != nil {
+				t.Fatal(err)
+			}
+			var proof account.SPCAssertion
+			if err := wirecodec.Unmarshal(signed.Signature, &proof); err != nil {
+				t.Fatal(err)
+			}
+			platform := query.Platform{Shards: []query.PlatformShard{{ID: 1, Chain: hex.EncodeToString([]byte(v.Chain))}}}
+			if _, err := PrepareSPCTransaction(&platform, signed); err == nil {
+				t.Fatal("already signed")
+			}
+			tx.MaxFee = asset.Amount{}
+			payment, err := PrepareSPCTransaction(&platform, tx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			platform.Shards[0].Chain = ""
+			tx.Args[0] ^= 1
+			if _, err := payment.Finish(nil, nil, nil); err == nil {
+				t.Fatal("empty proof")
+			}
+			out, err := payment.Finish(proof.AuthenticatorData, proof.ClientDataJSON, proof.Signature)
+			if err != nil || out.Data != base64.StdEncoding.EncodeToString(v.Signed) || out.Kind != strings.ToLower(op) || out.Operation != out.Kind {
+				t.Fatal(out, err)
+			}
+		})
 	}
 }

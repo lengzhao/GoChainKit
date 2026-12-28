@@ -218,3 +218,26 @@ func (g *Gateway) ContractView(ctx context.Context, shard uint64, at string, in,
 	}
 	return g.do(ctx, "POST", path, in, out)
 }
+
+// SubmitWithLookup sends once. On timeout, reconcile by ID on the original
+// shard with a separate bounded read, even if the submit deadline expired.
+func (g *Gateway) SubmitWithLookup(ctx context.Context, s query.Signed) (Admission, error) {
+	a, err := g.Submit(ctx, s)
+	var timeout interface{ Timeout() bool }
+	var api *httpapi.APIError
+	transportTimeout := errors.As(err, &timeout) && timeout.Timeout()
+	httpTimeout := errors.As(err, &api) && (api.Status == http.StatusRequestTimeout || api.Status == http.StatusGatewayTimeout)
+	if (!transportTimeout && !httpTimeout) || s.ID == "" || s.Shard == 0 {
+		return a, err
+	}
+	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	st, e := g.Transaction(lookup, s.ID, s.Shard)
+	if e != nil {
+		return Admission{}, errors.Join(err, e)
+	}
+	if st.Status != "pending" && st.Status != "confirmed" {
+		return Admission{}, err
+	}
+	return Admission{ID: st.ID, Status: st.Status, BlockID: st.BlockID}, nil
+}

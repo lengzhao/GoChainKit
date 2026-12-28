@@ -190,7 +190,18 @@ func TestPublishWindowAndIdentity(t *testing.T) {
 	tx := publication(t, sample, 10000)
 	p, _ := account.DecodePublish(tx.Args)
 	key := account.SourceKey(p.Address())
-	c.run(nil, c.sign(tx))
+	out, receipts := c.run(nil, c.sign(tx))
+	paid := fee(t, out)
+	if paid > u64(tx.MaxFee) || paid != u64(receipts[0].Fee) {
+		t.Fatal(receipts)
+	}
+	checkPayer := func() {
+		payer, err := account.ReadAccount(t.Context(), core.NewMapState(c.state, ""), sha256.Sum256(c.key.Public().(ed25519.PublicKey)))
+		if err != nil || payer.Nonce != 1 || u64(payer.Balance) != funds-paid {
+			t.Fatal(payer, err)
+		}
+	}
+	checkPayer()
 	c.slot = 69
 	c.run(nil)
 	rec, err := account.DecodeSource(c.state[key])
@@ -202,6 +213,7 @@ func TestPublishWindowAndIdentity(t *testing.T) {
 	if err != nil || rec.Result.Status != account.Active || !bytes.Equal(rec.Result.ABI, o.value.ABI) {
 		t.Fatal(rec, err)
 	}
+	checkPayer()
 	raw := bytes.Clone(c.state[key])
 	raw[len(raw)-69] ^= 1
 	if _, err := account.DecodeSource(raw); err == nil {

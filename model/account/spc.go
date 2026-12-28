@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
@@ -19,7 +20,7 @@ import (
 const spcOrigin = "http://localhost:18725"
 
 func (t Transaction) validKeyShape() bool {
-	return len(t.PublicKey) == ed25519.PublicKeySize || (len(t.PublicKey) == 65 && t.PublicKey[0] == 4 && t.IsTransfer())
+	return len(t.PublicKey) == ed25519.PublicKeySize || (len(t.PublicKey) == 65 && t.PublicKey[0] == 4 && (t.IsTransfer() || t.spcOperation() != ""))
 }
 
 type SPCAssertion struct{ AuthenticatorData, ClientDataJSON, Signature []byte }
@@ -28,10 +29,22 @@ type SPCDisplay struct {
 	PayeeName, Currency, Value, InstrumentName, InstrumentIcon string
 }
 
-// SPC binds the complete unsigned transfer and the executing genesis ID.
+func (t Transaction) spcOperation() string {
+	switch {
+	case t.IsDeploy():
+		return "DEPLOY"
+	case t.IsPublish():
+		return "PUBLISH"
+	case !system.Reserved(t.Contract):
+		return "CALL"
+	}
+	return ""
+}
+
+// SPC binds the complete unsigned transaction and the executing genesis ID.
 func (t Transaction) SPC(chain core.ID) (SPCDisplay, error) {
-	if chain == "" || t.Shard == nil || *t.Shard != 1 || !t.IsTransfer() {
-		return SPCDisplay{}, errors.New("SPC requires a shard-local transfer")
+	if chain == "" || t.Shard == nil || *t.Shard == 0 || (t.IsTransfer() && *t.Shard != 1) {
+		return SPCDisplay{}, errors.New("invalid SPC shard")
 	}
 	if _, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), t.PublicKey); err != nil {
 		return SPCDisplay{}, err
@@ -39,6 +52,26 @@ func (t Transaction) SPC(chain core.ID) (SPCDisplay, error) {
 	payload, err := t.SigningPayload()
 	if err != nil {
 		return SPCDisplay{}, err
+	}
+	if !t.IsTransfer() {
+		op := t.spcOperation()
+		if op == "" || t.MaxFee.IsZero() || (op != "CALL" && !t.Allowance.IsZero()) {
+			return SPCDisplay{}, errors.New("invalid SPC contract or spending limit")
+		}
+		total, err := t.MaxFee.Add(t.Allowance)
+		if err != nil {
+			return SPCDisplay{}, err
+		}
+		domain, err := wirecodec.Marshal([][]byte{[]byte("gochainkit/account/spc/contract/v1"), []byte(chain), payload})
+		if err != nil {
+			return SPCDisplay{}, err
+		}
+		h := sha256.Sum256(domain)
+		payee := fmt.Sprintf("%s %x %x", op, h[:4], sha256.Sum256(t.Args))
+		if op == "CALL" {
+			payee = fmt.Sprintf("CALL %x %s %x", h[:4], t.Method, t.Contract[:])
+		}
+		return SPCDisplay{Challenge: h[:], PayeeName: payee, Currency: "GCK", Value: total.Coins(), InstrumentName: fmt.Sprintf("C1 S%d Max debit", *t.Shard), InstrumentIcon: spcOrigin + "/icon.png"}, nil
 	}
 	call, err := t.decodeNative()
 	if err != nil {

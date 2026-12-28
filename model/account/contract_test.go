@@ -850,7 +850,14 @@ func Send(to string)(string,error){return asset.Transfer(to,"10")}
 	}{{"41", account.StatusRevert, 0}, {"40", account.StatusSuccess, 100}} {
 		tx := c.call(addr, 1000000, "Charge", "60", tc.second)
 		tx = resign(t, c, tx, func(tx *account.Transaction) { tx.Allowance = assetcap.Units(100) })
-		rs, _ := c.block(tx)
+		before := c.account()
+		rs, fees := c.block(tx)
+		spent := checkFees(t, rs, fees)
+		after := c.account()
+		debit := u64(before.Balance) - u64(after.Balance)
+		if after.Nonce != before.Nonce+1 || spent > 1000007 || debit != spent+tc.balance || debit > 100+1000007 {
+			t.Fatalf("Charge %s: debit=%d fee=%d nonce=%d->%d", tc.second, debit, spent, before.Nonce, after.Nonce)
+		}
 		if rs[0].Status != tc.status || balance() != assetcap.Units(tc.balance) {
 			t.Fatalf("charge %s: %+v balance %v", tc.second, rs[0], balance())
 		}
@@ -1029,5 +1036,36 @@ func TestNativeWithoutVM(t *testing.T) {
 	rs, _ = shallow.block(shallow.call(addr, 5, "Read", uint64(1)))
 	if rs[0].Status != account.StatusRevert {
 		t.Fatal(rs[0])
+	}
+}
+
+// Returning from a nested call must not reset the root's used allowance.
+func TestNestedCollectBudget(t *testing.T) {
+	root, child := system.SystemContract(8), system.SystemContract(9)
+	c := newChain(t, account.GoContract{ID: root, Version: "1", Methods: map[string]account.GoMethod{
+		"Charge": {Gas: 1, Run: func(g *account.GoContext, args []string) (string, error) {
+			if _, err := g.Call(system.Asset.Address(), "Collect", "60"); err != nil {
+				return "", err
+			}
+			if _, err := g.Call(child.Address(), "Echo", args[0]); err != nil {
+				return "", err
+			}
+			return g.Call(system.Asset.Address(), "Collect", args[0])
+		}},
+	}}, account.GoContract{ID: child, Version: "1", Methods: map[string]account.GoMethod{
+		"Echo": {Gas: 1, Run: func(g *account.GoContext, args []string) (string, error) { return args[0], nil }},
+	}})
+	for _, tc := range []struct {
+		second, status string
+		charge         uint64
+	}{{"41", account.StatusRevert, 0}, {"40", account.StatusSuccess, 100}} {
+		before := c.account()
+		tx := c.call(account.ContractID(root.Address()), 100, "Charge", tc.second)
+		tx = resign(t, c, tx, func(x *account.Transaction) { x.Allowance = assetcap.Units(100) })
+		rs, fees := c.block(tx)
+		after := c.account()
+		if rs[0].Status != tc.status || fees > 107 || after.Nonce != before.Nonce+1 || u64(before.Balance)-u64(after.Balance) != fees+tc.charge {
+			t.Fatal(tc, rs[0], before, after)
+		}
 	}
 }

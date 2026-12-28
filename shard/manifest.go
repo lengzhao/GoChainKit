@@ -138,6 +138,7 @@ type Contracts struct {
 	MaxArtifactBytes  int    `yaml:"maxArtifactBytes,omitempty" json:"maxArtifactBytes,omitempty"`
 }
 type Shard struct {
+	SPCContracts  bool   `yaml:"spcContracts,omitempty" json:"spcContracts,omitempty" cbor:",omitempty"`
 	Authorization Bytes  `yaml:"authorization,omitempty" json:"authorization,omitempty" cbor:",omitempty"`
 	ID            uint64 `yaml:"id" json:"id"`
 	// Activation is the global slot of the shard's genesis (local height
@@ -339,6 +340,9 @@ func (rules ManifestRules) validate(m *Manifest) error {
 		return fail("management createFee and publicitySlots must be positive")
 	}
 	for i, s := range m.Shards {
+		if s.SPCContracts && m.Contracts.Runtime != ContractRuntime {
+			return fail("spcContracts requires contract runtime")
+		}
 		if i > 0 && s.ID <= m.Shards[i-1].ID {
 			return fail("shards must be listed by ascending, unique ID")
 		}

@@ -3,7 +3,9 @@ package gateway
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
+	"github.com/lengzhao/GoChainKit/client/httpapi"
 )
 
 func TestGatewayRejectsForeignTransactionEvidence(t *testing.T) {
@@ -79,6 +82,83 @@ func TestShardResponseIdentity(t *testing.T) {
 			b, err := g.Receipt(t.Context(), "tx", 1)
 			if (err == nil) != tc.receiptOK || (err != nil && b.Data != nil) {
 				t.Errorf("receipt: %+v %v", b, err)
+			}
+		})
+	}
+}
+
+type timeoutTransport struct {
+	calls  []string
+	status string
+}
+
+func (r *timeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	r.calls = append(r.calls, req.Method+" "+req.URL.RequestURI())
+	if req.Method == "POST" {
+		return nil, context.DeadlineExceeded
+	}
+	return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(fmt.Sprintf(`{"id":"abc","status":"%s"}`, r.status)))}, nil
+}
+func TestTimeoutLookup(t *testing.T) {
+	for _, status := range []string{"pending", "confirmed", "unknown"} {
+		tr := &timeoutTransport{status: status}
+		g := Gateway{BaseURL: "http://example.invalid", HTTP: &http.Client{Transport: tr}}
+		a, err := g.SubmitWithLookup(t.Context(), query.Signed{ID: "abc", Shard: 2, Data: "AA=="})
+		if strings.Join(tr.calls, ",") != "POST /v1/transactions,GET /v1/transactions/abc?shard=2" || (err != nil) != (status == "unknown") || err == nil && a.Status != status {
+			t.Fatal(tr.calls, a, err)
+		}
+	}
+}
+
+func TestHTTPTimeoutLookup(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		post, get  int
+		id, status string
+		recover    bool
+	}{
+		{"pending", 408, 200, "abc", "pending", true},
+		{"confirmed", 504, 200, "abc", "confirmed", true},
+		{"unknown", 504, 200, "abc", "unknown", false},
+		{"wrongID", 408, 200, "other", "confirmed", false},
+		{"lookupFailure", 504, 503, "", "", false},
+		{"badRequest", 400, 0, "", "", false},
+		{"forbidden", 403, 0, "", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls = append(calls, r.Method+" "+r.URL.RequestURI())
+				if r.Method == "POST" {
+					w.WriteHeader(tc.post)
+					return
+				}
+				if tc.get == 0 {
+					http.Error(w, "unexpected", 500)
+					return
+				}
+				w.WriteHeader(tc.get)
+				fmt.Fprintf(w, `{"id":%q,"status":%q}`, tc.id, tc.status)
+			}))
+			g := Gateway{BaseURL: srv.URL, HTTP: srv.Client()}
+			a, err := g.SubmitWithLookup(t.Context(), query.Signed{ID: "abc", Shard: 2, Data: "AA=="})
+			srv.Close()
+			want := "POST /v1/transactions"
+			if tc.get != 0 {
+				want += ",GET /v1/transactions/abc?shard=2"
+			}
+			if strings.Join(calls, ",") != want {
+				t.Fatalf("requests %v, want %s", calls, want)
+			}
+			if tc.recover {
+				if err != nil || a.ID != "abc" || a.Status != tc.status {
+					t.Fatal(a, err)
+				}
+			} else {
+				var api *httpapi.APIError
+				if !errors.As(err, &api) || api.Status != tc.post || a != (Admission{}) {
+					t.Fatal(a, err)
+				}
 			}
 		})
 	}

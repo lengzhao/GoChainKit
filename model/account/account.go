@@ -25,8 +25,9 @@ import (
 )
 
 type Config struct {
-	Network     string
-	Allocations []assetcap.Allocation
+	SPCContracts bool
+	Network      string
+	Allocations  []assetcap.Allocation
 	// Signatures checks transaction signatures (ed25519/gck-domain-v1) under
 	// Domain(chain); required.
 	Signatures signcap.Verifier
@@ -39,13 +40,14 @@ type Config struct {
 	Contracts *ContractConfig
 }
 type Engine struct {
-	native      *system.Engine
-	directory   *goDirectory
-	network     string
-	allocations []assetcap.Allocation
-	fees        FeeTable
-	signatures  signcap.Verifier
-	shard       *ShardConfig
+	spcContracts bool
+	native       *system.Engine
+	directory    *goDirectory
+	network      string
+	allocations  []assetcap.Allocation
+	fees         FeeTable
+	signatures   signcap.Verifier
+	shard        *ShardConfig
 
 	chain     atomic.Pointer[core.ID]
 	contracts *contracts
@@ -209,7 +211,10 @@ func New(c Config) (*Engine, error) {
 	if err := checkShardConfig(c); err != nil {
 		return nil, err
 	}
-	e := &Engine{native: system.New(c.Shard, c.Signatures), network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), signatures: c.Signatures, shard: c.Shard, verified: newPreparedCache()}
+	if c.SPCContracts && (c.Shard == nil || c.Contracts == nil) {
+		return nil, fmt.Errorf("SPC contracts require a shard and contract runtime")
+	}
+	e := &Engine{spcContracts: c.SPCContracts, native: system.New(c.Shard, c.Signatures), network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), signatures: c.Signatures, shard: c.Shard, verified: newPreparedCache()}
 	if c.Contracts != nil {
 		var err error
 		if e.contracts, err = newContracts(*c.Contracts); err != nil {
@@ -281,6 +286,9 @@ func (e *Engine) check(ctx context.Context, p *transaction) error {
 	domain := Domain(chain)
 	if e.verified.get(p.encoded) == nil {
 		if len(t.PublicKey) == 65 {
+			if !t.IsTransfer() && !e.spcContracts {
+				return fmt.Errorf("contract SPC disabled")
+			}
 			if err = t.VerifySPC(chain); err != nil {
 				return err
 			}
@@ -325,6 +333,9 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 	version += e.native.Binding()
 	if e.shard != nil && e.shard.ID == 1 {
 		version += "+spc-localhost-18725-gck18/v2"
+	}
+	if e.spcContracts {
+		version += fmt.Sprintf("+spc-contract-localhost-18725-gck18-max-debit/v1/S%d", e.shard.ID)
 	}
 	return core.ProtocolDescriptor{Name: "account", Version: version, Network: e.network}
 }

@@ -114,14 +114,7 @@ func (w *Wallet) Sign(ctx context.Context, p *query.Platform, shard uint64, t ac
 	if native && (call.Method == "Delegate" || call.Method == "Register") && dst != nil && !shardcap.Adjacent(shard, *dst) {
 		return query.Signed{}, fmt.Errorf("cross-shard election call requires a destination adjacent to shard %d", shard)
 	}
-	kind := "call"
-	if t.IsDeploy() {
-		kind = "deploy"
-	} else if t.IsPublish() {
-		kind = "publish"
-	} else if t.IsTransfer() {
-		kind = "transfer"
-	}
+	kind := transactionKind(t)
 	operation := kind
 	var amount assetcap.Amount
 	if t.IsTransfer() {
@@ -189,4 +182,16 @@ func (w *Wallet) Call(c assetcap.Address, function string, args []any, gas uint6
 	}
 	raw, err := codec.EncodeArgs(args...)
 	return account.Transaction{Nonce: nonce, MaxFee: fee, Call: account.Call{Contract: c, Method: function, Args: raw, GasLimit: gas}}, err
+}
+
+func transactionKind(t account.Transaction) string {
+	kind := "call"
+	if t.IsDeploy() {
+		kind = "deploy"
+	} else if t.IsPublish() {
+		kind = "publish"
+	} else if t.IsTransfer() {
+		kind = "transfer"
+	}
+	return kind
 }

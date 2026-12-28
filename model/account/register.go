@@ -18,8 +18,9 @@ func init() {
 
 // newFactory defers network-bound construction to the composed protocol.
 type pluginConfig struct {
-	Source      *SourceConfig `json:"source,omitempty"`
-	Allocations []assetcap.Allocation
+	SPCContracts bool          `json:"spcContracts,omitempty"`
+	Source       *SourceConfig `json:"source,omitempty"`
+	Allocations  []assetcap.Allocation
 	// Shard enables cross-shard transfers: under the neighbor protocol
 	// through verified neighbor input.
 	Shard *ShardConfig `json:",omitempty"`
@@ -49,7 +50,7 @@ func newFactory(c pluginConfig, d pluginDeps) (model.Factory, error) {
 		}
 	}
 	return func(network string) (model.Engine, error) {
-		cfg := Config{Network: network, Allocations: c.Allocations, Signatures: d.Signatures, Shard: c.Shard, Contracts: contracts, Fees: c.Fees}
+		cfg := Config{SPCContracts: c.SPCContracts, Network: network, Allocations: c.Allocations, Signatures: d.Signatures, Shard: c.Shard, Contracts: contracts, Fees: c.Fees}
 		return New(cfg)
 	}, nil
 }

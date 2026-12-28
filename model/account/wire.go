@@ -189,6 +189,10 @@ func (p *transaction) maxEncoded() int {
 	}
 	return MaxTransactionBytes
 }
+
+// Clone returns a transaction with independently owned buffers and shard.
+func (t Transaction) Clone() Transaction { return t.clone() }
+
 func (t Transaction) clone() Transaction {
 	if t.Shard != nil {
 		t.Shard = ShardID(*t.Shard)

@@ -127,6 +127,15 @@ func runInit(ctx context.Context, args []string) error {
 	source := f.Bool("source", false, "enable source v1 on a new contract network")
 	window := f.Uint64("source-window", 30, "source settlement window in blocks")
 	contracts := f.Bool("contracts", false, "enable Go contract transactions (contract/vm) on every shard")
+	spcShards := map[uint64]bool{}
+	f.Func("spc-contract-shard", "enable native SPC contract signing on this local development shard (repeatable)", func(v string) error {
+		id, err := strconv.ParseUint(v, 10, 64)
+		if err != nil || id == 0 || spcShards[id] {
+			return fmt.Errorf("expected a unique positive shard ID, got %q", v)
+		}
+		spcShards[id] = true
+		return nil
+	})
 	locals := f.Int("local", 0, "members per shard (the last ones) running local verification against the full members; the rest verify every shard")
 	followP2P := f.Int("follow-p2p-port", 29600, "first P2P port of followed shards on full nodes")
 	followAPI := f.Int("follow-api-port", 28600, "first API port of followed shards on full nodes")
@@ -140,6 +149,14 @@ func runInit(ctx context.Context, args []string) error {
 	f.Var(&fees, "fee", "initial fees of one chain as shard:gasPrice, repeatable (default: model gas price)")
 	if e := f.Parse(args); e != nil {
 		return e
+	}
+	for id := range spcShards {
+		if !*contracts && !*source {
+			return fmt.Errorf("--spc-contract-shard requires --contracts or --source")
+		}
+		if id > uint64(*shards) {
+			return fmt.Errorf("--spc-contract-shard %d exceeds shard count %d", id, *shards)
+		}
 	}
 	if *profile == shard.DefaultProfile {
 		*profile = ""
@@ -258,7 +275,7 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	var faucet [][32]byte
 	for s := uint64(1); s <= uint64(*shards); s++ {
-		sh := shard.Shard{ID: s, Fees: fees[s]}
+		sh := shard.Shard{ID: s, Fees: fees[s], SPCContracts: spcShards[s]}
 		sl := workspace.ShardLayout{ID: s}
 		for i := 0; i < *validators; i++ {
 			id := fmt.Sprintf("s%d-v%02d", s, i)
