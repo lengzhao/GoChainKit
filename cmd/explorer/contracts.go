@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -19,6 +20,8 @@ type function struct {
 	Inputs []struct{ Name, Type string }
 }
 type contractPage struct {
+	Catalog                                                  *catalogPage
+	Index                                                    bool
 	Title, Address, Shard, At, Error, Source, Method, Result string
 	Height                                                   uint64
 	Contract                                                 *q.Source
@@ -41,8 +44,27 @@ func contracts(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(status)
 		_ = view.ExecuteTemplate(w, "contracts", p)
 	}
-	if r.Method == "GET" && len(v) == 0 {
-		p.Shard = "1"
+	p.Address = strings.TrimPrefix(p.Address, "contract_")
+	if r.Method == "GET" && !v.Has("address") && (len(v) == 0 || (len(v) == 1 && v.Has("page"))) {
+		p.Shard, p.Title, p.Index = "1", "合约", true
+		n := 1
+		if v.Has("page") {
+			var err error
+			n, err = strconv.Atoi(v.Get("page"))
+			if err != nil || n < 1 {
+				render(400, "页码无效")
+				return
+			}
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		list, err := rootContracts.page(ctx, n, read)
+		if err != nil {
+			render(502, "合约列表暂不可用，请稍后刷新")
+			return
+		}
+		list.statuses(ctx)
+		p.Catalog = &list
 		render(200, "")
 		return
 	}

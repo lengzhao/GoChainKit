@@ -51,8 +51,8 @@ type wire struct {
 func money(a asset.Amount) string { return a.Coins() + " GCK（" + a.String() + " 最小单位）" }
 
 type tx struct {
-	Signature, ID, From, To, Amount, Fee, Status string
-	Height                                       uint64
+	Kind, Signature, ID, From, To, Amount, Fee, Status string
+	Height                                             uint64
 }
 type block struct {
 	ID, Parent, Producer string
@@ -95,6 +95,12 @@ func decode(w wire) (block, error) {
 		if amount, e := a.TransferAmount(); e == nil && len(a.Args) >= 32 {
 			t.To = hex.EncodeToString(a.Args[:32])
 			t.Amount = money(amount)
+		}
+		switch {
+		case a.IsPublish():
+			t.Kind = "Go 源码"
+		case a.IsDeploy():
+			t.Kind = "合约包"
 		}
 		b.Txs = append(b.Txs, t)
 	}

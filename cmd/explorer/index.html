@@ -8,12 +8,12 @@ header a{font-size:21px;font-weight:750}form{margin:26px 0}input,button,article,
 input{flex:1;min-width:0}button{background:#145b58;color:white;padding-inline:22px;cursor:pointer}
 section div{flex:1}b{display:block;font-size:23px}article{margin:9px 0}small,p,dt{color:#566c81}dd{margin:0 0 10px}h1{font-size:26px}h2{font-size:19px;margin-top:28px}code{font-size:14px}
 header,form{flex-wrap:wrap}header small{color:#285e4c;background:#e2eee5;padding:5px 12px;border-radius:30px}
-article{border-radius:16px;padding:20px}article b{color:#113c40}
+summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:10px 0}article{border-radius:16px;padding:20px}article b{color:#113c40}
 .wallet{display:inline-block;margin-top:12px;font-weight:600;background:#145b58;color:white;padding:10px 18px;border-radius:11px}
 .wallet:hover{background:#0b4947;text-decoration:none}
 @media(max-width:620px){section{flex-wrap:wrap}section div{min-width:75px}header a{font-size:17px}form input{min-width:150px}}
 </style>
-<header><a href="/">BatchBFT　区块浏览器</a><a href="/contracts">源码合约</a><small>GoChainKit · 本机只读</small></header>
+<header><a href="/">BatchBFT　区块浏览器</a><a href="/contracts">合约</a><small>GoChainKit · 本机只读</small></header>
 {{end}}{{template "header" .}}
 <form action="/search"><input required name="q" placeholder="高度、区块哈希、交易 ID 或地址"><button>搜索</button></form>
 <h1>{{.Title}}</h1>
@@ -40,16 +40,48 @@ article{border-radius:16px;padding:20px}article b{color:#113c40}
 {{define "route"}}if(parent!==window) parent.postMessage(location.pathname+location.search,'http://localhost:18725'){{end}}
 {{define "contracts"}}{{template "header" .}}
 <style>pre{white-space:pre-wrap}form{flex-wrap:wrap}label input{max-width:100%;box-sizing:border-box}output{font-size:20px;color:#145b58}</style>
-<h1>源码合约</h1>
+{{if .Index}}
+<h1>合约</h1>
+<article>
+<b>部署你的第一个合约</b>
+<p>从计数器开始，体验发布、读取和写入。浏览列表和只读调用无需连接钱包。</p>
+<a class="wallet" target="_top" href="http://localhost:18725/#publish/example">使用计数器示例 →</a>　<a target="_top" href="http://localhost:18725/#publish/source">发布 Go 源码</a>　<a target="_top" href="http://localhost:18725/#deploy/package">部署合约包</a>
+<details><summary>如何部署和调用合约？</summary>
+<ol>
+<li><strong>准备钱包。</strong>创建或解锁 Passkey 钱包，在「领币」中领取 GCK，等待余额到账。</li>
+<li><strong>发布源码。</strong>选择上方示例，或在钱包「合约 → 发布源码」上传单个 Go 文件。保留分片 1 和默认 Gas，核对源码、网络和扣款上限，再用 SPC 确认。源码上链后公开，请勿包含密钥。</li>
+<li><strong>等待激活。</strong>成功回执会给出地址。回到列表刷新，等到结算高度（本地测试网默认发布后 30 个区块）。若被拒绝，打开详情检查状态码和源码。</li>
+<li><strong>只读调用。</strong>打开已激活合约，点击「调用 Count」查看当前值。只读调用不签名、不扣费，结果对应详情页的区块锚点。</li>
+<li><strong>写入并验证。</strong>点击「在钱包中调用」，选择 Incr，参数 n 填 1，授权上限留空。核对后用 SPC 确认，等回执成功，再点「查看最新状态」后调用 Count，数值应增加 1。</li>
+</ol>
+<p><strong>已有编译包？</strong>选择「部署合约包」，上传 .pkg（最大 32 MiB，自动压缩后不超过 2 MiB）。成功后从回执进入调用。原包写入依赖部署账户及当前钱包服务最近 8 笔部署记录，不提供源码和只读入口。</p>
+<p>在 GoChainKit 仓库根目录可将 Go 源码编译为合约包。</p>
+<pre><code>go run ./cmd/gochainkit-wallet account compile --source counter.go --out counter.pkg</code></pre>
+</details></article>
+<h2>链上合约</h2>
+{{else}}<a href="/contracts">← 返回合约列表</a><h1>源码合约详情</h1>{{end}}
 <form action="/contracts">
 <label>分片 <input name="shard" type="number" min="1" required value="{{.Shard}}" style="width:7em"></label>
-<input required name="address" placeholder="64 位十六进制合约地址" value="{{.Address}}">
-<button>查看最新状态</button></form>
+<input required name="address" placeholder="源码合约地址，支持 contract_ 前缀" value="{{.Address}}">
+<button>{{if .Index}}查找源码合约{{else}}查看最新状态{{end}}</button></form>
 {{if .Error}}<article role="alert">{{.Error}}</article>{{end}}
+{{with .Catalog}}
+<p>分片 1 · 已收录 {{.Total}} 条 · 高度 #{{.Height}}　<a href="/contracts?page={{.Page}}">刷新列表 ↻</a></p>
+{{if .Partial}}<p role="status">当前只覆盖 #{{.Low}} 至 #{{.Height}}。刷新可继续读取更早的记录，缺失回执或区块也会中断回查。</p>{{end}}
+{{range .Rows}}
+<article>
+<small>{{.Kind}}　·　{{.State}}{{if .Due}}　·　结算高度 #{{.Due}}{{end}}　·　发布高度 #{{.Height}}</small>
+<p><code>contract_{{.Address}}</code></p>
+{{if eq .Kind "Go 源码"}}<a href="/contracts?shard=1&address={{.Address}}">查看源码与只读方法</a>　{{if eq .State "已激活"}}<a target="_top" href="http://localhost:18725/#contract/1/{{.Address}}">在钱包中调用</a>　{{end}}
+{{else}}<a target="_top" href="http://localhost:18725/#package/1/{{.Address}}/{{.ID}}">用部署钱包调用</a>　{{end}}
+<a href="/tx/{{.ID}}">部署交易</a>　<a href="/address/{{.Publisher}}">发布账户</a></article>
+{{else}}{{if not .Partial}}<article>还没有成功的部署记录。发布示例后，可在这里跟踪激活状态。</article>{{end}}{{end}}
+{{if .Prev}}<a href="/contracts?page={{.Prev}}">上一页</a>　{{end}}{{if or .Prev .Next}}第 {{.Page}} 页{{end}}{{if .Next}}　<a href="/contracts?page={{.Next}}">下一页</a>{{end}}
+{{end}}
 {{with .Contract}}
 <article><b>分片 {{$.Shard}} · {{.Status}}</b>高度 {{$.Height}} · 发布 {{.Published}} · 窗口 {{.Window}} · 结算 {{.Due}} · 状态码 {{.Code}}
 <p>锚点 <code id="anchor">{{$.At}}</code></p>源码哈希 {{.SourceHash}}</article>
-<h2>合约原文</h2><article><pre>{{$.Source}}</pre></article>
+<details><summary>查看合约原文</summary><article><pre>{{$.Source}}</pre></article></details>
 {{if $.ABI}}<a class="wallet" target="_top" href="http://localhost:18725/#contract/{{$.Shard}}/{{$.Address}}">在钱包中调用最新合约 →</a>　<a download href="/contracts?address={{$.Address}}&shard={{$.Shard}}&at={{$.At}}&download=abi">下载 ABI</a>
 <h2>只读调用</h2>
 {{range $.Views}}<article><b>{{.Name}}</b>
