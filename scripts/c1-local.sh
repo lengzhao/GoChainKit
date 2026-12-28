@@ -15,7 +15,12 @@ GOCHAINKIT_KEYSTORE_PASSWORD=$(cat "$D/password")
 export GOCHAINKIT_KEYSTORE_PASSWORD
 net() { scripts/shardnet.sh "$@"; }
 gw=$D/gateway.pid
-alive() { [[ -f $gw ]] && kill -0 "$(cat "$gw")" 2>/dev/null; }
+alive() {
+  local pid
+  [[ -s $gw ]] || return 1
+  pid=$(cat "$gw")
+  [[ $pid =~ ^[1-9][0-9]*$ ]] && [[ $(ps -p "$pid" -o args=) == *"gochainkit-shard gateway --network $D/net/network.json --listen 127.0.0.1:31900"* ]]
+}
 ready() {
   for _ in {1..90}; do
     curl -fs --max-time 2 "$1" >/dev/null && return
