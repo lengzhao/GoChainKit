@@ -31,3 +31,14 @@ func TestMoney(t *testing.T) {
 		t.Fatal(got)
 	}
 }
+
+func TestWalletAddressLink(t *testing.T) {
+	address := strings.Repeat("de", 32)
+	var out strings.Builder
+	if err := view.Execute(&out, page{Address: address}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "http://localhost:18725/#send/"+address) || !strings.Contains(out.String(), "parent.postMessage") {
+		t.Fatal(out.String())
+	}
+}

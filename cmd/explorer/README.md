@@ -22,3 +22,7 @@ C1_GATEWAY sets the gateway origin (default http://host.docker.internal:31900). 
     node cmd/explorer/contracts.cjs
 
 完成后停止 Explorer、网关并执行 net stop。
+
+## 钱包联动
+
+地址页的「向该地址转账」和已激活源码合约的「在钱包中调用最新合约」链接到本机 WalletKit 站点（localhost:18725）。内嵌浏览时回到顶层钱包，独立浏览时在当前标签打开钱包。只传地址和必要的分片号。钱包重新查询当前 ABI，金额和参数由用户填写，浏览器不代为签名。历史详情中的链接也只打开最新合约。

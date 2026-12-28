@@ -55,6 +55,9 @@ func TestContractForms(t *testing.T) {
 		w := httptest.NewRecorder()
 		contracts(w, r)
 		s := w.Body.String()
+		if !strings.Contains(s, "http://localhost:18725/#contract/2/"+address) || !strings.Contains(s, "parent.postMessage") {
+			t.Fatal(s)
+		}
 		if w.Code != want || !strings.Contains(s, "key (string)") || strings.Contains(s, "调用 Write") || strings.Contains(s, "<output>") || want == 502 && !strings.Contains(s, "锚点不匹配") {
 			t.Fatal(w.Code, s)
 		}
