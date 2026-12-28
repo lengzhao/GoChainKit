@@ -56,7 +56,7 @@ func TestSPCVectors(t *testing.T) {
 				x = tx
 				x.Shard = account.ShardID(2)
 				child, err := x.SPC(v.Chain)
-				if err != nil || child.InstrumentName != "C1 S2 Max debit" {
+				if err != nil || child.InstrumentName != account.SPCInstrumentBrand+" S2 Max debit" {
 					t.Fatal(child, err)
 				}
 			}
@@ -68,6 +68,8 @@ func TestSPCVectors(t *testing.T) {
 			}
 
 			d, err := tx.SPC(v.Chain)
+			// The fixture signature and payload must remain byte-for-byte unchanged.
+			v.Display.InstrumentName = strings.Replace(v.Display.InstrumentName, "C1 ", account.SPCInstrumentBrand+" ", 1)
 			if err != nil || !reflect.DeepEqual(d, v.Display) {
 				t.Fatal(d, err)
 			}

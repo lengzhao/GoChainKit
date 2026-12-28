@@ -61,7 +61,7 @@ func TestSPCTransfer(t *testing.T) {
 		t.Fatal(err)
 	}
 	origin := "http://localhost:18725"
-	display := map[string]any{"rpId": "localhost", "topOrigin": origin, "payeeName": hex.EncodeToString(to[:]), "total": map[string]string{"currency": "GCK", "value": "0.000000000000000007"}, "instrument": map[string]any{"displayName": "C1 · fee " + payment.Fee.Coins() + " GCK", "icon": origin + "/icon.png", "iconMustBeShown": true}}
+	display := map[string]any{"rpId": "localhost", "topOrigin": origin, "payeeName": hex.EncodeToString(to[:]), "total": map[string]string{"currency": "GCK", "value": "0.000000000000000007"}, "instrument": map[string]any{"displayName": account.SPCInstrumentBrand + " · fee " + payment.Fee.Coins() + " GCK", "icon": origin + "/icon.png", "iconMustBeShown": true}}
 	raw, err := json.Marshal(map[string]any{"type": "payment.get", "origin": origin, "crossOrigin": false, "challenge": base64.RawURLEncoding.EncodeToString(payment.Challenge), "payment": display})
 	if err != nil {
 		t.Fatal(err)
