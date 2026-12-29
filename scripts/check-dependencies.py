@@ -47,8 +47,12 @@ def violation(source, target, test=False):
             return False
         if source in ("cap/signer", "cap/keystore"):
             return path != source
+        if source == "common/signing":
+            return path not in {"", "keystore/ed25519", "signer/domain"}
         if source == "model/account":
             return path not in {"keystore/ed25519", "signer/domain", "spc"}
+        if source == "wallet/utxo":
+            return path != "keystore/ed25519"
         if source == "wallet/account":
             return path != "spc"
         return not (source.split("/")[0] == "keystore" and path == source)
@@ -67,6 +71,10 @@ def violation(source, target, test=False):
         return target != "common/wirecodec"
     if not test and target == "common/contractabi":
         return source not in {"model/account", "contract", "wallet/account", "client/account"}
+    if target == "common/signing":
+        return source not in {"protocol/composed/poa", "protocol/composed/batchbft", "model/system", "model/utxo", "protocol/kv", "wallet/utxo"}
+    if source == "common/signing":
+        return target not in {"cap/signer", "cap/capability", "core"}
     if domain == "core":
         return True
     if domain == "cap":

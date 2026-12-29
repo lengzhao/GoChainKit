@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/common/signing"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
@@ -150,7 +150,7 @@ func (v *Voter) pace(ctx context.Context, head core.ID) error {
 		}
 	}
 	domain := TimeoutDomain(core.ID(string(p.Header.Binding)))
-	sig, e := v.deps.Signer.Sign(ctx, domain, TimeoutPayload(h, view))
+	sig, e := signing.Member(ctx, v.deps.Signer, signing.VerifyFunc(v.deps.Choice.VerifyVote), ms[self].Key, domain, TimeoutPayload(h, view))
 	if e != nil {
 		return e
 	}

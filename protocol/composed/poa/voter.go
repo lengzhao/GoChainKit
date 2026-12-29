@@ -12,6 +12,7 @@ import (
 	messagecap "github.com/lengzhao/GoChainKit/cap/message"
 	"github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/common/signing"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
@@ -313,7 +314,7 @@ func (v *Voter) onHead(ctx context.Context, head core.ID) error {
 		return fmt.Errorf("PoA voter lock: %w", e)
 	}
 	v.locked = next
-	sig, e := v.deps.Signer.Sign(ctx, domain, payload)
+	sig, e := signing.Member(ctx, v.deps.Signer, signing.VerifyFunc(v.deps.Choice.VerifyVote), ms[self].Key, domain, payload)
 	if e != nil {
 		return e
 	}

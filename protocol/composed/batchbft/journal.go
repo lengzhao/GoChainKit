@@ -12,6 +12,7 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/signer"
 	"github.com/lengzhao/GoChainKit/cap/storage"
+	"github.com/lengzhao/GoChainKit/common/signing"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 )
@@ -307,7 +308,7 @@ func (j *Journal) append(ctx context.Context, e event) (Vote, error) {
 			if err != nil {
 				return err
 			}
-			sig, err := j.deps.Signer.Sign(ctx, d, p)
+			sig, err := signing.Member(ctx, j.deps.Signer, j.committee.verify, j.committee.keys[j.member], d, p)
 			if err != nil {
 				return err
 			}

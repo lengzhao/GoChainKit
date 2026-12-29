@@ -11,12 +11,13 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/cap/capability"
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/utxo"
 	"github.com/lengzhao/GoChainKit/common/asset"
+	"github.com/lengzhao/GoChainKit/common/signing"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 )
@@ -77,23 +78,55 @@ func (t Transaction) payload() ([]byte, error) {
 	data, err := wirecodec.Marshal(t)
 	return append([]byte("gochainkit/utxo/sign/v1\x00"), data...), err
 }
+
+// Sign retains the original private-key API.
 func (t *Transaction) Sign(keys ...ed25519.PrivateKey) error {
-	if t == nil || len(keys) != len(t.Inputs) {
+	if t == nil || len(keys) != len(t.Inputs) || len(keys) > 128 {
 		return fmt.Errorf("one key per input required")
 	}
+	signers := make([]signing.Raw, len(keys))
 	for i, key := range keys {
-		if len(key) != ed25519.PrivateKeySize || !bytes.Equal(ed25519.NewKeyFromSeed(key[:32]), key) {
-			return fmt.Errorf("invalid key")
+		signer, err := signing.Local(key)
+		if err != nil {
+			return err
 		}
-		t.Inputs[i].PublicKey = bytes.Clone(key[32:])
+		signers[i] = signer
 	}
-	payload, err := t.payload()
+	return t.SignWith(context.Background(), signers...)
+}
+
+// SignWith freezes every input key before preparing the shared signing bytes.
+// Commit only after every proof has been checked.
+func (t *Transaction) SignWith(ctx context.Context, signers ...signing.Raw) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if t == nil || len(signers) != len(t.Inputs) || len(signers) > 128 {
+		return fmt.Errorf("one signer per input required")
+	}
+	next := t.clone()
+	providers := append([]signing.Raw(nil), signers...)
+	for i, s := range providers {
+		if capability.IsNil(s.Signer) {
+			return fmt.Errorf("missing input signer %d", i)
+		}
+		next.Inputs[i].PublicKey = bytes.Clone(s.PublicKey)
+		providers[i].PublicKey = next.Inputs[i].PublicKey
+	}
+	payload, err := next.payload()
 	if err != nil {
 		return err
 	}
-	for i, key := range keys {
-		t.Inputs[i].Signature = ed25519.Sign(key, payload)
+	for i, s := range providers {
+		next.Inputs[i].Signature, err = s.Sign(ctx, next.Network, payload)
+		if err != nil {
+			return fmt.Errorf("input %d: %w", i, err)
+		}
 	}
+	if err = ctx.Err(); err != nil {
+		return err
+	}
+	*t = next
 	return nil
 }
 func verify(t Transaction, network string) error {

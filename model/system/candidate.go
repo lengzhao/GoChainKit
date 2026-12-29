@@ -11,6 +11,7 @@ import (
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/common/signing"
 	"github.com/lengzhao/GoChainKit/core"
 )
 
@@ -40,7 +41,8 @@ func CandidateDomain(chain core.ID) signcap.Domain {
 // the member's ID and key. The nonce is consumed by the registration, so a
 // proof registers once; a later registration of the same pair needs a new one.
 func (t Invocation) CandidatePayload() ([]byte, error) {
-	if t.Method != "Register" || t.Args.(*CandidatePayload).Candidate == nil || len(t.PublicKey) != ed25519.PublicKeySize || t.Nonce == 0 {
+	args, ok := t.Args.(*CandidatePayload)
+	if t.Method != "Register" || !ok || args == nil || args.Candidate == nil || len(t.PublicKey) != ed25519.PublicKeySize || t.Nonce == 0 {
 		return nil, fmt.Errorf("candidate payload needs a candidate registration with its account key and nonce")
 	}
 	var shard uint64
@@ -65,6 +67,18 @@ func (t Invocation) CandidatePayload() ([]byte, error) {
 // and PublicKey must be final: the account signature (Sign) comes after and
 // covers the proof.
 func (t *Invocation) SignCandidate(ctx context.Context, member signcap.Signer, chain core.ID) error {
+	return t.signCandidate(ctx, member, chain, nil)
+}
+
+// SignCandidateWithVerifier checks a custom member suite before attaching the proof.
+func (t *Invocation) SignCandidateWithVerifier(ctx context.Context, member signcap.Signer, chain core.ID, v signcap.Verifier) error {
+	if v == nil {
+		return fmt.Errorf("member verifier required")
+	}
+	return t.signCandidate(ctx, member, chain, v)
+}
+
+func (t *Invocation) signCandidate(ctx context.Context, member signcap.Signer, chain core.ID, v signcap.Verifier) error {
 	if t == nil || member == nil || chain == "" {
 		return fmt.Errorf("transaction, member signer and chain required")
 	}
@@ -72,16 +86,21 @@ func (t *Invocation) SignCandidate(ctx context.Context, member signcap.Signer, c
 	if err != nil {
 		return err
 	}
-	key, err := member.PublicKey(ctx)
+	candidate := t.Args.(*CandidatePayload).Candidate
+	var proof []byte
+	if v != nil {
+		proof, err = signing.Member(ctx, member, v, candidate.Member.Key, CandidateDomain(chain), payload)
+	} else {
+		proof, err = signing.Compatible(ctx, member, candidate.Member.Key, CandidateDomain(chain), payload)
+	}
 	if err != nil {
 		return err
 	}
-	m := t.Args.(*CandidatePayload).Candidate.Member.Key
-	if key.Algorithm != m.Algorithm || !bytes.Equal(key.Bytes, m.Bytes) {
-		return fmt.Errorf("member signer key does not match the registered member key")
+	if len(proof) == 0 || len(proof) > MaxCandidateProof {
+		return fmt.Errorf("invalid candidate proof size")
 	}
-	t.Args.(*CandidatePayload).Candidate.Proof, err = member.Sign(ctx, CandidateDomain(chain), payload)
-	return err
+	candidate.Proof = proof
+	return nil
 }
 
 // verifyCandidate checks the member's consent (account.go check).

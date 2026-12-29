@@ -2,17 +2,20 @@
 package wallet
 
 import (
-	"bytes"
+	"context"
 	"crypto/ed25519"
 	"encoding/hex"
 	"fmt"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
 	utxoapi "github.com/lengzhao/GoChainKit/cap/query/utxo"
 	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/common/jsoncodec"
+	"github.com/lengzhao/GoChainKit/common/signing"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/model/utxo"
+	suite "github.com/lengzhao/WalletKit/keystore/ed25519"
 )
 
 type Signed struct {
@@ -20,9 +23,32 @@ type Signed struct {
 	Data []byte `json:"data"`
 }
 
+// Open borrows one validated store key for a command. Call close after use.
+func Open(ctx context.Context, store keycap.Store, id keycap.ID) (signing.Raw, func(), error) {
+	key, err := suite.Load(ctx, store, id)
+	if err != nil {
+		return signing.Raw{}, nil, err
+	}
+	signer, err := signing.Local(key)
+	if err != nil {
+		clear(key)
+		return signing.Raw{}, nil, err
+	}
+	return signer, func() { clear(key) }, nil
+}
+
 // SignEncoded signs an explicitly constructed transaction offline. It performs
 // stateless validation; input existence, ownership and maturity require a node.
 func SignEncoded(key ed25519.PrivateKey, data []byte) (Signed, error) {
+	s, err := signing.Local(key)
+	if err != nil {
+		return Signed{}, err
+	}
+	return SignEncodedWith(context.Background(), s, data)
+}
+
+// SignEncodedWith uses the same signer for all inputs of an offline transaction.
+func SignEncodedWith(ctx context.Context, key signing.Raw, data []byte) (Signed, error) {
 	if len(data) > 1<<20 {
 		return Signed{}, fmt.Errorf("transaction too large")
 	}
@@ -30,11 +56,11 @@ func SignEncoded(key ed25519.PrivateKey, data []byte) (Signed, error) {
 	if err := jsoncodec.Strict(data, &raw); err != nil {
 		return Signed{}, err
 	}
-	keys := make([]ed25519.PrivateKey, len(raw.Inputs))
+	keys := make([]signing.Raw, len(raw.Inputs))
 	for i := range keys {
 		keys[i] = key
 	}
-	if err := raw.Sign(keys...); err != nil {
+	if err := raw.SignWith(ctx, keys...); err != nil {
 		return Signed{}, err
 	}
 	return encodeSigned(raw)
@@ -52,7 +78,16 @@ func encodeSigned(raw utxo.Transaction) (Signed, error) {
 // BuildTransfer uses ordered, confirmed spendable coins; change returns to the
 // signing key. Amount and fee are integer base units, with checked arithmetic.
 func BuildTransfer(network string, key ed25519.PrivateKey, to assetcap.Address, amount, fee uint64, coins []utxoapi.UTXOWireCoin) (Signed, error) {
-	if len(key) != ed25519.PrivateKeySize || !bytes.Equal(ed25519.NewKeyFromSeed(key[:32]), key) || amount == 0 {
+	s, err := signing.Local(key)
+	if err != nil {
+		return Signed{}, err
+	}
+	return BuildTransferWith(context.Background(), network, s, to, amount, fee, coins)
+}
+
+// BuildTransferWith binds change and input signatures to the same key.
+func BuildTransferWith(ctx context.Context, network string, key signing.Raw, to assetcap.Address, amount, fee uint64, coins []utxoapi.UTXOWireCoin) (Signed, error) {
+	if len(key.PublicKey) != ed25519.PublicKeySize || amount == 0 {
 		return Signed{}, fmt.Errorf("valid key and positive amount required")
 	}
 	required, err := asset.AddUint64(amount, fee)
@@ -61,7 +96,7 @@ func BuildTransfer(network string, key ed25519.PrivateKey, to assetcap.Address, 
 	}
 	raw := utxo.Transaction{Network: network, Outputs: []utxo.Output{{To: to, Amount: amount}}}
 	var sum uint64
-	var keys []ed25519.PrivateKey
+	var keys []signing.Raw
 	for _, coin := range coins {
 		if !coin.Spendable {
 			continue
@@ -90,9 +125,9 @@ func BuildTransfer(network string, key ed25519.PrivateKey, to assetcap.Address, 
 		return Signed{}, fmt.Errorf("insufficient spendable funds: have %d, need %d", sum, required)
 	}
 	if sum > required {
-		raw.Outputs = append(raw.Outputs, utxo.Output{To: asset.AddressOf(key[32:]), Amount: sum - required})
+		raw.Outputs = append(raw.Outputs, utxo.Output{To: asset.AddressOf(key.PublicKey), Amount: sum - required})
 	}
-	if err = raw.Sign(keys...); err != nil {
+	if err = raw.SignWith(ctx, keys...); err != nil {
 		return Signed{}, err
 	}
 	return encodeSigned(raw)

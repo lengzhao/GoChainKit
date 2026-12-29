@@ -108,23 +108,23 @@ func run(args []string) error {
 		}
 		return print(map[string]string{"address": hex.EncodeToString(owner[:])})
 	}
-	key, err := suite.Load(ctx, store, keycap.ID(*id))
+	key, closeKey, err := wallet.Open(ctx, store, keycap.ID(*id))
 	if err != nil {
 		return err
 	}
-	defer clear(key)
+	defer closeKey()
 	if command == "sign" {
 		data, err := io.ReadAll(io.LimitReader(os.Stdin, (1<<20)+1))
 		if err != nil {
 			return err
 		}
-		signed, err := wallet.SignEncoded(key, data)
+		signed, err := wallet.SignEncodedWith(ctx, key, data)
 		if err != nil {
 			return err
 		}
 		return print(signed)
 	}
-	owner := asset.AddressOf(key[32:])
+	owner := asset.AddressOf(key.PublicKey)
 	if command == "address" {
 		return print(map[string]string{"address": hex.EncodeToString(owner[:])})
 	}
@@ -147,7 +147,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	signed, err := wallet.BuildTransfer(network, key, to, *amount, *fee, balance.Coins)
+	signed, err := wallet.BuildTransferWith(ctx, network, key, to, *amount, *fee, balance.Coins)
 	if err != nil {
 		return err
 	}

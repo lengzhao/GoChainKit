@@ -13,6 +13,20 @@ GoChainKit 直接依赖 WalletKit v0.2.0。独立构建无需同级源码目录�
 - GoChainKit 负责链 ID、费用、分片、规范交易编码、SPC 展示规则、证明检查和交易 ID。节点无需钱包服务或浏览器。原生 SPC 仅需支付凭据，设备直接确认交易。拒绝和取消均终止本次操作。
 - 运行 `go test ./keystore/... ./wallet/account` 检查旧文件、交易与协议向量、外部签名插件和 SPC 设备替换。配套钱包验证见 WalletKit 的 examples/gck/README.md。
 
+### 共识与治理签名
+
+PoA 出块、检查点投票、超时投票和 BatchBFT 使用 `common/signing.Member` 绑定排班或委员会指定的算法和公钥。WalletKit 按原签名域调用设备，使用注入的验签器检查结果。PoA 先持久化防双签位置，验签失败也不释放该位置。BatchBFT 先记录投票意图，在日志事务中核对待签内容后调用设备。恢复时仍按原协议验证日志。
+
+候选人授权支持 `SignCandidateWithVerifier`。自定义算法应传入配套验签器。旧的 `SignCandidate` 和只提供排班能力的外部出块规则仍支持原签名接口。它们用内置套件就地检查 Ed25519 签名，其他算法只核对设备公钥，完整验签由协议执行。
+
+### UTXO 和 KV 签名
+
+外部设备用 `signing.Raw{PublicKey: pub, Signer: device}` 绑定可信 Ed25519 公钥。设备实现 WalletKit 的 `Signer[[]byte]`，直接签署链端已编码的字节，不重复添加签名域。WalletKit v0.2.0 的域签名套件会增加前缀，因此旧私钥接口通过本地 Ed25519 适配器保留原格式。密钥加载和校验使用 WalletKit。
+
+- UTXO 的 `Transaction.SignWith` 按输入顺序接收设备，固定所有公钥后生成同一份交易载荷。全部签名通过本地验证后才写回交易。
+- 钱包的 `BuildTransferWith` 和 `SignEncodedWith` 复用同一设备。CLI 用 `wallet.Open` 打开本地签名器，命令结束时清除借用的密钥。
+- KV 的 `Transaction.SignWith` 保持 `tx-sign/v1` 字节格式。原有的 `Sign`、`BuildTransfer` 和 `SignEncoded` 仍可使用。
+
 ## 组合边界
 
 - Store 按显式 ID 读取、独占创建和删除机密；返回数据为调用方拥有的副本。

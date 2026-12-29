@@ -545,3 +545,26 @@ func TestPendingPrecommitWithoutHistoryThenDecision(t *testing.T) {
 		t.Fatal("called key after decision")
 	}
 }
+
+func TestSignerRotationPreservesPendingIntent(t *testing.T) {
+	f := setup(t)
+	j, _, key, restart := f.disk(t)
+	f.prepare(t, j)
+	pos := Position{0, Precommit}
+	key.Signer = f.keys[1]
+	_, err := j.Sign(t.Context(), pos, "A")
+	reject(t, err)
+	if key.calls != 2 {
+		t.Fatal("called a different committee member")
+	}
+	key.Signer = f.keys[0]
+	j = restart()
+	if j.state.Pending.Position != pos || j.state.Pending.Value != "A" {
+		t.Fatal("lost reserved vote")
+	}
+	_, err = j.Sign(t.Context(), pos, "A")
+	must(t, err)
+	if key.calls != 3 {
+		t.Fatal("did not resume exactly once")
+	}
+}

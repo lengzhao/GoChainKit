@@ -19,11 +19,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
 	"github.com/lengzhao/GoChainKit/cap/capability"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
@@ -544,3 +543,8 @@ func (r *Rules) AllowsSideBranchPruning() bool { return true }
 
 // MembershipID binds a checkpoint committee to the production roster.
 func (r *Rules) MembershipID() core.ID { return r.deps.Members.Identity() }
+
+// Verify checks a locally produced proof with the configured authority suite.
+func (r *Rules) Verify(ctx context.Context, k signcap.PublicKey, d signcap.Domain, p, s []byte) error {
+	return r.deps.Verifier.Verify(ctx, k, d, p, s)
+}

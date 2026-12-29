@@ -17,6 +17,17 @@ class Boundaries(unittest.TestCase):
             for target in ("passkey", "chains/gochainkit", "examples/gck", "keystore/signer"):
                 self.assertTrue(guard.violation(source, wallet + target))
 
+    def test_signing_boundary(self):
+        helper = guard.MODULE + "common/signing"
+        wallet = "github.com/lengzhao/WalletKit/"
+        for source in ("protocol/composed/poa", "protocol/composed/batchbft", "model/utxo", "model/system", "wallet/utxo", "protocol/kv"):
+            self.assertFalse(guard.violation(source, helper))
+            self.assertTrue(guard.violation(source, wallet + "signer/domain"))
+        for source in ("core", "cap/signer", "client/utxo"):
+            self.assertTrue(guard.violation(source, helper))
+        self.assertTrue(guard.violation("common/signing", wallet + "chains/gochainkit"))
+        self.assertFalse(guard.violation("common/signing", wallet + "signer/domain"))
+
     def test_c1_timing_direction(self):
         timing = guard.MODULE + "protocol/composed/batchbft/timing"
         self.assertFalse(guard.violation("shard/accountbatchbft", timing))

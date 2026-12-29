@@ -5,19 +5,19 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
-	signcap "github.com/lengzhao/GoChainKit/cap/signer"
-	valcap "github.com/lengzhao/GoChainKit/cap/validator"
-	"github.com/lengzhao/GoChainKit/core"
-	"github.com/lengzhao/GoChainKit/keystore"
-	"github.com/lengzhao/GoChainKit/protocol/composed"
-
-	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
-	custody "github.com/lengzhao/GoChainKit/keystore/signer"
-
 	"path/filepath"
 	"slices"
 	"testing"
 	"time"
+
+	signcap "github.com/lengzhao/GoChainKit/cap/signer"
+	valcap "github.com/lengzhao/GoChainKit/cap/validator"
+	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/keystore"
+	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
+	custody "github.com/lengzhao/GoChainKit/keystore/signer"
+	"github.com/lengzhao/GoChainKit/protocol/composed"
+	wk "github.com/lengzhao/WalletKit"
 )
 
 // single is a one-member chain (every position is the member's) at G=100.
@@ -295,5 +295,28 @@ func TestSlotOutcomesReported(t *testing.T) {
 	s.sealer.Ready(s.ctx, b3)
 	if want := []bool{true, false}; !slices.Equal(rec.outcomes, want) {
 		t.Fatalf("outcomes %v, want %v", rec.outcomes, want)
+	}
+}
+
+type corruptSigner struct{ signcap.Signer }
+
+func (c corruptSigner) Sign(ctx context.Context, d signcap.Domain, p []byte) ([]byte, error) {
+	sig, err := c.Signer.Sign(ctx, d, p)
+	if err == nil {
+		sig[0] ^= 1
+	}
+	return sig, err
+}
+func TestBadLocalProofConsumesSlot(t *testing.T) {
+	s := newSingle(t, 2, SealerConfig{}, nil)
+	pb, candidate := s.candidate(t, s.at(0, 0, 0))
+	s.now = 102
+	s.sealer.deps.Signer = corruptSigner{s.signer}
+	if block, err := s.sealer.Seal(s.ctx, pb, candidate); !errors.Is(err, wk.ErrInvalidProof) || block != nil {
+		t.Fatal("invalid proof returned", err)
+	}
+	s.sealer.deps.Signer = s.signer
+	if _, err := s.sealer.Seal(s.ctx, pb, candidate); !errors.Is(err, core.ErrNoProposal) {
+		t.Fatal("signed twice", err)
 	}
 }

@@ -4,12 +4,15 @@ package kv
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"math"
 	"sort"
+
+	"github.com/lengzhao/GoChainKit/common/signing"
 )
 
 const (
@@ -53,19 +56,30 @@ func (t Transaction) payload() ([]byte, error) {
 
 // Sign sets the public key and signature. A private key must be canonical.
 func (t *Transaction) Sign(key ed25519.PrivateKey) error {
-	if t == nil || len(key) != ed25519.PrivateKeySize {
-		return errors.New("invalid private key or nil transaction")
-	}
-	canonical := ed25519.NewKeyFromSeed(key[:ed25519.SeedSize])
-	if !bytes.Equal(canonical, key) {
-		return errors.New("noncanonical private key")
-	}
-	t.PublicKey = bytes.Clone(key[ed25519.SeedSize:])
-	payload, err := t.payload()
+	s, err := signing.Local(key)
 	if err != nil {
 		return err
 	}
-	t.Signature = ed25519.Sign(key, payload)
+	return t.SignWith(context.Background(), s)
+}
+
+// SignWith preserves the draft protocol's original tx-sign/v1 framing.
+func (t *Transaction) SignWith(ctx context.Context, s signing.Raw) error {
+	if t == nil {
+		return errors.New("nil transaction")
+	}
+	next := *t
+	next.Key, next.Value = bytes.Clone(t.Key), bytes.Clone(t.Value)
+	next.PublicKey = bytes.Clone(s.PublicKey)
+	payload, err := next.payload()
+	if err != nil {
+		return err
+	}
+	next.Signature, err = s.Sign(ctx, next.ChainID, payload)
+	if err != nil {
+		return err
+	}
+	*t = next
 	return nil
 }
 
