@@ -84,8 +84,17 @@ MaxFee 必须为正。整棵调用树只有根合约能 Collect，累计不超�
 用 `accountwallet.PrepareSPCTransaction(platform, unsigned)` 报价，传入显式片号、nonce、
 公钥及 Call。用返回值的 `Transaction()` 独立副本预览，逐项核对网络、片、账户、目标、
 方法、参数或包内容、Gas 和费用。无法解码、金额失真、取消均停止。字段改变须重新准备和确认。
+核对码只关联钱包预览和设备弹窗。节点可以从交易重算核对码，但无法据此判断用户看到了哪些 ABI 参数。
+钱包必须显示完整目标和参数。若设备截断关键信息导致无法核对，应取消操作，不能改用普通登录或后台代签。
+
 Finish 只封装已验证的断言。Gateway.SubmitWithLookup 超时后仅按原片和 ID 查询一次，
 pending 仍需跟踪回执，未知状态保留错误，切勿自动重发。
+
+修改签名或展示规则后，从 GoChainKit 根目录运行以下回归。节点和钱包应对同一份交易得出一致的挑战和展示字段。嵌套调用的累计扣款上限另由执行测试验证。
+
+```sh
+go test -count=1 ./model/account ./wallet/account -run '^(TestSPCVectors|TestNestedCollectBudget|TestSPCTransfer|TestSPCContractFinishVectors)$'
+```
 
 [固定向量](../model/account/testdata/spc.json) 使用模拟断言，Payload 和 Signed 为 Base64，
 Chain 为原始 ASCII 字符串。包字节只测签名格式。真机启用前在隔离网用 localhost:18725
