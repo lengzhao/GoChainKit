@@ -65,9 +65,11 @@ func (t Transaction) SPC(chain core.ID) (SPCDisplay, error) {
 			return SPCDisplay{}, err
 		}
 		h := sha256.Sum256(domain)
-		payee := fmt.Sprintf("%s %x %x", op, h[:4], sha256.Sum256(t.Args))
+		var payee string
 		if op == "CALL" {
-			payee = fmt.Sprintf("CALL %x %s %x", h[:4], t.Method, t.Contract[:])
+			payee = fmt.Sprintf("%s@%x", t.Method, t.Contract[:])
+		} else {
+			payee = fmt.Sprintf("%s %x", t.Method, sha256.Sum256(t.Args))
 		}
 		return SPCDisplay{Challenge: h[:], PayeeName: payee, Currency: "GCK", Value: total.Coins(), InstrumentName: fmt.Sprintf("GCK S%d Max debit", *t.Shard), InstrumentIcon: spcOrigin + "/icon.png"}, nil
 	}

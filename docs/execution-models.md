@@ -70,13 +70,19 @@ ES256 DER 签名覆盖 authenticatorData 与 SHA-256(clientDataJSON) 的拼接�
 
 仅在隔离新创世的目标 `shards[]` 项设置 `spcContracts: true`。要求已配置合约 runtime，
 源码发布还须启用 sourceWindow。模型插件同名开关对应 `account.Config.SPCContracts`。
-协议版本追加 `+spc-contract-localhost-18725-gck18-max-debit/v2/S<片号>`，
-根片转账使用 v3。旧网余额和 nonce 不迁移。启用合约 SPC 不会自动启用子片转账。
+合约 SPC 统一使用 `+spc-contract-localhost-18725-gck18-max-debit/v3/S<片号>`。
+不能在已有网络上直接切换。合约 SPC 不改变转账展示，也不自动启用子片转账。
 
-挑战沿用上面的三项编码，域换为 `gochainkit/account/spc/contract/v1`，绑定执行片创世。
-节点从交易重算 `GCK S<片号> Max debit` 和 GCK 金额。CALL 限非保留地址，
-展示 CALL、挑战前四字节、方法和完整地址。PUBLISH 与 DEPLOY 展示操作、同样的核对码和
-SHA-256(Args)。各项用单个空格分隔，十六进制小写。后两者 Allowance 必须为零。
+挑战沿用上面的三项编码，域为 `gochainkit/account/spc/contract/v1`，绑定执行片创世。
+节点从交易重算 `GCK S<片号> Max debit`、GCK 金额及以下 v3 收款方字段。
+
+| 操作 | PayeeName |
+| --- | --- |
+| CALL | `方法名@完整合约地址`，仅允许非保留地址 |
+| PUBLISH | `Publish`、一个 ASCII 空格和 SHA-256(Args) |
+| DEPLOY | `Deploy`、一个 ASCII 空格和 SHA-256(Args) |
+
+地址和摘要均为 64 位小写十六进制。发布和部署的 Allowance 必须为零。
 MaxFee 必须为正。整棵调用树只有根合约能 Collect，累计不超过 Allowance；
 执行失败回滚合约状态，保留 nonce 和费用。原生扣款上限为 Allowance + MaxFee，
 溢出拒绝。该上限不涵盖 Token、NFT 或长期授权。
@@ -84,7 +90,7 @@ MaxFee 必须为正。整棵调用树只有根合约能 Collect，累计不超�
 用 `accountwallet.PrepareSPCTransaction(platform, unsigned)` 报价，传入显式片号、nonce、
 公钥及 Call。用返回值的 `Transaction()` 独立副本预览，逐项核对网络、片、账户、目标、
 方法、参数或包内容、Gas 和费用。无法解码、金额失真、取消均停止。字段改变须重新准备和确认。
-核对码只关联钱包预览和设备弹窗。节点可以从交易重算核对码，但无法据此判断用户看到了哪些 ABI 参数。
+同一合约方法的不同参数可以显示相同的收款方。完整参数仍绑定到挑战，设备弹窗不展示全部 ABI 参数。
 钱包必须显示完整目标和参数。若设备截断关键信息导致无法核对，应取消操作，不能改用普通登录或后台代签。
 
 Finish 只封装已验证的断言。Gateway.SubmitWithLookup 超时后仅按原片和 ID 查询一次，
@@ -98,4 +104,4 @@ go test -count=1 ./model/account ./wallet/account -run '^(TestSPCVectors|TestNes
 
 [固定向量](../model/account/testdata/spc.json) 使用模拟断言，Payload 和 Signed 为 Base64，
 Chain 为原始 ASCII 字符串。包字节只测签名格式。真机启用前在隔离网用 localhost:18725
-核对操作、核对码、长地址截断和 18 位小数，取消后核对无 POST、nonce 不变，再重新确认并查回执。
+核对方法、包摘要、长地址截断和 18 位小数，取消后核对无 POST、nonce 不变，再重新确认并查回执。

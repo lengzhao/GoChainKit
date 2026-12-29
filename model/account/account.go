@@ -344,7 +344,7 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 		version += fmt.Sprintf("+spc-transfer-localhost-18725-gck18/v1/S%d", e.shard.ID)
 	}
 	if e.spcContracts {
-		version += fmt.Sprintf("+spc-contract-localhost-18725-gck18-max-debit/v2/S%d", e.shard.ID)
+		version += fmt.Sprintf("+spc-contract-localhost-18725-gck18-max-debit/v3/S%d", e.shard.ID)
 	}
 	return core.ProtocolDescriptor{Name: "account", Version: version, Network: e.network}
 }

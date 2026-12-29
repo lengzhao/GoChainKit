@@ -2,7 +2,9 @@ package account_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"reflect"
 	"strings"
@@ -71,6 +73,15 @@ func TestSPCVectors(t *testing.T) {
 			if err != nil || !reflect.DeepEqual(d, v.Display) {
 				t.Fatal(d, err)
 			}
+			if op != "TRANSFER" {
+				want := fmt.Sprintf("%s %x", tx.Method, sha256.Sum256(tx.Args))
+				if op == "CALL" {
+					want = fmt.Sprintf("%s@%x", tx.Method, tx.Contract[:])
+				}
+				if d.PayeeName != want {
+					t.Fatal(d.PayeeName)
+				}
+			}
 			if err := tx.VerifySPC(v.Chain); err != nil {
 				t.Fatal(err)
 			}
@@ -132,7 +143,7 @@ func checkSPCPolicy(t *testing.T, raw []byte, chain core.ID) {
 			if !strings.HasSuffix(legacy, "+spc-localhost-18725-gck18/v3") {
 				t.Fatal(legacy)
 			}
-		} else if version != legacy+"+spc-contract-localhost-18725-gck18-max-debit/v2/S1" {
+		} else if version != legacy+"+spc-contract-localhost-18725-gck18-max-debit/v3/S1" {
 			t.Fatal(version)
 		}
 		tx, err := e.DecodeTransaction(raw)
