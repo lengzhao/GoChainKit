@@ -41,18 +41,17 @@ GCK_GATEWAY sets the gateway origin (default http://host.docker.internal:31900).
 
 使用[隔离源码开发网](../../docs/source-shardnet.md)，为根片初始化时指定 `--source --spc-contract-shard 1`，并配置固定镜像的编译环境。若要验证子片本片转账，初始化时再加 `--shards 2 --spc-transfer-shard 2`。这些开关影响创世身份，请勿在已有网络上直接切换。
 
-以下示例假定测试网网关已在 `127.0.0.1:31900` 运行，两个仓库为同级目录。从 GoChainKit 根目录分两个终端执行。若需领币，先在第二个终端按 [WalletKit 示例说明](https://github.com/lengzhao/WalletKit/blob/v0.2.0/examples/gck/README.md) 设置指向同一测试网的 `GCK_SCRIPT`。
+以下示例假定测试网网关已在 `127.0.0.1:31900` 运行，两个终端分别在 GoChainKit 和 WalletKit 仓库根目录运行。若需领币，先在第二个终端按 [WalletKit 示例说明](https://github.com/lengzhao/WalletKit/blob/main/examples/gck/README.md) 设置指向同一测试网的 `GCK_SCRIPT`。
 
 ```sh
 GCK_LISTEN=127.0.0.1:18727 GCK_GATEWAY=http://127.0.0.1:31900 go run ./cmd/explorer
 ```
 
 ```sh
-cd ../WalletKit
 GCK_EXPLORER=http://127.0.0.1:18727 GCK_DEV_SPC=1/PUBLISH,1/CALL scripts/gck-spc.sh run
 ```
 
-配套脚本通过临时 Go 工作区启用 `spccontracts`。钱包白名单只开放根片源码发布和调用。要部署原包，另加 `1/DEPLOY`。钱包配置不能替代链上能力。请在浏览器打开 [统一入口](http://localhost:18725/)，设备确认绑定这个来源。
+使用依赖 GoChainKit v0.3.0 的 WalletKit，默认构建包含原生合约 SPC，无需本地链源码。上例的钱包白名单只开放根片源码发布和调用。要部署原包，另加 `1/DEPLOY`。钱包配置不能替代链上能力。请在浏览器打开 [统一入口](http://localhost:18725/)，设备确认绑定这个来源。
 
 ### 验收路径
 
