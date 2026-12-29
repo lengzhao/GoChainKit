@@ -11,6 +11,7 @@ import (
 	"os"
 
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,12 +24,55 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
 
-var gateway = "http://host.docker.internal:31900/v1/shards/1/"
+var gateway = "http://host.docker.internal:31900/v1/shards"
 
 var client = http.Client{Timeout: 3 * time.Second}
 
+type shardKey struct{}
+
+func selectedShard(r *http.Request) (string, bool) {
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return "", false
+	}
+	if !values.Has("shard") {
+		return "1", true
+	}
+	id := values.Get("shard")
+	n, err := strconv.ParseUint(id, 10, 64)
+	return id, len(values["shard"]) == 1 && err == nil && n > 0 && strconv.FormatUint(n, 10) == id
+}
+
+func prefix(ctx context.Context) string {
+	id, _ := ctx.Value(shardKey{}).(string)
+	if id == "" {
+		id = "1"
+	}
+	return gateway + "/" + id + "/"
+}
+
+// Navigation is optional. Never fall back to a different shard on a failed read.
+func shardIDs(ctx context.Context) []string {
+	var list struct{ Shards []struct{ ID uint64 } }
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if fetch(ctx, gateway, &list) != nil {
+		return nil
+	}
+	var ids []string
+	for _, s := range list.Shards {
+		if s.ID > 0 {
+			ids = append(ids, strconv.FormatUint(s.ID, 10))
+		}
+	}
+	return ids
+}
+
 func get(ctx context.Context, path string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", gateway+path, nil)
+	return fetch(ctx, prefix(ctx)+path, out)
+}
+func fetch(ctx context.Context, endpoint string, out any) error {
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
 		return err
 	}
@@ -117,7 +161,7 @@ func read(ctx context.Context, id string) (block, error) {
 	path := "chain/head"
 	if id != "" {
 		cache.Lock()
-		b, ok := cache.blocks[id]
+		b, ok := cache.blocks[prefix(ctx)+id]
 		cache.Unlock()
 		if ok {
 			return b, nil
@@ -137,13 +181,15 @@ func read(ctx context.Context, id string) (block, error) {
 		if cache.blocks == nil || len(cache.blocks) >= 8192 {
 			cache.blocks = map[string]block{}
 		}
-		cache.blocks[b.ID] = b
+		cache.blocks[prefix(ctx)+b.ID] = b
 		cache.Unlock()
 	}
 	return b, err
 }
 
 type page struct {
+	Shard                                 string
+	IDs                                   []string
 	Title, Error, Address, Balance, Nonce string
 	Head, Low                             uint64
 	Blocks                                []block
@@ -276,11 +322,21 @@ var view = template.Must(template.New("page").Parse(html))
 func serve(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
+	id, ok := selectedShard(r)
+	if !ok {
+		http.Error(w, "invalid shard", 400)
+		return
+	}
+	ctx = context.WithValue(ctx, shardKey{}, id)
 	kind, q, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	if kind == "search" {
 		q = r.URL.Query().Get("q")
 	}
 	p := load(ctx, kind, strings.ToLower(strings.TrimSpace(q)))
+	p.Shard = id
+	if p.Error == "" {
+		p.IDs = shardIDs(ctx)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if p.Error != "" {
 		w.WriteHeader(404)
@@ -291,7 +347,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 }
 func main() {
 	if base := os.Getenv("GCK_GATEWAY"); base != "" {
-		gateway = strings.TrimRight(base, "/") + "/v1/shards/1/"
+		gateway = strings.TrimRight(base, "/") + "/v1/shards"
 	}
 	addr := os.Getenv("GCK_LISTEN")
 	if addr == "" {

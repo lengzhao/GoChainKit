@@ -39,7 +39,7 @@ func TestCatalog(t *testing.T) {
 	old := gateway
 	defer func() { gateway = old }()
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/contracts/"+id(114) {
+		if r.URL.Path == "/1/contracts/"+id(114) {
 			if r.URL.Query().Get("at") != id(14) {
 				t.Error("anchor")
 			}
@@ -47,7 +47,7 @@ func TestCatalog(t *testing.T) {
 			return
 		}
 		var n int
-		if _, e := fmt.Sscanf(r.URL.Path, "/receipts/%x", &n); e != nil || n == 500 {
+		if _, e := fmt.Sscanf(r.URL.Path, "/1/receipts/%x", &n); e != nil || n == 500 {
 			t.Error(r.URL)
 			return
 		}
@@ -62,7 +62,7 @@ func TestCatalog(t *testing.T) {
 		json.NewEncoder(w).Encode(wire{ID: id(n), BlockID: id(n), Data: raw})
 	}))
 	defer api.Close()
-	gateway = api.URL + "/"
+	gateway = api.URL
 	var c catalog
 	p, err := c.page(t.Context(), 1, load)
 	if err != nil || !p.Partial || p.Total != 3 {
@@ -75,7 +75,7 @@ func TestCatalog(t *testing.T) {
 	}
 	p.statuses(t.Context())
 	var html strings.Builder
-	if err = view.ExecuteTemplate(&html, "contracts", contractPage{Index: true, Catalog: &p}); err != nil {
+	if err = view.ExecuteTemplate(&html, "contracts", contractPage{Shard: "1", Index: true, Catalog: &p}); err != nil {
 		t.Fatal(err)
 	}
 	for _, s := range []string{"#publish/example", "#deploy/package", "#contract/1/" + id(114), "#package/1/" + id(113) + "/" + id(13), "/contracts?page=2", "已激活"} {

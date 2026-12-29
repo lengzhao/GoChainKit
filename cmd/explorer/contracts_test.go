@@ -48,7 +48,7 @@ func TestContractForms(t *testing.T) {
 	client.Transport = budgetTransport{t}
 	old := gateway
 	defer func() { gateway = old }()
-	gateway = server.URL + "/v1/shards/1/"
+	gateway = server.URL + "/v1/shards"
 	for body, want := range map[string]int{"method=Write": 400, "method=Get": 400, "method=Unknown": 400, "method=Get&param=bad": 400, "method=Get&param=%22a%22": 502} {
 		r := httptest.NewRequest("POST", "/contracts?shard=2&address="+address+"&at="+at, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")

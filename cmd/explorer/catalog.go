@@ -32,7 +32,21 @@ type catalog struct {
 	rows         []listing
 }
 
-var rootContracts catalog
+var catalogs sync.Map
+
+func catalogForShard(ctx context.Context, n int) (catalogPage, error) {
+	key := prefix(ctx)
+	if existing, ok := catalogs.Load(key); ok {
+		return existing.(*catalog).page(ctx, n, read)
+	}
+	// Only retain an index after the gateway has supplied a valid head.
+	c := new(catalog)
+	page, err := c.page(ctx, n, read)
+	if err == nil {
+		catalogs.LoadOrStore(key, c)
+	}
+	return page, err
+}
 
 func deployments(ctx context.Context, b block) ([]listing, error) {
 	var rows []listing

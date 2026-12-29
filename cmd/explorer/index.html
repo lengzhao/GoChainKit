@@ -13,25 +13,26 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 .wallet:hover{background:#0b4947;text-decoration:none}
 @media(max-width:620px){section{flex-wrap:wrap}section div{min-width:75px}header a{font-size:17px}form input{min-width:150px}}
 </style>
-<header><a href="/">BatchBFT　区块浏览器</a><a href="/contracts">合约</a><small>GoChainKit · 本机只读</small></header>
+<header><a href="/?shard={{.Shard}}">BatchBFT　区块浏览器</a><a href="/contracts?shard={{.Shard}}">合约</a><small>GoChainKit · 本机只读</small></header>
+<p>当前分片 {{.Shard}}　{{range .IDs}}{{if ne . $.Shard}}<a href="/?shard={{.}}">切换到分片 {{.}}</a>　{{end}}{{end}}</p>
 {{end}}{{template "header" .}}
-<form action="/search"><input required name="q" placeholder="高度、区块哈希、交易 ID 或地址"><button>搜索</button></form>
+<form action="/search"><input type="hidden" name="shard" value="{{.Shard}}"><input required name="q" placeholder="高度、区块哈希、交易 ID 或地址"><button>搜索</button></form>
 <h1>{{.Title}}</h1>
 {{if .Error}}{{.Error}}{{else}}
 {{if .Tx}}{{with .Tx}}<article><dl><dt>交易 ID</dt><dd>{{.ID}}</dd>
-<dt>签名类型</dt><dd>{{.Signature}}</dd><dt>发送方</dt><dd><a href="/address/{{.From}}">{{.From}}</a></dd>
-<dt>接收方</dt><dd>{{if .To}}<a href="/address/{{.To}}">{{.To}}</a>{{else}}未知{{end}}</dd>
+<dt>签名类型</dt><dd>{{.Signature}}</dd><dt>发送方</dt><dd><a href="/address/{{.From}}?shard={{$.Shard}}">{{.From}}</a></dd>
+<dt>接收方</dt><dd>{{if .To}}<a href="/address/{{.To}}?shard={{$.Shard}}">{{.To}}</a>{{else}}未知{{end}}</dd>
 <dt>金额</dt><dd>{{.Amount}}</dd><dt>手续费</dt><dd>{{.Fee}}</dd><dt>执行状态</dt><dd>{{.Status}}</dd><dt>最终性</dt><dd>未知</dd></dl></article>{{end}}{{end}}
-{{with .Block}}<article>分片 1 · 高度 <a href="/block/{{.ID}}">#{{.Height}}</a> · 出块人（委员会索引）{{.Producer}} · {{len .Txs}} 笔交易<br><code>{{.ID}}</code></article>
+{{with .Block}}<article>分片 {{$.Shard}} · 高度 <a href="/block/{{.ID}}?shard={{$.Shard}}">#{{.Height}}</a> · 出块人（委员会索引）{{.Producer}} · {{len .Txs}} 笔交易<br><code>{{.ID}}</code></article>
 {{else}}
-<section><div>最新高度<b>{{.Head}}</b></div><div>最终高度<b>未知</b></div><div>分片<b>1</b></div></section>
-{{if .Address}}<article>{{.Address}}<b>余额 {{.Balance}}　Nonce {{.Nonce}}</b><a class="wallet" target="_top" href="http://localhost:18725/#send/{{.Address}}">向该地址转账 →</a></article><small>按地址查询。全零结果不能证明账户存在。</small>
+<section><div>最新高度<b>{{.Head}}</b></div><div>最终高度<b>未知</b></div><div>分片<b>{{.Shard}}</b></div></section>
+{{if .Address}}<article>{{.Address}}<b>余额 {{.Balance}}　Nonce {{.Nonce}}</b><a class="wallet" target="_top" href="http://localhost:18725/#send/{{.Address}}?shard={{$.Shard}}">向该地址转账 →</a></article><small>按地址查询。全零结果不能证明账户存在。</small>
 {{else}}<h2>近期区块</h2>
-{{range .Blocks}}<article><a href="/block/{{.ID}}">#{{.Height}}　<code>{{.ID}}</code></a>　{{len .Txs}} 笔</article>{{end}}{{end}}
+{{range .Blocks}}<article><a href="/block/{{.ID}}?shard={{$.Shard}}">#{{.Height}}　<code>{{.ID}}</code></a>　{{len .Txs}} 笔</article>{{end}}{{end}}
 <h2>近期交易</h2><small>回查高度 {{.Low}} 至 {{.Head}}，最多 {{if .Address}}4096{{else}}512{{end}} 块。{{if .Partial}}读取中断，仅显示部分结果。{{end}}</small>
 {{end}}
 {{if not .Tx}}{{if .Block}}<h2>区块交易</h2>{{end}}
-{{range .Txs}}<article>#{{.Height}}　<a href="/tx/{{.ID}}"><code>{{.ID}}</code></a>　金额 {{.Amount}}</article>{{else}}<p>范围内没有匹配交易</p>{{end}}{{end}}
+{{range .Txs}}<article>#{{.Height}}　<a href="/tx/{{.ID}}?shard={{$.Shard}}"><code>{{.ID}}</code></a>　金额 {{.Amount}}</article>{{else}}<p>范围内没有匹配交易</p>{{end}}{{end}}
 <p>1 GCK = 10¹⁸ 最小单位。仅解析本分片普通转账的接收方与金额。网关未提供可核验的最终性证据。</p>
 {{end}}<script>
 {{template "route"}}
@@ -45,11 +46,11 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 <article>
 <b>部署你的第一个合约</b>
 <p>从计数器开始，体验发布、读取和写入。浏览列表和只读调用无需连接钱包。</p>
-<a class="wallet" target="_top" href="http://localhost:18725/#publish/example">使用计数器示例 →</a>　<a target="_top" href="http://localhost:18725/#publish/source">发布 Go 源码</a>　<a target="_top" href="http://localhost:18725/#deploy/package">部署合约包</a>
+<a class="wallet" target="_top" href="http://localhost:18725/#publish/example?shard={{$.Shard}}">使用计数器示例 →</a>　<a target="_top" href="http://localhost:18725/#publish/source?shard={{$.Shard}}">发布 Go 源码</a>　<a target="_top" href="http://localhost:18725/#deploy/package?shard={{$.Shard}}">部署合约包</a>
 <details><summary>如何部署和调用合约？</summary>
 <ol>
 <li><strong>准备钱包。</strong>创建或解锁 Passkey 钱包，在「领币」中领取 GCK，等待余额到账。</li>
-<li><strong>发布源码。</strong>选择上方示例，或在钱包「合约 → 发布源码」上传单个 Go 文件。保留分片 1 和默认 Gas，核对源码、网络和扣款上限，再用 SPC 确认。源码上链后公开，请勿包含密钥。</li>
+<li><strong>发布源码。</strong>选择上方示例，或在钱包「合约 → 发布源码」上传单个 Go 文件。保留分片 {{$.Shard}} 和默认 Gas，核对源码、网络和扣款上限，再用 SPC 确认。源码上链后公开，请勿包含密钥。</li>
 <li><strong>等待激活。</strong>成功回执会给出地址。回到列表刷新，等到结算高度（本地测试网默认发布后 30 个区块）。若被拒绝，打开详情检查状态码和源码。</li>
 <li><strong>只读调用。</strong>打开已激活合约，点击「调用 Count」查看当前值。只读调用不签名、不扣费，结果对应详情页的区块锚点。</li>
 <li><strong>写入并验证。</strong>点击「在钱包中调用」，选择 Incr，参数 n 填 1，授权上限留空。核对后用 SPC 确认，等回执成功，再点「查看最新状态」后调用 Count，数值应增加 1。</li>
@@ -59,24 +60,24 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 <pre><code>go run ./cmd/gochainkit-wallet account compile --source counter.go --out counter.pkg</code></pre>
 </details></article>
 <h2>链上合约</h2>
-{{else}}<a href="/contracts">← 返回合约列表</a><h1>源码合约详情</h1>{{end}}
+{{else}}<a href="/contracts?shard={{.Shard}}">← 返回合约列表</a><h1>源码合约详情</h1>{{end}}
 <form action="/contracts">
 <label>分片 <input name="shard" type="number" min="1" required value="{{.Shard}}" style="width:7em"></label>
 <input required name="address" placeholder="源码合约地址，支持 contract_ 前缀" value="{{.Address}}">
 <button>{{if .Index}}查找源码合约{{else}}查看最新状态{{end}}</button></form>
 {{if .Error}}<article role="alert">{{.Error}}</article>{{end}}
 {{with .Catalog}}
-<p>分片 1 · 已收录 {{.Total}} 条 · 高度 #{{.Height}}　<a href="/contracts?page={{.Page}}">刷新列表 ↻</a></p>
+<p>分片 {{$.Shard}} · 已收录 {{.Total}} 条 · 高度 #{{.Height}}　<a href="/contracts?page={{.Page}}&shard={{$.Shard}}">刷新列表 ↻</a></p>
 {{if .Partial}}<p role="status">当前只覆盖 #{{.Low}} 至 #{{.Height}}。刷新可继续读取更早的记录，缺失回执或区块也会中断回查。</p>{{end}}
 {{range .Rows}}
 <article>
 <small>{{.Kind}}　·　{{.State}}{{if .Due}}　·　结算高度 #{{.Due}}{{end}}　·　发布高度 #{{.Height}}</small>
 <p><code>contract_{{.Address}}</code></p>
-{{if eq .Kind "Go 源码"}}<a href="/contracts?shard=1&address={{.Address}}">查看源码与只读方法</a>　{{if eq .State "已激活"}}<a target="_top" href="http://localhost:18725/#contract/1/{{.Address}}">在钱包中调用</a>　{{end}}
-{{else}}<a target="_top" href="http://localhost:18725/#package/1/{{.Address}}/{{.ID}}">用部署钱包调用</a>　{{end}}
-<a href="/tx/{{.ID}}">部署交易</a>　<a href="/address/{{.Publisher}}">发布账户</a></article>
+{{if eq .Kind "Go 源码"}}<a href="/contracts?shard={{$.Shard}}&address={{.Address}}">查看源码与只读方法</a>　{{if eq .State "已激活"}}<a target="_top" href="http://localhost:18725/#contract/{{$.Shard}}/{{.Address}}">在钱包中调用</a>　{{end}}
+{{else}}<a target="_top" href="http://localhost:18725/#package/{{$.Shard}}/{{.Address}}/{{.ID}}">用部署钱包调用</a>　{{end}}
+<a href="/tx/{{.ID}}?shard={{$.Shard}}">部署交易</a>　<a href="/address/{{.Publisher}}?shard={{$.Shard}}">发布账户</a></article>
 {{else}}{{if not .Partial}}<article>还没有成功的部署记录。发布示例后，可在这里跟踪激活状态。</article>{{end}}{{end}}
-{{if .Prev}}<a href="/contracts?page={{.Prev}}">上一页</a>　{{end}}{{if or .Prev .Next}}第 {{.Page}} 页{{end}}{{if .Next}}　<a href="/contracts?page={{.Next}}">下一页</a>{{end}}
+{{if .Prev}}<a href="/contracts?page={{.Prev}}&shard={{$.Shard}}">上一页</a>　{{end}}{{if or .Prev .Next}}第 {{.Page}} 页{{end}}{{if .Next}}　<a href="/contracts?page={{.Next}}&shard={{$.Shard}}">下一页</a>{{end}}
 {{end}}
 {{with .Contract}}
 <article><b>分片 {{$.Shard}} · {{.Status}}</b>高度 {{$.Height}} · 发布 {{.Published}} · 窗口 {{.Window}} · 结算 {{.Due}} · 状态码 {{.Code}}

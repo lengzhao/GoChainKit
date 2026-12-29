@@ -20,6 +20,7 @@ type function struct {
 	Inputs []struct{ Name, Type string }
 }
 type contractPage struct {
+	IDs                                                      []string
 	Catalog                                                  *catalogPage
 	Index                                                    bool
 	Title, Address, Shard, At, Error, Source, Method, Result string
@@ -36,17 +37,28 @@ func validHash(s string) bool {
 }
 
 func contracts(w http.ResponseWriter, r *http.Request) {
+	id, ok := selectedShard(r)
+	if !ok {
+		http.Error(w, "invalid shard", 400)
+		return
+	}
+	r = r.WithContext(context.WithValue(r.Context(), shardKey{}, id))
 	v := r.URL.Query()
-	p := contractPage{Title: "源码合约", Shard: v.Get("shard"), Address: strings.ToLower(strings.TrimSpace(v.Get("address")))}
+	p := contractPage{Title: "源码合约", Shard: id, Address: strings.ToLower(strings.TrimSpace(v.Get("address")))}
 	render := func(status int, msg string) {
 		p.Error = msg
+		if status == 200 && r.Method == "GET" {
+			p.IDs = shardIDs(r.Context())
+		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
 		_ = view.ExecuteTemplate(w, "contracts", p)
 	}
 	p.Address = strings.TrimPrefix(p.Address, "contract_")
+	explicit := v.Has("shard")
+	v.Del("shard")
 	if r.Method == "GET" && !v.Has("address") && (len(v) == 0 || (len(v) == 1 && v.Has("page"))) {
-		p.Shard, p.Title, p.Index = "1", "合约", true
+		p.Title, p.Index = "合约", true
 		n := 1
 		if v.Has("page") {
 			var err error
@@ -58,7 +70,7 @@ func contracts(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		list, err := rootContracts.page(ctx, n, read)
+		list, err := catalogForShard(ctx, n)
 		if err != nil {
 			render(502, "合约列表暂不可用，请稍后刷新")
 			return
@@ -68,13 +80,13 @@ func contracts(w http.ResponseWriter, r *http.Request) {
 		render(200, "")
 		return
 	}
-	shard, e := strconv.ParseUint(p.Shard, 10, 32)
+
 	at := v.Get("at")
-	if e != nil || shard == 0 || !validHash(p.Address) || (at != "" && !validHash(at)) || (at == "" && (r.Method == "POST" || v.Has("download"))) {
+	if !explicit || !validHash(p.Address) || (at != "" && !validHash(at)) || (at == "" && (r.Method == "POST" || v.Has("download"))) {
 		render(400, "请检查分片、地址及区块锚点")
 		return
 	}
-	base := strings.TrimSuffix(gateway, "1/") + p.Shard + "/contracts/"
+	base := prefix(r.Context()) + "contracts/"
 	fetch := func(path string, body []byte) error {
 		upstream := client
 		method := "GET"
