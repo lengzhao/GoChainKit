@@ -10,9 +10,11 @@ import (
 
 // Platform is what a wallet needs to sign for and route to every shard.
 type Platform struct {
-	Platform   string          `json:"platform"`
-	ShardCount uint64          `json:"shardCount"`
-	Shards     []PlatformShard `json:"shards"`
+	// Root transfers are implicit. Only opted-in child shards are listed.
+	SPCTransferShards []uint64        `json:"spcTransferShards,omitempty"`
+	Platform          string          `json:"platform"`
+	ShardCount        uint64          `json:"shardCount"`
+	Shards            []PlatformShard `json:"shards"`
 }
 
 type PlatformShard struct {
@@ -96,12 +98,13 @@ type Signed struct {
 
 // ShardStatus is one row of GET /v1/shards.
 type ShardStatus struct {
-	ID        uint64   `json:"id"`
-	Network   string   `json:"network"`
-	Endpoints []string `json:"endpoints"`
-	Reachable bool     `json:"reachable"`
-	Node      string   `json:"node,omitempty"`
-	Chain     string   `json:"chain,omitempty"`
-	Head      any      `json:"head,omitempty"`
-	Error     string   `json:"error,omitempty"`
+	SPCTransfers bool     `json:"spcTransfers,omitempty"`
+	ID           uint64   `json:"id"`
+	Network      string   `json:"network"`
+	Endpoints    []string `json:"endpoints"`
+	Reachable    bool     `json:"reachable"`
+	Node         string   `json:"node,omitempty"`
+	Chain        string   `json:"chain,omitempty"`
+	Head         any      `json:"head,omitempty"`
+	Error        string   `json:"error,omitempty"`
 }

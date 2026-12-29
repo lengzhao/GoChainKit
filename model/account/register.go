@@ -18,6 +18,7 @@ func init() {
 
 // newFactory defers network-bound construction to the composed protocol.
 type pluginConfig struct {
+	SPCTransfers bool          `json:"spcTransfers,omitempty"`
 	SPCContracts bool          `json:"spcContracts,omitempty"`
 	Source       *SourceConfig `json:"source,omitempty"`
 	Allocations  []assetcap.Allocation
@@ -50,7 +51,7 @@ func newFactory(c pluginConfig, d pluginDeps) (model.Factory, error) {
 		}
 	}
 	return func(network string) (model.Engine, error) {
-		cfg := Config{SPCContracts: c.SPCContracts, Network: network, Allocations: c.Allocations, Signatures: d.Signatures, Shard: c.Shard, Contracts: contracts, Fees: c.Fees}
+		cfg := Config{SPCTransfers: c.SPCTransfers, SPCContracts: c.SPCContracts, Network: network, Allocations: c.Allocations, Signatures: d.Signatures, Shard: c.Shard, Contracts: contracts, Fees: c.Fees}
 		return New(cfg)
 	}, nil
 }

@@ -39,11 +39,12 @@ func (g *Gateway) SigningPlatform(ctx context.Context, payer uint64) (*query.Pla
 		Platform   string `json:"platform"`
 		ShardCount uint64 `json:"shardCount"`
 		Shards     []struct {
-			ID        uint64 `json:"id"`
-			Network   string `json:"network"`
-			Chain     string `json:"chain"`
-			Reachable bool   `json:"reachable"`
-			Error     string `json:"error"`
+			ID           uint64 `json:"id"`
+			Network      string `json:"network"`
+			Chain        string `json:"chain"`
+			SPCTransfers bool   `json:"spcTransfers"`
+			Reachable    bool   `json:"reachable"`
+			Error        string `json:"error"`
 		} `json:"shards"`
 	}
 	if e := g.do(ctx, "GET", "/v1/shards", nil, &in); e != nil {
@@ -51,6 +52,9 @@ func (g *Gateway) SigningPlatform(ctx context.Context, payer uint64) (*query.Pla
 	}
 	p := &query.Platform{Platform: in.Platform, ShardCount: in.ShardCount}
 	for _, s := range in.Shards {
+		if s.SPCTransfers && s.ID > 1 {
+			p.SPCTransferShards = append(p.SPCTransferShards, s.ID)
+		}
 		if payer != 0 && s.ID != payer {
 			p.Shards = append(p.Shards, query.PlatformShard{ID: s.ID, Network: s.Network})
 			continue

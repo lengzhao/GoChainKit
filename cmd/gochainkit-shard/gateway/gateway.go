@@ -475,6 +475,9 @@ func (g *routes) list(w http.ResponseWriter, r *http.Request) {
 		go func() {
 			defer wg.Done()
 			st := query.ShardStatus{ID: u.id, Network: g.mf.Network(u.id), Endpoints: u.nodes}
+			if sh, err := g.mf.Shard(u.id); err == nil {
+				st.SPCTransfers = sh.SPCTransfers
+			}
 			defer func() { out[i] = st }()
 			rep, e := g.do(r.Context(), u, "GET", "/v1/node", nil)
 			if e == nil && rep.status != http.StatusOK {

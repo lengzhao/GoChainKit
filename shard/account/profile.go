@@ -187,6 +187,9 @@ func (a Assembly) protocolGraph(g shard.GraphScope, p map[string]any, parts *sha
 		modelDeps["journals"] = "journals"
 	}
 	cfg := map[string]any{"allocations": modelCfg.Allocations, "fees": modelCfg.Fees, "shard": modelCfg.Shard}
+	if s.SPCTransfers {
+		cfg["spcTransfers"] = true
+	}
 	if s.SPCContracts {
 		cfg["spcContracts"] = true
 	}

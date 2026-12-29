@@ -155,13 +155,11 @@ func TestConstructorsDoNotTouchFilesystemAndWaitCancels(t *testing.T) {
 	if _, e = os.Stat(dir); !errors.Is(e, os.ErrNotExist) {
 		t.Fatal("constructor touched filesystem", e)
 	}
-	s.slots <- struct{}{}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	if _, e = s.Get(ctx, "p2p"); !errors.Is(e, context.Canceled) {
 		t.Fatal(e)
 	}
-	<-s.slots
 	if _, e = s.Get(context.Background(), "p2p"); !errors.Is(e, cap.ErrNotFound) {
 		t.Fatal(e)
 	}

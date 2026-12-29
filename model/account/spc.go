@@ -15,6 +15,7 @@ import (
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/system"
+	"github.com/lengzhao/WalletKit/spc"
 )
 
 const spcOrigin = "http://localhost:18725"
@@ -23,11 +24,8 @@ func (t Transaction) validKeyShape() bool {
 	return len(t.PublicKey) == ed25519.PublicKeySize || (len(t.PublicKey) == 65 && t.PublicKey[0] == 4 && (t.IsTransfer() || t.spcOperation() != ""))
 }
 
-type SPCAssertion struct{ AuthenticatorData, ClientDataJSON, Signature []byte }
-type SPCDisplay struct {
-	Challenge                                                  []byte
-	PayeeName, Currency, Value, InstrumentName, InstrumentIcon string
-}
+type SPCAssertion = spc.Assertion
+type SPCDisplay = spc.SPCDisplay
 
 func (t Transaction) spcOperation() string {
 	switch {
@@ -43,7 +41,7 @@ func (t Transaction) spcOperation() string {
 
 // SPC binds the complete unsigned transaction and the executing genesis ID.
 func (t Transaction) SPC(chain core.ID) (SPCDisplay, error) {
-	if chain == "" || t.Shard == nil || *t.Shard == 0 || (t.IsTransfer() && *t.Shard != 1) {
+	if chain == "" || t.Shard == nil || *t.Shard == 0 {
 		return SPCDisplay{}, errors.New("invalid SPC shard")
 	}
 	if _, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), t.PublicKey); err != nil {
@@ -89,7 +87,11 @@ func (t Transaction) SPC(chain core.ID) (SPCDisplay, error) {
 		return SPCDisplay{}, err
 	}
 	h := sha256.Sum256(domain)
-	return SPCDisplay{Challenge: h[:], PayeeName: hex.EncodeToString(v.To[:]), Currency: "GCK", Value: v.Amount.Coins(), InstrumentName: "GCK · fee " + t.MaxFee.Coins() + " GCK", InstrumentIcon: spcOrigin + "/icon.png"}, nil
+	label := "GCK"
+	if *t.Shard != 1 {
+		label = fmt.Sprintf("GCK S%d", *t.Shard)
+	}
+	return SPCDisplay{Challenge: h[:], PayeeName: hex.EncodeToString(v.To[:]), Currency: "GCK", Value: v.Amount.Coins(), InstrumentName: label + " · fee " + t.MaxFee.Coins() + " GCK", InstrumentIcon: spcOrigin + "/icon.png"}, nil
 }
 
 // VerifySPC accepts ES256 assertions with no authenticator extensions or attested data.
@@ -107,19 +109,13 @@ func (t Transaction) VerifySPC(chain core.ID) error {
 	if len(auth) != 37 || !bytes.Equal(auth[:32], rp[:]) || (auth[32] != 5 && auth[32] != 13 && auth[32] != 29) {
 		return errors.New("invalid SPC rpId or authenticator flags")
 	}
-	if !d.matches(a.ClientDataJSON) {
+	if !matchesSPC(d, a.ClientDataJSON) {
 		return errors.New("invalid SPC client data or payment")
 	}
-	clientHash := sha256.Sum256(a.ClientDataJSON)
-	digest := sha256.Sum256(append(bytes.Clone(auth), clientHash[:]...))
-	key, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), t.PublicKey)
-	if err != nil || !ecdsa.VerifyASN1(key, digest[:], a.Signature) {
-		return errors.New("invalid SPC signature")
-	}
-	return nil
+	return a.VerifySignature(t.PublicKey)
 }
 
-func (d SPCDisplay) matches(raw []byte) bool {
+func matchesSPC(d SPCDisplay, raw []byte) bool {
 	var c struct {
 		Type, Challenge, Origin, TopOrigin string
 		CrossOrigin                        bool

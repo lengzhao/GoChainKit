@@ -163,6 +163,74 @@ func TestSPCTransfer(t *testing.T) {
 		t.Fatal("replay")
 	}
 
+	t.Run("same credential on opted-in child", func(t *testing.T) {
+		childChain := core.ID(strings.Repeat("b", 32))
+		p.Shards = append(p.Shards, query.PlatformShard{ID: 2, Chain: hex.EncodeToString([]byte(childChain))})
+		if _, err := PrepareSPC(&p, 2, 1, pub, to, asset.Units(7)); err == nil {
+			t.Fatal("unsigned capability accepted")
+		}
+		p.SPCTransferShards = []uint64{2}
+		child, err := PrepareSPC(&p, 2, 1, pub, to, asset.Units(7))
+		if err != nil || !strings.HasPrefix(child.InstrumentName, "GCK S2 · fee ") {
+			t.Fatal(err, child.InstrumentName)
+		}
+		client := bytes.Replace(raw, []byte(base64.RawURLEncoding.EncodeToString(payment.Challenge)), []byte(base64.RawURLEncoding.EncodeToString(child.Challenge)), 1)
+		if _, err := child.Finish(auth, client, sign(auth, client)); err == nil {
+			t.Fatal("accepted root display")
+		}
+		client = bytes.Replace(client, []byte(payment.InstrumentName), []byte(child.InstrumentName), 1)
+		signed, err := child.Finish(auth, client, sign(auth, client))
+		if err != nil || signed.Shard != 2 {
+			t.Fatal(err, signed.Shard)
+		}
+		encoded, err := base64.StdEncoding.DecodeString(signed.Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.DecodeTransaction(encoded); err == nil {
+			t.Fatal("child transaction accepted on root")
+		}
+		for _, enabled := range []bool{false, true} {
+			engine, err := account.New(account.Config{Network: account.ShardNetwork(platform, 2), Shard: &account.ShardConfig{Platform: platform, ID: 2}, SPCTransfers: enabled, Signatures: gcked.Verifier{}, Allocations: []asset.Allocation{{Address: addr, Amount: asset.Units(100)}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(engine.Protocol().Version, "+spc-transfer-") != enabled {
+				t.Fatal(engine.Protocol())
+			}
+			if err = engine.BindChain(childChain); err != nil {
+				t.Fatal(err)
+			}
+			accepted, err := engine.DecodeTransaction(encoded)
+			if !enabled {
+				if err == nil {
+					t.Fatal("disabled child accepted transfer")
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			initial, err := engine.Genesis(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := engine.Execute(ctx, modeltest.Reader(initial), []core.Transaction{accepted})
+			if err != nil {
+				t.Fatal(err)
+			}
+			final, err := core.ApplyStateChanges(ctx, initial, result.Writes, result.Deletes)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, err := account.Balance(ctx, modeltest.Reader(final), to); err != nil || got != asset.Units(7) {
+				t.Fatal(got, err)
+			}
+			if _, err = engine.CheckAdmission(ctx, modeltest.Reader(final), accepted, nil); err == nil {
+				t.Fatal("replay")
+			}
+		}
+	})
 	// Same credential, sequential transfer and call in one block. The missing
 	// target reverts, retaining only fees and nonce.
 	rt, err := contract.Open(ctx, contract.Config{CacheDir: t.TempDir()})

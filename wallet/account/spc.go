@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
+	"slices"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
@@ -13,6 +14,7 @@ import (
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/account"
+	"github.com/lengzhao/WalletKit/spc"
 )
 
 func SPCAddress(pub []byte) (assetcap.Address, error) {
@@ -22,12 +24,7 @@ func SPCAddress(pub []byte) (assetcap.Address, error) {
 	return asset.AddressOf(pub), nil
 }
 
-type SPCPayment struct {
-	account.SPCDisplay
-	Fee   assetcap.Amount
-	tx    account.Transaction
-	chain core.ID
-}
+type SPCPayment = spc.Payment[account.Transaction, core.ID, assetcap.Amount, query.Signed]
 
 func PrepareSPC(p *query.Platform, shard, nonce uint64, pub []byte, to assetcap.Address, amount assetcap.Amount) (SPCPayment, error) {
 	if p == nil {
@@ -37,40 +34,35 @@ func PrepareSPC(p *query.Platform, shard, nonce uint64, pub []byte, to assetcap.
 	return PrepareSPCTransaction(p, t)
 }
 
-// Transaction returns an independent copy for preview.
-func (p SPCPayment) Transaction() account.Transaction { return p.tx.Clone() }
-
 // PrepareSPCTransaction freezes an unsigned transaction at the quoted fee.
 func PrepareSPCTransaction(p *query.Platform, t account.Transaction) (SPCPayment, error) {
 	if p == nil || t.Shard == nil || *t.Shard == 0 || len(t.Signature) != 0 {
 		return SPCPayment{}, errors.New("unsigned transaction and signing shard required")
 	}
-	t = t.Clone()
 	shard := *t.Shard
+	if t.IsTransfer() && shard != 1 && !slices.Contains(p.SPCTransferShards, shard) {
+		return SPCPayment{}, errors.New("transfer SPC disabled on this shard")
+	}
 	fee, err := Quote(p, shard, t)
 	if err != nil {
 		return SPCPayment{}, err
 	}
 	t.MaxFee = fee
-	chain := p.ChainID(shard)
-	d, err := t.SPC(chain)
-	if err != nil {
-		return SPCPayment{}, err
-	}
-	return SPCPayment{SPCDisplay: d, Fee: fee, tx: t, chain: chain}, nil
+	return spc.Prepare(t, p.ChainID(shard), fee, sealSPC)
 }
 
-func (p SPCPayment) Finish(authenticatorData, clientDataJSON, signature []byte) (query.Signed, error) {
-	t := p.tx
-	proof, err := wirecodec.Marshal(account.SPCAssertion{AuthenticatorData: authenticatorData, ClientDataJSON: clientDataJSON, Signature: signature})
+// sealSPC applies the consensus wire format and checks the native assertion
+// against the frozen transaction before deriving its ID.
+func sealSPC(t account.Transaction, chain core.ID, assertion spc.Assertion) (query.Signed, error) {
+	proof, err := wirecodec.Marshal(assertion)
 	if err != nil {
 		return query.Signed{}, err
 	}
 	t.Signature = proof
-	if err = t.VerifySPC(p.chain); err != nil {
+	if err = t.VerifySPC(chain); err != nil {
 		return query.Signed{}, err
 	}
-	tx, err := account.Wrap(t, p.chain)
+	tx, err := account.Wrap(t, chain)
 	if err != nil {
 		return query.Signed{}, err
 	}

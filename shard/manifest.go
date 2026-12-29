@@ -138,6 +138,7 @@ type Contracts struct {
 	MaxArtifactBytes  int    `yaml:"maxArtifactBytes,omitempty" json:"maxArtifactBytes,omitempty"`
 }
 type Shard struct {
+	SPCTransfers  bool   `yaml:"spcTransfers,omitempty" json:"spcTransfers,omitempty" cbor:",omitempty"`
 	SPCContracts  bool   `yaml:"spcContracts,omitempty" json:"spcContracts,omitempty" cbor:",omitempty"`
 	Authorization Bytes  `yaml:"authorization,omitempty" json:"authorization,omitempty" cbor:",omitempty"`
 	ID            uint64 `yaml:"id" json:"id"`
@@ -340,6 +341,9 @@ func (rules ManifestRules) validate(m *Manifest) error {
 		return fail("management createFee and publicitySlots must be positive")
 	}
 	for i, s := range m.Shards {
+		if s.SPCTransfers && s.ID <= 1 {
+			return fail("spcTransfers requires a child shard")
+		}
 		if s.SPCContracts && m.Contracts.Runtime != ContractRuntime {
 			return fail("spcContracts requires contract runtime")
 		}

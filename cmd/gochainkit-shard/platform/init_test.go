@@ -488,3 +488,24 @@ func TestInitSPCContractShard(t *testing.T) {
 		t.Fatal("SPC settings lost or applied to another shard")
 	}
 }
+
+func TestInitSPCTransferShard(t *testing.T) {
+	t.Setenv(shardkeys.PasswordEnv, "test-password")
+	out := filepath.Join(t.TempDir(), "net")
+	args := []string{"--out", out, "--shards", "2", "--accounts", "0", "--validators", "1", "--spc-transfer-shard"}
+	for _, bad := range [][]string{{"0"}, {"1"}, {"3"}, {"2", "--spc-transfer-shard", "2"}} {
+		if err := runInit(t.Context(), append(args, bad...)); err == nil {
+			t.Fatalf("accepted %v", bad)
+		}
+	}
+	if err := runInit(t.Context(), append(args, "2")); err != nil {
+		t.Fatal(err)
+	}
+	m, err := shard.Load(filepath.Join(out, "platform.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Shards[0].SPCTransfers || !m.Shards[1].SPCTransfers || m.Shards[1].SPCContracts {
+		t.Fatal("incorrect SPC capabilities")
+	}
+}

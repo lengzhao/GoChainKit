@@ -1,28 +1,15 @@
-// Package keystore defines optional exportable local key material storage.
+// Package keystore preserves the WalletKit storage contracts.
 package keystore
 
-import (
-	"context"
-	"errors"
-)
+import wk "github.com/lengzhao/WalletKit/cap/keystore"
 
-type ID string
+type ID = wk.ID
+type Store = wk.Store
+type SecretSource = wk.SecretSource
 
 var (
-	ErrNotFound = errors.New("key not found")
-	ErrExists   = errors.New("key already exists")
-	ErrDecrypt  = errors.New("key record authentication failed")
-	ErrInvalid  = errors.New("invalid key record or identifier")
+	ErrNotFound = wk.ErrNotFound
+	ErrExists   = wk.ErrExists
+	ErrDecrypt  = wk.ErrDecrypt
+	ErrInvalid  = wk.ErrInvalid
 )
-
-// Store returns caller-owned bytes. Create is exclusive and never replaces a key.
-type Store interface {
-	Get(context.Context, ID) ([]byte, error)
-	Create(context.Context, ID, []byte) error
-	Delete(context.Context, ID) error
-}
-
-// SecretSource returns caller-owned secret bytes, read only when required.
-type SecretSource interface {
-	Secret(context.Context) ([]byte, error)
-}

@@ -8,6 +8,15 @@ guard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(guard)
 
 class Boundaries(unittest.TestCase):
+    def test_walletkit_direction(self):
+        wallet = "github.com/lengzhao/WalletKit/"
+        for source in ("cap/signer", "cap/keystore", "keystore/signer"):
+            self.assertFalse(guard.violation(source, wallet + source))
+        self.assertFalse(guard.violation("wallet/account", wallet + "spc"))
+        for source in ("core", "cap/signer", "model/account", "wallet/account"):
+            for target in ("passkey", "chains/gochainkit", "examples/gck", "keystore/signer"):
+                self.assertTrue(guard.violation(source, wallet + target))
+
     def test_c1_timing_direction(self):
         timing = guard.MODULE + "protocol/composed/batchbft/timing"
         self.assertFalse(guard.violation("shard/accountbatchbft", timing))

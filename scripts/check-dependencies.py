@@ -38,6 +38,20 @@ FIXTURE_IMPORTS = {
 
 
 def violation(source, target, test=False):
+    wallet = "github.com/lengzhao/WalletKit"
+    if target == wallet or target.startswith(wallet + "/"):
+        path = target[len(wallet):].lstrip("/")
+        if path.startswith(("chains/", "examples/", "passkey")):
+            return True
+        if test:
+            return False
+        if source in ("cap/signer", "cap/keystore"):
+            return path != source
+        if source == "model/account":
+            return path not in {"keystore/ed25519", "signer/domain", "spc"}
+        if source == "wallet/account":
+            return path != "spc"
+        return not (source.split("/")[0] == "keystore" and path == source)
     if source == "common/contractabi" and not target.startswith(MODULE):
         # Only the value schema and binary codec belong on the ABI boundary.
         return "." in target.split("/")[0] and target not in {"github.com/lengzhao/binary", "github.com/lengzhao/vm/cap/protocol"}

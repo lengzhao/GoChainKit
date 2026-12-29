@@ -4,6 +4,15 @@
 
 已实现最小保存能力、libp2p 身份消费及独立的 Ed25519 共识签名适配；具体套件和插件见 [GOVM 基础能力](govm-foundation.md)。本层不包含交易构造、HD 派生、自动轮换或 HTTP 密钥管理入口；基础 UTXO 钱包是独立命令 `gochainkit-wallet`，复用同一加密文件格式。
 
+## WalletKit 迁移与兼容性
+
+GoChainKit 直接依赖 WalletKit v0.2.0。独立构建无需同级源码目录、go.work 或本地 replace。
+
+- `cap/keystore` 和 `cap/signer` 保留原导入路径，后者将 WalletKit 的签名域绑定到 `core.ID`。原 PluginKit 注册名、配置字段和节点装配入口不变。
+- WalletKit 实现内存与加密文件存储、环境口令读取、密钥生成、Ed25519 签名及本地验签。旧密钥和地址无需转换。账户签名失败时不写入部分签名结果。
+- GoChainKit 负责链 ID、费用、分片、规范交易编码、SPC 展示规则、证明检查和交易 ID。节点无需钱包服务或浏览器。原生 SPC 仅需支付凭据，设备直接确认交易。拒绝和取消均终止本次操作。
+- 运行 `go test ./keystore/... ./wallet/account` 检查旧文件、交易与协议向量、外部签名插件和 SPC 设备替换。配套钱包验证见 WalletKit 的 examples/gck/README.md。
+
 ## 组合边界
 
 - Store 按显式 ID 读取、独占创建和删除机密；返回数据为调用方拥有的副本。

@@ -1,31 +1,12 @@
 package secret
 
 import (
-	"context"
-	"fmt"
+	wk "github.com/lengzhao/WalletKit/keystore/secret"
 	"github.com/lengzhao/pluginkit"
-	"os"
 )
 
-type Config struct {
-	Environment string `json:"environment"`
-}
-type Environment struct{ name string }
+type Environment = wk.Environment
+type Config = wk.Config
 
-func NewEnvironment(c Config, _ struct{}) (*Environment, error) {
-	if c.Environment == "" {
-		return nil, fmt.Errorf("secret: environment name required")
-	}
-	return &Environment{c.Environment}, nil
-}
-func (e *Environment) Secret(ctx context.Context) ([]byte, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	v, ok := os.LookupEnv(e.name)
-	if !ok || v == "" {
-		return nil, fmt.Errorf("secret: environment secret unavailable")
-	}
-	return []byte(v), nil
-}
-func init() { pluginkit.Register("keystore/secret/env", NewEnvironment) }
+func NewEnvironment(c Config, d struct{}) (*Environment, error) { return wk.NewEnvironment(c, d) }
+func init()                                                     { pluginkit.Register("keystore/secret/env", NewEnvironment) }

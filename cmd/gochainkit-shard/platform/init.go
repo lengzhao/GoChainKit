@@ -127,6 +127,15 @@ func runInit(ctx context.Context, args []string) error {
 	source := f.Bool("source", false, "enable source v1 on a new contract network")
 	window := f.Uint64("source-window", 30, "source settlement window in blocks")
 	contracts := f.Bool("contracts", false, "enable Go contract transactions (contract/vm) on every shard")
+	transfers := map[uint64]bool{}
+	f.Func("spc-transfer-shard", "enable local SPC transfers on a child shard (repeatable)", func(v string) error {
+		id, err := strconv.ParseUint(v, 10, 64)
+		if err != nil || id <= 1 || transfers[id] {
+			return fmt.Errorf("expected a unique child shard ID, got %q", v)
+		}
+		transfers[id] = true
+		return nil
+	})
 	spcShards := map[uint64]bool{}
 	f.Func("spc-contract-shard", "enable native SPC contract signing on this local development shard (repeatable)", func(v string) error {
 		id, err := strconv.ParseUint(v, 10, 64)
@@ -149,6 +158,11 @@ func runInit(ctx context.Context, args []string) error {
 	f.Var(&fees, "fee", "initial fees of one chain as shard:gasPrice, repeatable (default: model gas price)")
 	if e := f.Parse(args); e != nil {
 		return e
+	}
+	for id := range transfers {
+		if id > uint64(*shards) {
+			return fmt.Errorf("--spc-transfer-shard %d exceeds shard count %d", id, *shards)
+		}
 	}
 	for id := range spcShards {
 		if !*contracts && !*source {
@@ -275,7 +289,7 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	var faucet [][32]byte
 	for s := uint64(1); s <= uint64(*shards); s++ {
-		sh := shard.Shard{ID: s, Fees: fees[s], SPCContracts: spcShards[s]}
+		sh := shard.Shard{ID: s, Fees: fees[s], SPCTransfers: transfers[s], SPCContracts: spcShards[s]}
 		sl := workspace.ShardLayout{ID: s}
 		for i := 0; i < *validators; i++ {
 			id := fmt.Sprintf("s%d-v%02d", s, i)

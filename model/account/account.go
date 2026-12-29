@@ -22,9 +22,12 @@ import (
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
 	"github.com/lengzhao/GoChainKit/model/system"
+	suite "github.com/lengzhao/WalletKit/keystore/ed25519"
+	"github.com/lengzhao/WalletKit/signer/domain"
 )
 
 type Config struct {
+	SPCTransfers bool
 	SPCContracts bool
 	Network      string
 	Allocations  []assetcap.Allocation
@@ -40,6 +43,7 @@ type Config struct {
 	Contracts *ContractConfig
 }
 type Engine struct {
+	spcTransfers bool
 	spcContracts bool
 	native       *system.Engine
 	directory    *goDirectory
@@ -116,21 +120,17 @@ func (t *Transaction) Sign(ctx context.Context, s signcap.Signer, chain core.ID)
 	if t == nil || s == nil || chain == "" {
 		return fmt.Errorf("transaction, signer and chain required")
 	}
-	key, err := s.PublicKey(ctx)
+	snapshot := t.Clone()
+	key, sig, err := domain.Sign(ctx, s, suite.Verifier[core.ID]{}, Domain(chain), KeyAlgorithm, func(pub []byte) ([]byte, error) {
+		snapshot.PublicKey = pub
+		return snapshot.SigningPayload()
+	})
 	if err != nil {
 		return err
 	}
-	if key.Algorithm != KeyAlgorithm {
-		return fmt.Errorf("account keys use %s", KeyAlgorithm)
-	}
-	t.PublicKey = bytes.Clone(key.Bytes)
-	payload, err := t.SigningPayload()
-	if err != nil {
-		return err
-	}
-
-	t.Signature, err = s.Sign(ctx, Domain(chain), payload)
-	return err
+	snapshot.PublicKey, snapshot.Signature = key.Bytes, sig
+	*t = snapshot
+	return nil
 }
 
 // Wrap checks the structure and derives the chain-bound transaction ID:
@@ -211,10 +211,13 @@ func New(c Config) (*Engine, error) {
 	if err := checkShardConfig(c); err != nil {
 		return nil, err
 	}
+	if c.SPCTransfers && (c.Shard == nil || c.Shard.ID <= 1) {
+		return nil, fmt.Errorf("spcTransfers requires a child shard")
+	}
 	if c.SPCContracts && (c.Shard == nil || c.Contracts == nil) {
 		return nil, fmt.Errorf("SPC contracts require a shard and contract runtime")
 	}
-	e := &Engine{spcContracts: c.SPCContracts, native: system.New(c.Shard, c.Signatures), network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), signatures: c.Signatures, shard: c.Shard, verified: newPreparedCache()}
+	e := &Engine{spcTransfers: c.SPCTransfers, spcContracts: c.SPCContracts, native: system.New(c.Shard, c.Signatures), network: c.Network, allocations: append([]assetcap.Allocation(nil), c.Allocations...), signatures: c.Signatures, shard: c.Shard, verified: newPreparedCache()}
 	if c.Contracts != nil {
 		var err error
 		if e.contracts, err = newContracts(*c.Contracts); err != nil {
@@ -286,6 +289,9 @@ func (e *Engine) check(ctx context.Context, p *transaction) error {
 	domain := Domain(chain)
 	if e.verified.get(p.encoded) == nil {
 		if len(t.PublicKey) == 65 {
+			if t.IsTransfer() && (e.shard == nil || (e.shard.ID != 1 && !e.spcTransfers)) {
+				return fmt.Errorf("transfer SPC disabled")
+			}
 			if !t.IsTransfer() && !e.spcContracts {
 				return fmt.Errorf("contract SPC disabled")
 			}
@@ -333,6 +339,9 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 	version += e.native.Binding()
 	if e.shard != nil && e.shard.ID == 1 {
 		version += "+spc-localhost-18725-gck18/v3"
+	}
+	if e.spcTransfers {
+		version += fmt.Sprintf("+spc-transfer-localhost-18725-gck18/v1/S%d", e.shard.ID)
 	}
 	if e.spcContracts {
 		version += fmt.Sprintf("+spc-contract-localhost-18725-gck18-max-debit/v2/S%d", e.shard.ID)
