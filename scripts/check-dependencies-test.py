@@ -20,9 +20,14 @@ class Boundaries(unittest.TestCase):
     def test_signing_boundary(self):
         helper = guard.MODULE + "common/signing"
         wallet = "github.com/lengzhao/WalletKit/"
-        for source in ("protocol/composed/poa", "protocol/composed/batchbft", "model/utxo", "model/system", "wallet/utxo", "protocol/kv"):
+        for source in ("protocol/composed/poa", "protocol/composed/batchbft", "model/system"):
             self.assertFalse(guard.violation(source, helper))
             self.assertTrue(guard.violation(source, wallet + "signer/domain"))
+        for source in ("model/utxo", "wallet/utxo", "protocol/kv"):
+            self.assertFalse(guard.violation(source, wallet + "signer/raw"))
+            self.assertTrue(guard.violation(source, helper))
+            self.assertTrue(guard.violation(source, wallet + "signer/domain"))
+        self.assertTrue(guard.violation("core", wallet + "signer/raw"))
         for source in ("core", "cap/signer", "client/utxo"):
             self.assertTrue(guard.violation(source, helper))
         self.assertTrue(guard.violation("common/signing", wallet + "chains/gochainkit"))

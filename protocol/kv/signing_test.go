@@ -5,7 +5,7 @@ import (
 	"crypto/ed25519"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/common/signing"
+	rawsign "github.com/lengzhao/WalletKit/signer/raw"
 )
 
 func TestWalletKitLegacyPayload(t *testing.T) {
@@ -15,7 +15,7 @@ func TestWalletKitLegacyPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := signing.Local(key)
+	s, err := rawsign.Local(key)
 	if err != nil {
 		t.Fatal(err)
 	}

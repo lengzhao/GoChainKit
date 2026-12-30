@@ -109,7 +109,7 @@ func (x *elections) register(term int) []core.Transaction {
 			x.t.Fatal("missing registration")
 		}
 		raw.Allowance = call.Principal()
-		must(x.t, call.SignCandidate(x.ctx, k, chainID))
+		must(x.t, call.SignCandidate(x.ctx, k, chainID, suite.Verifier{}))
 		var err error
 		raw.Call, err = call.Encode()
 		must(x.t, err)

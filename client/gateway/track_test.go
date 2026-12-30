@@ -49,7 +49,7 @@ func follow(views ...TransferStatus) *Tracking {
 	t := &Tracking{}
 	k := &tracker{t: t}
 	for i, v := range views {
-		k.observe(time.Unix(int64(i), 0), v)
+		k.observe(time.Unix(int64(i), 0), evaluateTransfer(v))
 	}
 	return t
 }
@@ -196,8 +196,8 @@ func TestTrackerUnreadableHopIsNotRevocation(t *testing.T) {
 
 func TestUnreadableOriginDoesNotRevokeArrival(t *testing.T) {
 	k := tracker{t: &Tracking{}}
-	k.observe(time.Time{}, TransferStatus{Status: TransferCredited, Hops: []TransferHop{{Verified: true, Block: "a"}, {Verified: true, Block: "b"}}})
-	k.observe(time.Time{}, TransferStatus{Status: TransferIncomplete, Hops: []TransferHop{{Error: "source unavailable"}}})
+	k.observe(time.Time{}, evaluateTransfer(view(TransferCredited, false, "h", "a", "b")))
+	k.observe(time.Time{}, evaluateTransfer(TransferStatus{Status: TransferIncomplete, Hops: []TransferHop{{Error: "source unavailable"}}}))
 	if k.t.History[1].Revoked {
 		t.Fatal(k.t.History)
 	}
@@ -298,5 +298,24 @@ func TestTrackerFinalSurvivesUnreadableDestination(t *testing.T) {
 	tr = follow(final, down, moved)
 	if got := strings.Join(summary(tr), ","); got != "final,incomplete,final!revoked!arrivalRevoked!recredited" {
 		t.Fatalf("history %s", got)
+	}
+}
+
+func TestEvaluationOwnsNormalizedEvidence(t *testing.T) {
+	s := view(TransferCredited, true, "head", "a", "b")
+	s.Hops[1].ActualSlot++
+	result := evaluateTransfer(s)
+	if result.stage != TransferIncomplete || result.status.Final || result.status.Hops[1].Verified || !result.status.Hops[0].Verified {
+		t.Fatal(result)
+	}
+	if !s.Hops[1].Verified || !s.Hops[1].Final || !s.Final {
+		t.Fatal("mutated input")
+	}
+	if result.status.Stage() != result.stage {
+		t.Fatal("normalized stage changed")
+	}
+	s.Hops[0].Shard = 3
+	if evaluateTransfer(s).status.Hops[0].Verified {
+		t.Fatal("retained foreign source")
 	}
 }

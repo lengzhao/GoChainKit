@@ -147,8 +147,8 @@ github.com/kylelemons/godebug v1.1.0 h1:RPNrshWIDI6G2gRW9EHilWtl7Z6Sb1BR0xunSBf0
 github.com/kylelemons/godebug v1.1.0/go.mod h1:9/0rRGxNHcop5bhtWyNeEfOS8JIWk580+fNqagV/RAw=
 github.com/leanovate/gopter v0.2.11 h1:vRjThO1EKPb/1NsDXuDrzldR28RLkBflWYcU9CvzWu4=
 github.com/leanovate/gopter v0.2.11/go.mod h1:aK3tzZP/C+p1m3SPRE4SYZFGP7jjkuSI4f7Xvpt0S9c=
-github.com/lengzhao/WalletKit v0.2.0 h1:Kh7dJMjsNu25dICsTmvWgEBX+0cWxdzZxZ2twTZHlp8=
-github.com/lengzhao/WalletKit v0.2.0/go.mod h1:V8WFMM7fgDQjQosmXdRtkdRfTTRMmFhnEKIeWh8urLs=
+github.com/lengzhao/WalletKit v0.4.0 h1:22khJqnQ6BlWHTpN5JmFVgcv7t6NwxM6V87wWRKkWrA=
+github.com/lengzhao/WalletKit v0.4.0/go.mod h1:V8WFMM7fgDQjQosmXdRtkdRfTTRMmFhnEKIeWh8urLs=
 github.com/lengzhao/binary v0.4.0 h1:JoDVLx7H77joDIpHIrGVNIA9TtIb+4IlItcRlLVN1tg=
 github.com/lengzhao/binary v0.4.0/go.mod h1:PtYgrp/quYUK7qgga6HKoSexkPMXsmMuGJdoAH/5NSY=
 github.com/lengzhao/pluginkit v0.2.1 h1:BQGpW9RVyUAxP6u7gcmADbrMALIMrolZyM8hWVZlUHg=

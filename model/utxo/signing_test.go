@@ -8,10 +8,10 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/common/signing"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/model/utxo"
 	wk "github.com/lengzhao/WalletKit"
+	rawsign "github.com/lengzhao/WalletKit/signer/raw"
 )
 
 type plugin func(context.Context, []byte) ([]byte, error)
@@ -24,11 +24,11 @@ func TestExternalInputs(t *testing.T) {
 		return utxo.Transaction{Network: "dev", Inputs: []utxo.Input{{}, {Previous: utxo.Outpoint{Index: 1}}}, Outputs: []utxo.Output{{Amount: 1}}}
 	}
 	want := blank()
-	var providers []signing.Raw
+	var providers []rawsign.Key
 	for i, k := range keys {
 		pub := k.Public().(ed25519.PublicKey)
 		want.Inputs[i].PublicKey = pub
-		providers = append(providers, signing.Raw{PublicKey: pub, Signer: plugin(func(_ context.Context, p []byte) ([]byte, error) {
+		providers = append(providers, rawsign.Key{PublicKey: pub, Signer: plugin(func(_ context.Context, p []byte) ([]byte, error) {
 			sig := ed25519.Sign(k, p)
 			clear(p)
 			return sig, nil

@@ -12,7 +12,7 @@ import (
 	"math"
 	"sort"
 
-	"github.com/lengzhao/GoChainKit/common/signing"
+	rawsign "github.com/lengzhao/WalletKit/signer/raw"
 )
 
 const (
@@ -56,7 +56,7 @@ func (t Transaction) payload() ([]byte, error) {
 
 // Sign sets the public key and signature. A private key must be canonical.
 func (t *Transaction) Sign(key ed25519.PrivateKey) error {
-	s, err := signing.Local(key)
+	s, err := rawsign.Local(key)
 	if err != nil {
 		return err
 	}
@@ -64,7 +64,7 @@ func (t *Transaction) Sign(key ed25519.PrivateKey) error {
 }
 
 // SignWith preserves the draft protocol's original tx-sign/v1 framing.
-func (t *Transaction) SignWith(ctx context.Context, s signing.Raw) error {
+func (t *Transaction) SignWith(ctx context.Context, s rawsign.Key) error {
 	if t == nil {
 		return errors.New("nil transaction")
 	}

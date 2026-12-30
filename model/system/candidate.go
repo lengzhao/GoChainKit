@@ -66,19 +66,7 @@ func (t Invocation) CandidatePayload() ([]byte, error) {
 // SignCandidate sets Candidate.Proof with the member's signer. Shard, Nonce
 // and PublicKey must be final: the account signature (Sign) comes after and
 // covers the proof.
-func (t *Invocation) SignCandidate(ctx context.Context, member signcap.Signer, chain core.ID) error {
-	return t.signCandidate(ctx, member, chain, nil)
-}
-
-// SignCandidateWithVerifier checks a custom member suite before attaching the proof.
-func (t *Invocation) SignCandidateWithVerifier(ctx context.Context, member signcap.Signer, chain core.ID, v signcap.Verifier) error {
-	if v == nil {
-		return fmt.Errorf("member verifier required")
-	}
-	return t.signCandidate(ctx, member, chain, v)
-}
-
-func (t *Invocation) signCandidate(ctx context.Context, member signcap.Signer, chain core.ID, v signcap.Verifier) error {
+func (t *Invocation) SignCandidate(ctx context.Context, member signcap.Signer, chain core.ID, v signcap.Verifier) error {
 	if t == nil || member == nil || chain == "" {
 		return fmt.Errorf("transaction, member signer and chain required")
 	}
@@ -87,12 +75,7 @@ func (t *Invocation) signCandidate(ctx context.Context, member signcap.Signer, c
 		return err
 	}
 	candidate := t.Args.(*CandidatePayload).Candidate
-	var proof []byte
-	if v != nil {
-		proof, err = signing.Member(ctx, member, v, candidate.Member.Key, CandidateDomain(chain), payload)
-	} else {
-		proof, err = signing.Compatible(ctx, member, candidate.Member.Key, CandidateDomain(chain), payload)
-	}
+	proof, err := signing.Member(ctx, member, v, candidate.Member.Key, CandidateDomain(chain), payload)
 	if err != nil {
 		return err
 	}

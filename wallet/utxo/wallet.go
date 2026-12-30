@@ -12,10 +12,10 @@ import (
 	utxoapi "github.com/lengzhao/GoChainKit/cap/query/utxo"
 	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/common/jsoncodec"
-	"github.com/lengzhao/GoChainKit/common/signing"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/model/utxo"
 	suite "github.com/lengzhao/WalletKit/keystore/ed25519"
+	rawsign "github.com/lengzhao/WalletKit/signer/raw"
 )
 
 type Signed struct {
@@ -24,15 +24,15 @@ type Signed struct {
 }
 
 // Open borrows one validated store key for a command. Call close after use.
-func Open(ctx context.Context, store keycap.Store, id keycap.ID) (signing.Raw, func(), error) {
+func Open(ctx context.Context, store keycap.Store, id keycap.ID) (rawsign.Key, func(), error) {
 	key, err := suite.Load(ctx, store, id)
 	if err != nil {
-		return signing.Raw{}, nil, err
+		return rawsign.Key{}, nil, err
 	}
-	signer, err := signing.Local(key)
+	signer, err := rawsign.Local(key)
 	if err != nil {
 		clear(key)
-		return signing.Raw{}, nil, err
+		return rawsign.Key{}, nil, err
 	}
 	return signer, func() { clear(key) }, nil
 }
@@ -40,7 +40,7 @@ func Open(ctx context.Context, store keycap.Store, id keycap.ID) (signing.Raw, f
 // SignEncoded signs an explicitly constructed transaction offline. It performs
 // stateless validation; input existence, ownership and maturity require a node.
 func SignEncoded(key ed25519.PrivateKey, data []byte) (Signed, error) {
-	s, err := signing.Local(key)
+	s, err := rawsign.Local(key)
 	if err != nil {
 		return Signed{}, err
 	}
@@ -48,7 +48,7 @@ func SignEncoded(key ed25519.PrivateKey, data []byte) (Signed, error) {
 }
 
 // SignEncodedWith uses the same signer for all inputs of an offline transaction.
-func SignEncodedWith(ctx context.Context, key signing.Raw, data []byte) (Signed, error) {
+func SignEncodedWith(ctx context.Context, key rawsign.Key, data []byte) (Signed, error) {
 	if len(data) > 1<<20 {
 		return Signed{}, fmt.Errorf("transaction too large")
 	}
@@ -56,7 +56,7 @@ func SignEncodedWith(ctx context.Context, key signing.Raw, data []byte) (Signed,
 	if err := jsoncodec.Strict(data, &raw); err != nil {
 		return Signed{}, err
 	}
-	keys := make([]signing.Raw, len(raw.Inputs))
+	keys := make([]rawsign.Key, len(raw.Inputs))
 	for i := range keys {
 		keys[i] = key
 	}
@@ -78,7 +78,7 @@ func encodeSigned(raw utxo.Transaction) (Signed, error) {
 // BuildTransfer uses ordered, confirmed spendable coins; change returns to the
 // signing key. Amount and fee are integer base units, with checked arithmetic.
 func BuildTransfer(network string, key ed25519.PrivateKey, to assetcap.Address, amount, fee uint64, coins []utxoapi.UTXOWireCoin) (Signed, error) {
-	s, err := signing.Local(key)
+	s, err := rawsign.Local(key)
 	if err != nil {
 		return Signed{}, err
 	}
@@ -86,7 +86,7 @@ func BuildTransfer(network string, key ed25519.PrivateKey, to assetcap.Address, 
 }
 
 // BuildTransferWith binds change and input signatures to the same key.
-func BuildTransferWith(ctx context.Context, network string, key signing.Raw, to assetcap.Address, amount, fee uint64, coins []utxoapi.UTXOWireCoin) (Signed, error) {
+func BuildTransferWith(ctx context.Context, network string, key rawsign.Key, to assetcap.Address, amount, fee uint64, coins []utxoapi.UTXOWireCoin) (Signed, error) {
 	if len(key.PublicKey) != ed25519.PublicKeySize || amount == 0 {
 		return Signed{}, fmt.Errorf("valid key and positive amount required")
 	}
@@ -96,7 +96,7 @@ func BuildTransferWith(ctx context.Context, network string, key signing.Raw, to 
 	}
 	raw := utxo.Transaction{Network: network, Outputs: []utxo.Output{{To: to, Amount: amount}}}
 	var sum uint64
-	var keys []signing.Raw
+	var keys []rawsign.Key
 	for _, coin := range coins {
 		if !coin.Spendable {
 			continue

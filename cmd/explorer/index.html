@@ -26,7 +26,7 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 {{with .Block}}<article>分片 {{$.Shard}} · 高度 <a href="/block/{{.ID}}?shard={{$.Shard}}">#{{.Height}}</a> · 出块人（委员会索引）{{.Producer}} · {{len .Txs}} 笔交易<br><code>{{.ID}}</code></article>
 {{else}}
 <section><div>最新高度<b>{{.Head}}</b></div><div>最终高度<b>未知</b></div><div>分片<b>{{.Shard}}</b></div></section>
-{{if .Address}}<article>{{.Address}}<b>余额 {{.Balance}}　Nonce {{.Nonce}}</b><a class="wallet" target="_top" href="http://localhost:18725/#send/{{.Address}}?shard={{$.Shard}}">向该地址转账 →</a></article><small>按地址查询。全零结果不能证明账户存在。</small>
+{{if .Address}}<article>{{.Address}}<b>余额 {{.Balance}}　Nonce {{.Nonce}}</b><a class="wallet" href="http://localhost:18725/#send/{{.Address}}?shard={{$.Shard}}">向该地址转账 →</a></article><small>按地址查询。全零结果不能证明账户存在。</small>
 {{else}}<h2>近期区块</h2>
 {{range .Blocks}}<article><a href="/block/{{.ID}}?shard={{$.Shard}}">#{{.Height}}　<code>{{.ID}}</code></a>　{{len .Txs}} 笔</article>{{end}}{{end}}
 <h2>近期交易</h2><small>回查高度 {{.Low}} 至 {{.Head}}，最多 {{if .Address}}4096{{else}}512{{end}} 块。{{if .Partial}}读取中断，仅显示部分结果。{{end}}</small>
@@ -34,11 +34,8 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 {{if not .Tx}}{{if .Block}}<h2>区块交易</h2>{{end}}
 {{range .Txs}}<article>#{{.Height}}　<a href="/tx/{{.ID}}?shard={{$.Shard}}"><code>{{.ID}}</code></a>　金额 {{.Amount}}</article>{{else}}<p>范围内没有匹配交易</p>{{end}}{{end}}
 <p>1 GCK = 10¹⁸ 最小单位。仅解析本分片普通转账的接收方与金额。网关未提供可核验的最终性证据。</p>
-{{end}}<script>
-{{template "route"}}
-</script></html>
+{{end}}</html>
 
-{{define "route"}}if(parent!==window) parent.postMessage(location.pathname+location.search,'http://localhost:18725'){{end}}
 {{define "contracts"}}{{template "header" .}}
 <style>pre{white-space:pre-wrap}form{flex-wrap:wrap}label input{max-width:100%;box-sizing:border-box}output{font-size:20px;color:#145b58}</style>
 {{if .Index}}
@@ -46,7 +43,7 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 <article>
 <b>部署你的第一个合约</b>
 <p>从计数器开始，体验发布、读取和写入。浏览列表和只读调用无需连接钱包。</p>
-<a class="wallet" target="_top" href="http://localhost:18725/#publish/example?shard={{$.Shard}}">使用计数器示例 →</a>　<a target="_top" href="http://localhost:18725/#publish/source?shard={{$.Shard}}">发布 Go 源码</a>　<a target="_top" href="http://localhost:18725/#deploy/package?shard={{$.Shard}}">部署合约包</a>
+<a class="wallet" href="http://localhost:18725/#publish/example?shard={{$.Shard}}">使用计数器示例 →</a>　<a href="http://localhost:18725/#publish/source?shard={{$.Shard}}">发布 Go 源码</a>　<a href="http://localhost:18725/#deploy/package?shard={{$.Shard}}">部署合约包</a>
 <details><summary>如何部署和调用合约？</summary>
 <ol>
 <li><strong>准备钱包。</strong>创建或解锁 Passkey 钱包，在「领币」中领取 GCK，等待余额到账。</li>
@@ -73,8 +70,8 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 <article>
 <small>{{.Kind}}　·　{{.State}}{{if .Due}}　·　结算高度 #{{.Due}}{{end}}　·　发布高度 #{{.Height}}</small>
 <p><code>contract_{{.Address}}</code></p>
-{{if eq .Kind "Go 源码"}}<a href="/contracts?shard={{$.Shard}}&address={{.Address}}">查看源码与只读方法</a>　{{if eq .State "已激活"}}<a target="_top" href="http://localhost:18725/#contract/{{$.Shard}}/{{.Address}}">在钱包中调用</a>　{{end}}
-{{else}}<a target="_top" href="http://localhost:18725/#package/{{$.Shard}}/{{.Address}}/{{.ID}}">用部署钱包调用</a>　{{end}}
+{{if eq .Kind "Go 源码"}}<a href="/contracts?shard={{$.Shard}}&address={{.Address}}">查看源码与只读方法</a>　{{if eq .State "已激活"}}<a href="http://localhost:18725/#contract/{{$.Shard}}/{{.Address}}">在钱包中调用</a>　{{end}}
+{{else}}<a href="http://localhost:18725/#package/{{$.Shard}}/{{.Address}}/{{.ID}}">用部署钱包调用</a>　{{end}}
 <a href="/tx/{{.ID}}?shard={{$.Shard}}">部署交易</a>　<a href="/address/{{.Publisher}}?shard={{$.Shard}}">发布账户</a></article>
 {{else}}{{if not .Partial}}<article>还没有成功的部署记录。发布示例后，可在这里跟踪激活状态。</article>{{end}}{{end}}
 {{if .Prev}}<a href="/contracts?page={{.Prev}}&shard={{$.Shard}}">上一页</a>　{{end}}{{if or .Prev .Next}}第 {{.Page}} 页{{end}}{{if .Next}}　<a href="/contracts?page={{.Next}}&shard={{$.Shard}}">下一页</a>{{end}}
@@ -83,7 +80,7 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 <article><b>分片 {{$.Shard}} · {{.Status}}</b>高度 {{$.Height}} · 发布 {{.Published}} · 窗口 {{.Window}} · 结算 {{.Due}} · 状态码 {{.Code}}
 <p>锚点 <code id="anchor">{{$.At}}</code></p>源码哈希 {{.SourceHash}}</article>
 <details><summary>查看合约原文</summary><article><pre>{{$.Source}}</pre></article></details>
-{{if $.ABI}}<a class="wallet" target="_top" href="http://localhost:18725/#contract/{{$.Shard}}/{{$.Address}}">在钱包中调用最新合约 →</a>　<a download href="/contracts?address={{$.Address}}&shard={{$.Shard}}&at={{$.At}}&download=abi">下载 ABI</a>
+{{if $.ABI}}<a class="wallet" href="http://localhost:18725/#contract/{{$.Shard}}/{{$.Address}}">在钱包中调用最新合约 →</a>　<a download href="/contracts?address={{$.Address}}&shard={{$.Shard}}&at={{$.At}}&download=abi">下载 ABI</a>
 <h2>只读调用</h2>
 {{range $.Views}}<article><b>{{.Name}}</b>
 <form method="post" action="/contracts?address={{$.Address}}&shard={{$.Shard}}&at={{$.At}}">
@@ -91,4 +88,4 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 {{range .Inputs}}<label>{{.Name}} ({{.Type}})<input name="param" required placeholder="JSON 值"></label>{{end}}
 <button>调用 {{.Name}}</button></form></article>{{else}}无只读方法{{end}}
 {{if $.Result}}<article><output>{{$.Method}} 返回值 <code>{{$.Result}}</code></output></article>{{end}}
-{{end}}{{end}}<script>{{template "route"}}</script></html>{{end}}
+{{end}}{{end}}</html>{{end}}

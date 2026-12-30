@@ -16,10 +16,10 @@ import (
 	"github.com/lengzhao/GoChainKit/cap/model"
 	query "github.com/lengzhao/GoChainKit/cap/query/utxo"
 	"github.com/lengzhao/GoChainKit/common/asset"
-	"github.com/lengzhao/GoChainKit/common/signing"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/internal/view"
+	rawsign "github.com/lengzhao/WalletKit/signer/raw"
 )
 
 type Outpoint = query.UTXOOutpoint
@@ -84,9 +84,9 @@ func (t *Transaction) Sign(keys ...ed25519.PrivateKey) error {
 	if t == nil || len(keys) != len(t.Inputs) || len(keys) > 128 {
 		return fmt.Errorf("one key per input required")
 	}
-	signers := make([]signing.Raw, len(keys))
+	signers := make([]rawsign.Key, len(keys))
 	for i, key := range keys {
-		signer, err := signing.Local(key)
+		signer, err := rawsign.Local(key)
 		if err != nil {
 			return err
 		}
@@ -97,7 +97,7 @@ func (t *Transaction) Sign(keys ...ed25519.PrivateKey) error {
 
 // SignWith freezes every input key before preparing the shared signing bytes.
 // Commit only after every proof has been checked.
-func (t *Transaction) SignWith(ctx context.Context, signers ...signing.Raw) error {
+func (t *Transaction) SignWith(ctx context.Context, signers ...rawsign.Key) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -105,7 +105,7 @@ func (t *Transaction) SignWith(ctx context.Context, signers ...signing.Raw) erro
 		return fmt.Errorf("one signer per input required")
 	}
 	next := t.clone()
-	providers := append([]signing.Raw(nil), signers...)
+	providers := append([]rawsign.Key(nil), signers...)
 	for i, s := range providers {
 		if capability.IsNil(s.Signer) {
 			return fmt.Errorf("missing input signer %d", i)

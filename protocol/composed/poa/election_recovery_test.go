@@ -125,7 +125,7 @@ func recovery(t *testing.T, ids []uint64, down uint64, keepIDs bool) {
 		name := string(rune('a' + i))
 		raw := account.Transaction{Shard: account.ShardID(parent), Nonce: 1, PublicKey: g.stakers[name].key[32:], Call: system.Election.MustCall("Register", system.CandidatePayload{ToShard: account.ShardID(down), Stake: assetcap.Units(100), Candidate: &system.Candidate{Member: m}})}
 		call, _ := raw.Native()
-		if err := call.SignCandidate(g.ctx, suite.Key(joined[i].priv), g.node(parent).p.ExecutionModel().(*account.Engine).Chain()); err != nil {
+		if err := call.SignCandidate(g.ctx, suite.Key(joined[i].priv), g.node(parent).p.ExecutionModel().(*account.Engine).Chain(), suite.Verifier{}); err != nil {
 			t.Fatal(err)
 		}
 		payload, err := call.Encode()

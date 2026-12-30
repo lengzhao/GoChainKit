@@ -114,7 +114,7 @@ func proveCandidate(tx *Transaction, ctx context.Context, signer signcap.Signer,
 	if !ok {
 		return fmt.Errorf("expected candidate call")
 	}
-	if err := v.SignCandidate(ctx, signer, chain); err != nil {
+	if err := v.SignCandidate(ctx, signer, chain, gcked.Verifier{}); err != nil {
 		return err
 	}
 	p, err := v.Encode()

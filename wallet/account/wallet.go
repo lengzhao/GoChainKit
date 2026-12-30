@@ -43,10 +43,16 @@ func New(ctx context.Context, s signcap.Signer) (*Wallet, error) {
 	return &Wallet{signer: s, Key: ed25519.PublicKey(pub.Bytes), Addr: asset.AddressOf(pub.Bytes)}, nil
 }
 
+// CandidateSigner pairs the registration key with its proof verifier.
+type CandidateSigner struct {
+	Signer   signcap.Signer
+	Verifier signcap.Verifier
+}
+
 // QuoteAndSign applies the executing shard's minimum unless override
 // specifies a higher fee. Candidate registration requires the member's
 // proof before the account signs the resulting payload.
-func (w *Wallet) QuoteAndSign(ctx context.Context, p *query.Platform, shard uint64, t account.Transaction, override *assetcap.Amount, member signcap.Signer) (query.Signed, error) {
+func (w *Wallet) QuoteAndSign(ctx context.Context, p *query.Platform, shard uint64, t account.Transaction, override *assetcap.Amount, member *CandidateSigner) (query.Signed, error) {
 	quote, err := Quote(p, shard, t)
 	if err != nil {
 		return query.Signed{}, err
@@ -64,7 +70,7 @@ func (w *Wallet) QuoteAndSign(ctx context.Context, p *query.Platform, shard uint
 		if !ok || call.Method != "Register" {
 			return query.Signed{}, fmt.Errorf("invalid candidate call")
 		}
-		if err := call.SignCandidate(ctx, member, p.ChainID(shard)); err != nil {
+		if err := call.SignCandidate(ctx, member.Signer, p.ChainID(shard), member.Verifier); err != nil {
 			return query.Signed{}, err
 		}
 		payload, err := call.Encode()

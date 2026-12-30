@@ -38,10 +38,13 @@ func TestCandidateVerifierReplacement(t *testing.T) {
 		clear(s)
 		return wk.ErrRejected
 	})
-	if err = tx.SignCandidateWithVerifier(ctx, device, "chain", reject); !errors.Is(err, wk.ErrRejected) || string(c.Proof) != "old" {
+	if err = tx.SignCandidate(ctx, device, "chain", reject); !errors.Is(err, wk.ErrRejected) || string(c.Proof) != "old" {
 		t.Fatal("rejection modified proof", err)
 	}
-	if err = tx.SignCandidate(ctx, device, "chain"); err != nil {
+	if err = tx.SignCandidate(ctx, device, "chain", nil); err == nil || string(c.Proof) != "old" {
+		t.Fatal("missing verifier accepted")
+	}
+	if err = tx.SignCandidate(ctx, device, "chain", suite.Verifier[core.ID]{}); err != nil {
 		t.Fatal(err)
 	}
 	want, err := device.Sign(ctx, system.CandidateDomain("chain"), payload)

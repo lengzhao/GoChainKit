@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/hex"
 	"encoding/json"
@@ -36,19 +35,19 @@ func validHash(s string) bool {
 	return len(s) == 64 && err == nil
 }
 
-func contracts(w http.ResponseWriter, r *http.Request) {
+func (app *explorer) contracts(w http.ResponseWriter, r *http.Request) {
 	id, ok := selectedShard(r)
 	if !ok {
 		http.Error(w, "invalid shard", 400)
 		return
 	}
-	r = r.WithContext(context.WithValue(r.Context(), shardKey{}, id))
+	rd := app.reader(id)
 	v := r.URL.Query()
 	p := contractPage{Title: "源码合约", Shard: id, Address: strings.ToLower(strings.TrimSpace(v.Get("address")))}
 	render := func(status int, msg string) {
 		p.Error = msg
 		if status == 200 && r.Method == "GET" {
-			p.IDs = shardIDs(r.Context())
+			p.IDs = app.shardIDs(r.Context())
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(status)
@@ -70,12 +69,12 @@ func contracts(w http.ResponseWriter, r *http.Request) {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		list, err := catalogForShard(ctx, n)
+		list, err := rd.catalogForShard(ctx, n)
 		if err != nil {
 			render(502, "合约列表暂不可用，请稍后刷新")
 			return
 		}
-		list.statuses(ctx)
+		list.statuses(ctx, rd)
 		p.Catalog = &list
 		render(200, "")
 		return
@@ -86,30 +85,19 @@ func contracts(w http.ResponseWriter, r *http.Request) {
 		render(400, "请检查分片、地址及区块锚点")
 		return
 	}
-	base := prefix(r.Context()) + "contracts/"
+	base := rd.path + "contracts/"
 	fetch := func(path string, body []byte) error {
-		upstream := client
-		method := "GET"
+		api := rd.api
+		method := http.MethodGet
+		var in any
 		if body != nil {
-			method = "POST"
-			// Allow the gateway its full 35s cold query budget plus response time.
-			upstream.Timeout = 40 * time.Second
+			method = http.MethodPost
+			in = json.RawMessage(body)
+			// Cold contract calls can take 35s. Keep short timeouts for other reads.
+			api.HTTP = &http.Client{Transport: api.HTTP.Transport, Timeout: 40 * time.Second}
 		}
 		if at != "" {
 			path += "?at=" + at
-		}
-		req, err := http.NewRequestWithContext(r.Context(), method, base+path, bytes.NewReader(body))
-		if err != nil {
-			return err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		res, err := upstream.Do(req)
-		if err != nil {
-			return err
-		}
-		defer res.Body.Close()
-		if res.StatusCode != 200 {
-			return fmt.Errorf("Gateway HTTP %d", res.StatusCode)
 		}
 		var data struct {
 			At         string
@@ -120,7 +108,10 @@ func contracts(w http.ResponseWriter, r *http.Request) {
 			ABI, Value json.RawMessage
 			Result     struct{ Status string }
 		}
-		if err = json.NewDecoder(res.Body).Decode(&data); err != nil || !validHash(data.At) || (at != "" && data.At != at) {
+		if err := api.Request(r.Context(), method, base+path, in, &data); err != nil {
+			return fmt.Errorf("网关请求失败: %w", err)
+		}
+		if !validHash(data.At) || (at != "" && data.At != at) {
 			return fmt.Errorf("响应或锚点不匹配")
 		}
 		switch pathName := strings.Split(path, "?")[0]; pathName {

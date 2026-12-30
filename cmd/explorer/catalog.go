@@ -32,23 +32,21 @@ type catalog struct {
 	rows         []listing
 }
 
-var catalogs sync.Map
-
-func catalogForShard(ctx context.Context, n int) (catalogPage, error) {
-	key := prefix(ctx)
-	if existing, ok := catalogs.Load(key); ok {
-		return existing.(*catalog).page(ctx, n, read)
+func (rd reader) catalogForShard(ctx context.Context, n int) (catalogPage, error) {
+	key := rd.path
+	if existing, ok := rd.catalogs.Load(key); ok {
+		return existing.(*catalog).page(ctx, n, rd)
 	}
 	// Only retain an index after the gateway has supplied a valid head.
 	c := new(catalog)
-	page, err := c.page(ctx, n, read)
+	page, err := c.page(ctx, n, rd)
 	if err == nil {
-		catalogs.LoadOrStore(key, c)
+		rd.catalogs.LoadOrStore(key, c)
 	}
 	return page, err
 }
 
-func deployments(ctx context.Context, b block) ([]listing, error) {
+func (rd reader) deployments(ctx context.Context, b block) ([]listing, error) {
 	var rows []listing
 	for i := len(b.Txs) - 1; i >= 0; i-- {
 		t := b.Txs[i]
@@ -56,7 +54,7 @@ func deployments(ctx context.Context, b block) ([]listing, error) {
 			continue
 		}
 		var w wire
-		if get(ctx, "receipts/"+t.ID, &w) != nil || w.ID != t.ID || w.BlockID != b.ID {
+		if rd.get(ctx, "receipts/"+t.ID, &w) != nil || w.ID != t.ID || w.BlockID != b.ID {
 			return nil, fmt.Errorf("回执尚未同步")
 		}
 		r, err := account.DecodeReceipt(w.Data)
@@ -75,11 +73,16 @@ func deployments(ctx context.Context, b block) ([]listing, error) {
 	return rows, nil
 }
 
-func (c *catalog) page(ctx context.Context, n int, load func(context.Context, string) (block, error)) (catalogPage, error) {
+type catalogReader interface {
+	read(context.Context, string) (block, error)
+	deployments(context.Context, block) ([]listing, error)
+}
+
+func (c *catalog) page(ctx context.Context, n int, rd catalogReader) (catalogPage, error) {
 	c.Lock()
 	defer c.Unlock()
 	var p catalogPage
-	head, err := load(ctx, "")
+	head, err := rd.read(ctx, "")
 	if err != nil || !validHash(head.ID) {
 		return p, fmt.Errorf("无法读取链头")
 	}
@@ -88,7 +91,7 @@ func (c *catalog) page(ctx context.Context, n int, load func(context.Context, st
 		b := head
 		var fresh []listing
 		for {
-			rows, e := deployments(ctx, b)
+			rows, e := rd.deployments(ctx, b)
 			if e != nil {
 				return p, e
 			}
@@ -103,7 +106,7 @@ func (c *catalog) page(ctx context.Context, n int, load func(context.Context, st
 				c.rows, c.low, c.parent = fresh, b.Height, b.Parent
 				break
 			}
-			parent, e := load(ctx, b.Parent)
+			parent, e := rd.read(ctx, b.Parent)
 			if e != nil || parent.ID != b.Parent || parent.Height != b.Height-1 {
 				return p, fmt.Errorf("新区块尚未同步")
 			}
@@ -118,11 +121,11 @@ func (c *catalog) page(ctx context.Context, n int, load func(context.Context, st
 		if !validHash(c.parent) {
 			break
 		}
-		b, e := load(scan, c.parent)
+		b, e := rd.read(scan, c.parent)
 		if e != nil || b.ID != c.parent || b.Height != c.low-1 {
 			break
 		}
-		rows, e := deployments(scan, b)
+		rows, e := rd.deployments(scan, b)
 		if e != nil {
 			break
 		}
@@ -144,7 +147,7 @@ func (c *catalog) page(ctx context.Context, n int, load func(context.Context, st
 	return p, nil
 }
 
-func (p *catalogPage) statuses(ctx context.Context) {
+func (p *catalogPage) statuses(ctx context.Context, rd reader) {
 	for i := range p.Rows {
 		row := &p.Rows[i]
 		if row.Kind == "合约包" {
@@ -156,7 +159,7 @@ func (p *catalogPage) statuses(ctx context.Context) {
 			Contract *q.Source
 		}
 		row.State = "状态暂不可用"
-		if get(ctx, "contracts/"+row.Address+"?at="+p.At, &data) != nil || data.At != p.At {
+		if rd.get(ctx, "contracts/"+row.Address+"?at="+p.At, &data) != nil || data.At != p.At {
 			continue
 		}
 		m := data.Contract

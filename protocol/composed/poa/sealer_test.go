@@ -320,3 +320,23 @@ func TestBadLocalProofConsumesSlot(t *testing.T) {
 		t.Fatal("signed twice", err)
 	}
 }
+
+type rejectingRule struct{ SealingRule }
+
+func (rejectingRule) Verify(context.Context, signcap.PublicKey, signcap.Domain, []byte, []byte) error {
+	return wk.ErrRejected
+}
+
+func TestSealerRequiresRuleVerification(t *testing.T) {
+	s := newSingle(t, 2, SealerConfig{}, nil)
+	pb, candidate := s.candidate(t, s.at(0, 0, 0))
+	s.now = 102
+	s.sealer.deps.Rule = rejectingRule{s.rule}
+	if block, err := s.sealer.Seal(s.ctx, pb, candidate); block != nil || !errors.Is(err, wk.ErrRejected) {
+		t.Fatal("rule verifier bypassed", err)
+	}
+	s.sealer.deps.Rule = s.rule
+	if _, err := s.sealer.Seal(s.ctx, pb, candidate); !errors.Is(err, core.ErrNoProposal) {
+		t.Fatal("reused rejected slot", err)
+	}
+}

@@ -24,6 +24,7 @@ type SlotPolicy interface {
 }
 
 type SealingRule interface {
+	signcap.Verifier
 	Position(context.Context, composed.Envelope, *composed.Header) error
 	Expected(context.Context, composed.Envelope, composed.Header) (valcap.Member, []byte, error)
 }
@@ -232,11 +233,7 @@ func (s *Sealer) Seal(ctx context.Context, parent, b core.Block) (core.Block, er
 		return nil, fmt.Errorf("authority sealer slot record: %w", e)
 	}
 	s.signed = pos
-	if verifier, ok := s.deps.Rule.(signcap.Verifier); ok {
-		v.Proof, e = signing.Member(ctx, s.deps.Signer, verifier, m.Key, domain, payload)
-	} else {
-		v.Proof, e = signing.Compatible(ctx, s.deps.Signer, m.Key, domain, payload)
-	}
+	v.Proof, e = signing.Member(ctx, s.deps.Signer, s.deps.Rule, m.Key, domain, payload)
 	if e != nil {
 		return nil, e
 	}

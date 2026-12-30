@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -42,32 +43,50 @@ type TransferStatus transferapi.TransferStatus
 // "incomplete" (a hop could not be read or conflicts; usually transient
 // during a reorg or an unreachable shard).
 func (s TransferStatus) Stage() string {
-	switch s.Status {
-	case TransferCredited:
-		// A summary cannot override contradictory evidence from a shard.
-		if s.badRoute() {
-			return TransferIncomplete
+	return evaluateTransfer(s).stage
+}
+
+type transferView struct {
+	status TransferStatus
+	stage  string
+}
+
+// evaluateTransfer keeps the input immutable. An invalid route cannot prove
+// a destination credit, but a valid source inclusion can still be observed.
+func evaluateTransfer(s TransferStatus) transferView {
+	routeOK := !s.badRoute()
+	credited := routeOK && s.Status == TransferCredited
+	copied := false
+	for i, h := range s.Hops {
+		valid := !s.badHop(i) && (i == 0 && h.Shard == s.Origin || i > 0 && routeOK)
+		if !valid || s.Final && !h.Final {
+			credited = false
 		}
-		for i, h := range s.Hops {
-			if s.badHop(i) || (s.Final && !h.Final) {
-				return TransferIncomplete
+		if !valid && (h.Verified || h.Final) {
+			if !copied {
+				s.Hops = slices.Clone(s.Hops)
+				copied = true
 			}
+			s.Hops[i].Verified, s.Hops[i].Final = false, false
 		}
-		if s.Final {
-			return "final"
-		}
-		return "arrived"
-	case TransferInFlight:
-		if len(s.Hops) > 0 && s.Hops[0].Shard == s.Origin && !s.badHop(0) {
-			return "included"
-		}
-		return TransferInFlight
-	case TransferUnknown, TransferIncomplete:
-		return s.Status
 	}
-	// Never pass an unrecognised status through: "arrived" or "final" from
-	// the gateway is not evidence.
-	return TransferIncomplete
+	if credited {
+		if s.Final {
+			return transferView{s, "final"}
+		}
+		return transferView{s, "arrived"}
+	}
+	s.Final = false
+	switch s.Status {
+	case TransferInFlight:
+		if len(s.Hops) > 0 && s.Hops[0].Verified {
+			return transferView{s, "included"}
+		}
+	case TransferUnknown, TransferIncomplete:
+	default:
+		s.Status = TransferIncomplete
+	}
+	return transferView{s, s.Status}
 }
 
 // badRoute reports a credit whose shape no shard could have produced. Phase
@@ -129,41 +148,27 @@ var ErrNoTransferQuery = errors.New("gateway has no /v1/transfers endpoint (S6)"
 
 // Transfer reads the tracked view of (origin, tx).
 func (g *Gateway) Transfer(ctx context.Context, origin uint64, tx string) (TransferStatus, error) {
+	v, err := g.readTransfer(ctx, origin, tx)
+	return v.status, err
+}
+
+func (g *Gateway) readTransfer(ctx context.Context, origin uint64, tx string) (transferView, error) {
 	var out TransferStatus
 	e := g.do(ctx, "GET", "/v1/transfers/"+strconv.FormatUint(uint64(origin), 10)+"/"+tx, nil, &out)
 	var api *httpapi.APIError
 	if errors.As(e, &api) && api.Status == http.StatusNotFound && api.Code == "" {
 		// The mux's plain 404: the route does not exist (pre-S6 gateway).
-		return out, ErrNoTransferQuery
+		return transferView{}, ErrNoTransferQuery
 	}
 	if e != nil {
-		return out, e
+		return transferView{}, e
 	}
 	// The view must be of this transfer: never report another message's
 	// status (or finality) as this one's.
 	if out.Origin != origin || !strings.EqualFold(out.Tx, tx) {
-		return TransferStatus{}, fmt.Errorf("gateway answered transfer %d/%s for %d/%s", out.Origin, out.Tx, origin, tx)
+		return transferView{}, fmt.Errorf("gateway answered transfer %d/%s for %d/%s", out.Origin, out.Tx, origin, tx)
 	}
-	// Only a consistent credit keeps success flags. Anything else (a
-	// rejected credit, an unrecognised status, or an incomplete or pending
-	// view that still claims them) loses the summary finality and every
-	// flag its unproven hops claimed; on an impossible route nothing past
-	// the source is evidence. Valid source evidence stays.
-	switch stage := out.Stage(); stage {
-	case "arrived", "final":
-	default:
-		if stage == TransferIncomplete {
-			out.Status = TransferIncomplete
-		}
-		out.Final = false
-		route := out.badRoute()
-		for i := range out.Hops {
-			if out.badHop(i) || i > 0 && route {
-				out.Hops[i].Verified, out.Hops[i].Final = false, false
-			}
-		}
-	}
-	return out, nil
+	return evaluateTransfer(out), nil
 }
 
 // TrackEvent is one observed change of a tracked transfer.
@@ -208,8 +213,9 @@ type tracker struct {
 	owed    bool     // an arrival was revoked and has not arrived again yet
 }
 
-func (k *tracker) observe(now time.Time, s TransferStatus) {
-	stage, blocks := s.Stage(), s.blocks()
+func (k *tracker) observe(now time.Time, view transferView) {
+	s, stage := view.status, view.stage
+	blocks := s.blocks()
 	k.t.Status, k.t.Stage = s, stage
 	key := stage + fmt.Sprint(blocks)
 	ev := TrackEvent{At: now, Stage: stage, Status: s.Status, Blocks: blocks}
@@ -286,7 +292,7 @@ func (g *Gateway) Track(ctx context.Context, origin uint64, tx, until string, wi
 	ctx, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 	for {
-		s, e := g.Transfer(ctx, origin, tx)
+		s, e := g.readTransfer(ctx, origin, tx)
 		if errors.Is(e, ErrNoTransferQuery) {
 			return nil, e
 		}

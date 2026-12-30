@@ -566,7 +566,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		}
 		var t account.Transaction
 		var deployed assetcap.Address
-		var member signcap.Signer
+		var member *accountwallet.CandidateSigner
 		switch command {
 		case "transfer":
 			recipient, e := asset.ParseAddress(*to)
@@ -604,10 +604,12 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			t.Allowance = allowance.Amount
 		default:
 			if command == "candidate" {
-				if member, e = memberSigner(ctx, *memberDir, *memberKeyID, *memberPassword, *signerKey); e != nil {
+				device, e := memberSigner(ctx, *memberDir, *memberKeyID, *memberPassword, *signerKey)
+				if e != nil {
 					return e
 				}
-				pub, e := member.PublicKey(ctx)
+				member = &accountwallet.CandidateSigner{Signer: device, Verifier: suite.Verifier{}}
+				pub, e := device.PublicKey(ctx)
 				if e != nil {
 					return e
 				}

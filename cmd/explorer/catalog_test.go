@@ -12,6 +12,13 @@ import (
 	"testing"
 )
 
+type catalogFixture struct {
+	reader
+	load func(context.Context, string) (block, error)
+}
+
+func (f catalogFixture) read(ctx context.Context, id string) (block, error) { return f.load(ctx, id) }
+
 func TestCatalog(t *testing.T) {
 	id := func(i int) string { return fmt.Sprintf("%064x", i) }
 	head := 14
@@ -36,8 +43,6 @@ func TestCatalog(t *testing.T) {
 		}
 		return block{ID: id(h), Height: uint64(h), Parent: id(h - 1), Txs: []tx{{ID: id(h), Kind: k, From: id(900)}, {ID: id(500)}}}, nil
 	}
-	old := gateway
-	defer func() { gateway = old }()
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/1/contracts/"+id(114) {
 			if r.URL.Query().Get("at") != id(14) {
@@ -62,18 +67,19 @@ func TestCatalog(t *testing.T) {
 		json.NewEncoder(w).Encode(wire{ID: id(n), BlockID: id(n), Data: raw})
 	}))
 	defer api.Close()
-	gateway = api.URL
+	rd := newExplorer(api.URL).reader("1")
+	fixture := catalogFixture{rd, load}
 	var c catalog
-	p, err := c.page(t.Context(), 1, load)
+	p, err := c.page(t.Context(), 1, fixture)
 	if err != nil || !p.Partial || p.Total != 3 {
 		t.Fatal(p, err)
 	}
 	unavailable = false
-	p, err = c.page(t.Context(), 1, load)
+	p, err = c.page(t.Context(), 1, fixture)
 	if err != nil || p.Partial || p.Total != 13 || p.Next != 2 || len(p.Rows) != 10 {
 		t.Fatal(p, err)
 	}
-	p.statuses(t.Context())
+	p.statuses(t.Context(), rd)
 	var html strings.Builder
 	if err = view.ExecuteTemplate(&html, "contracts", contractPage{Shard: "1", Index: true, Catalog: &p}); err != nil {
 		t.Fatal(err)
@@ -84,12 +90,12 @@ func TestCatalog(t *testing.T) {
 		}
 	}
 	head++
-	p, err = c.page(t.Context(), 2, load)
+	p, err = c.page(t.Context(), 2, fixture)
 	if err != nil || p.Total != 14 || p.Prev != 1 || len(p.Rows) != 4 || p.Rows[3].Height != 1 {
 		t.Fatal(p, err)
 	}
 	fork = true
-	p, err = c.page(t.Context(), 1, load)
+	p, err = c.page(t.Context(), 1, fixture)
 	if err != nil || p.Total != 0 || p.Partial {
 		t.Fatal("stale fork", p, err)
 	}

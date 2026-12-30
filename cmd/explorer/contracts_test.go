@@ -43,19 +43,15 @@ func TestContractForms(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	oldClient := client
-	defer func() { client = oldClient }()
-	client.Transport = budgetTransport{t}
-	old := gateway
-	defer func() { gateway = old }()
-	gateway = server.URL + "/v1/shards"
+	app := newExplorer(server.URL + "/v1/shards")
+	app.api.HTTP.Transport = budgetTransport{t}
 	for body, want := range map[string]int{"method=Write": 400, "method=Get": 400, "method=Unknown": 400, "method=Get&param=bad": 400, "method=Get&param=%22a%22": 502} {
 		r := httptest.NewRequest("POST", "/contracts?shard=2&address="+address+"&at="+at, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		w := httptest.NewRecorder()
-		contracts(w, r)
+		app.contracts(w, r)
 		s := w.Body.String()
-		if !strings.Contains(s, "http://localhost:18725/#contract/2/"+address) || !strings.Contains(s, "parent.postMessage") {
+		if !strings.Contains(s, "http://localhost:18725/#contract/2/"+address) || strings.Contains(s, "parent.postMessage") {
 			t.Fatal(s)
 		}
 		if w.Code != want || !strings.Contains(s, "key (string)") || strings.Contains(s, "调用 Write") || strings.Contains(s, "<output>") || want == 502 && !strings.Contains(s, "锚点不匹配") {

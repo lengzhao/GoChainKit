@@ -4,31 +4,47 @@ import (
 	"context"
 	_ "embed"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"log"
-	"os"
-
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/client/httpapi"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
 
-var gateway = "http://host.docker.internal:31900/v1/shards"
+// Each server owns the caches for one gateway. A reader is bound to
+// one validated shard for the duration of a request.
+type explorer struct {
+	api      httpapi.Client
+	catalogs sync.Map
+	cache    struct {
+		sync.Mutex
+		blocks map[string]block
+	}
+}
 
-var client = http.Client{Timeout: 3 * time.Second}
+func newExplorer(base string) *explorer {
+	return &explorer{api: httpapi.Client{BaseURL: base, HTTP: &http.Client{Timeout: 3 * time.Second}}}
+}
 
-type shardKey struct{}
+type reader struct {
+	*explorer
+	path string
+}
+
+func (e *explorer) reader(id string) reader { return reader{e, "/" + id + "/"} }
 
 func selectedShard(r *http.Request) (string, bool) {
 	values, err := url.ParseQuery(r.URL.RawQuery)
@@ -43,20 +59,12 @@ func selectedShard(r *http.Request) (string, bool) {
 	return id, len(values["shard"]) == 1 && err == nil && n > 0 && strconv.FormatUint(n, 10) == id
 }
 
-func prefix(ctx context.Context) string {
-	id, _ := ctx.Value(shardKey{}).(string)
-	if id == "" {
-		id = "1"
-	}
-	return gateway + "/" + id + "/"
-}
-
 // Navigation is optional. Never fall back to a different shard on a failed read.
-func shardIDs(ctx context.Context) []string {
+func (e *explorer) shardIDs(ctx context.Context) []string {
 	var list struct{ Shards []struct{ ID uint64 } }
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
-	if fetch(ctx, gateway, &list) != nil {
+	if e.api.Request(ctx, http.MethodGet, "", nil, &list) != nil {
 		return nil
 	}
 	var ids []string
@@ -68,23 +76,12 @@ func shardIDs(ctx context.Context) []string {
 	return ids
 }
 
-func get(ctx context.Context, path string, out any) error {
-	return fetch(ctx, prefix(ctx)+path, out)
+func (rd reader) get(ctx context.Context, path string, out any) error {
+	return rd.api.Request(ctx, http.MethodGet, rd.path+path, nil, out)
 }
-func fetch(ctx context.Context, endpoint string, out any) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
-	if err != nil {
-		return err
-	}
-	res, err := client.Do(req)
-	if err != nil {
-		return err
-	}
-	defer res.Body.Close()
-	if res.StatusCode != 200 {
-		return fmt.Errorf("gateway %d", res.StatusCode)
-	}
-	return json.NewDecoder(res.Body).Decode(out)
+func notFound(err error) bool {
+	var api *httpapi.APIError
+	return errors.As(err, &api) && api.Status == http.StatusNotFound
 }
 
 type wire struct {
@@ -152,24 +149,19 @@ func decode(w wire) (block, error) {
 }
 
 // Cache only immutable responses by hash. Each walk starts from a fresh head.
-var cache struct {
-	sync.Mutex
-	blocks map[string]block
-}
-
-func read(ctx context.Context, id string) (block, error) {
+func (rd reader) read(ctx context.Context, id string) (block, error) {
 	path := "chain/head"
 	if id != "" {
-		cache.Lock()
-		b, ok := cache.blocks[prefix(ctx)+id]
-		cache.Unlock()
+		rd.cache.Lock()
+		b, ok := rd.cache.blocks[rd.path+id]
+		rd.cache.Unlock()
 		if ok {
 			return b, nil
 		}
 		path = "blocks/" + id
 	}
 	var w wire
-	if err := get(ctx, path, &w); err != nil {
+	if err := rd.get(ctx, path, &w); err != nil {
 		return block{}, err
 	}
 	if id != "" && w.ID != id {
@@ -177,12 +169,12 @@ func read(ctx context.Context, id string) (block, error) {
 	}
 	b, err := decode(w)
 	if err == nil {
-		cache.Lock()
-		if cache.blocks == nil || len(cache.blocks) >= 8192 {
-			cache.blocks = map[string]block{}
+		rd.cache.Lock()
+		if rd.cache.blocks == nil || len(rd.cache.blocks) >= 8192 {
+			rd.cache.blocks = map[string]block{}
 		}
-		cache.blocks[prefix(ctx)+b.ID] = b
-		cache.Unlock()
+		rd.cache.blocks[rd.path+b.ID] = b
+		rd.cache.Unlock()
 	}
 	return b, err
 }
@@ -199,22 +191,22 @@ type page struct {
 	Partial                               bool
 }
 
-func detail(ctx context.Context, id string) (page, error) {
+func (rd reader) detail(ctx context.Context, id string) (page, error) {
 	var w wire
-	if e := get(ctx, "transactions/"+id, &w); e != nil {
+	if e := rd.get(ctx, "transactions/"+id, &w); e != nil {
 		return page{}, e
 	}
 	if w.BlockID == "" {
 		return page{}, fmt.Errorf("no block")
 	}
-	b, e := read(ctx, w.BlockID)
+	b, e := rd.read(ctx, w.BlockID)
 	if e != nil {
 		return page{}, e
 	}
 	for _, t := range b.Txs {
 		if t.ID == id {
 			var receipt wire
-			if get(ctx, "receipts/"+id, &receipt) == nil && receipt.ID == id && receipt.BlockID == b.ID {
+			if rd.get(ctx, "receipts/"+id, &receipt) == nil && receipt.ID == id && receipt.BlockID == b.ID {
 				if result, err := account.DecodeReceipt(receipt.Data); err == nil {
 					t.Status = result.Status
 					t.Fee = money(result.Fee)
@@ -225,26 +217,26 @@ func detail(ctx context.Context, id string) (page, error) {
 	}
 	return page{}, fmt.Errorf("transaction mismatch")
 }
-func load(ctx context.Context, kind, q string) page {
+func (rd reader) load(ctx context.Context, kind, q string) page {
 	bad := page{Title: "查询失败", Error: "请检查输入或网关。交易需已入块，高度限最近 512 块。"}
 	var height uint64
 	if kind == "search" || kind == "block" || kind == "address" || kind == "tx" {
 		if data, e := hex.DecodeString(q); e == nil && len(data) == 32 {
 			if kind == "search" || kind == "tx" {
-				p, e := detail(ctx, q)
+				p, e := rd.detail(ctx, q)
 				if e == nil {
 					return p
 				}
-				if kind == "tx" || e.Error() != "gateway 404" {
+				if kind == "tx" || !notFound(e) {
 					return bad
 				}
 			}
 			if kind != "address" {
-				b, e := read(ctx, q)
+				b, e := rd.read(ctx, q)
 				if e == nil {
 					return page{Title: "区块详情", Block: &b, Txs: b.Txs}
 				}
-				if kind == "block" || e.Error() != "gateway 404" {
+				if kind == "block" || !notFound(e) {
 					return bad
 				}
 			}
@@ -263,7 +255,7 @@ func load(ctx context.Context, kind, q string) page {
 	} else if kind != "" {
 		return bad
 	}
-	b, e := read(ctx, "")
+	b, e := rd.read(ctx, "")
 	if e != nil {
 		return bad
 	}
@@ -275,7 +267,7 @@ func load(ctx context.Context, kind, q string) page {
 			Balance *asset.Amount
 			Nonce   string
 		}
-		if get(ctx, "accounts/"+q, &state) != nil || state.Balance == nil {
+		if rd.get(ctx, "accounts/"+q, &state) != nil || state.Balance == nil {
 			return bad
 		}
 		p.Balance, p.Nonce = money(*state.Balance), state.Nonce
@@ -303,7 +295,7 @@ func load(ctx context.Context, kind, q string) page {
 		if b.Height <= 1 || i == limit-1 {
 			break
 		}
-		b, e = read(ctx, b.Parent)
+		b, e = rd.read(ctx, b.Parent)
 		if e != nil {
 			p.Partial = true
 			break
@@ -319,7 +311,7 @@ func load(ctx context.Context, kind, q string) page {
 var html string
 var view = template.Must(template.New("page").Parse(html))
 
-func serve(w http.ResponseWriter, r *http.Request) {
+func (app *explorer) serve(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	defer cancel()
 	id, ok := selectedShard(r)
@@ -327,15 +319,15 @@ func serve(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid shard", 400)
 		return
 	}
-	ctx = context.WithValue(ctx, shardKey{}, id)
+	rd := app.reader(id)
 	kind, q, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/"), "/")
 	if kind == "search" {
 		q = r.URL.Query().Get("q")
 	}
-	p := load(ctx, kind, strings.ToLower(strings.TrimSpace(q)))
+	p := rd.load(ctx, kind, strings.ToLower(strings.TrimSpace(q)))
 	p.Shard = id
 	if p.Error == "" {
-		p.IDs = shardIDs(ctx)
+		p.IDs = app.shardIDs(ctx)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if p.Error != "" {
@@ -346,6 +338,7 @@ func serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 func main() {
+	gateway := "http://host.docker.internal:31900/v1/shards"
 	if base := os.Getenv("GCK_GATEWAY"); base != "" {
 		gateway = strings.TrimRight(base, "/") + "/v1/shards"
 	}
@@ -353,8 +346,9 @@ func main() {
 	if addr == "" {
 		addr = ":8080"
 	}
-	http.HandleFunc("GET /contracts", contracts)
-	http.HandleFunc("POST /contracts", contracts)
-	http.HandleFunc("GET /", serve)
+	app := newExplorer(gateway)
+	http.HandleFunc("GET /contracts", app.contracts)
+	http.HandleFunc("POST /contracts", app.contracts)
+	http.HandleFunc("GET /", app.serve)
 	log.Fatal((&http.Server{Addr: addr, ReadHeaderTimeout: 5 * time.Second}).ListenAndServe())
 }

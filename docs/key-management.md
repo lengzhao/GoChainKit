@@ -6,7 +6,7 @@
 
 ## WalletKit 迁移与兼容性
 
-GoChainKit 直接依赖 WalletKit v0.2.0。独立构建无需同级源码目录、go.work 或本地 replace。
+GoChainKit 直接依赖 WalletKit v0.4.0，使用正式模块提供的 `signer/raw`。无需同级 WalletKit 源码或 Go 工作区。
 
 - `cap/keystore` 和 `cap/signer` 保留原导入路径，后者将 WalletKit 的签名域绑定到 `core.ID`。原 PluginKit 注册名、配置字段和节点装配入口不变。
 - WalletKit 实现内存与加密文件存储、环境口令读取、密钥生成、Ed25519 签名及本地验签。旧密钥和地址无需转换。账户签名失败时不写入部分签名结果。
@@ -17,11 +17,11 @@ GoChainKit 直接依赖 WalletKit v0.2.0。独立构建无需同级源码目录�
 
 PoA 出块、检查点投票、超时投票和 BatchBFT 使用 `common/signing.Member` 绑定排班或委员会指定的算法和公钥。WalletKit 按原签名域调用设备，使用注入的验签器检查结果。PoA 先持久化防双签位置，验签失败也不释放该位置。BatchBFT 先记录投票意图，在日志事务中核对待签内容后调用设备。恢复时仍按原协议验证日志。
 
-候选人授权支持 `SignCandidateWithVerifier`。自定义算法应传入配套验签器。旧的 `SignCandidate` 和只提供排班能力的外部出块规则仍支持原签名接口。它们用内置套件就地检查 Ed25519 签名，其他算法只核对设备公钥，完整验签由协议执行。
+候选人注册通过 `CandidateSigner` 同时提供签名器和验签器。调用 `SignCandidate` 时必须指定验签器。PoA 的 `SealingRule` 必须实现 `Verify`，出块、投票和注册共用成员签名检查。
 
 ### UTXO 和 KV 签名
 
-外部设备用 `signing.Raw{PublicKey: pub, Signer: device}` 绑定可信 Ed25519 公钥。设备实现 WalletKit 的 `Signer[[]byte]`，直接签署链端已编码的字节，不重复添加签名域。WalletKit v0.2.0 的域签名套件会增加前缀，因此旧私钥接口通过本地 Ed25519 适配器保留原格式。密钥加载和校验使用 WalletKit。
+对于自行编码签名原文的 UTXO 和 KV 协议，使用 WalletKit 的 `signer/raw`。外部设备通过 `raw.Key{PublicKey: pub, Signer: device}` 绑定可信公钥。本地密钥通过 `raw.Local` 借用，由调用方在使用结束时清理。两条路径都只签署协议原文，不增加域前缀。
 
 - UTXO 的 `Transaction.SignWith` 按输入顺序接收设备，固定所有公钥后生成同一份交易载荷。全部签名通过本地验证后才写回交易。
 - 钱包的 `BuildTransferWith` 和 `SignEncodedWith` 复用同一设备。CLI 用 `wallet.Open` 打开本地签名器，命令结束时清除借用的密钥。

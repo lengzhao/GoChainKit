@@ -8,9 +8,10 @@ import (
 )
 
 func TestInvalidQueries(t *testing.T) {
+	app := newExplorer("")
 	for _, path := range []string{"/search?q=-1", "/tx/117", "/address/no", "/search?q=bad"} {
 		w := httptest.NewRecorder()
-		serve(w, httptest.NewRequest("GET", path, nil))
+		app.serve(w, httptest.NewRequest("GET", path, nil))
 		if w.Code != 404 {
 			t.Errorf("%s returned %d", path, w.Code)
 		}
@@ -38,7 +39,7 @@ func TestWalletAddressLink(t *testing.T) {
 	if err := view.Execute(&out, page{Address: address}); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "http://localhost:18725/#send/"+address) || !strings.Contains(out.String(), "parent.postMessage") {
+	if !strings.Contains(out.String(), "http://localhost:18725/#send/"+address) || strings.Contains(out.String(), "parent.postMessage") {
 		t.Fatal(out.String())
 	}
 }
