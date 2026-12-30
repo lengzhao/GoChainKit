@@ -3,8 +3,6 @@ package compiler
 import (
 	"bytes"
 	"fmt"
-	"github.com/lengzhao/vm/abi"
-	cc "github.com/lengzhao/vm/cap/compiler"
 	"go/ast"
 	"go/parser"
 	"go/printer"
@@ -12,6 +10,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	cc "github.com/lengzhao/vm/cap/compiler"
+	"github.com/lengzhao/vm/gosource"
 
 	"github.com/lengzhao/GoChainKit/contract/asset"
 	"github.com/lengzhao/GoChainKit/contract/crosschain"
@@ -52,7 +53,7 @@ func link(source string) (string, error) {
 }
 
 func checkState(f *ast.File) error {
-	if err := abi.CheckPackageState(f); err != nil {
+	if err := gosource.CheckPackageState(f); err != nil {
 		return &cc.SourceError{Code: cc.SourcePolicy, Cause: err}
 	}
 	return nil

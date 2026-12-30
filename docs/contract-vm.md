@@ -14,7 +14,7 @@
 
 | 组件 | 版本 | 说明 |
 | --- | --- | --- |
-| github.com/lengzhao/vm | v0.3.0 | go.mod 固定正式版本，无 `replace ../vm` |
+| github.com/lengzhao/vm | v0.4.0 | go.mod 固定正式版本，无 `replace ../vm` |
 | github.com/lengzhao/pluginkit | v0.2.1 | VM 与 GoChainKit 使用相同版本 |
 | github.com/tetratelabs/wazero | v1.12.0 | 由 vm 引入 |
 
@@ -22,12 +22,12 @@
 
 `Open` 只装配 vm 的执行图：
 
-- `policy/go` + `policy/artifact`：强制确定性源码策略，产物目标为 wasip1/wasm
+- `policy/artifact` 校验允许的策略 ID、确定性保证及 wasip1/wasm 目标
 - `gas/meters` + `execution.NewKernel`：开启 Gas 计量，单次调用不超过 `maxGas`
 - `runner/wazero`：进程内 Wasm 执行，不提供文件系统、网络、时钟或随机源
 - `contract/vm/code`：本包实现的合约读取器，从当前调用的 Journal 读代码和部署记录
 
-[contract/vmpreset](../contract/vmpreset/preset.go) 复用 VM 的 `CompilerConfig` 和 `PolicyPlugins`，编译和执行各自生成独立的策略配置。宿主负责注册实现。编译端通过 PluginKit 的 `WithRoot` 管理单次编译，返回前完成清理。执行端通过 `BuildInto` 装配类型化服务，VM 图按依赖逆序停止实例。跨链包装器只借用内部 Runner，多层包装也只由图释放一次。
+[contract/vmpreset](../contract/vmpreset/preset.go) 复用 VM 的 `CompilerConfig` 和 `ExecutionConfig`，两端共用目标和确定性要求。只有编译端装配 `policy/go`。源码链接和预览使用 `gosource`，ABI v3 数据使用 `cap/abi`。升级后请重新构建合约产物。宿主负责注册实现。编译端通过 PluginKit 的 `WithRoot` 管理单次编译，返回前完成清理。执行端通过 `BuildInto` 装配类型化服务，VM 图按依赖逆序停止实例。跨链包装器只借用内部 Runner，多层包装也只由图释放一次。
 
 节点程序（`cmd/gochainkit`）已 import 本包，`contract/vm` 插件名可直接在配置里使用：
 

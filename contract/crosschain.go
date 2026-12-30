@@ -12,12 +12,12 @@ import (
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"
+	"github.com/lengzhao/vm/callcontext"
 	capartifact "github.com/lengzhao/vm/cap/artifact"
 	capcall "github.com/lengzhao/vm/cap/call"
 	caphost "github.com/lengzhao/vm/cap/host"
 	capprotocol "github.com/lengzhao/vm/cap/protocol"
 	caprunner "github.com/lengzhao/vm/cap/runner"
-	"github.com/lengzhao/vm/plugins/callcontext"
 )
 
 // Cross-chain extension
@@ -130,7 +130,7 @@ func (r *runner) Run(ctx context.Context, a *capartifact.Artifact, req caprunner
 func viewMethod(a *capartifact.Artifact, name string) bool {
 	for _, fn := range a.ABI.Functions {
 		if fn.Name == name {
-			return fn.View != nil && *fn.View
+			return fn.View
 		}
 	}
 	return false

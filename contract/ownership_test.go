@@ -17,7 +17,7 @@ type ownedRunner struct{ stops int }
 func (*ownedRunner) Run(context.Context, *artifact.Artifact, runner.CallRequest) (*runner.CallResult, error) {
 	panic("unused")
 }
-func (r *ownedRunner) Stop(context.Context) error { r.stops++; return nil }
+func (r *ownedRunner) Close(context.Context) error { r.stops++; return nil }
 
 func init() {
 	pluginkit.Register("test/owned-runner", func() (*ownedRunner, error) { return &ownedRunner{}, nil })

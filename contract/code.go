@@ -16,11 +16,11 @@ import (
 	"github.com/lengzhao/GoChainKit/contract/artifact"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/pluginkit"
+	integrity "github.com/lengzhao/vm/artifact"
 	capartifact "github.com/lengzhao/vm/cap/artifact"
 	vmcontract "github.com/lengzhao/vm/cap/contract"
 	capdeployment "github.com/lengzhao/vm/cap/deployment"
 	capprotocol "github.com/lengzhao/vm/cap/protocol"
-	integrity "github.com/lengzhao/vm/plugins/artifact"
 	"github.com/lengzhao/vm/plugins/deployment"
 )
 

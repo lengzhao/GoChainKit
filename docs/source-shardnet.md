@@ -1,6 +1,6 @@
 # Source v1 shardnet
 
-This checkout uses VM v0.3.0 from go.mod. Run from the repository root.
+This checkout uses VM v0.4.0 from go.mod. Run from the repository root.
 Use Go 1.27.3 and a local Docker daemon with the same architecture.
 Set SHARDNET_DIR to a fresh directory for each new publication drill.
 Use only local development keys.

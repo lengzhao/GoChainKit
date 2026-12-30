@@ -27,7 +27,6 @@ import (
 	_ "github.com/lengzhao/vm/plugins/gas"
 	_ "github.com/lengzhao/vm/plugins/policy"
 	_ "github.com/lengzhao/vm/plugins/runner/wazero"
-	_ "github.com/lengzhao/vm/plugins/security"
 
 	"github.com/lengzhao/GoChainKit/cap/capability"
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
@@ -71,7 +70,7 @@ type Runtime struct {
 	maxGas       uint64
 	maxDepth     int
 	identity     capcontract.RuntimeID
-	vm           *assembly.Runtime
+	vm           *assembly.Lifecycle
 }
 
 var _ capcontract.Engine = (*Runtime)(nil)
@@ -85,8 +84,6 @@ type Deps struct {
 }
 
 type services struct {
-	Security  cappolicy.SecurityReviewer   `json:"security"`
-	Policy    cappolicy.SourcePolicy       `json:"policy"`
 	Wasm      caprunner.Runner             `json:"wasm"`
 	Binding   vmcontract.ContractValidator `json:"binding"`
 	Runner    caprunner.Runner             `json:"runner"`

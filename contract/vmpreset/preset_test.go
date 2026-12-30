@@ -1,9 +1,10 @@
 package vmpreset_test
 
 import (
-	"reflect"
 	"testing"
 	"time"
+
+	"github.com/lengzhao/vm/cap/policy"
 
 	"github.com/lengzhao/GoChainKit/contract/vmpreset"
 )
@@ -11,17 +12,17 @@ import (
 func TestIndependentPolicies(t *testing.T) {
 	c := vmpreset.Compiler("build").Plugins
 	e := vmpreset.Execution(time.Second, 128, "compiler")
-	for _, role := range []string{"security", "policy"} {
-		if c[role] == nil || !reflect.DeepEqual(c[role], e[role]) {
-			t.Fatalf("different %s", role)
-		}
+	if c["policy"] == nil || e["policy"] != nil || e["security"] != nil {
+		t.Fatal("source policy boundary")
 	}
 	settings := func(p map[string]any, k string) map[string]any {
 		return p[k].(map[string]any)["config"].(map[string]any)
 	}
-	settings(c, "policy")["deterministic"] = false
-	if settings(e, "policy")["deterministic"] != true || settings(e, "policy")["enableSecurity"] != true {
-		t.Fatal("execution policy changed")
+	if settings(c, "policy")["deterministic"] != true || settings(c, "policy")["enableSecurity"] != true {
+		t.Fatal("compiler policy")
+	}
+	if ids := settings(e, "validator")["acceptedPolicies"].([]string); len(ids) != 1 || ids[0] != policy.DeterministicID {
+		t.Fatal("missing policy")
 	}
 	if c["wasm"] != nil || c["validator"] != nil || e["compiler"] != nil || e["builder"] != nil || e["frontend"] != nil {
 		t.Fatal("mixed host roles")

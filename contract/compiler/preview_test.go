@@ -2,11 +2,12 @@ package compiler
 
 import (
 	"crypto/sha256"
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/vm/abi"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
+	"github.com/lengzhao/vm/cap/abi"
 )
 
 func TestPreviewV05(t *testing.T) {

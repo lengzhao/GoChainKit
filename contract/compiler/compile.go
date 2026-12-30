@@ -13,14 +13,13 @@ import (
 	"github.com/lengzhao/GoChainKit/contract/vmpreset"
 	"github.com/lengzhao/pluginkit/build"
 	capcompiler "github.com/lengzhao/vm/cap/compiler"
-	_ "github.com/lengzhao/vm/plugins/abi"
-	integrity "github.com/lengzhao/vm/plugins/artifact"
+
+	integrity "github.com/lengzhao/vm/artifact"
 	_ "github.com/lengzhao/vm/plugins/builder"
 	_ "github.com/lengzhao/vm/plugins/compiler"
 	_ "github.com/lengzhao/vm/plugins/frontend/golang"
 	_ "github.com/lengzhao/vm/plugins/gas"
-	_ "github.com/lengzhao/vm/plugins/policy"
-	_ "github.com/lengzhao/vm/plugins/security"
+	_ "github.com/lengzhao/vm/plugins/gopolicy"
 )
 
 // Compile is off-chain tooling: it turns Go contract source into a portable

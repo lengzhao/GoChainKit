@@ -8,9 +8,11 @@ import (
 	"fmt"
 	"unicode/utf8"
 
+	"github.com/lengzhao/vm/gosource"
+
 	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/vm/abi"
+	"github.com/lengzhao/vm/cap/abi"
 )
 
 type Preview struct {
@@ -36,7 +38,7 @@ func PreviewSource(src []byte) (Preview, error) {
 	if err != nil {
 		return Preview{}, err
 	}
-	a, err := abi.ExtractCallableABI([]byte(linked))
+	a, err := gosource.ExtractCallableABI([]byte(linked))
 	if err != nil {
 		return Preview{}, err
 	}

@@ -5,32 +5,27 @@ package vmpreset
 import (
 	"time"
 
+	"github.com/lengzhao/vm/cap/builder"
+
 	"github.com/lengzhao/vm/assembly"
 )
 
 func options() assembly.Options {
-	return assembly.Options{RequireDeterminism: true, EnableSecurityChecks: true}
+	return assembly.Options{Target: builder.Target{OS: "wasip1", Arch: "wasm"}, RequireDeterminism: true, EnableSecurityChecks: true}
 }
 
 // Compiler retains the VM frontend and builder, targeting deterministic WASI.
 func Compiler(dir string) assembly.Config {
 	o := options()
 	o.ContractStorageDir = dir
-	cfg := assembly.CompilerConfig(o)
-	cfg.Plugins["compiler"].(map[string]any)["use"] = "compiler/wasip1"
-	return cfg
+	return assembly.CompilerConfig(o)
 }
 
 // Execution provides the VM services used by the chain's journal-backed kernel.
 // The host adds its own binding, runner wrapper and typed bindings.
 func Execution(timeout time.Duration, memoryMB int, engine string) map[string]any {
-	p := assembly.PolicyPlugins(options())
-	p["meters"] = map[string]any{"use": "gas/meters"}
-	p["validator"] = map[string]any{
-		"use":    "policy/artifact",
-		"config": map[string]any{"targetOS": "wasip1", "targetArch": "wasm", "requireDeterminism": true},
-		"deps":   map[string]any{"policy": "policy"},
-	}
+	graph := assembly.ExecutionConfig(options()).Plugins
+	p := map[string]any{"meters": graph["meters"], "validator": graph["validator"]}
 	p["wasm"] = map[string]any{
 		"use":    "runner/wazero",
 		"config": map[string]any{"timeout": timeout.String(), "memoryMB": memoryMB, "engine": engine},

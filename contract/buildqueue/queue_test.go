@@ -3,13 +3,14 @@ package buildqueue
 import (
 	"context"
 	"errors"
-	"github.com/lengzhao/GoChainKit/contract/compiler"
-	"github.com/lengzhao/vm/abi"
-	cc "github.com/lengzhao/vm/cap/compiler"
 	"os"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/contract/compiler"
+	"github.com/lengzhao/vm/cap/abi"
+	cc "github.com/lengzhao/vm/cap/compiler"
 )
 
 type build func(context.Context, Profile, string) ([]byte, error)

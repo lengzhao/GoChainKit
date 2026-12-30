@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/vm/abi"
+	"github.com/lengzhao/vm/cap/abi"
 )
 
 func TestOfflineABI(t *testing.T) {
