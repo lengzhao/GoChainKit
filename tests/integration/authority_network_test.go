@@ -192,9 +192,19 @@ func startAuthority(t *testing.T, path string, producer int, clock func() time.T
 	if sl, ok := signing.(*poa.Sealer); ok {
 		out.sealer = sl
 	}
-	go func() { out.err = runner.Run(run); close(out.done) }()
+	// The listener can already have an address while the recovery gate
+	// still serves 503. Wait for the runner's post-recovery notification.
+	readyRunner, ok := runner.(interface {
+		RunReady(context.Context, func(bool)) error
+	})
+	if !ok {
+		cancel()
+		t.Fatal("authority runner lacks startup notification")
+	}
+	var ready atomic.Bool
+	go func() { out.err = readyRunner.RunReady(run, ready.Store); close(out.done) }()
 	t.Cleanup(func() { out.stop(t) })
-	authorityWait(t, []*authorityNode{out}, func() bool { return len(n.Addresses()) > 0 && len(http.Addresses()) > 0 })
+	authorityWait(t, []*authorityNode{out}, func() bool { return ready.Load() && len(n.Addresses()) > 0 && len(http.Addresses()) > 0 })
 	return out
 }
 
