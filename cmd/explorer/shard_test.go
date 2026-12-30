@@ -34,6 +34,11 @@ func TestExplorerShardIsolation(t *testing.T) {
 		}
 		for _, n := range []uint64{1, 2} {
 			base := fmt.Sprintf("/v1/shards/%d/", n)
+			if r.URL.Path == base+"chain/finality/"+fmt.Sprint(n) {
+				w.Header().Set("X-Shard", fmt.Sprint(n))
+				fmt.Fprintf(w, `{"shard":%d,"height":"%d","block":"%s","checkpointHeight":"%d","checkpoint":"%s","final":true}`, n, n, id, n, id)
+				return
+			}
 			if r.URL.Path == base+"blocks/"+id || r.URL.Path == base+"chain/head" {
 				raw, err := wirecodec.Marshal(struct {
 					Header       composed.ShardHeader
@@ -68,7 +73,7 @@ func TestExplorerShardIsolation(t *testing.T) {
 
 		w := httptest.NewRecorder()
 		app.serve(w, httptest.NewRequest("GET", "/block/"+id+"?shard="+n, nil))
-		for _, want := range []string{"分片 " + n + " · 高度", "/block/" + id + "?shard=" + n, "#" + n + "</a>", `name="shard" value="` + n + `"`, "/contracts?shard=" + n, "切换到分片"} {
+		for _, want := range []string{"分片 " + n + " · 高度", "/block/" + id + "?shard=" + n, "#" + n + "</a>", `name="shard" value="` + n + `"`, "/contracts?shard=" + n, "切换到分片", "已终局（检查点 #" + n + "）"} {
 			if !strings.Contains(w.Body.String(), want) {
 				t.Fatalf("missing %q (%d)", want, w.Code)
 			}

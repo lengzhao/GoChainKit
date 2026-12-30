@@ -20,18 +20,19 @@ const (
 // answered from. Block and At differ: a hop can be processed in block B and
 // read at a later head H, and a reorg can replace B while H moves on.
 type TransferHop struct {
-	Shard      uint64 `json:"shard"`
-	Slot       uint64 `json:"slot,string"`
-	Verified   bool   `json:"verified"`
-	Found      bool   `json:"found"`
-	Role       string `json:"role,omitempty"`
-	ActualSlot uint64 `json:"actualSlot,string,omitempty"`
-	Height     uint64 `json:"height,string,omitempty"`
-	Block      string `json:"block,omitempty"`
-	Final      bool   `json:"final"`
-	At         string `json:"at,omitempty"`
-	Conflict   string `json:"conflict,omitempty"`
-	Error      string `json:"error,omitempty"`
+	Finality   *Finality `json:"finality,omitempty"`
+	Shard      uint64    `json:"shard"`
+	Slot       uint64    `json:"slot,string"`
+	Verified   bool      `json:"verified"`
+	Found      bool      `json:"found"`
+	Role       string    `json:"role,omitempty"`
+	ActualSlot uint64    `json:"actualSlot,string,omitempty"`
+	Height     uint64    `json:"height,string,omitempty"`
+	Block      string    `json:"block,omitempty"`
+	Final      bool      `json:"final"`
+	At         string    `json:"at,omitempty"`
+	Conflict   string    `json:"conflict,omitempty"`
+	Error      string    `json:"error,omitempty"`
 }
 
 // TransferStatus is the gateway's view of one cross-shard transfer.

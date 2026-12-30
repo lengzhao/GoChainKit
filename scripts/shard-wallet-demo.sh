@@ -16,8 +16,8 @@
 #      credit: no relay, claim or second signature; only the source chain
 #      charges and advances its nonce; the destination balance grows by the
 #      full amount; the gateway verifies the source block reference);
-#      chain 2 stopped after the 1 -> 2 transfer is final: incomplete with
-#      a destination read error, never a revocation; back: the same final
+#      chain 2 stopped after the 1 -> 2 transfer reaches its expected stage: incomplete with
+#      a destination read error, never a revocation; back: the same
 #      blocks and balances (READ_FAILURE=0 skips, also with QUICK=1);
 #   6. Go contract: compile, deploy the same package on chains 1 and 2: one
 #      code address (= the wallet's), independent state per chain, fee = gas
@@ -55,6 +55,16 @@ NETDIR="$DIR/net"
 # Both initial shards have activation slot zero. Derive K from the same
 # parameters used for init, independently of the gateway's response.
 SLOT_SECONDS=2
+# PoA has no installed decision. Keep the lightweight demo at arrival.
+# BATCHBFT=1 explicitly selects the larger network and requires finality.
+EXPECTED_STAGE=arrived
+profile_args=()
+if [ "${BATCHBFT:-0}" = 1 ]; then
+ EXPECTED_STAGE=final
+ VALIDATORS=${VALIDATORS:-21}
+ DELAY_SECONDS=${DELAY_SECONDS:-120}
+ profile_args=(--profile account-batchbft --election default:21:1:1)
+fi
 DELAY_SECONDS=${DELAY_SECONDS:-4}
 if ! [[ "$DELAY_SECONDS" =~ ^[0-9]+$ ]]; then echo "invalid DELAY_SECONDS" >&2; exit 1; fi
 DELAY_SECONDS=$((10#$DELAY_SECONDS))
@@ -88,7 +98,7 @@ echo "== build"
 (cd "$ROOT" && go build -o "$BIN/" ./cmd/gochainkit ./cmd/gochainkit-shard ./cmd/gochainkit-wallet)
 
 echo "== network: $SHARDS shards × $VALIDATORS members, contracts on, neighbor delay ${DELAY_SECONDS:-4}s"
-"$NET" init --shards "$SHARDS" --validators "$VALIDATORS" --accounts 2 --balance 100coin --contracts --genesis-delay 6s \
+"$NET" init ${profile_args[@]+"${profile_args[@]}"} --shards "$SHARDS" --validators "$VALIDATORS" --accounts 2 --balance 100coin --contracts --genesis-delay 6s \
 	--slot-seconds "$SLOT_SECONDS" --delay-seconds "$DELAY_SECONDS" --fee 1:1 --fee 2:2 \
 	--p2p-port "${P2P_PORT:-19600}" --api-port "${API_PORT:-18600}"
 "$NET" start
@@ -185,6 +195,7 @@ cross_transfer() {
 	python3 -c 'import json,sys; json.dump(json.load(sys.stdin)["transfer"],sys.stdout)' <<<"$OUT" >"$R/track-$src-arrival.json"
 	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-$src-arrival.json" "$src" "$tx" arrival "$R/transfer-$src-evidence.json" >/dev/null || die "$src->$dst tracking history"
 	if [ "$(field "$OUT" transfer.stage)" = final ]; then
+		[ "$EXPECTED_STAGE" = final ] || die "PoA reported a final transfer"
 		cp "$R/transfer-$src-arrival.json" "$R/transfer-$src-evidence.json.final"
 	fi
 	bal
@@ -243,29 +254,22 @@ verify_transfers() {
 members_of() { python3 -c 'import json,sys
 print(" ".join(n["member"] for s in json.load(open(sys.argv[1]))["shards"] if s["id"]==int(sys.argv[2]) for n in s["nodes"]))' "$NETDIR/network.json" "$1"; }
 
-# read_failure_check: once the 1 -> 2 transfer is final, stop every member of
-# chain 2. The gateway must answer incomplete with a read error on the
-# destination hop only, the source hop still verified and final in its
-# block (shard-demo-check.py unreadable); the wallet must show incomplete,
-# never a revocation. An answer that still proves the same final credit only
-# means the stop has not taken effect yet; anything else (unknown, pending,
-# conflict, another block, a credit, finality lost) fails at once. Once chain
-# 2 is back, the transfer must prove the same processing blocks and finality
-# again, a fresh wallet read must be final without revocation or re-credit,
-# and no balance may change (no second credit).
+# Require the same processing blocks and expected stage after recovery.
 read_failure_check() {
+	local final_flag=
+	[ "$EXPECTED_STAGE" != final ] || final_flag=--final
 	local tx=${transfer_ids[1]} amount=${transfer_amounts[1]} ev="$R/transfer-1-evidence.json" down="$R/transfer-1-unreadable" bals ok=
-	verify_view "v1/transfers/1/$tx" "$R/transfer-1-before-outage.json" "$ev" final transfer 1 "$tx" 2 "$amount"
+	verify_view "v1/transfers/1/$tx" "$R/transfer-1-before-outage.json" "$ev" "$EXPECTED_STAGE" transfer 1 "$tx" 2 "$amount"
 	bal; bals=$(accounts "$OUT")
 	"$NET" stop $(members_of 2) >/dev/null
 	for _ in $(seq 60); do
 		if curl -fsS "$GATEWAY/v1/transfers/1/$tx" >"$down.json" 2>/dev/null; then
-			if python3 "$ROOT/scripts/shard-demo-check.py" unreadable "$down.json" "$ev" --final >"$down-evidence.json" 2>"$down.err"; then
+			if python3 "$ROOT/scripts/shard-demo-check.py" unreadable "$down.json" "$ev" $final_flag >"$down-evidence.json" 2>"$down.err"; then
 				ok=1
 				break
 			fi
-			python3 "$ROOT/scripts/shard-demo-check.py" transfer "$down.json" 1 "$tx" 2 "$amount" --final 2>/dev/null | cmp -s - "$ev" ||
-				die "chain 2 down: neither a read failure nor the same final credit: $(cat "$down.err") ($down.json)"
+			python3 "$ROOT/scripts/shard-demo-check.py" transfer "$down.json" 1 "$tx" 2 "$amount" $final_flag 2>/dev/null | cmp -s - "$ev" ||
+				die "chain 2 down: neither a read failure nor the same credit: $(cat "$down.err") ($down.json)"
 		fi
 		sleep 1
 	done
@@ -275,14 +279,14 @@ read_failure_check() {
 	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-1-unreadable.json" 1 "$tx" incomplete "$ev" >/dev/null ||
 		die "chain 2 down: wallet did not report a plain incomplete"
 	"$NET" start $(members_of 2) >/dev/null
-	verify_view "v1/transfers/1/$tx" "$R/transfer-1-recovered.json" "$ev" final transfer 1 "$tx" 2 "$amount"
+	verify_view "v1/transfers/1/$tx" "$R/transfer-1-recovered.json" "$ev" "$EXPECTED_STAGE" transfer 1 "$tx" 2 "$amount"
 	wallet track --origin 1 --id "$tx" || die "chain 2 back: wallet track failed"
 	echo "$OUT" >"$R/track-1-recovered.json"
-	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-1-recovered.json" 1 "$tx" final "$ev" >/dev/null ||
-		die "chain 2 back: wallet read is not final (finality regressed)"
+	python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-1-recovered.json" 1 "$tx" "$EXPECTED_STAGE" "$ev" >/dev/null ||
+		die "chain 2 back: expected $EXPECTED_STAGE"
 	for _ in $(seq 60); do
 		if bal 2>/dev/null && [ "$(accounts "$OUT")" = "$bals" ]; then
-			pass "chain 2 down: incomplete with a destination read error, no revocation; back: same final blocks, same balances (no second credit)"
+			pass "chain 2 down: incomplete with a destination read error, no revocation; back: same processing blocks, same balances (no second credit)"
 			return 0
 		fi
 		sleep 1
@@ -290,28 +294,27 @@ read_failure_check() {
 	die "chain 2 back: balances changed or unavailable (second credit?)"
 }
 
-# restart_check: every transfer is final before the restart; after it the
-# same evidence becomes final again and a fresh wallet read of each is final
+# restart_check: every transfer reaches the expected stage before and after restart
 # without revocation or re-credit (no finality regression, no double credit).
 restart_check() {
 	local bals src
-	verify_transfers final
+	verify_transfers "$EXPECTED_STAGE"
 	bal; bals=$(accounts "$OUT")
 	kill "$gw" 2>/dev/null || true; wait "$gw" 2>/dev/null || true
 	"$NET" stop >/dev/null
 	"$NET" start >/dev/null
 	start_gateway
 	verify_transfers after-restart
-	verify_transfers final
+	verify_transfers "$EXPECTED_STAGE"
 	for src in "${!transfer_ids[@]}"; do
 		wallet track --origin "$src" --id "${transfer_ids[$src]}" || die "wallet track $src after restart"
 		echo "$OUT" >"$R/track-$src-after-restart.json"
-		python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-$src-after-restart.json" "$src" "${transfer_ids[$src]}" final "$R/transfer-$src-evidence.json" >/dev/null ||
-			die "transfer $src finality regressed after restart"
+		python3 "$ROOT/scripts/shard-demo-check.py" tracking "$R/track-$src-after-restart.json" "$src" "${transfer_ids[$src]}" "$EXPECTED_STAGE" "$R/transfer-$src-evidence.json" >/dev/null ||
+			die "transfer $src lost $EXPECTED_STAGE after restart"
 	done
 	for _ in $(seq 60); do
 		if bal 2>/dev/null && [ "$(accounts "$OUT")" = "$bals" ]; then
-			pass "restart preserved both transfer views and balances, still final"
+			pass "restart preserved both transfer views and balances, still $EXPECTED_STAGE"
 			return 0
 		fi
 		sleep 1
@@ -337,8 +340,8 @@ if [ "${QUICK:-0}" = 1 ]; then
 	cross_transfer 1 2 18446744073709551616 1
 	if [ "${READ_FAILURE:-1}" = 1 ]; then read_failure_check; fi
 	if [ "${RESTART:-1}" = 1 ]; then restart_check; fi
-	verify_transfers final
-	pass "forward transfer finalized in the original processing blocks"
+	verify_transfers "$EXPECTED_STAGE"
+	pass "forward transfer verified ($EXPECTED_STAGE) in the original processing blocks"
 	echo "$OUT" >"$R/balances.json"
 	echo "Quick demo complete. Final balances: $R/balances.json"
 	exit 0
@@ -403,8 +406,8 @@ cross_transfer 1 2 18446744073709551616 1
 if [ "${READ_FAILURE:-1}" = 1 ]; then read_failure_check; fi
 cross_transfer 2 1 20 2
 if [ "${RESTART:-1}" = 1 ]; then restart_check; fi
-verify_transfers final
-pass "both directions finalized in the original processing blocks"
+verify_transfers "$EXPECTED_STAGE"
+pass "both directions verified ($EXPECTED_STAGE) in the original processing blocks"
 
 echo; echo "== 6. the same contract on two chains: one code address, separate state"
 wallet compile --source "$ROOT/examples/contracts/counter.contract" --out "$DIR/counter.pkg"
@@ -494,13 +497,13 @@ wallet call --shard 2 --key "$A" --contract "$PP" --function Pongs --gas 2000000
 wallet call --shard 2 --key "$A" --contract "$PP" --function Pong --arg int64:1 --gas 2000000 --wait --timeout 5m
 [ "$(field "$OUT" receipt.status)" = revert ] || die "a user called the cross-chain entry point"
 pass "failing target call recorded as failed without state change; users cannot call Pong directly"
-verify_view "v1/messages/1/$ping/0" "$R/ping-final.json" "$R/message-$ping-0-evidence.json" final message 1 "$ping" 0 2 "contract_$PP" success
-verify_view "v1/messages/1/$bad/0" "$R/pong-failed-final.json" "$R/message-$bad-0-evidence.json" final message 1 "$bad" 0 2 "contract_$PP" failed
-pass "successful and failed calls finalized in their original processing blocks"
+verify_view "v1/messages/1/$ping/0" "$R/ping-$EXPECTED_STAGE.json" "$R/message-$ping-0-evidence.json" "$EXPECTED_STAGE" message 1 "$ping" 0 2 "contract_$PP" success
+verify_view "v1/messages/1/$bad/0" "$R/pong-failed-$EXPECTED_STAGE.json" "$R/message-$bad-0-evidence.json" "$EXPECTED_STAGE" message 1 "$bad" 0 2 "contract_$PP" failed
+pass "successful and failed calls verified ($EXPECTED_STAGE) in their original processing blocks"
 
 if [ "${FULL_CHECK:-0}" = 1 ]; then
 	python3 "$ROOT/scripts/shardnet-convergence.py" "$NETDIR/network.json" | tee "$R/convergence.txt"
-	pass "all full replicas advanced finality and agreed on a new finalized block per shard"
+	pass "all full replicas agreed on a new checkpoint per shard"
 fi
 
 printf '{"shards":%s,"validators":%s,"steps":[%s]}\n' "$SHARDS" "$VALIDATORS" "$(IFS=,; echo "${steps[*]}")" >"$R/wallet-demo.json"

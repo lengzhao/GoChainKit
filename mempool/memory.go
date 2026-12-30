@@ -77,6 +77,7 @@ type entry struct {
 	sender   string
 	gap      uint64    // missing predecessors at head (Admission.Gap)
 	since    time.Time // when the entry last became deferred
+	order    uint64    // stable arrival order across rechecks
 	checked  uint64    // classification sequence; lower was checked earlier
 }
 
@@ -85,6 +86,7 @@ func (e entry) metadata() policy.Entry {
 }
 
 type pool struct {
+	journal             *journal
 	policy              policy.Policy
 	mu                  sync.Mutex
 	maintain            sync.Mutex // serializes rechecks; always acquired before mu
@@ -105,6 +107,13 @@ type pool struct {
 }
 
 func NewMemory(cfg MemoryConfig, deps Deps) (core.Mempool, error) {
+	p, err := newPool(cfg, deps)
+	if err != nil {
+		return nil, err
+	}
+	return p, nil
+}
+func newPool(cfg MemoryConfig, deps Deps) (*pool, error) {
 	admissionConfigured := deps.Ledger != nil || cfg.MaxDeferred != 0 || cfg.DeferredTTL != "" || cfg.MaxPerSender != 0 || cfg.NonceWindow != 0 || cfg.RecheckBudget != 0
 	if capability.IsNil(deps.Protocol) || cfg.MaxTransactions <= 0 || cfg.MaxBytes <= 0 {
 		return nil, fmt.Errorf("mempool/memory: protocol and positive limits required")
@@ -221,6 +230,10 @@ func (p *pool) add(ctx context.Context, t core.Transaction) error {
 	// Each transaction reaches a member from up to every peer; a pooled ID
 	// was fully checked on entry, so repeats skip validation and refresh.
 	p.mu.Lock()
+	if err := p.journal.status(); err != nil {
+		p.mu.Unlock()
+		return err
+	}
 	known := p.ids[t.ID()]
 	p.mu.Unlock()
 	if known {
@@ -246,6 +259,10 @@ func (p *pool) add(ctx context.Context, t core.Transaction) error {
 			return err
 		}
 		p.mu.Lock()
+		if err := p.journal.status(); err != nil {
+			p.mu.Unlock()
+			return err
+		}
 		known := p.ids[e.id]
 		p.mu.Unlock()
 		if known {
@@ -269,9 +286,21 @@ func (p *pool) add(ctx context.Context, t core.Transaction) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := p.journal.status(); err != nil {
+		return err
+	}
 	if p.ids[e.id] {
 		return nil
 	}
+	err = p.insert(e)
+	if writeErr := p.flush(ctx); writeErr != nil {
+		return writeErr
+	}
+	return err
+}
+
+// insert holds mu or runs on a private startup pool.
+func (p *pool) insert(e entry) error {
 	now := p.now()
 	p.expire(now)
 	if len(e.data) > p.cfg.MaxBytes || e.sender != "" && p.senders[e.sender] >= p.cfg.MaxPerSender {
@@ -289,11 +318,15 @@ func (p *pool) add(ctx context.Context, t core.Transaction) error {
 	if !fits(0, 0) && !p.evictUntil(fits) {
 		return core.ErrFull
 	}
-	if e.deferred {
+	if e.deferred && e.since.IsZero() {
 		e.since = now
 	}
 	p.seq++
 	e.checked = p.seq
+	e.order = p.seq
+	if p.journal != nil {
+		p.journal.record(e)
+	}
 	p.entries = append(p.entries, e)
 	p.ids[e.id] = true
 	p.bytes += len(e.data)
@@ -320,6 +353,9 @@ func (p *pool) filter(keep func(entry) bool) {
 		if keep(e) {
 			kept = append(kept, e)
 		} else {
+			if p.journal != nil {
+				p.journal.drop(e.id)
+			}
 			delete(p.ids, e.id)
 			p.bytes -= len(e.data)
 			p.account(e, -1)
@@ -406,7 +442,15 @@ func (p *pool) refresh(ctx context.Context) error {
 	}
 	var work []entry
 	p.mu.Lock()
+	if err := p.journal.status(); err != nil {
+		p.mu.Unlock()
+		return err
+	}
 	p.expire(p.now())
+	if err := p.flush(ctx); err != nil {
+		p.mu.Unlock()
+		return err
+	}
 	for _, e := range p.entries {
 		if e.head != head {
 			work = append(work, entry{id: e.id, data: e.data, tx: e.tx, checked: e.checked})
@@ -439,6 +483,9 @@ func (p *pool) refresh(ctx context.Context) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err := p.journal.status(); err != nil {
+		return err
+	}
 	now := p.now()
 	p.filter(func(e entry) bool {
 		r, ok := results[e.id]
@@ -451,19 +498,26 @@ func (p *pool) refresh(ctx context.Context) error {
 			continue
 		}
 		p.account(*e, -1)
-		if r.a.Deferred && !e.deferred {
-			e.since = now
+		changed := r.a.Deferred != e.deferred
+		if changed {
+			e.since = time.Time{}
+			if r.a.Deferred {
+				e.since = now
+			}
 		}
 		e.head, e.deferred, e.sender, e.gap = h.id, r.a.Deferred, r.a.Sender, r.a.Gap
 		p.seq++
 		e.checked = p.seq
 		p.account(*e, 1)
+		if changed && p.journal != nil {
+			p.journal.record(*e)
+		}
 	}
 	// Entries that turned deferred still respect the deferred bound.
 	if excess := p.deferred - p.cfg.MaxDeferred; excess > 0 {
 		p.evictUntil(func(n, _ int) bool { return n >= excess })
 	}
-	return nil
+	return p.flush(ctx)
 }
 
 // Candidates lists every entry in an order that executes: entries executable
@@ -488,6 +542,9 @@ func (p *pool) Executable(ctx context.Context) ([]core.Transaction, error) {
 func (p *pool) Stats() core.MempoolStats {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.journal.status() != nil {
+		return core.MempoolStats{}
+	}
 	return core.MempoolStats{Transactions: len(p.entries), Deferred: p.deferred, Bytes: p.bytes}
 }
 
@@ -518,6 +575,9 @@ func (p *pool) list(ctx context.Context, executable bool) ([]core.Transaction, e
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if err := p.journal.status(); err != nil {
+		return nil, err
+	}
 	ready := p.chains(head)
 	var current, rest []entry
 	for _, e := range p.entries {
@@ -593,12 +653,15 @@ func (p *pool) Remove(ctx context.Context, ids []core.ID) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if err := p.journal.status(); err != nil {
+		return err
+	}
 	remove := make(map[core.ID]bool, len(ids))
 	for _, id := range ids {
 		remove[id] = true
 	}
 	p.filter(func(e entry) bool { return !remove[e.id] })
-	return nil
+	return p.flush(ctx)
 }
 
 var (

@@ -298,7 +298,8 @@ func (a Assembly) NewProfile() *shard.Profile {
 			Backend:          "storage/backend/bolt",
 			Metrics:          "api/metrics",
 			Ledger:           "storage/kv",
-			Pool:             "mempool/memory",
+			Pool:             "mempool/persistent",
+			PoolBackend:      "storage/backend/bolt",
 			Executor:         "protocol/composed/executor",
 			Selector:         "builder/selector/fifo",
 			Builder:          "builder/basic",
@@ -317,6 +318,7 @@ func (a Assembly) NewProfile() *shard.Profile {
 			NeighborVerifier: "protocol/composed/poa/neighbor-verifier",
 			Neighbors:        "replication/neighbor",
 			Height:           "api/height",
+			HeightAPI:        "api/http/height",
 			NeighborAPI:      "replication/neighbor/server",
 		},
 	}

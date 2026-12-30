@@ -151,7 +151,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	out, err := client.Submit(ctx, signed.ID, signed.Data)
+	out, err := client.SubmitWithLookup(ctx, signed.ID, signed.Data)
 	if err != nil {
 		return err
 	}

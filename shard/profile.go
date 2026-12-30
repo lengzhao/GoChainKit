@@ -76,6 +76,7 @@ type NodePlugins struct {
 	Metrics          string
 	Ledger           string
 	Pool             string
+	PoolBackend      string // Optional dedicated backend for a lifecycle-managed pool.
 	Executor         string
 	Selector         string
 	Builder          string
@@ -94,6 +95,7 @@ type NodePlugins struct {
 	NeighborVerifier string
 	Neighbors        string
 	Height           string
+	HeightAPI        string
 	NeighborAPI      string
 }
 

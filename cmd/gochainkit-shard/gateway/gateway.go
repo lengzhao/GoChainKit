@@ -27,7 +27,6 @@ import (
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
-	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	"github.com/lengzhao/GoChainKit/shard"
 )
 
@@ -56,11 +55,10 @@ type routes struct {
 func (g *Gateway) view() *routes { return g.routes.Load() }
 
 type upstream struct {
-	confirmations *poa.Confirmations
-	dynamic       bool
-	id            uint64
-	nodes         []string
-	next          atomic.Uint32 // member to try first
+	dynamic bool
+	id      uint64
+	nodes   []string
+	next    atomic.Uint32 // member to try first
 }
 
 // maxGatewayBody fits a base64 deploy transaction of
@@ -77,7 +75,7 @@ func NewGateway(mf *shard.Manifest, endpoints [][]string, c *http.Client) (*Gate
 		if len(nodes) == 0 {
 			return nil, fmt.Errorf("shard %d has no endpoints", id)
 		}
-		u := &upstream{id: id, nodes: nodes, confirmations: new(poa.Confirmations)}
+		u := &upstream{id: id, nodes: nodes}
 		r.shards, r.by[id] = append(r.shards, u), u
 	}
 	g.routes.Store(r)
@@ -177,10 +175,10 @@ func (g *Gateway) Refresh(ctx context.Context) ([]uint64, error) {
 	for _, s := range mf.Shards {
 		u := cur.by[s.ID]
 		if u == nil {
-			u = &upstream{id: s.ID, nodes: serving[s.ID], dynamic: true, confirmations: new(poa.Confirmations)}
+			u = &upstream{id: s.ID, nodes: serving[s.ID], dynamic: true}
 			added = append(added, s.ID)
 		} else if _, reported := adopted[s.ID]; (reported || len(errs) == 0) && u.dynamic && !slices.Equal(u.nodes, serving[s.ID]) {
-			u = &upstream{id: s.ID, nodes: serving[s.ID], dynamic: true, confirmations: u.confirmations}
+			u = &upstream{id: s.ID, nodes: serving[s.ID], dynamic: true}
 			changed = true
 		}
 		next.shards, next.by[s.ID] = append(next.shards, u), u
@@ -234,6 +232,7 @@ func (g *Gateway) Handler() http.Handler {
 	handle("GET /v1/messages/{origin}/{tx}/{seq}", (*routes).message)
 	handle("GET /v1/shards", (*routes).list)
 	handle("POST /v1/shards/{id}/contracts/query", (*routes).contractQuery)
+	handle("GET /v1/shards/{id}/chain/finality/{height}", (*routes).finality)
 	handle("GET /v1/shards/{id}/{path...}", (*routes).perShard)
 	handle("GET /v1/accounts/{address}", (*routes).account)
 	handle("GET /v1/fees", (*routes).fees)

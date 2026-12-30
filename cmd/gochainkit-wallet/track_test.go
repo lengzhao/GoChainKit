@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +28,13 @@ func view(status string, final bool, at string, blocks ...string) gateway.Transf
 		h := gateway.TransferHop{Shard: shard, Slot: uint64(100 + 30*i), At: at}
 		if i < len(blocks) {
 			h.Verified, h.Found, h.Role, h.Block, h.ActualSlot, h.Final = true, true, roles[i], blocks[i], h.Slot, final
+		}
+		if h.Block != "" {
+			h.Block = fmt.Sprintf("%064x", h.Block)
+			h.Height = h.Slot
+			if final {
+				h.Finality = &gateway.Finality{Shard: h.Shard, Height: h.Height, Block: h.Block, CheckpointHeight: h.Height, Checkpoint: h.Block, Final: true}
+			}
 		}
 		v.Hops = append(v.Hops, h)
 	}
@@ -104,7 +112,7 @@ func TestTrackCommand(t *testing.T) {
 		t.Fatal(out, err)
 	}
 	want := "included,arrived,included!revoked!arrivalRevoked,arrived!recredited,final"
-	if !tr.Reached || tr.Stage != "final" || strings.Join(summary(&tr), ",") != want || tr.Status.Hops[1].Block != "C2" || tr.Status.Hops[1].At != "h5" {
+	if !tr.Reached || tr.Stage != "final" || strings.Join(summary(&tr), ",") != want || tr.Status.Hops[1].Block != fmt.Sprintf("%064x", "C2") || tr.Status.Hops[1].At != "h5" {
 		t.Fatalf("%s", out)
 	}
 	// Window ends before the stage: the last view, not reached, no error.
@@ -302,6 +310,13 @@ func adjacent(status string, final bool, hops int, blocks, errs, clashes [2]stri
 		if blocks[i] != "" {
 			h.Verified, h.Found, h.Role, h.Block, h.Final = true, true, roles[i], blocks[i], final
 		}
+		if h.Block != "" {
+			h.Block = fmt.Sprintf("%064x", h.Block)
+			h.Height = h.Slot
+			if final {
+				h.Finality = &gateway.Finality{Shard: h.Shard, Height: h.Height, Block: h.Block, CheckpointHeight: h.Height, Checkpoint: h.Block, Final: true}
+			}
+		}
 		v.Hops = append(v.Hops, h)
 	}
 	if status == gateway.TransferUnknown {
@@ -413,5 +428,23 @@ func TestTrackRejectsInconsistentAdjacentCredit(t *testing.T) {
 	v.Hops = v.Hops[:1]
 	if s := v.Stage(); s != gateway.TransferIncomplete {
 		t.Fatalf("one-hop credit: %s", s)
+	}
+}
+
+func TestFinalityCommand(t *testing.T) {
+	hash := strings.Repeat("ab", 32)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/shards/2/chain/finality/15" {
+			t.Error(r.URL)
+		}
+		w.Header().Set("X-Shard", "2")
+		json.NewEncoder(w).Encode(gateway.Finality{Shard: 2, Height: 15, Block: hash, CheckpointHeight: 15, Checkpoint: hash, Final: true})
+	}))
+	defer srv.Close()
+	var out bytes.Buffer
+	err := runAccount([]string{"finality", "--api", srv.URL, "--shard", "2", "--height", "15"}, &out, strings.NewReader(""))
+	var f gateway.Finality
+	if err != nil || json.Unmarshal(out.Bytes(), &f) != nil || !f.Final || !f.Matches(2, 15, hash) {
+		t.Fatal(err, out.String())
 	}
 }

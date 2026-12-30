@@ -49,3 +49,42 @@ func TestHeightHTTPRequiresAnchor(t *testing.T) {
 		}
 	}
 }
+
+type receiptIndex struct{ index }
+
+func (receiptIndex) ReceiptBlock(context.Context, core.ID) (core.ID, []core.Receipt, error) {
+	return "", []core.Receipt{{TransactionID: "one", Data: []byte{1}}, {TransactionID: "two", Data: []byte{2}}}, nil
+}
+
+func TestAnchoredReceiptOrderAndBinding(t *testing.T) {
+	p := testprotocol.New("height")
+	idx := index{p, core.NewLedgerIdentity()}
+	other := receiptIndex{index{p, core.NewLedgerIdentity()}}
+	if _, err := New(Config{}, Deps{Protocol: p, Index: idx, Receipts: other}); err != core.ErrLedgerMismatch {
+		t.Fatal(err)
+	}
+	srv, err := New(Config{}, Deps{Protocol: p, Index: idx, Receipts: receiptIndex{idx}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	for _, route := range srv.Routes() {
+		mux.Handle(route.Pattern, route.Handler)
+	}
+	for _, param := range []string{"", "&receipts=1"} {
+		out := httptest.NewRecorder()
+		mux.ServeHTTP(out, httptest.NewRequest("GET", "/v1/chain/heights/0?at=616e63686f72"+param, nil))
+		var v struct {
+			Receipts []struct {
+				ID   string
+				Data []byte
+			}
+		}
+		if out.Code != 200 || json.Unmarshal(out.Body.Bytes(), &v) != nil {
+			t.Fatal(out.Body.String())
+		}
+		if param == "" && v.Receipts != nil || param != "" && (len(v.Receipts) != 2 || v.Receipts[0].ID != "6f6e65" || v.Receipts[1].ID != "74776f") {
+			t.Fatal(v)
+		}
+	}
+}

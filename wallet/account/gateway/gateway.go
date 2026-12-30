@@ -65,7 +65,7 @@ func (g *Gateway) Account(ctx context.Context, s uint64, a assetcap.Address) (Ac
 }
 
 func (g *Gateway) Submit(ctx context.Context, s gck.Signed) (Admission, error) {
-	a, err := g.client().Submit(ctx, s.Submission())
+	a, err := g.client().SubmitWithLookup(ctx, s.Submission())
 	// WalletKit reports an already confirmed transaction as idempotent success.
 	if errors.Is(err, gateway.ErrDuplicate) {
 		err = nil

@@ -8,6 +8,7 @@ R=$(mktemp -d)
 # count only a run that reached the end.
 trap 'rc=$?; rm -rf "$R"; [ -n "${completed:-}" ] || { echo "FAIL negative tests aborted" >&2; rc=1; }; exit $rc' EXIT
 GATEWAY=mock
+EXPECTED_STAGE=final
 export DEMO_DELAY_SLOTS=2
 export DEMO_PLATFORM_ID=$(printf '11%.0s' {1..32})
 PP=pp

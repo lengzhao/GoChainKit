@@ -1,4 +1,4 @@
-{{define "header"}}<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+{{define "finality"}}{{if not .}}未知{{else if not .Checkpoint}}无终局记录{{else if .Final}}已终局（检查点 #{{.CheckpointHeight}}）{{else}}尚未终局（检查点 #{{.CheckpointHeight}}）{{end}}{{end}}{{define "header"}}<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{{.Title}} · BatchBFT 浏览器</title>
 <style>
 body{margin:auto;max-width:960px;padding:4vw;color:#132d38;background:#f6f7f2;font:15px/1.65 "PingFang SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
@@ -22,18 +22,19 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 {{if .Tx}}{{with .Tx}}<article><dl><dt>交易 ID</dt><dd>{{.ID}}</dd>
 <dt>签名类型</dt><dd>{{.Signature}}</dd><dt>发送方</dt><dd><a href="/address/{{.From}}?shard={{$.Shard}}">{{.From}}</a></dd>
 <dt>接收方</dt><dd>{{if .To}}<a href="/address/{{.To}}?shard={{$.Shard}}">{{.To}}</a>{{else}}未知{{end}}</dd>
-<dt>金额</dt><dd>{{.Amount}}</dd><dt>手续费</dt><dd>{{.Fee}}</dd><dt>执行状态</dt><dd>{{.Status}}</dd><dt>最终性</dt><dd>未知</dd></dl></article>{{end}}{{end}}
-{{with .Block}}<article>分片 {{$.Shard}} · 高度 <a href="/block/{{.ID}}?shard={{$.Shard}}">#{{.Height}}</a> · 出块人（委员会索引）{{.Producer}} · {{.TxCount}} 笔交易<br><code>{{.ID}}</code></article>
+<dt>金额</dt><dd>{{.Amount}}</dd><dt>手续费</dt><dd>{{.Fee}}</dd><dt>执行状态</dt><dd>{{.Status}}</dd>{{if .Events}}<dt>事件</dt><dd>{{range .Events}}{{.}}　{{end}}</dd>{{end}}{{if .Messages}}<dt>跨片消息</dt><dd>{{range .Messages}}<code>{{.}}</code><br>{{end}}</dd>{{end}}<dt>最终性</dt><dd>{{template "finality" $.Finality}}</dd></dl></article>{{end}}{{end}}
+{{with .Block}}<article>分片 {{$.Shard}} · 高度 <a href="/block/{{.ID}}?shard={{$.Shard}}">#{{.Height}}</a> · 出块人（委员会索引）{{.Producer}} · {{.TxCount}} 笔交易 · {{template "finality" $.Finality}}<br><code>{{.ID}}</code></article>
 {{else}}
-<section><div>最新高度<b>{{.Head}}</b></div><div>最终高度<b>未知</b></div><div>分片<b>{{.Shard}}</b></div></section>
+<section><div>最新高度<b>{{.Head}}</b></div><div>最终高度<b>{{if and .Finality .Finality.Checkpoint}}{{.Finality.CheckpointHeight}}{{else}}未知{{end}}</b></div><div>分片<b>{{.Shard}}</b></div></section>
 {{if .Address}}<article>{{.Address}}<b>余额 {{.Balance}}　Nonce {{.Nonce}}</b><a class="wallet" href="http://localhost:18725/#send/{{.Address}}?shard={{$.Shard}}">向该地址转账 →</a></article><small>按地址查询。全零结果不能证明账户存在。</small>
 {{else}}<h2>近期区块</h2>
 {{range .Blocks}}<article><a href="/block/{{.ID}}?shard={{$.Shard}}">#{{.Height}}　<code>{{.ID}}</code></a>　{{.TxCount}} 笔</article>{{end}}{{end}}
-<h2>近期交易</h2><small>回查高度 {{.Low}} 至 {{.Head}}，最多 {{if .Address}}4096{{else}}512{{end}} 块。{{if .Partial}}读取中断，仅显示部分结果。{{end}}</small>
+<h2>{{if .Address}}地址交易{{else}}近期交易{{end}}</h2><small>{{if .Indexed}}已索引至 #{{.Head}} · 每页 50 笔{{else}}索引同步中 · 回查高度 {{.Low}} 至 {{.Head}}，最多 {{if .Address}}4096{{else}}512{{end}} 块。{{end}}{{if .Partial}}读取中断，仅显示部分结果。{{end}}</small>
 {{end}}
 {{if not .Tx}}{{if .Block}}<h2>区块交易</h2>{{end}}
 {{range .Txs}}<article>#{{.Height}}　<a href="/tx/{{.ID}}?shard={{$.Shard}}"><code>{{.ID}}</code></a>　金额 {{.Amount}}</article>{{else}}<p>范围内没有匹配交易</p>{{end}}{{end}}
-<p>1 GCK = 10¹⁸ 最小单位。仅解析本分片普通转账的接收方与金额。网关未提供可核验的最终性证据。</p>
+{{if .Next}}<a href="{{if .Address}}/address/{{.Address}}{{else}}/{{end}}?shard={{.Shard}}&cursor={{.Next}}">更早的交易 →</a>{{end}}
+<p>1 GCK = 10¹⁸ 最小单位。仅解析本分片普通转账的接收方与金额。终局状态来自分片节点已安装的决议。交易终局仅指所在区块，跨片到账需另查目标片。</p>
 {{end}}</html>
 
 {{define "contracts"}}{{template "header" .}}
@@ -77,7 +78,7 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 {{if .Prev}}<a href="/contracts?page={{.Prev}}&shard={{$.Shard}}">上一页</a>　{{end}}{{if or .Prev .Next}}第 {{.Page}} 页{{end}}{{if .Next}}　<a href="/contracts?page={{.Next}}&shard={{$.Shard}}">下一页</a>{{end}}
 {{end}}
 {{with .Contract}}
-<article><b>分片 {{$.Shard}} · {{.Status}}</b>高度 {{$.Height}} · 发布 {{.Published}} · 窗口 {{.Window}} · 结算 {{.Due}} · 状态码 {{.Code}}
+<article><b>分片 {{$.Shard}} · {{.Status}}</b>高度 {{$.Height}} · 快照{{template "finality" $.Finality}} · 发布 {{.Published}} · 窗口 {{.Window}} · 结算 {{.Due}} · 状态码 {{.Code}}
 <p>锚点 <code id="anchor">{{$.At}}</code></p>源码哈希 {{.SourceHash}}</article>
 <details><summary>查看合约原文</summary><article><pre>{{$.Source}}</pre></article></details>
 {{if $.HasABI}}<a class="wallet" href="http://localhost:18725/#contract/{{$.Shard}}/{{$.Address}}">在钱包中调用最新合约 →</a>　<a download href="/contracts?address={{$.Address}}&shard={{$.Shard}}&at={{$.At}}&download=abi">下载 ABI</a>

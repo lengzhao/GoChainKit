@@ -3,6 +3,7 @@ package accountwallet_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -62,6 +63,14 @@ func TestTransferTracking(t *testing.T) {
 					v.Hops[1].Shard = 3
 				case "signed ID", "shard", "invalid path":
 					t.Error("unexpected request")
+				}
+				for i := range v.Hops {
+					h := &v.Hops[i]
+					h.Block = fmt.Sprintf("%064x", h.Block)
+					h.Height = h.Slot
+					if h.Final {
+						h.Finality = &client.Finality{Shard: h.Shard, Height: h.Height, Block: h.Block, CheckpointHeight: h.Height, Checkpoint: h.Block, Final: true}
+					}
 				}
 				json.NewEncoder(w).Encode(v)
 			}))

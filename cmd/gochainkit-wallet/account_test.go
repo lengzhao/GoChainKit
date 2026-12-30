@@ -927,3 +927,23 @@ func TestWaitForElectionMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestSaveSubmission(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "signed.json")
+	s := query.Signed{ID: "abc", Data: "AA==", Shard: 1, Nonce: 4}
+	if err := saveSubmission(path, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveSubmission(path, query.Signed{}); !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm()&0077 != 0 {
+		t.Fatal(info, err)
+	}
+	b, err := os.ReadFile(path)
+	var got query.Signed
+	if err != nil || json.Unmarshal(b, &got) != nil || got.ID != s.ID || got.Data != s.Data || got.Nonce != s.Nonce {
+		t.Fatal(got, err)
+	}
+}

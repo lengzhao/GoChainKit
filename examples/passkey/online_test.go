@@ -110,6 +110,9 @@ func TestOnlineWallet(t *testing.T) {
 				t.Error(e)
 			}
 			reply(w, gckgw.Admission{ID: fmt.Sprintf("%x", []byte(wrapped.ID())), Status: "pending"})
+		case rejectSubmit && strings.HasPrefix(r.URL.Path, "/v1/transactions/"):
+			// An ambiguous submission must also lack evidence on read-back.
+			reply(w, gckgw.TxStatus{ID: strings.TrimPrefix(r.URL.Path, "/v1/transactions/"), Status: "unknown"})
 		default:
 			reply(w, gckgw.TxStatus{ID: strings.TrimPrefix(r.URL.Path, "/v1/transactions/"), Status: "pending"})
 		}

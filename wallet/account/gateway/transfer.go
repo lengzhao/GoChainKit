@@ -71,3 +71,8 @@ func (g *Gateway) TransferOf(ctx context.Context, p *gck.Platform, s gck.Signed)
 	}
 	return v, nil
 }
+
+// Finality reports the canonical block and the node's installed decision.
+func (g *Gateway) Finality(ctx context.Context, shard, height uint64) (gateway.Finality, error) {
+	return g.client().Finality(ctx, shard, height)
+}

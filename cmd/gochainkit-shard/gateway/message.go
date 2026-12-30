@@ -47,6 +47,15 @@ func (g *routes) message(w http.ResponseWriter, r *http.Request) {
 
 func (g *routes) lookupMessage(ctx context.Context, s *api.MessageStatus, transfer *api.TransferStatus) {
 	s.Hops = []api.TransferHop{{Shard: s.Origin, Error: "source unavailable"}}
+	defer func() {
+		for i := range s.Hops {
+			h := &s.Hops[i]
+			if !h.Verified {
+				h.Finality = nil
+				h.Final = false
+			}
+		}
+	}()
 	src := &s.Hops[0]
 	r, e := g.do(ctx, g.by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
 	if e != nil {

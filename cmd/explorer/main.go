@@ -18,9 +18,11 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/client/gateway"
 	"github.com/lengzhao/GoChainKit/client/httpapi"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/indexer"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 )
@@ -30,6 +32,7 @@ import (
 type explorer struct {
 	api      httpapi.Client
 	catalogs sync.Map
+	history  historyReader
 	cache    struct {
 		sync.Mutex
 		blocks map[string]block
@@ -92,15 +95,8 @@ type wire struct {
 
 func money(a asset.Amount) string { return a.Coins() + " GCK（" + a.String() + " 最小单位）" }
 
-type tx struct {
-	Kind, Signature, ID, From, To, Amount, Fee, Status string
-	Height                                             uint64
-}
-type block struct {
-	ID, Parent, Producer string
-	Height               uint64
-	Txs                  []tx
-}
+type tx = indexer.Transaction
+type block indexer.Block
 
 func decode(w wire) (block, error) {
 	var raw struct {
@@ -112,7 +108,7 @@ func decode(w wire) (block, error) {
 		return block{}, err
 	}
 	h := raw.Header
-	b := block{ID: w.ID, Parent: hex.EncodeToString(h.ParentHash), Height: h.Height, Producer: "未知"}
+	b := block{Chain: hex.EncodeToString(h.ChainID), ID: w.ID, Parent: hex.EncodeToString(h.ParentHash), Height: h.Height, Producer: "未知"}
 	if h.ProducerIndex != nil {
 		b.Producer = fmt.Sprint(*h.ProducerIndex)
 	}
@@ -126,7 +122,7 @@ func decode(w wire) (block, error) {
 			return block{}, err
 		}
 		from := a.Sender()
-		t := tx{ID: hex.EncodeToString([]byte(v.ID())), From: hex.EncodeToString(from[:]), Height: h.Height, Amount: "未知", Fee: "未知", Status: "未知"}
+		t := tx{Block: b.ID, Index: uint64(len(b.Txs)), Contract: hex.EncodeToString(a.Contract[:]), ID: hex.EncodeToString([]byte(v.ID())), From: hex.EncodeToString(from[:]), Height: h.Height, Amount: "未知", Fee: "未知", Status: "未知"}
 		t.Signature = "未知"
 		switch len(a.PublicKey) {
 		case 65:
@@ -134,9 +130,9 @@ func decode(w wire) (block, error) {
 		case 32:
 			t.Signature = "Ed25519"
 		}
-		if amount, e := a.TransferAmount(); e == nil && len(a.Args) >= 32 {
-			t.To = hex.EncodeToString(a.Args[:32])
-			t.Amount = money(amount)
+		if transfer, e := a.LocalTransfer(); e == nil {
+			t.To = hex.EncodeToString(transfer.To[:])
+			t.Amount = money(transfer.Amount)
 		}
 		switch {
 		case a.IsPublish():
@@ -191,7 +187,21 @@ func (b block) summary() *blockSummary {
 	return &blockSummary{ID: b.ID, Producer: b.Producer, Height: b.Height, TxCount: len(b.Txs)}
 }
 
+func (rd reader) finality(ctx context.Context, id string, height uint64, block string) *gateway.Finality {
+	shard, _ := strconv.ParseUint(id, 10, 64)
+	client := gateway.Gateway{BaseURL: strings.TrimSuffix(rd.api.BaseURL, "/v1/shards"), HTTP: rd.api.HTTP}
+	f, err := client.Finality(ctx, shard, height)
+	if err != nil || f.Block != block {
+		return nil
+	}
+	return &f
+}
+
 type page struct {
+	Finality                              *gateway.Finality
+	headID                                string
+	Indexed                               bool
+	Next                                  string
 	Shard                                 string
 	IDs                                   []string
 	Title, Error, Address, Balance, Nonce string
@@ -229,11 +239,16 @@ func (rd reader) detail(ctx context.Context, id string) (page, error) {
 	}
 	return page{}, fmt.Errorf("transaction mismatch")
 }
-func (rd reader) load(ctx context.Context, kind, q string) page {
-	bad := page{Title: "查询失败", Error: "请检查输入或网关。交易需已入块，高度限最近 512 块。"}
+func (rd reader) load(ctx context.Context, kind, q, cursor string) page {
+	bad := page{Title: "查询失败", Error: "请检查输入或网关。交易需已入块，历史数据可能仍在同步。"}
 	var height uint64
 	if kind == "search" || kind == "block" || kind == "address" || kind == "tx" {
 		if data, e := hex.DecodeString(q); e == nil && len(data) == 32 {
+			if rd.history != nil && kind != "address" {
+				if result, ok := rd.indexedDetail(ctx, kind, q); ok {
+					return result
+				}
+			}
 			if kind == "search" || kind == "tx" {
 				p, e := rd.detail(ctx, q)
 				if e == nil {
@@ -271,18 +286,58 @@ func (rd reader) load(ctx context.Context, kind, q string) page {
 	if e != nil {
 		return bad
 	}
-	p := page{Title: "链上概览", Head: b.Height}
+	p := page{Title: "链上概览", Head: b.Height, headID: b.ID}
 	if kind == "address" {
 		p.Title = "地址详情"
 		p.Address = q
 		var state struct {
-			Balance *asset.Amount
-			Nonce   string
+			At, Address string
+			Balance     *asset.Amount
+			Nonce       string
 		}
-		if rd.get(ctx, "accounts/"+q, &state) != nil || state.Balance == nil {
+		if rd.checked(ctx, "accounts/"+q+"?at="+b.ID, &state) != nil || state.Balance == nil || state.At != b.ID || state.Address != q {
 			return bad
 		}
 		p.Balance, p.Nonce = money(*state.Balance), state.Nonce
+	}
+	if rd.history != nil {
+		id, _ := strconv.ParseUint(strings.Trim(rd.path, "/"), 10, 64)
+		scope := indexer.Scope{Shard: id, Chain: b.Chain}
+		at := indexer.Point{ID: b.ID, Height: b.Height}
+		if kind == "height" && height <= b.Height {
+			if v, err := rd.history.Block(ctx, scope, at, height); err == nil {
+				return detailPage(block(v))
+			}
+			src := historySource{reader: rd, scope: scope, head: at}
+			if v, err := src.atHeight(ctx, height); err == nil {
+				return detailPage(v.block)
+			}
+		} else if kind == "" || kind == "address" {
+			filter := "recent"
+			value := ""
+			if kind == "address" {
+				filter = "address"
+				value = q
+			}
+			result, err := rd.history.List(ctx, scope, at, filter, value, cursor, 50)
+			if err == nil {
+				p.Indexed, p.Next, p.Txs = true, result.Next, result.Rows
+				if kind == "" {
+					for i := uint64(0); i < 8 && i <= b.Height; i++ {
+						v, e := rd.history.Block(ctx, scope, at, b.Height-i)
+						if e != nil {
+							p.Partial = true
+							break
+						}
+						p.Blocks = append(p.Blocks, block(v).summary())
+					}
+				}
+				return p
+			}
+			if cursor != "" {
+				return page{Title: "分页暂不可用", Error: "索引正在同步或分支已变化，请从第一页重新查询。"}
+			}
+		}
 	}
 	if kind == "height" && (height > b.Height || b.Height-height >= 512) {
 		return bad
@@ -336,9 +391,14 @@ func (app *explorer) serve(w http.ResponseWriter, r *http.Request) {
 	if kind == "search" {
 		q = r.URL.Query().Get("q")
 	}
-	p := rd.load(ctx, kind, strings.ToLower(strings.TrimSpace(q)))
+	p := rd.load(ctx, kind, strings.ToLower(strings.TrimSpace(q)), r.URL.Query().Get("cursor"))
 	p.Shard = id
 	if p.Error == "" {
+		height, block := p.Head, p.headID
+		if p.Block != nil {
+			height, block = p.Block.Height, p.Block.ID
+		}
+		p.Finality = rd.finality(ctx, id, height, block)
 		p.IDs = app.shardIDs(ctx)
 	}
 	status := http.StatusOK
@@ -381,6 +441,10 @@ func main() {
 		addr = ":8080"
 	}
 	app := newExplorer(gateway)
+	if err := app.startHistory(context.Background(), os.Getenv("GCK_INDEX_DB")); err != nil {
+		log.Fatal(err)
+	}
+	http.HandleFunc("GET /index/{shard}/{kind}", app.indexQuery)
 	http.HandleFunc("GET /contracts", app.contracts)
 	http.HandleFunc("POST /contracts", app.contracts)
 	http.HandleFunc("GET /", app.serve)

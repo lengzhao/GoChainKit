@@ -186,7 +186,7 @@ func TestProfileResourceOrder(t *testing.T) {
 	pre := ShardPrefix(1)
 	deps := graph[pre+"node"].(map[string]any)["deps"].(map[string]any)
 	resources := deps["resources"].([]string)
-	want := []string{"expander", pre + "ledger", pre + "neighbors", pre + "members-binding", pre + "network", pre + "router", pre + "finalizer", pre + "api"}
+	want := []string{"expander", pre + "ledger", pre + "neighbors", pre + "members-binding", pre + "pool", pre + "network", pre + "router", pre + "finalizer", pre + "api"}
 	if !slices.Equal(resources, want) || !slices.Contains(deps["workers"].([]string), pre+"finalizer") {
 		t.Fatal(deps)
 	}

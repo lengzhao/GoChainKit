@@ -173,26 +173,43 @@ func (g *Gateway) Receipt(ctx context.Context, id string, s uint64) (RawReceipt,
 
 // Wait polls until id is confirmed on shard s, then returns its receipt.
 func (g *Gateway) Wait(ctx context.Context, id string, s uint64) (RawReceipt, error) {
+	delay := g.PollInterval
+	if delay <= 0 {
+		delay = 500 * time.Millisecond
+	}
+	failures := 0
 	for {
 		st, e := g.Transaction(ctx, id, s)
-		if e == nil && st.Status == "confirmed" {
-			receipt, err := g.Receipt(ctx, id, s)
-			if err != nil {
-				return RawReceipt{}, err
-			}
-			if st.BlockID == "" || receipt.BlockID != st.BlockID || receipt.Index != st.Index {
-				return RawReceipt{}, fmt.Errorf("transaction location changed before receipt query")
-			}
-			return receipt, nil
-		}
 		var api *httpapi.APIError
-		if e != nil && !(errors.As(e, &api) && api.Status == http.StatusNotFound) {
-			return RawReceipt{}, e
+		if errors.As(e, &api) && api.Status == http.StatusNotFound {
+			e = nil
+		}
+		retry := httpapi.Ambiguous(e)
+		if e == nil && st.Status == "confirmed" {
+			var receipt RawReceipt
+			receipt, e = g.Receipt(ctx, id, s)
+			if e == nil {
+				if st.BlockID != "" && receipt.BlockID == st.BlockID && receipt.Index == st.Index {
+					return receipt, nil
+				}
+				e = errors.New("transaction location changed before receipt query")
+				retry = true
+			} else {
+				retry = httpapi.Ambiguous(e) || (errors.As(e, &api) && api.Status == http.StatusNotFound)
+			}
+		}
+		if e != nil {
+			failures++
+			if !retry || failures >= 3 {
+				return RawReceipt{}, fmt.Errorf("transaction %s on shard %d: %w", id, s, e)
+			}
+		} else {
+			failures = 0
 		}
 		select {
 		case <-ctx.Done():
 			return RawReceipt{}, fmt.Errorf("transaction %s not confirmed on shard %d: %w", id, s, ctx.Err())
-		case <-time.After(500 * time.Millisecond):
+		case <-time.After(delay):
 		}
 	}
 }
@@ -216,25 +233,17 @@ func (g *Gateway) ContractView(ctx context.Context, shard uint64, at string, in,
 	return g.do(ctx, "POST", path, in, out)
 }
 
-// SubmitWithLookup sends once. On timeout, reconcile by ID on the original
+// SubmitWithLookup sends once. On ambiguous failure, reconcile by ID on the original
 // shard with a separate bounded read, even if the submit deadline expired.
 func (g *Gateway) SubmitWithLookup(ctx context.Context, s query.Signed) (Admission, error) {
 	a, err := g.Submit(ctx, s)
-	var timeout interface{ Timeout() bool }
-	var api *httpapi.APIError
-	transportTimeout := errors.As(err, &timeout) && timeout.Timeout()
-	httpTimeout := errors.As(err, &api) && (api.Status == http.StatusRequestTimeout || api.Status == http.StatusGatewayTimeout)
-	if (!transportTimeout && !httpTimeout) || s.ID == "" || s.Shard == 0 {
+	if !httpapi.Ambiguous(err) || s.Shard == 0 {
 		return a, err
 	}
-	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	st, e := g.Transaction(lookup, s.ID, s.Shard)
+	c := httpapi.Client{BaseURL: g.BaseURL, HTTP: g.HTTP}
+	status, block, e := c.Reconcile(ctx, s.ID, s.Data, s.Shard, err)
 	if e != nil {
-		return Admission{}, errors.Join(err, e)
+		return Admission{}, e
 	}
-	if st.Status != "pending" && st.Status != "confirmed" {
-		return Admission{}, err
-	}
-	return Admission{ID: st.ID, Status: st.Status, BlockID: st.BlockID}, nil
+	return Admission{ID: s.ID, Status: status, BlockID: block}, nil
 }

@@ -65,8 +65,9 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   compile    compile Go contract source into a package (--source --out)
   deploy     sign and submit a contract deployment on --shard (--package --gas [--fee])
   call       sign and submit a contract call on --shard (--contract --function [--arg type:value]... [--allowance amount] --gas [--fee])
-  submit     submit a transaction signed with --offline (--file, - for stdin)
+  submit     submit saved signed JSON (--file, - for stdin)
   tx         transaction status (--id [--shard])
+  finality   canonical block and installed checkpoint (--shard k --height h)
   track      cross-shard transfer by origin chain and transaction ID, hop by hop
              (--origin k --id tx [--wait --until included|arrived|final])
   receipt    receipt of a confirmed transaction (--id --shard)
@@ -97,7 +98,8 @@ without transfer tracking only report an unverified balance change.
 
 transfer, deploy and call with --offline only sign: they need --platform and
 --nonce, print the signed transaction and send nothing. --wait waits for
-confirmation and prints the receipt.`
+confirmation and prints the receipt. Online signing accepts --save-signed FILE
+to save a new private JSON file before broadcasting. Reuse with submit --file FILE.`
 
 // shard checks a --shard / --dst-shard value. Presence is decided by whether
 // the flag was given, never by its value: an absent flag is an error, and an
@@ -162,11 +164,13 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	keyID := f.String("key", "wallet", "key ID in the keystore")
 	api := f.String("api", "http://127.0.0.1:8000", "gateway URL (gochainkit-shard gateway)")
 	platformFile := f.String("platform", "", "saved platform file; required with --offline")
+	saveSigned := f.String("save-signed", "", "save signed JSON to a new private file before sending")
 	offline := f.Bool("offline", false, "sign only: print the signed transaction, send nothing")
 	nonce := f.Uint64("nonce", 0, "nonce (default: account nonce + 1 from the gateway)")
 	wait := f.Bool("wait", false, "wait for confirmation and print the receipt")
 	timeout := f.Duration("timeout", 2*time.Minute, "requests and waiting for the executing chain to confirm (not cross-shard tracking)")
 	observe := f.Duration("observe-timeout", 10*time.Minute, "cross-shard --wait / track --wait: tracking budget after the source block, separate from --timeout (4 hops at K=30 take 240 s before finality)")
+	heightFlag := f.Uint64("height", 0, "canonical block height for finality")
 	originFlag := f.Uint64("origin", 0, "origin chain of a tracked transfer (track; required)")
 	until := f.String("until", "arrived", "track --wait / cross-shard --wait: stop at included, arrived or final")
 	address := f.String("address", "", "account to query (balance)")
@@ -213,6 +217,16 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	// before any request, signature or broadcast.
 	given := map[string]bool{}
 	f.Visit(func(fl *flag.Flag) { given[fl.Name] = true })
+	if given["save-signed"] {
+		switch command {
+		case "transfer", "deploy", "call", "candidate", "delegate", "unbond", "redeem", "resign":
+			if *offline || *saveSigned == "" {
+				return errors.New("--save-signed requires online signing and a new filename")
+			}
+		default:
+			return errors.New("--save-signed requires a signing command")
+		}
+	}
 	if given["amount-gck"] {
 		if command != "transfer" || given["amount"] {
 			return errors.New("--amount-gck requires transfer without --amount")
@@ -559,6 +573,9 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			if e != nil {
 				return e
 			}
+			if st.Nonce == ^uint64(0) {
+				return errors.New("account nonce exhausted")
+			}
 			n = st.Nonce + 1
 		}
 		if (command == "deploy" || command == "call") && *gas == 0 {
@@ -638,6 +655,11 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if *offline {
 			return print(displaySigned(signed))
 		}
+		if *saveSigned != "" {
+			if err := saveSubmission(*saveSigned, signed); err != nil {
+				return fmt.Errorf("signed transaction not sent: %w", err)
+			}
+		}
 		return submit(ctx, gw, signed, *wait, *observe, *until, *result, print)
 	case "submit":
 		var r io.Reader = stdin
@@ -654,6 +676,15 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			return fmt.Errorf("signed transaction: %w", e)
 		}
 		return submit(ctx, gw, signed, *wait, *observe, *until, *result, print)
+	case "finality":
+		if !hasShard || !given["height"] {
+			return errors.New("--shard and --height required")
+		}
+		result, err := gw.Finality(ctx, *shardFlag, *heightFlag)
+		if err != nil {
+			return err
+		}
+		return print(result)
 	case "track":
 		if !given["origin"] {
 			return errors.New("--origin required: a transfer is identified by its origin chain and transaction ID")
@@ -758,7 +789,7 @@ func submit(ctx context.Context, gw *gateway.Gateway, signed query.Signed, wait 
 		}
 		dst = gateway.NewObservation(*t.Destination(), target, amount, st.Balance)
 	}
-	a, e := gw.Submit(ctx, signed)
+	a, e := gw.SubmitWithLookup(ctx, signed)
 	if e != nil {
 		return e
 	}
@@ -769,7 +800,7 @@ func submit(ctx context.Context, gw *gateway.Gateway, signed query.Signed, wait 
 	if e != nil {
 		// Keep what the submission established: the nonce the wallet chose
 		// and the node's admission tell a missing predecessor from a drop.
-		return fmt.Errorf("%w (nonce %d, admission %q)", e, signed.Nonce, a.Status)
+		return fmt.Errorf("%w (nonce %d, admission %q)", e, t.Nonce, a.Status)
 	}
 	r, e := accountclient.DecodeReceipt(rawReceipt)
 	if e != nil {
@@ -905,4 +936,15 @@ func writeExport(path string, data []byte) error {
 	}
 	_, e = file.Write(data)
 	return errors.Join(e, file.Close())
+}
+
+func saveSubmission(path string, s query.Signed) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return err
+	}
+	if err = json.NewEncoder(f).Encode(s); err == nil {
+		err = f.Sync()
+	}
+	return errors.Join(err, f.Close())
 }

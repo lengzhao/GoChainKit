@@ -16,7 +16,7 @@ Election 和 VM 的跨片消息共用路由、编号、排序及消费记录，�
 
 网关 `GET /v1/messages/{id}` 支持可选参数 `?shard=源片编号`。已知来源时可直接定位，省略时逐片查找。源节点通过本地回执索引返回位置，目标片只保存消费结果。网关重新计算 ID，核对源回执、源块、目标块的引用、完整消息列表和目标块状态。`GET /v1/messages/{origin}/{tx}/{seq}` 复用同一核验流程。`GET /v1/transfers/{origin}/{tx}` 将同一结果映射为金额与到账进度。
 
-网关状态包括 unknown、pending、success、failed、incomplete。final 单独表示两端的确认情况。节点 `GET /v1/messages/{id}?at=块哈希` 只读指定分片快照，省略 at 时读当前头。pending 由网关推导，到账以目标片为准。详见[字段定义](data-structures.md#messageresult)。
+网关状态包括 unknown、pending、success、failed、incomplete。final 单独表示两端处理块是否都被各自已安装的终局决议覆盖。节点 `GET /v1/messages/{id}?at=块哈希` 只读指定分片快照，省略 at 时读当前头。pending 由网关推导，到账以目标片为准。详见[字段定义](data-structures.md#messageresult)。
 
 ### 跨片重组约束
 

@@ -87,6 +87,12 @@ func TestAdjacentMessageQuery(t *testing.T) {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					enc := json.NewEncoder(w)
 					switch {
+					case strings.HasPrefix(r.URL.Path, "/v1/chain/finality/"):
+						if tc.mode != "final" && id != 1 {
+							http.NotFound(w, r)
+							return
+						}
+						enc.Encode(map[string]any{"shard": id, "height": fmt.Sprint(b.Header.Height), "block": fmt.Sprintf("%x", b.ID()), "checkpointHeight": fmt.Sprint(b.Header.Height), "checkpoint": fmt.Sprintf("%x", b.ID()), "final": true})
 					case id == 2 && tc.mode == "offline":
 						w.WriteHeader(503)
 					case r.URL.Path == "/v1/receipts/"+tx:

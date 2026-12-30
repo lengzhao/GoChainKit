@@ -89,6 +89,15 @@ func (w *simWorld) node(id uint64) http.Handler {
 		enc := json.NewEncoder(rw)
 		parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
 		switch {
+		case len(parts) == 4 && parts[2] == "finality":
+			h, _ := strconv.ParseUint(parts[3], 10, 64)
+			c := w.chains[id]
+			b, ok := c.byHeight[h]
+			if !ok || h != c.final {
+				http.NotFound(rw, r)
+				return
+			}
+			enc.Encode(api.Finality{Shard: id, Height: h, Block: hex.EncodeToString([]byte(b.ID())), CheckpointHeight: h, Checkpoint: hex.EncodeToString([]byte(b.ID())), Final: true})
 		case len(parts) == 3 && parts[1] == "messages":
 			raw, _ := hex.DecodeString(r.URL.Query().Get("at"))
 			b := w.all[core.ID(raw)]

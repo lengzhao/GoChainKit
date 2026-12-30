@@ -10,7 +10,7 @@ dir=$(mktemp -d) && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o "$dir/gckw
 
 从网关的 `/v1/shards` 读取可切换分片。通过 `/?shard=2` 打开分片 2，搜索、交易、地址、区块和合约链接保留所选分片。切片从新片概览开始，不复用原片区块锚点。片号必须为正整数，查询失败不会回退到根片。
 
-从当前链头按父哈希最多回查 512（地址列表 4096） 块（不含创世块），内存缓存最多 8192 个按哈希读取的区块。高度搜索及地址列表受此窗口限制。哈希和交易直查取决于网关留存。只解码普通本分片转账金额和接收方。最终高度与交易最终性无直接证据时显示未知。
+[历史索引](../../docs/history-index.md)追平后可查任意规范高度，首页及地址历史每页显示 50 笔。同步期间可通过节点按锚点读取指定高度，旧节点无法提供时最多回查 512 块，地址列表回查 4096 块。容器默认内存索引，持久化请挂载可写目录并配置 GCK_INDEX_DB。通过分片网关的 `chain/finality/{height}` 查询最终高度、区块、交易包含块和合约快照的终局状态。核对片号、高度和区块 ID，缺失或不匹配时显示未知。跨片交易的本地包含块终局不代表目标片已到账。
 GCK_GATEWAY sets the gateway origin (default http://host.docker.internal:31900). Signature labels follow the native account public key format.
 
 ## 源码合约

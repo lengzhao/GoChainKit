@@ -3,6 +3,7 @@ package utxoclient
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"net/url"
@@ -83,4 +84,17 @@ func (c *Client) Submit(ctx context.Context, id string, data []byte) (Admission,
 		return Admission{}, fmt.Errorf("admission transaction ID mismatch")
 	}
 	return out, err
+}
+
+// SubmitWithLookup never rebroadcasts after an ambiguous response.
+func (c *Client) SubmitWithLookup(ctx context.Context, id string, data []byte) (Admission, error) {
+	a, err := c.Submit(ctx, id, data)
+	if !httpapi.Ambiguous(err) {
+		return a, err
+	}
+	status, block, e := c.Reconcile(ctx, id, base64.StdEncoding.EncodeToString(data), 0, err)
+	if e != nil {
+		return Admission{}, e
+	}
+	return Admission{ID: id, Status: status, BlockID: block}, nil
 }

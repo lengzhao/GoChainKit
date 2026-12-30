@@ -8,14 +8,42 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 
 	api "github.com/lengzhao/GoChainKit/cap/query/transferapi"
 	sc "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
+	"github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	"github.com/lengzhao/GoChainKit/replication/neighbor"
 )
+
+func (g *routes) finality(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	shard, ok := g.shardID(w, r.PathValue("id"))
+	if !ok {
+		return
+	}
+	height, err := strconv.ParseUint(r.PathValue("height"), 10, 64)
+	if err != nil {
+		gatewayError(w, 400, "invalid_height", "expected a block height")
+		return
+	}
+	rep, err := g.do(r.Context(), g.by[shard], http.MethodGet, fmt.Sprintf("/v1/chain/finality/%d", height), nil)
+	if err != nil {
+		gatewayError(w, 502, "shard_unavailable", err.Error())
+		return
+	}
+	if rep.status == http.StatusOK {
+		var f api.Finality
+		if json.Unmarshal(rep.body, &f) != nil || !f.Matches(shard, height, f.Block) {
+			gatewayError(w, 502, "invalid_finality", "inconsistent shard finality")
+			return
+		}
+	}
+	writeReply(w, shard, rep)
+}
 
 func (g *routes) transfer(w http.ResponseWriter, r *http.Request) {
 	origin, ok := g.shardID(w, r.PathValue("origin"))
@@ -46,9 +74,9 @@ func readHeader(ctx context.Context, c *neighbor.Client, shard uint64, id core.I
 	return b, nil
 }
 
-// The local height endpoint returns the canonical ID and its snapshot head
-// together. Read finality from that exact head, never a later chain tip.
+// A later decision may cover this block only if its canonical ID still matches.
 func (g *routes) canonical(ctx context.Context, c *neighbor.Client, h *api.TransferHop, height uint64) (core.ID, bool) {
+	h.Final, h.Finality = false, nil
 	v, e := c.Height(ctx, h.Shard, height)
 	if e != nil || v.Height != height || len(v.Head) != sc.HashSize {
 		return "", false
@@ -78,17 +106,24 @@ func (g *routes) canonical(ctx context.Context, c *neighbor.Client, h *api.Trans
 		}
 		return true
 	}
-	h.Final = false
 	if !matches(height, id) {
 		return "", false
 	}
 
-	cp, err := g.by[h.Shard].confirmations.Update(ctx, head, func(id core.ID) (composed.Envelope, error) { return readHeader(ctx, c, h.Shard, id) })
-	if err != nil {
-		return "", false
+	if head.Header.Height > 0 {
+		if _, err := poa.HeaderCommittee(head.Header); err != nil {
+			return "", false
+		}
 	}
-	h.Final = cp.Height >= height
-
+	rep, err := g.get(ctx, c.Name(), fmt.Sprintf("/v1/chain/finality/%d", height))
+	if err == nil && rep.status == http.StatusOK {
+		var f api.Finality
+		if json.Unmarshal(rep.body, &f) != nil || !f.Matches(h.Shard, height, hex.EncodeToString([]byte(id))) {
+			return "", false
+		}
+		h.Finality = &f
+		h.Final = f.Final
+	}
 	return id, true
 }
 

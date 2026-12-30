@@ -756,3 +756,13 @@ func (p *Protocol) NewConfirmationReader(chain core.ChainStore) (shardcap.Confir
 	}
 	return provider.NewConfirmationReader(chain)
 }
+
+// MatchesInlineBody checks the transaction commitment of an inline block.
+func (e Envelope) MatchesInlineBody() bool {
+	return len(e.References) == 0 && bytes.Equal(transactionRoot(e.Transactions), e.Header.TransactionsRoot)
+}
+
+// MatchesReceipts checks the ordered execution records against the header.
+func (e Envelope) MatchesReceipts(rs []core.Receipt) bool {
+	return bytes.Equal(receiptRoot(rs), e.Header.ReceiptsRoot)
+}

@@ -250,6 +250,11 @@ func (n *network) check(head, f core.ID, pending bool) {
 	must(n.t, err)
 	d, wait, err := n.ledger.Finality(n.ctx)
 	must(n.t, err)
+	block, checkpoint, err := n.ledger.CanonicalFinality(n.ctx, d.To.Height)
+	must(n.t, err)
+	if block != d.To || checkpoint != d.To {
+		n.t.Fatalf("query got %v %v want %v", block, checkpoint, d.To)
+	}
 	if got != head || d.To.ID != f || wait != pending {
 		n.t.Fatalf("head %x F %x pending %v, want %x %x %v", got, d.To.ID, wait, head, f, pending)
 	}

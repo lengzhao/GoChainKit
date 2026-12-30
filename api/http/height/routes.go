@@ -20,10 +20,16 @@ type Protocol interface {
 	core.ProtocolBound
 	core.BlockEncoder
 }
+type ReceiptReader interface {
+	core.LedgerBound
+	core.ProtocolBound
+	querycap.BlockReceipts
+}
 type Config struct{}
 type Deps struct {
-	Protocol Protocol   `json:"protocol"`
-	Index    BoundIndex `json:"index"`
+	Receipts ReceiptReader `json:"receipts,omitempty"`
+	Protocol Protocol      `json:"protocol"`
+	Index    BoundIndex    `json:"index"`
 }
 type Routes struct{ d Deps }
 
@@ -33,6 +39,14 @@ func New(_ Config, d Deps) (*Routes, error) {
 	}
 	if e := core.RequireCompatible(d.Protocol.Protocol(), d.Index); e != nil {
 		return nil, e
+	}
+	if d.Receipts != nil {
+		if d.Receipts.LedgerID() != d.Index.LedgerID() {
+			return nil, core.ErrLedgerMismatch
+		}
+		if e := core.RequireCompatible(d.Protocol.Protocol(), d.Receipts); e != nil {
+			return nil, e
+		}
 	}
 	return &Routes{d}, nil
 }
@@ -63,10 +77,28 @@ func (r *Routes) read(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, e)
 		return
 	}
+	type result struct {
+		ID   string `json:"id"`
+		Data []byte `json:"data"`
+	}
+	var results *[]result
+	if req.URL.Query().Get("receipts") == "1" && r.d.Receipts != nil {
+		_, rs, err := r.d.Receipts.ReceiptBlock(req.Context(), b.ID())
+		if err != nil {
+			wire.WriteError(w, err)
+			return
+		}
+		rows := make([]result, len(rs))
+		for i, v := range rs {
+			rows[i] = result{wire.Hex(v.TransactionID), v.Data}
+		}
+		results = &rows
+	}
 	wire.WriteJSON(w, 200, struct {
-		At     string `json:"at"`
-		Height uint64 `json:"height,string"`
-		ID     string `json:"id"`
-		Data   []byte `json:"data"`
-	}{wire.Hex(anchor), height, wire.Hex(b.ID()), data})
+		Receipts *[]result `json:"receipts,omitempty"`
+		At       string    `json:"at"`
+		Height   uint64    `json:"height,string"`
+		ID       string    `json:"id"`
+		Data     []byte    `json:"data"`
+	}{results, wire.Hex(anchor), height, wire.Hex(b.ID()), data})
 }

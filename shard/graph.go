@@ -320,11 +320,15 @@ func (g GraphScope) shardGraph(plan *PlatformPlan, id uint64, member, dir string
 	}
 	pol := g.profile.Policy(mf)
 	names := g.profile.Plugins
+	poolDeps := m("protocol", "protocol", "ledger", "ledger", "observer", "metrics")
+	if names.PoolBackend != "" {
+		poolDeps["backend"] = "pool-backend"
+	}
 	p := map[string]any{
 		"backend":     g.Plugin(names.Backend, map[string]any{"path": filepath.Join(dir, "chain.db")}, nil),
 		"metrics":     g.Plugin(names.Metrics, nil, nil),
 		"ledger":      g.Plugin(names.Ledger, nil, ledgerDeps),
-		"pool":        g.Plugin(names.Pool, map[string]any{"maxTransactions": pol.PoolTransactions, "maxBytes": pol.PoolBytes, "maxPerSender": pol.PerSender, "nonceWindow": pol.PerSender}, m("protocol", "protocol", "ledger", "ledger", "observer", "metrics")),
+		"pool":        g.Plugin(names.Pool, map[string]any{"maxTransactions": pol.PoolTransactions, "maxBytes": pol.PoolBytes, "maxPerSender": pol.PerSender, "nonceWindow": pol.PerSender}, poolDeps),
 		"executor":    g.Plugin(names.Executor, nil, m("protocol", "protocol", "history", "ledger")),
 		"selector":    g.Plugin(names.Selector, nil, m("protocol", "protocol")),
 		"builder":     g.Plugin(names.Builder, map[string]any{"maxTransactionBytes": mf.Limits.MaxBlockBytes, "maxTransactions": mf.Limits.MaxBlockTransactions, "maxBuildTime": pol.BuildTime}, m("protocol", "protocol", "ledger", "ledger", "pool", "pool", "executor", "executor", "selector", "selector")),
@@ -367,11 +371,22 @@ func (g GraphScope) shardGraph(plan *PlatformPlan, id uint64, member, dir string
 		modules = append(modules, "api-neighbor")
 		parts.Workers = append(parts.Workers, "neighbors")
 	}
+	if names.HeightAPI != "" {
+		if !neighbors {
+			p["api-height"] = g.Plugin(names.Height, nil, m("protocol", "protocol", "ledger", "ledger"))
+		}
+		p["api-height-http"] = g.Plugin(names.HeightAPI, nil, m("protocol", "protocol", "index", "api-height", "receipts", "ledger"))
+		modules = append(modules, "api-height-http")
+	}
 	if root {
 		modules = append(modules, "expander")
 		parts.Workers = append(parts.Workers, "expander")
 	}
 	resources = append(resources, parts.Bindings...)
+	if names.PoolBackend != "" {
+		p["pool-backend"] = g.Plugin(names.PoolBackend, map[string]any{"path": filepath.Join(dir, "mempool.db")}, nil)
+		resources = append(resources, "pool")
+	}
 	resources = append(resources, "network", "router")
 	resources = append(resources, parts.Recovery...)
 	resources = append(resources, "api")

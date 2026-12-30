@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
@@ -117,6 +118,8 @@ func TestHTTPTimeoutLookup(t *testing.T) {
 		id, status string
 		recover    bool
 	}{
+		{"disconnected", 502, 200, "abc", "pending", true},
+		{"missing", 503, 404, "", "", false},
 		{"pending", 408, 200, "abc", "pending", true},
 		{"confirmed", 504, 200, "abc", "confirmed", true},
 		{"unknown", 504, 200, "abc", "unknown", false},
@@ -156,9 +159,65 @@ func TestHTTPTimeoutLookup(t *testing.T) {
 				}
 			} else {
 				var api *httpapi.APIError
-				if !errors.As(err, &api) || api.Status != tc.post || a != (Admission{}) {
+				if errors.Is(err, httpapi.ErrSubmissionUnknown) != (tc.get != 0) || !errors.As(err, &api) || api.Status != tc.post || a != (Admission{}) {
 					t.Fatal(a, err)
 				}
+			}
+		})
+	}
+}
+
+func TestWaitRechecksAfterReceiptMoves(t *testing.T) {
+	reads := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Shard", "1")
+		if strings.Contains(r.URL.Path, "/transactions/") {
+			reads++
+			if reads == 1 {
+				w.WriteHeader(503)
+				return
+			}
+			if reads == 2 {
+				w.Write([]byte(`{"id":"tx","blockId":"old","status":"confirmed","index":"0"}`))
+				return
+			}
+		}
+		w.Write([]byte(`{"id":"tx","blockId":"new","status":"confirmed","index":"0"}`))
+	}))
+	defer srv.Close()
+	g := Gateway{BaseURL: srv.URL, HTTP: srv.Client(), PollInterval: time.Millisecond}
+	receipt, err := g.Wait(t.Context(), "tx", 1)
+	if err != nil || receipt.BlockID != "new" || reads != 3 {
+		t.Fatal(receipt, err, reads)
+	}
+}
+
+func TestSubmissionEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, shard, data string
+		ok                bool
+	}{
+		{"matching", "2", "AQ==", true},
+		{"foreign shard", "1", "AQ==", false},
+		{"foreign payload", "2", "Ag==", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			posts, reads := 0, 0
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "POST" {
+					posts++
+					w.Write([]byte(`{"id":`))
+					return
+				}
+				reads++
+				w.Header().Set("X-Shard", tc.shard)
+				fmt.Fprintf(w, `{"id":"abc","status":"pending","data":%q}`, tc.data)
+			}))
+			defer srv.Close()
+			g := Gateway{BaseURL: srv.URL, HTTP: srv.Client()}
+			_, err := g.SubmitWithLookup(t.Context(), query.Signed{ID: "abc", Shard: 2, Data: "AQ=="})
+			if posts != 1 || reads != 1 || (err == nil) != tc.ok || (!tc.ok && !errors.Is(err, httpapi.ErrSubmissionUnknown)) {
+				t.Fatal(posts, reads, err)
 			}
 		})
 	}

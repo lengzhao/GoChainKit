@@ -16,6 +16,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/api/height"
 	_ "github.com/lengzhao/GoChainKit/api/http"
 	_ "github.com/lengzhao/GoChainKit/api/http/account"
+	_ "github.com/lengzhao/GoChainKit/api/http/height"
 	_ "github.com/lengzhao/GoChainKit/api/http/ops"
 	_ "github.com/lengzhao/GoChainKit/api/metrics"
 	_ "github.com/lengzhao/GoChainKit/builder"

@@ -506,3 +506,37 @@ func (s *KVStore) recoveryBlock(ctx context.Context, parent, id core.ID) (bool, 
 	}
 	return true, s.checkRecoveryParent(ctx, parent, height-1, current.To)
 }
+
+// CanonicalFinality reads the requested canonical block and the installed
+// decision in one view. An empty checkpoint means no external finality.
+// Pending pool reconciliation does not revoke an installed decision.
+func (s *KVStore) CanonicalFinality(ctx context.Context, height uint64) (block, checkpoint chaincap.Point, err error) {
+	err = s.canonicalView(ctx, func(tx capstorage.Reader) error {
+		id, e := getCanonical(tx, height)
+		if e != nil {
+			return e
+		}
+		block = chaincap.Point{Height: height, ID: id}
+		if s.finality == nil {
+			return nil
+		}
+		p, e := readPublication(tx)
+		if e != nil {
+			return e
+		}
+		f := p.Decision.To
+		if f.Height > 0 && len(p.Decision.Proof) == 0 {
+			return core.ErrConflict
+		}
+		canonical, e := getCanonical(tx, f.Height)
+		if e != nil {
+			return e
+		}
+		if canonical != f.ID || f.ID == "" {
+			return core.ErrConflict
+		}
+		checkpoint = f
+		return nil
+	})
+	return
+}

@@ -45,6 +45,7 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 | `call --shard k --contract a --function f [--arg type:value]... --gas g [--fee f] [--allowance n] [--result type]` | 在链 k 调用合约；`--result` 按类型解码返回值 |
 | `submit --file f` | 提交离线签好的交易（按签名数据中的 `Shard` 路由；跨片时从签名数据中读取目的链、收款方和金额） |
 | `tx --id [--shard k]` / `receipt --id --shard k [--wait]` | 查询交易状态和回执（转账回执，或合约的 status、gasUsed、fee、refund、events、output） |
+| `finality --shard k --height h` | 查询该高度规范块和已安装的终局检查点 |
 | `track --origin k --id tx [--wait --until included\|arrived\|final]` | 按源链和原交易 ID 跟踪相邻分片转账，见下文 |
 
 通用参数：`--keystore`、`--key`、`--api`（网关地址）、`--wait`、`--timeout`、`--observe-timeout`、`--until`。
@@ -77,9 +78,18 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 
 **索引与状态。** [源片本地索引](data-structures.md#本地消息索引)从规范链回执重建，不进入状态根。网关通过源回执和源片出站列表核对消息，再读取目的片相应快照中的 MessageResult。该结果属于目的片共识状态。网关无状态，旧网关缺少接口并返回普通 404 时，钱包仅报告未经验证的余额观察。
 
-查询仍信任配置的完整节点：网关核对哈希链，但不独立验证签名和确认过程。两片各自以查询时的链头为准，快照时间可能不同。只有两个链头的本地确认检查点都覆盖相应处理块，才返回 `final=true`。全局槽号为分片激活槽加本地高度，查询目标块时需要减去目标片激活槽。
+节点 `GET /v1/chain/finality/{height}` 和网关 `GET /v1/shards/{id}/chain/finality/{height}` 返回同一结构。钱包可用 `gochainkit-wallet account finality --shard 1 --height 23` 查询。网关响应还需要匹配的 `X-Shard`。
 
-[钱包客户端](../../client/gateway/track.go)检查 `credited` 的证据。至少需要源、目的两端，首尾片号须匹配，每跳均需 verified、found、非空处理块且无错误或冲突。若汇总为 `final=true`，还要求每跳均为 final。缺证或矛盾会降为 `incomplete` 并清除汇总确认标志。单次证据不足不能断定回滚。默认等待到 `arrived`，显式选择 `--until final` 才等待两端[确认](finality.md)，该阶段仍无不可逆保证。
+| 字段 | 含义 |
+|---|---|
+| `shard`、`height`、`block` | 片号、十进制字符串高度和该高度的规范块 ID。跟踪交易时必须核对包含块 ID |
+| `checkpointHeight`、`checkpoint` | 同一账本视图中已发布的终局高度和区块 ID。高度 0 且 ID 非空表示创世锚点。ID 为空表示没有外部终局记录 |
+| `final` | 只有非空检查点覆盖指定规范块才为 true。高度不存在返回 404，读取失败或接口不可用时视为未知 |
+
+查询信任配置的完整节点。节点在发布和恢复时验证决议，客户端没有独立验签。网关按每跳的分片、高度和处理块 ID 核对 `hops[].finality`，两端均终局才返回 `final=true`。两片可在不同时间读取。普通分片 PoA 的签名确认不计作终局，使用默认的 `--until arrived`。BatchBFT 可用 `--until final`。升级时先更新节点，再更新网关及客户端。
+全局槽号为分片激活槽加本地高度，查询目标块时需要减去目标片激活槽。
+
+[钱包客户端](../../client/gateway/track.go)检查 `credited` 的证据。至少需要源、目的两端，首尾片号须匹配，每跳均需 verified、found、非空处理块且无错误或冲突。到账证据矛盾时降为 `incomplete`。已验证到账但缺少终局记录时保留 `arrived`，包括仅返回布尔标志的旧网关。单次证据不足不能断定回滚。默认等待到 `arrived`，显式选择 `--until final` 才等待两端[确认](finality.md)，该阶段仍无不可逆保证。
 
 **整体状态**（网关）与**钱包阶段**：
 
@@ -122,6 +132,10 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 
 有 S6 接口时，钱包按上文逐跳跟踪，不再使用余额观察。
 
+**提交恢复**　在线签名时加 `--save-signed tx.json`，钱包会在广播前以 0600 权限新建并同步文件。文件已存在或保存失败时终止发送。文件含可广播的签名交易，请限制访问。默认不保存。自动 nonce 只读取链上状态，连续发送请等待上一笔确认，或自行指定连续的 `--nonce`。
+
+账户 CLI、账户 SDK 和 UTXO CLI 在提交超时、连接中断、HTTP 408 或 5xx 时，最多额外用 5 秒按原交易 ID 回查一次。账户交易只查原分片。查到 pending 或 confirmed 才恢复为已提交，二者都不保证执行成功或跨片结算完成。无法核实时返回 `httpapi.ErrSubmissionUnknown`，不会自动重签或重发。先按原 ID 查询，确认需要重播时使用 `gochainkit-wallet account submit --api "$API" --file tx.json --wait`。等待回执时如区块位置变化、暂缺回执或查询短暂失败，会重新读取交易位置，连续失败三次返回错误。
+
 **离线签名**：`transfer|deploy|call --offline --platform platform.json --shard k --nonce n` 只签名、打印已签交易，不访问网络。之后可在联网机器上执行 `submit --file`。不加 `--offline` 时，nonce 取网关返回的该链账户 nonce + 1。
 
 ## 可执行示例
@@ -136,13 +150,11 @@ QUICK=1 VALIDATORS=7 bash scripts/shard-wallet-demo.sh
 
 快速和完整演示都会在重启检查前模拟目标片读取失败。设置 `READ_FAILURE=0` 可跳过该步骤，`RESTART=0` 只跳过整网重启。
 
-1. 等待 1 → 2 转账确认。首次读取已经是 `final` 也有效。脚本把首次达到 `final`的响应保存为 `reports/transfer-1-evidence.json.final`。
-2. 停掉分片 2 的全部成员。网关应返回 `incomplete`，只有目标跳带读取错误，源跳仍在原块中核验且保持确认。钱包单次读取也应为 `incomplete`，无撤销标记。停机尚未生效时，原块的相同确认结果可以重试，不能单独作为读取失败的证据。
-3. 恢复分片 2 后，原处理块必须仍已确认，钱包读取为 `final`，无撤销或重新到账标记，余额和 nonce 不变。保留 `reports/transfer-1-unreadable.json`、`reports/track-1-unreadable.json`、`reports/transfer-1-recovered.json` 和 `reports/track-1-recovered.json`。
+普通 PoA 演示核对 `arrived`。终局演示使用 `BATCHBFT=1 QUICK=1 bash scripts/shard-wallet-demo.sh`，每片 21 名成员，默认邻片延迟 120 秒。它要求两端均有已安装决议，并保存首次达到 `final` 的响应。
 
-目标片恢复或整网重启时，连接失败、目标跳明确不可读可以重试。已确认的转账如果再出现可读的同块未确认响应，脚本立即失败并保留第一次异常。副本落后也可能产生这种现象，需结合各节点的确认检查点再判断是否发生链上回退。
-
-完整演示还包括离线签名、反向转账和合约调用。每笔转账分别保存到账和确认证据，重启前后对照两跳的角色、槽、高度和处理块。即使设置 `RESTART=0`，仍须验证原处理块已确认。合约调用成功和失败都要核对目标执行结果，并等到两跳均确认。报告保存在 `reports/transfer-<源片>-*.json`、`reports/ping-final.json` 和 `reports/pong-failed-final.json`。
+1. 停止目标片后，网关和钱包应报告 `incomplete`，源跳仍在原块中核验，目标跳报告读取错误。
+2. 恢复后核对原处理块、金额、余额和 nonce。钱包应恢复到对应模式的阶段，且无撤销或重复到账。
+3. 完整演示还检查离线签名、反向转账和合约调用。成功和失败调用都核对目标执行结果，BatchBFT 额外检查两跳终局。
 
 `make shard-e2e-test` 可离线运行模拟网关与重启检查的回归测试，不启动节点。
 

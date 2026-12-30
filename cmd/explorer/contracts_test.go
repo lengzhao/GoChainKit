@@ -35,6 +35,10 @@ func TestContractForms(t *testing.T) {
 	address := fmt.Sprintf("%x", pub.Address())
 	meta := map[string]any{"address": address, "status": "Active", "compiler": fmt.Sprintf("%x", pub.Compiler), "runtime": fmt.Sprintf("%x", pub.Runtime), "sourceHash": fmt.Sprintf("%x", sha256.Sum256(src)), "abiHash": fmt.Sprintf("%x", sha256.Sum256(abi))}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/chain/finality/") {
+			http.NotFound(w, r)
+			return
+		}
 		if r.URL.Query().Get("at") != at {
 			t.Error("lost anchor")
 		}

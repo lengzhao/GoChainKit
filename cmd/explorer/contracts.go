@@ -11,6 +11,7 @@ import (
 
 	q "github.com/lengzhao/GoChainKit/cap/query/account"
 	accountclient "github.com/lengzhao/GoChainKit/client/account"
+	"github.com/lengzhao/GoChainKit/client/gateway"
 	"github.com/lengzhao/GoChainKit/common/asset"
 )
 
@@ -20,6 +21,7 @@ type function struct {
 	Inputs []struct{ Name, Type string }
 }
 type contractPage struct {
+	Finality                                                 *gateway.Finality
 	IDs                                                      []string
 	Catalog                                                  *catalogPage
 	Index                                                    bool
@@ -48,6 +50,9 @@ func (app *explorer) contracts(w http.ResponseWriter, r *http.Request) {
 	p := contractPage{Title: "源码合约", Shard: id, Address: strings.ToLower(strings.TrimSpace(v.Get("address")))}
 	render := func(status int, msg string) {
 		p.Error = msg
+		if p.At != "" {
+			p.Finality = rd.finality(r.Context(), id, p.Height, p.At)
+		}
 		if status == 200 && r.Method == "GET" {
 			p.IDs = app.shardIDs(r.Context())
 		}

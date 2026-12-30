@@ -73,3 +73,9 @@ go test ./tests/integration -v
 后五项只在依赖中配置 `ledger`、且协议实现 `core.AdmissionChecker` 时生效；预设、devnet 模板与 `gochainkit-authority-init` 均已配置 `deps: {protocol: protocol, ledger: ledger}`。不配置 `ledger` 时交易池只做无状态校验，暂不可执行交易可长期占满池（安全审查 H-5），只适合受信任的本地测试。
 
 准入语义与淘汰顺序见 [接口](interfaces.md#状态化准入)。这些都是本地策略，不改变链规则或创世。预检不替代执行：构块器仍以执行结果为准，跳过 Deferred、驱逐 Rejected（例如超出 `recheckBudget` 尚未重检的条目、EVM 预检不覆盖的执行期失败）。同步只转发可执行条目，`/metrics` 只读计数，二者都不触发重检。交易池不按费率排序或替换。
+
+## 持久交易池
+
+新生成的分片账户节点默认使用 `mempool/persistent`。旧配置和显式选择 `mempool/memory` 的节点保持原行为。手工装配时沿用内存池容量和策略配置，注入支持有状态准入的 `protocol`、同链 `ledger` 和独立的 `backend`（分片预设使用 `storage/backend/bolt`，每个节点单独的 `mempool.db`）。把 pool 加入生命周期资源，放在账本和协议绑定之后、网络和 API 之前。
+
+新增、淘汰、移除及延迟状态变化同步提交。重启按入池顺序重新校验规范编码、交易 ID、链上回执和当前链头准入，清理已上链、过期和已失效的交易。延迟时间包含停机时间。协议不匹配、记录损坏或账本读取失败会中止启动。写盘失败时停止接受交易和提供候选，排查磁盘空间、权限与数据库后重启。不要用链数据库兼作交易池，也不要跨网络复制交易池。待处理交易仍受容量及 TTL 限制，节点本地保存不保证其他节点已接收或交易最终上链。

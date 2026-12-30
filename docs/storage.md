@@ -42,7 +42,7 @@ ledger:
 - receipts：交易哈希到回执。
 - roots 与 results：协议状态承诺与执行结果，供恢复时检查绑定。
 
-交易索引通过可选的 `core.TransactionStore` 访问，返回 `core.ConfirmedTransaction`。它只覆盖已确认交易，待处理交易池不持久化。高度等字段由具体协议解析，不属于通用记录。
+交易索引通过可选的 `core.TransactionStore` 访问，返回 `core.ConfirmedTransaction`。它只覆盖已确认交易，待处理交易由交易池单独管理，持久池使用独立数据库。高度等字段由具体协议解析，不属于通用记录。
 
 区块和交易通过 Protocol 编码为字节，再写入存储封装，恢复时通过对应协议解码；不保存 Go 接口实例，也不依赖默认格式。状态与通用元数据采用 gob 封装，保留二进制键值。账本只支持格式 5，打开时拒绝版本不符、缺少创世绑定或仍有 branches 命名空间的数据库。
 

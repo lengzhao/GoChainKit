@@ -56,18 +56,27 @@ type transferView struct {
 func evaluateTransfer(s TransferStatus) transferView {
 	routeOK := !s.badRoute()
 	credited := routeOK && s.Status == TransferCredited
+	claimedFinal := s.Final
 	copied := false
 	for i, h := range s.Hops {
 		valid := !s.badHop(i) && (i == 0 && h.Shard == s.Origin || i > 0 && routeOK)
-		if !valid || s.Final && !h.Final {
+		if !valid || claimedFinal && !h.Final {
 			credited = false
 		}
-		if !valid && (h.Verified || h.Final) {
+		// Older gateways used Final for PoA confirmations. A missing or
+		// contradictory checkpoint cannot prove finality, even after arrival.
+		missing := h.Finality == nil || !h.Finality.Matches(h.Shard, h.Height, h.Block) || h.Finality.Final != h.Final
+		if !valid || missing && (h.Final || h.Finality != nil) {
 			if !copied {
 				s.Hops = slices.Clone(s.Hops)
 				copied = true
 			}
-			s.Hops[i].Verified, s.Hops[i].Final = false, false
+			if !valid {
+				s.Hops[i].Verified = false
+			}
+			s.Hops[i].Final = false
+			s.Hops[i].Finality = nil
+			s.Final = false
 		}
 	}
 	if credited {

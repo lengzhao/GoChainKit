@@ -37,7 +37,7 @@
 
 `core.TrustedDecoder` 是 core 中的可选协议能力，消费者为存储：读取已落盘、导入时已完整校验的区块和交易时跳过签名验证，ID 与字节核对不变；kv、powkv 已实现，composed 未实现时回退为完整解码（见 [存储·受信读取](storage.md#受信读取不重验签名)）。
 
-`core.AdmissionChecker` 是 core 中的可选协议能力，消费者为 `mempool/memory`，由 protocol/kv、protocol/powkv 与 composed 协议实现；未实现或交易池未配置 `ledger` 时降级为无状态准入，行为与以前一致。`core.ExecutableMempool`（同步只传播可执行条目）与 `core.MempoolInspector`（`/metrics` 只读计数）是交易池的可选能力，由 `mempool/memory` 实现，消费者未发现时回退到 `Candidates`。
+`core.AdmissionChecker` 是 core 中的可选协议能力，消费者为 `mempool/memory` 和 `mempool/persistent`（后者强制要求有状态准入和独立 backend），由 protocol/kv、protocol/powkv 与 composed 协议实现；未实现或交易池未配置 `ledger` 时降级为无状态准入，行为与以前一致。`core.ExecutableMempool`（同步只传播可执行条目）与 `core.MempoolInspector`（`/metrics` 只读计数）是交易池的可选能力，由两种交易池实现，消费者未发现时回退到 `Candidates`。
 
 ## 契约边界
 

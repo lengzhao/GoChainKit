@@ -67,3 +67,27 @@ func TestSubmitChecksIDAndWireBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestSubmitWithLookup(t *testing.T) {
+	var calls []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls = append(calls, r.Method+" "+r.URL.RequestURI())
+		if r.Method == "POST" {
+			w.WriteHeader(502)
+			return
+		}
+		w.Write([]byte(`{"id":"abc","status":"pending","data":"AQ=="}`))
+	}))
+	defer srv.Close()
+	c, err := NewClient(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, err := c.SubmitWithLookup(t.Context(), "abc", []byte{1})
+	if err != nil || a.Status != "pending" || len(calls) != 2 || calls[0] != "POST /v1/transactions" || calls[1] != "GET /v1/transactions/abc" {
+		t.Fatal(a, err, calls)
+	}
+	if _, err = c.SubmitWithLookup(t.Context(), "abc", []byte{2}); err == nil {
+		t.Fatal("accepted different transaction bytes")
+	}
+}

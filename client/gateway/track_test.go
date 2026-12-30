@@ -1,12 +1,26 @@
 package gateway
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 )
+
+func testBlock(s string) string { return fmt.Sprintf("%064x", s) }
+
+func withCheckpoint(h TransferHop) TransferHop {
+	if h.Block != "" {
+		h.Block = testBlock(h.Block)
+		h.Height = h.Slot
+		if h.Final {
+			h.Finality = &Finality{Shard: h.Shard, Height: h.Height, Block: h.Block, CheckpointHeight: h.Height, Checkpoint: h.Block, Final: true}
+		}
+	}
+	return h
+}
 
 // view builds a gateway view of an adjacent transfer 1 -> 3 (slots 100,
 // 130) whose hops i < len(blocks) are verified in blocks[i]; at is the
@@ -19,7 +33,7 @@ func view(status string, final bool, at string, blocks ...string) TransferStatus
 		if i < len(blocks) {
 			h.Verified, h.Found, h.Role, h.Block, h.ActualSlot, h.Final = true, true, roles[i], blocks[i], h.Slot, final
 		}
-		v.Hops = append(v.Hops, h)
+		v.Hops = append(v.Hops, withCheckpoint(h))
 	}
 	if status == TransferUnknown {
 		v.Dst, v.Amount, v.Hops = 0, assetcap.Units(0), v.Hops[:1]
@@ -88,7 +102,7 @@ func TestTrackerOriginRollback(t *testing.T) {
 	if got := summary(tr); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("history %v, want %v", got, want)
 	}
-	if tr.Stage != "final" || strings.Join(tr.History[4].Blocks, ",") != "A2,C2" {
+	if tr.Stage != "final" || strings.Join(tr.History[4].Blocks, ",") != testBlock("A2")+","+testBlock("C2") {
 		t.Fatalf("%+v", tr)
 	}
 }
@@ -161,7 +175,7 @@ func TestTrackerDestinationRollback(t *testing.T) {
 	if got := summary(tr); strings.Join(got, ",") != "arrived,arrived!revoked!arrivalRevoked!recredited,final" {
 		t.Fatalf("history %v", got)
 	}
-	if b := tr.History[1].Blocks; strings.Join(b, ",") != "A,C3" {
+	if b := tr.History[1].Blocks; strings.Join(b, ",") != testBlock("A")+","+testBlock("C3") {
 		t.Fatalf("re-credit blocks %v", b)
 	}
 }
@@ -182,7 +196,7 @@ func TestTrackerUnreadableHopIsNotRevocation(t *testing.T) {
 	if got := summary(tr); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Fatalf("history %v, want %v", got, want)
 	}
-	if tr.Status.Hops[1].At != "h4" || tr.Status.Hops[1].Block != "C" {
+	if tr.Status.Hops[1].At != "h4" || tr.Status.Hops[1].Block != testBlock("C") {
 		t.Fatalf("block and snapshot: %+v", tr.Status.Hops[1])
 	}
 	// A conflicting record (found, not verified, no error) is a revocation.
@@ -215,7 +229,7 @@ func adjacent(status string, final bool, hops int, blocks, errs, clashes [2]stri
 		if blocks[i] != "" {
 			h.Verified, h.Found, h.Role, h.Block, h.Final = true, true, roles[i], blocks[i], final
 		}
-		v.Hops = append(v.Hops, h)
+		v.Hops = append(v.Hops, withCheckpoint(h))
 	}
 	if status == TransferUnknown {
 		v.Dst, v.Amount, v.Hops = 0, assetcap.Units(0), nil
@@ -248,7 +262,7 @@ func TestTrackerAdjacentRollbackTimeline(t *testing.T) {
 	if got := strings.Join(summary(tr), ","); got != want {
 		t.Fatalf("history\n %s\nwant\n %s", got, want)
 	}
-	if tr.Stage != "final" || strings.Join(tr.History[len(tr.History)-2].Blocks, ",") != "Y,T2" {
+	if tr.Stage != "final" || strings.Join(tr.History[len(tr.History)-2].Blocks, ",") != testBlock("Y")+","+testBlock("T2") {
 		t.Fatalf("%+v", tr)
 	}
 }
@@ -291,7 +305,7 @@ func TestTrackerFinalSurvivesUnreadableDestination(t *testing.T) {
 	if got := strings.Join(summary(tr), ","); got != "final,incomplete,final" {
 		t.Fatalf("history %s", got)
 	}
-	if strings.Join(tr.History[2].Blocks, ",") != "X,T" {
+	if strings.Join(tr.History[2].Blocks, ",") != testBlock("X")+","+testBlock("T") {
 		t.Fatalf("blocks after recovery: %+v", tr.History[2])
 	}
 	moved := adjacent(TransferCredited, true, 2, [2]string{"X", "T2"}, no, no)
@@ -317,5 +331,21 @@ func TestEvaluationOwnsNormalizedEvidence(t *testing.T) {
 	s.Hops[0].Shard = 3
 	if evaluateTransfer(s).status.Hops[0].Verified {
 		t.Fatal("retained foreign source")
+	}
+}
+
+func TestFinalNeedsBothInstalledCheckpoints(t *testing.T) {
+	for _, change := range []func(*TransferHop){
+		func(h *TransferHop) { h.Finality = nil },
+		func(h *TransferHop) { h.Finality.Shard++ },
+		func(h *TransferHop) { h.Finality.Block = testBlock("fork") },
+		func(h *TransferHop) { h.Finality.CheckpointHeight-- },
+	} {
+		v := view(TransferCredited, true, "head", "X", "T")
+		change(&v.Hops[1])
+		got := evaluateTransfer(v)
+		if got.stage != "arrived" || got.status.Final || got.status.Hops[1].Final || !got.status.Hops[0].Final {
+			t.Fatal(got)
+		}
 	}
 }
