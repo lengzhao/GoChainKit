@@ -9,12 +9,47 @@ import (
 	"unicode/utf8"
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
+	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
 
 const DefaultCompileWindow uint64 = 30
+
+// DefaultSourceConfig is the protocol used by the account shard preset.
+func DefaultSourceConfig(w uint64) SourceConfig {
+	return SourceConfig{
+		Compiler: sha256.Sum256([]byte("gck/source/compiler/v1")),
+		Runtime:  sha256.Sum256([]byte("gck/source/runtime/v1")),
+		Window:   &w, BaseGas: 100, ByteGas: 2, StoreByteGas: 1, CompileGas: 500, MaxSourceBytes: 8192,
+		BlockCount: 2, BlockBytes: 16384,
+		PendingCount: 16, PendingBytes: 131072,
+		Work: 1, ABIBytes: 8192, DueWork: 2, DueABIBytes: 16384,
+	}
+}
+
+// PublicationProfile exposes the signing parameters, excluding node limits.
+func PublicationProfile(window uint64) *query.PublicationProfile {
+	if window == 0 {
+		return nil
+	}
+	c := DefaultSourceConfig(window)
+	return &query.PublicationProfile{
+		Compiler: c.Compiler, Runtime: c.Runtime, Window: window,
+		BaseGas: c.BaseGas, ByteGas: c.ByteGas, StoreByteGas: c.StoreByteGas,
+		CompileGas: c.CompileGas, MaxSourceBytes: c.MaxSourceBytes,
+	}
+}
+
+// PublicationConfig accepts only the supported protocol. The settlement
+// window is a network setting, not a locally chosen wallet default.
+func PublicationConfig(p *query.PublicationProfile) (SourceConfig, error) {
+	if p == nil || p.Window == 0 || *p != *PublicationProfile(p.Window) {
+		return SourceConfig{}, errors.New("source publication disabled or unsupported protocol")
+	}
+	return DefaultSourceConfig(p.Window), nil
+}
 
 // SourceConfig pins one compiler/runtime pair per protocol. A nil config disables Publish.
 // Work and ABI reserve the worst case per accepted attempt.
@@ -93,9 +128,19 @@ func DecodePublish(raw []byte) (Publication, error) {
 	}
 	return p, nil
 }
-func PublishCall(source []byte, compiler, runtime [32]byte, gas uint64) (Call, error) {
+
+// NewPublication validates the inputs that determine the contract address.
+func NewPublication(source []byte, compiler, runtime [32]byte) (Publication, error) {
 	p := Publication{Version: 1, Source: source, Compiler: compiler, Runtime: runtime}
-	if !p.valid() || gas == 0 {
+	if !p.valid() {
+		return Publication{}, errors.New("invalid publication")
+	}
+	return p, nil
+}
+
+func PublishCall(source []byte, compiler, runtime [32]byte, gas uint64) (Call, error) {
+	p, err := NewPublication(source, compiler, runtime)
+	if err != nil || gas == 0 {
 		return Call{}, errors.New("invalid publish call")
 	}
 	raw, err := wirecodec.Marshal(p)

@@ -17,11 +17,24 @@ type Platform struct {
 	Shards            []PlatformShard `json:"shards"`
 }
 
+// PublicationProfile describes the source protocol of one executing shard.
+type PublicationProfile struct {
+	Compiler       [32]byte `json:"compiler"`
+	Runtime        [32]byte `json:"runtime"`
+	Window         uint64   `json:"window"`
+	BaseGas        uint64   `json:"baseGas"`
+	ByteGas        uint64   `json:"byteGas"`
+	StoreByteGas   uint64   `json:"storeByteGas"`
+	CompileGas     uint64   `json:"compileGas"`
+	MaxSourceBytes uint64   `json:"maxSourceBytes"`
+}
+
 type PlatformShard struct {
-	ID      uint64           `json:"id"`
-	Network string           `json:"network"`
-	Chain   string           `json:"chain"` // hex ShardChainID, the signing domain
-	Fees    assetcap.FeeRule `json:"fees"`
+	Publication *PublicationProfile `json:"publication,omitempty"`
+	ID          uint64              `json:"id"`
+	Network     string              `json:"network"`
+	Chain       string              `json:"chain"` // hex ShardChainID, the signing domain
+	Fees        assetcap.FeeRule    `json:"fees"`
 }
 
 func (p *Platform) Validate() error { return p.ValidateForSigning(0) }
@@ -98,13 +111,14 @@ type Signed struct {
 
 // ShardStatus is one row of GET /v1/shards.
 type ShardStatus struct {
-	SPCTransfers bool     `json:"spcTransfers,omitempty"`
-	ID           uint64   `json:"id"`
-	Network      string   `json:"network"`
-	Endpoints    []string `json:"endpoints"`
-	Reachable    bool     `json:"reachable"`
-	Node         string   `json:"node,omitempty"`
-	Chain        string   `json:"chain,omitempty"`
-	Head         any      `json:"head,omitempty"`
-	Error        string   `json:"error,omitempty"`
+	Publication  *PublicationProfile `json:"publication,omitempty"`
+	SPCTransfers bool                `json:"spcTransfers,omitempty"`
+	ID           uint64              `json:"id"`
+	Network      string              `json:"network"`
+	Endpoints    []string            `json:"endpoints"`
+	Reachable    bool                `json:"reachable"`
+	Node         string              `json:"node,omitempty"`
+	Chain        string              `json:"chain,omitempty"`
+	Head         any                 `json:"head,omitempty"`
+	Error        string              `json:"error,omitempty"`
 }

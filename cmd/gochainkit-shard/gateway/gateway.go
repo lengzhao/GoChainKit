@@ -474,7 +474,7 @@ func (g *routes) list(w http.ResponseWriter, r *http.Request) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			st := query.ShardStatus{ID: u.id, Network: g.mf.Network(u.id), Endpoints: u.nodes}
+			st := query.ShardStatus{Publication: account.PublicationProfile(g.mf.Contracts.SourceWindow), ID: u.id, Network: g.mf.Network(u.id), Endpoints: u.nodes}
 			if sh, err := g.mf.Shard(u.id); err == nil {
 				st.SPCTransfers = sh.SPCTransfers
 			}

@@ -4,7 +4,6 @@ package account
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -194,7 +193,7 @@ func (a Assembly) protocolGraph(g shard.GraphScope, p map[string]any, parts *sha
 		cfg["spcContracts"] = true
 	}
 	if w := mf.Contracts.SourceWindow; w != 0 {
-		src := account.SourceConfig{Compiler: sha256.Sum256([]byte("gck/source/compiler/v1")), Runtime: sha256.Sum256([]byte("gck/source/runtime/v1")), Window: &w, BaseGas: 100, ByteGas: 2, StoreByteGas: 1, CompileGas: 500, MaxSourceBytes: 8192, BlockCount: 2, BlockBytes: 16384, PendingCount: 16, PendingBytes: 131072, Work: 1, ABIBytes: 8192, DueWork: 2, DueABIBytes: 16384}
+		src := account.DefaultSourceConfig(w)
 		cfg["source"] = src
 		compiler, runtime := fmt.Sprintf("%x", src.Compiler), fmt.Sprintf("%x", src.Runtime)
 		builder := "source-builder"

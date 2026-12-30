@@ -180,14 +180,25 @@ func (rd reader) read(ctx context.Context, id string) (block, error) {
 	return b, err
 }
 
+// A page never includes a second copy of a block's transactions.
+type blockSummary struct {
+	ID, Producer string
+	Height       uint64
+	TxCount      int
+}
+
+func (b block) summary() *blockSummary {
+	return &blockSummary{ID: b.ID, Producer: b.Producer, Height: b.Height, TxCount: len(b.Txs)}
+}
+
 type page struct {
 	Shard                                 string
 	IDs                                   []string
 	Title, Error, Address, Balance, Nonce string
 	Head, Low                             uint64
-	Blocks                                []block
+	Blocks                                []*blockSummary
 	Txs                                   []tx
-	Block                                 *block
+	Block                                 *blockSummary
 	Tx                                    *tx
 	Partial                               bool
 }
@@ -213,7 +224,7 @@ func (rd reader) detail(ctx context.Context, id string) (page, error) {
 					t.Fee = money(result.Fee)
 				}
 			}
-			return page{Title: "交易详情", Tx: &t, Block: &b}, nil
+			return page{Title: "交易详情", Tx: &t, Block: b.summary()}, nil
 		}
 	}
 	return page{}, fmt.Errorf("transaction mismatch")
@@ -235,7 +246,7 @@ func (rd reader) load(ctx context.Context, kind, q string) page {
 			if kind != "address" {
 				b, e := rd.read(ctx, q)
 				if e == nil {
-					return page{Title: "区块详情", Block: &b, Txs: b.Txs}
+					return page{Title: "区块详情", Block: b.summary(), Txs: b.Txs}
 				}
 				if kind == "block" || !notFound(e) {
 					return bad
@@ -283,10 +294,10 @@ func (rd reader) load(ctx context.Context, kind, q string) page {
 	for i := 0; i < limit; i++ {
 		p.Low = b.Height
 		if kind == "height" && b.Height == height {
-			return page{Title: "区块详情", Block: &b, Txs: b.Txs}
+			return page{Title: "区块详情", Block: b.summary(), Txs: b.Txs}
 		}
 		if i < 8 && kind == "" {
-			p.Blocks = append(p.Blocks, b)
+			p.Blocks = append(p.Blocks, b.summary())
 		}
 		for _, t := range b.Txs {
 			if kind == "" || t.From == p.Address || t.To == p.Address {
@@ -348,7 +359,7 @@ func respond(w http.ResponseWriter, r *http.Request, status int, kind string, da
 			Version int
 			Kind    string
 			Data    any
-		}{1, kind, data}); err != nil {
+		}{2, kind, data}); err != nil {
 			log.Print(err)
 		}
 		return

@@ -3,8 +3,6 @@ package accountwallet
 import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
-	"encoding/base64"
-	"encoding/hex"
 	"errors"
 	"slices"
 
@@ -62,21 +60,5 @@ func sealSPC(t account.Transaction, chain core.ID, assertion spc.Assertion) (que
 	if err = t.VerifySPC(chain); err != nil {
 		return query.Signed{}, err
 	}
-	tx, err := account.Wrap(t, chain)
-	if err != nil {
-		return query.Signed{}, err
-	}
-	data, err := wirecodec.Marshal(t)
-	if err != nil {
-		return query.Signed{}, err
-	}
-	kind := transactionKind(t)
-	var amount assetcap.Amount
-	if t.IsTransfer() {
-		amount, err = t.TransferAmount()
-		if err != nil {
-			return query.Signed{}, err
-		}
-	}
-	return query.Signed{ID: hex.EncodeToString([]byte(tx.ID())), Shard: *t.Shard, Kind: kind, Operation: kind, Nonce: t.Nonce, Fee: t.MaxFee, Amount: amount, Data: base64.StdEncoding.EncodeToString(data)}, nil
+	return EncodeSigned(t, chain)
 }

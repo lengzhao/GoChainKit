@@ -4,13 +4,14 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	q "github.com/lengzhao/GoChainKit/cap/query/account"
+	accountclient "github.com/lengzhao/GoChainKit/client/account"
+	"github.com/lengzhao/GoChainKit/common/asset"
 )
 
 type function struct {
@@ -25,10 +26,10 @@ type contractPage struct {
 	Title, Address, Shard, At, Error, Source, Method, Result string
 	Height                                                   uint64
 	Contract                                                 *q.Source
-	CanQuery                                                 bool
-	ABI                                                      json.RawMessage `json:"-"`
-	HasABI                                                   bool
-	Views                                                    []function
+
+	ABI    json.RawMessage `json:"-"`
+	HasABI bool
+	Views  []function
 }
 
 func validHash(s string) bool {
@@ -85,70 +86,16 @@ func (app *explorer) contracts(w http.ResponseWriter, r *http.Request) {
 		render(400, "请检查分片、地址及区块锚点")
 		return
 	}
-	base := rd.path + "contracts/"
-	fetch := func(path string, body []byte) error {
-		api := rd.api
-		method := http.MethodGet
-		var in any
-		if body != nil {
-			method = http.MethodPost
-			in = json.RawMessage(body)
-			// Cold contract calls can take 35s. Keep short timeouts for other reads.
-			api.HTTP = &http.Client{Transport: api.HTTP.Transport, Timeout: 40 * time.Second}
-		}
-		if at != "" {
-			path += "?at=" + at
-		}
-		var data struct {
-			At         string
-			Contract   *q.Source
-			Height     uint64
-			CanQuery   bool
-			Source     []byte
-			ABI, Value json.RawMessage
-			Result     struct{ Status string }
-		}
-		if err := api.Request(r.Context(), method, base+path, in, &data); err != nil {
-			return fmt.Errorf("网关请求失败: %w", err)
-		}
-		if !validHash(data.At) || (at != "" && data.At != at) {
-			return fmt.Errorf("响应或锚点不匹配")
-		}
-		switch pathName := strings.Split(path, "?")[0]; pathName {
-		case p.Address:
-			if data.Contract == nil || data.Contract.Address != p.Address {
-				return fmt.Errorf("合约地址不匹配")
-			}
-			p.Contract, p.Height, p.CanQuery, p.At = data.Contract, data.Height, data.CanQuery, data.At
-			at = data.At
-		case p.Address + "/source":
-			p.Source = string(data.Source)
-		case p.Address + "/abi":
-			p.ABI = data.ABI
-		case "query":
-			if data.Result.Status != "success" {
-				return fmt.Errorf("调用失败 %s", data.Result.Status)
-			}
-			p.Result = string(data.Value)
-			if p.Result == "" {
-				p.Result = "null"
-			}
-		}
-		return nil
-	}
-	if err := fetch(p.Address, nil); err != nil {
+	shard, _ := strconv.ParseUint(id, 10, 64)
+	addr, _ := asset.ParseAddress(p.Address)
+	snapshot, err := accountclient.LoadContract(r.Context(), rd.get, shard, addr, at)
+	if err != nil {
 		render(502, "合约查询失败 · "+err.Error())
 		return
 	}
-	if err := fetch(p.Address+"/source", nil); err != nil {
-		render(502, err.Error())
-		return
-	}
-	if p.Contract.Status == "Active" && p.CanQuery {
-		if err := fetch(p.Address+"/abi", nil); err != nil {
-			render(502, err.Error())
-			return
-		}
+	p.Contract, p.Height, p.At = &snapshot.Meta, snapshot.Height, snapshot.At
+	p.Source, p.ABI = string(snapshot.Source), snapshot.ABI
+	if len(p.ABI) > 0 {
 		var abi struct {
 			Version   int
 			Functions []function
@@ -197,9 +144,28 @@ func (app *explorer) contracts(w http.ResponseWriter, r *http.Request) {
 			render(400, "参数必须是 JSON 值")
 			return
 		}
-		if err = fetch("query", body); err != nil {
+		api := rd.api
+		api.HTTP = &http.Client{Transport: api.HTTP.Transport, Timeout: 40 * time.Second}
+		var out struct {
+			At     string
+			Result q.Receipt
+			Value  json.RawMessage
+		}
+		if err = api.Request(r.Context(), http.MethodPost, rd.path+"contracts/query?at="+p.At, json.RawMessage(body), &out); err != nil {
 			render(502, err.Error())
 			return
+		}
+		if out.At != p.At {
+			render(502, "响应或锚点不匹配")
+			return
+		}
+		if out.Result.Status != "success" {
+			render(502, "调用失败 "+out.Result.Status)
+			return
+		}
+		p.Result = string(out.Value)
+		if p.Result == "" {
+			p.Result = "null"
 		}
 	}
 	render(200, "")

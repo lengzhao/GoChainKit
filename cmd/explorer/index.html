@@ -23,12 +23,12 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 <dt>签名类型</dt><dd>{{.Signature}}</dd><dt>发送方</dt><dd><a href="/address/{{.From}}?shard={{$.Shard}}">{{.From}}</a></dd>
 <dt>接收方</dt><dd>{{if .To}}<a href="/address/{{.To}}?shard={{$.Shard}}">{{.To}}</a>{{else}}未知{{end}}</dd>
 <dt>金额</dt><dd>{{.Amount}}</dd><dt>手续费</dt><dd>{{.Fee}}</dd><dt>执行状态</dt><dd>{{.Status}}</dd><dt>最终性</dt><dd>未知</dd></dl></article>{{end}}{{end}}
-{{with .Block}}<article>分片 {{$.Shard}} · 高度 <a href="/block/{{.ID}}?shard={{$.Shard}}">#{{.Height}}</a> · 出块人（委员会索引）{{.Producer}} · {{len .Txs}} 笔交易<br><code>{{.ID}}</code></article>
+{{with .Block}}<article>分片 {{$.Shard}} · 高度 <a href="/block/{{.ID}}?shard={{$.Shard}}">#{{.Height}}</a> · 出块人（委员会索引）{{.Producer}} · {{.TxCount}} 笔交易<br><code>{{.ID}}</code></article>
 {{else}}
 <section><div>最新高度<b>{{.Head}}</b></div><div>最终高度<b>未知</b></div><div>分片<b>{{.Shard}}</b></div></section>
 {{if .Address}}<article>{{.Address}}<b>余额 {{.Balance}}　Nonce {{.Nonce}}</b><a class="wallet" href="http://localhost:18725/#send/{{.Address}}?shard={{$.Shard}}">向该地址转账 →</a></article><small>按地址查询。全零结果不能证明账户存在。</small>
 {{else}}<h2>近期区块</h2>
-{{range .Blocks}}<article><a href="/block/{{.ID}}?shard={{$.Shard}}">#{{.Height}}　<code>{{.ID}}</code></a>　{{len .Txs}} 笔</article>{{end}}{{end}}
+{{range .Blocks}}<article><a href="/block/{{.ID}}?shard={{$.Shard}}">#{{.Height}}　<code>{{.ID}}</code></a>　{{.TxCount}} 笔</article>{{end}}{{end}}
 <h2>近期交易</h2><small>回查高度 {{.Low}} 至 {{.Head}}，最多 {{if .Address}}4096{{else}}512{{end}} 块。{{if .Partial}}读取中断，仅显示部分结果。{{end}}</small>
 {{end}}
 {{if not .Tx}}{{if .Block}}<h2>区块交易</h2>{{end}}

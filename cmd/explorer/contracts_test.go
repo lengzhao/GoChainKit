@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -8,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lengzhao/GoChainKit/model/account"
 )
 
 type budgetTransport struct{ t *testing.T }
@@ -25,23 +28,30 @@ func (b budgetTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestContractForms(t *testing.T) {
-	address, at := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	at := strings.Repeat("b", 64)
+	src := []byte("package contract")
+	abi := json.RawMessage(`{"version":3,"functions":[{"name":"Write"},{"name":"Get","view":true,"inputs":[{"name":"key","type":"string"}]}]}`)
+	pub := account.Publication{Version: 1, Source: src, Compiler: [32]byte{1}, Runtime: [32]byte{2}}
+	address := fmt.Sprintf("%x", pub.Address())
+	meta := map[string]any{"address": address, "status": "Active", "compiler": fmt.Sprintf("%x", pub.Compiler), "runtime": fmt.Sprintf("%x", pub.Runtime), "sourceHash": fmt.Sprintf("%x", sha256.Sum256(src)), "abiHash": fmt.Sprintf("%x", sha256.Sum256(abi))}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("at") != at {
 			t.Error("lost anchor")
 		}
+		data := map[string]any{"at": at, "contract": meta}
 		switch strings.TrimPrefix(r.URL.Path, "/v1/shards/2/contracts/") {
 		case address:
-			fmt.Fprintf(w, `{"at":"%s","contract":{"address":"%s","status":"Active"},"canQuery":true}`, at, address)
 		case address + "/source":
-			fmt.Fprintf(w, `{"at":"%s","source":"YQ=="}`, at)
+			data["source"] = src
 		case address + "/abi":
-			fmt.Fprintf(w, `{"at":"%s","abi":{"version":3,"functions":[{"name":"Write"},{"name":"Get","view":true,"inputs":[{"name":"key","type":"string"}]}]}}`, at)
+			data["abi"] = abi
 		case "query":
 			fmt.Fprintf(w, `{"at":"%s","result":{"status":"success"},"value":42}`, address)
+			return
 		default:
 			t.Error(r.URL)
 		}
+		json.NewEncoder(w).Encode(data)
 	}))
 	defer server.Close()
 	app := newExplorer(server.URL + "/v1/shards")

@@ -389,6 +389,11 @@ func (e *Engine) Genesis(ctx context.Context) (map[string][]byte, error) {
 	return state, nil
 }
 func (e *Engine) EncodeTransaction(tx core.Transaction) ([]byte, error) {
+	return EncodeTransaction(tx)
+}
+
+// EncodeTransaction returns a copy of the canonical bytes used to compute tx.ID().
+func EncodeTransaction(tx core.Transaction) ([]byte, error) {
 	p, ok := tx.(*transaction)
 	if !ok || p == nil {
 		return nil, fmt.Errorf("not an account transaction")

@@ -16,8 +16,8 @@ import (
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	"github.com/lengzhao/GoChainKit/common/asset"
 	codec "github.com/lengzhao/GoChainKit/common/contractabi"
-	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/contract/artifact"
+	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
@@ -53,6 +53,19 @@ type CandidateSigner struct {
 // specifies a higher fee. Candidate registration requires the member's
 // proof before the account signs the resulting payload.
 func (w *Wallet) QuoteAndSign(ctx context.Context, p *query.Platform, shard uint64, t account.Transaction, override *assetcap.Amount, member *CandidateSigner) (query.Signed, error) {
+	if p == nil || shard == 0 || t.Nonce == 0 || len(t.Signature) != 0 || t.Shard != nil && *t.Shard != shard {
+		return query.Signed{}, fmt.Errorf("unsigned transaction, matching shard and nonce required")
+	}
+	chain := p.ChainID(shard)
+	if chain == "" {
+		return query.Signed{}, fmt.Errorf("missing signing chain for shard %d", shard)
+	}
+	t.Shard = account.ShardID(shard)
+	if dst := t.Destination(); dst != nil {
+		if _, ok := p.Shard(*dst); !ok || !shardcap.Adjacent(shard, *dst) {
+			return query.Signed{}, fmt.Errorf("destination shard %d must exist and be adjacent to shard %d", *dst, shard)
+		}
+	}
 	quote, err := Quote(p, shard, t)
 	if err != nil {
 		return query.Signed{}, err
@@ -65,12 +78,12 @@ func (w *Wallet) QuoteAndSign(ctx context.Context, p *query.Platform, shard uint
 		t.MaxFee = *override
 	}
 	if member != nil {
-		t.Shard, t.PublicKey = account.ShardID(shard), w.Key
+		t.PublicKey = w.Key
 		call, ok := t.Native()
 		if !ok || call.Method != "Register" {
 			return query.Signed{}, fmt.Errorf("invalid candidate call")
 		}
-		if err := call.SignCandidate(ctx, member.Signer, p.ChainID(shard), member.Verifier); err != nil {
+		if err := call.SignCandidate(ctx, member.Signer, chain, member.Verifier); err != nil {
 			return query.Signed{}, err
 		}
 		payload, err := call.Encode()
@@ -79,46 +92,42 @@ func (w *Wallet) QuoteAndSign(ctx context.Context, p *query.Platform, shard uint
 		}
 		t.Call = payload
 	}
-	return w.Sign(ctx, p, shard, t)
-}
-
-// Sign sets the executing chain and signs t under that chain's ID; the
-// signature covers Shard and DstShard.
-func (w *Wallet) Sign(ctx context.Context, p *query.Platform, shard uint64, t account.Transaction) (query.Signed, error) {
-	if _, ok := p.Shard(shard); !ok {
-		return query.Signed{}, fmt.Errorf("shard %d not in platform", shard)
+	if err := t.Sign(ctx, w.signer, chain); err != nil {
+		return query.Signed{}, err
 	}
-	call, native := t.Native()
-	var dst *uint64
-	if native {
-		dst = call.Destination()
+	out, err := EncodeSigned(t, chain)
+	if err != nil {
+		return query.Signed{}, err
 	}
-	if dst != nil {
-		if _, ok := p.Shard(*dst); !ok {
-			return query.Signed{}, fmt.Errorf("destination shard %d not in platform", *dst)
+	if out.DstShard != nil {
+		if platform, err := hex.DecodeString(p.Platform); err == nil && len(platform) == 32 {
+			txID, _ := hex.DecodeString(out.ID)
+			id := shardcap.MessageID([32]byte(platform), shard, [32]byte(txID), 0)
+			out.MessageID = hex.EncodeToString(id[:])
 		}
 	}
-	if native && call.Method == "Transfer" && (dst == nil || !shardcap.Adjacent(shard, *dst)) {
-		return query.Signed{}, fmt.Errorf("cross-shard transfer requires a destination adjacent to shard %d", shard)
+	return out, nil
+}
+
+// Sign checks the supplied fee before contacting the account signer.
+func (w *Wallet) Sign(ctx context.Context, p *query.Platform, shard uint64, t account.Transaction) (query.Signed, error) {
+	return w.QuoteAndSign(ctx, p, shard, t, &t.MaxFee, nil)
+}
+
+// EncodeSigned encodes an already verified transaction. Callers verify their
+// own signature scheme before entering this common wire and ID path.
+func EncodeSigned(t account.Transaction, chain core.ID) (query.Signed, error) {
+	if t.Shard == nil || *t.Shard == 0 || len(t.Signature) == 0 {
+		return query.Signed{}, fmt.Errorf("signed transaction and shard required")
 	}
-	t.Shard = account.ShardID(shard)
-	chain := p.ChainID(shard)
-	if chain == "" {
-		return query.Signed{}, fmt.Errorf("missing signing chain for shard %d", shard)
-	}
-	if e := t.Sign(ctx, w.signer, chain); e != nil {
-		return query.Signed{}, e
-	}
+	call, native := t.Native()
 	tx, e := account.Wrap(t, chain)
 	if e != nil {
 		return query.Signed{}, e
 	}
-	data, e := wirecodec.Marshal(t)
+	data, e := account.EncodeTransaction(tx)
 	if e != nil {
 		return query.Signed{}, e
-	}
-	if native && (call.Method == "Delegate" || call.Method == "Register") && dst != nil && !shardcap.Adjacent(shard, *dst) {
-		return query.Signed{}, fmt.Errorf("cross-shard election call requires a destination adjacent to shard %d", shard)
 	}
 	kind := transactionKind(t)
 	operation := kind
@@ -139,14 +148,7 @@ func (w *Wallet) Sign(ctx context.Context, p *query.Platform, shard uint64, t ac
 		}
 		amount = call.Amount()
 	}
-	var messageID string
-	if dst != nil {
-		if platform, err := hex.DecodeString(p.Platform); err == nil && len(platform) == 32 {
-			id := shardcap.MessageID([32]byte(platform), shard, [32]byte([]byte(tx.ID())), 0)
-			messageID = hex.EncodeToString(id[:])
-		}
-	}
-	return query.Signed{MessageID: messageID, ID: hex.EncodeToString([]byte(tx.ID())), Shard: shard, DstShard: dst, Kind: kind, Operation: operation, Nonce: t.Nonce, Fee: t.MaxFee, Amount: amount, Data: base64.StdEncoding.EncodeToString(data)}, nil
+	return query.Signed{ID: hex.EncodeToString([]byte(tx.ID())), Shard: *t.Shard, DstShard: t.Destination(), Kind: kind, Operation: operation, Nonce: t.Nonce, Fee: t.MaxFee, Amount: amount, Data: base64.StdEncoding.EncodeToString(data)}, nil
 }
 
 // Transfer builds a transfer on the executing chain, or a cross-shard one
