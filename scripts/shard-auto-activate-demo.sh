@@ -21,9 +21,9 @@
 #      replicas agree on new finalized blocks of every shard
 #      (shardnet-convergence.py) and report the same topology.
 # Report: $DIR/reports/auto-activate.json. Environment: DEMO_DIR,
-# SHARDS (1), PARENT (1), VALIDATORS (4), PUBLICITY (15 slots), EXTRA (20
+# SHARDS (1), PARENT (1), VALIDATORS (3), PUBLICITY (15 slots), EXTRA (20
 # slots), DELAY_SECONDS (4),
-# OFFLINE (s1-v03), SECOND (1), P2P_PORT/API_PORT, FOLLOW_P2P/FOLLOW_API,
+# OFFLINE (s1-v03 with 4+ validators), SECOND (1), P2P_PORT/API_PORT, FOLLOW_P2P/FOLLOW_API,
 # EXPAND_PORT, GATEWAY_LISTEN; KEEP=1 leaves the network running.
 set -euo pipefail
 
@@ -32,11 +32,11 @@ export PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}"
 DIR=${DEMO_DIR:-$(mktemp -d)/auto-activate}
 BIN="$DIR/bin"
 NETDIR="$DIR/net"
-VALIDATORS=${VALIDATORS:-4}
+VALIDATORS=${VALIDATORS:-3}
 PUBLICITY=${PUBLICITY:-15}
 EXTRA=${EXTRA:-20}
 DELAY_SECONDS=${DELAY_SECONDS:-4}
-OFFLINE=${OFFLINE:-s1-v03}
+if [ "$VALIDATORS" -ge 4 ]; then OFFLINE=${OFFLINE-s1-v03}; else OFFLINE=${OFFLINE-}; fi
 SECOND=${SECOND:-1}
 SHARDS=${SHARDS:-1}
 PARENT=${PARENT:-1}
@@ -196,11 +196,15 @@ PY
 cat "$R/finality-check.txt"
 pass "shard $CHILD (right child of $PARENT; IDs {$(seq 1 "$SHARDS" | paste -sd, -),$CHILD}) registered at root slot $RSLOT for slot $ACT; early activation rejected (422); every root node adopted it only from a finalized root block: $(cat "$R/finality-check.txt")"
 
-echo; echo "== 2. $OFFLINE goes offline before slot $ACT"
-"$NET" stop "$OFFLINE"
-NOW=$(height "$API")
-[ "$NOW" -lt "$ACT" ] || die "stopped after the activation slot ($NOW >= $ACT): raise EXTRA"
-pass "$OFFLINE stopped at root height $NOW < $ACT"
+if [ -n "$OFFLINE" ]; then
+	echo; echo "== 2. $OFFLINE goes offline before slot $ACT"
+	"$NET" stop "$OFFLINE"
+	NOW=$(height "$API")
+	[ "$NOW" -lt "$ACT" ] || die "stopped after the activation slot ($NOW >= $ACT): raise EXTRA"
+	pass "$OFFLINE stopped at root height $NOW < $ACT"
+else
+	NOW=$(height "$API")
+fi
 
 echo; echo "== 3. record expansion endpoints"
 "$SHARD" expand --network "$NETDIR/network.json" | tee "$R/expand.txt"
@@ -250,13 +254,15 @@ X=$(cat "$R/xtransfer.json")
 [ "$(field "$X" transfer.status.status)" = credited ] && [ "$(( $(field "$X" transfer.status.hops.1.height) + ACT ))" -eq "$(field "$X" transfer.status.hops.1.slot)" ] || die "gateway tracking of the credit on shard $CHILD"
 pass "shard $CHILD producing on its members and executed by every running node; shard $PARENT first references it at slot $((ACT + DELAY_SECONDS / 2)); gateway routes to it; $PARENT -> $CHILD transfer of 50 credited and tracked"
 
-echo; echo "== 5. $OFFLINE restarts after the activation slot"
-"$NET" start "$OFFLINE"
-OAPI=$(api_of "$OFFLINE")
-wait_height "$OAPI" "$(height "$API")" 180
-OU=$(wait_served "$(root_of "$OFFLINE")" "$CHILD" 180)
-wait_height "$OU" "$(( $(height "$CHILD_API") - 2 ))" 180
-pass "$OFFLINE caught up on root ($(height "$OAPI")) and adopted shard $CHILD after restart (height $(height "$OU") at $OU)"
+if [ -n "$OFFLINE" ]; then
+	echo; echo "== 5. $OFFLINE restarts after the activation slot"
+	"$NET" start "$OFFLINE"
+	OAPI=$(api_of "$OFFLINE")
+	wait_height "$OAPI" "$(height "$API")" 180
+	OU=$(wait_served "$(root_of "$OFFLINE")" "$CHILD" 180)
+	wait_height "$OU" "$(( $(height "$CHILD_API") - 2 ))" 180
+	pass "$OFFLINE caught up on root ($(height "$OAPI")) and adopted shard $CHILD after restart (height $(height "$OU") at $OU)"
+fi
 
 if [ "$SECOND" = 1 ]; then
 	echo; echo "== 6. shard $CHILD registers its right child $GRANDCHILD"

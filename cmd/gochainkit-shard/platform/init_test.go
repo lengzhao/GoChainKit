@@ -332,10 +332,23 @@ func TestInitFees(t *testing.T) {
 	}
 }
 
+func TestInitRejectsStalledPoAHorizon(t *testing.T) {
+	for _, slots := range []string{"2", "3"} {
+		out := filepath.Join(t.TempDir(), "net")
+		err := runInit(t.Context(), []string{"--out", out, "--publicity-slots", slots})
+		if err == nil || !strings.Contains(err.Error(), "at least 4 for 3 validators") {
+			t.Fatalf("slots %s: %v", slots, err)
+		}
+		if _, err := os.Stat(out); !os.IsNotExist(err) {
+			t.Fatal("unexpected output", err)
+		}
+	}
+}
+
 func TestRootOnlyNetworkUsesShardOne(t *testing.T) {
 	t.Setenv(shardkeys.PasswordEnv, "test-password")
 	out := filepath.Join(t.TempDir(), "root")
-	if err := runInit(context.Background(), []string{"--out", out, "--validators", "1", "--accounts", "1", "--genesis-time", "1700000000"}); err != nil {
+	if err := runInit(context.Background(), []string{"--out", out, "--publicity-slots", "4", "--accounts", "1", "--genesis-time", "1700000000"}); err != nil {
 		t.Fatal(err)
 	}
 	mf, err := shard.Load(filepath.Join(out, "platform.yaml"))
@@ -345,8 +358,12 @@ func TestRootOnlyNetworkUsesShardOne(t *testing.T) {
 	if _, err = mf.Shard(0); err == nil {
 		t.Fatal("shard zero accepted in root-only network")
 	}
-	if len(mf.Shards) != 1 || mf.Shards[0].ID != 1 || len(mf.Neighbors(1)) != 0 {
+	if len(mf.Shards) != 1 || mf.Shards[0].ID != 1 || len(mf.Shards[0].Members) != 3 || len(mf.Neighbors(1)) != 0 {
 		t.Fatal("invalid root layout")
+	}
+	graph, err := os.ReadFile(filepath.Join(out, "nodes", "s1-v00", "node.yaml"))
+	if err != nil || !bytes.Contains(graph, []byte("requireJoined: true")) {
+		t.Fatalf("full node must wait for ledger join: %v", err)
 	}
 	assemble(t, filepath.Join(out, "nodes", "s1-v00", "node.yaml"), mf, 1)
 }

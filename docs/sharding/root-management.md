@@ -54,6 +54,10 @@ call, err := system.ShardManager.Call("CreateShard", system.CreatePayload{
 
 **逐跳传递**使用确定性系统输入。已确认的注册表提供 ID 和 H，根片在 H−dK 核对登记交易并写入 `shard/launch/<id>`。沿途每片每隔 K 槽根据同一时间表处理指令，将 H 和实际引用的上一跳区块 ID 写入自己的状态，最终父片在 H 登记。上一跳通过状态根承诺处理结果，正常块和占位块均须执行。只有路径上的分片处理，多个指令按目标 ID 升序执行。此机制依赖全验证节点对上游块的执行和根片确认窗口，不占用普通转账消息配额。
 
+PoA 公示期至少为 `floor(2 × 根片成员数 / 3) + 2` 槽。第一个块需要后续不同成员的法定票数才能确认，否则出块会停在初始确定窗口。3 节点和 4 节点的理论下限都是 4 槽。漏签会延迟确认，演练建议留出余量。3 节点需要全部在线。可用 `PUBLICITY=5 EXTRA=8 bash scripts/shard-auto-activate-demo.sh` 快速验证。
+
+全验证节点的 `neighbor-hub` 配置需包含 `requireJoined: true`，避免父片在子片账本打开前预取。旧版生成的节点配置需要同步此项并重启，之后扩片无需重启。
+
 根片按大端 ID 写入 `shard/registry/<id>`，并维护有序 `shard/topology`。公示期内重复申请也会被拒绝。父片资格只读根片登记的申请槽，无需查询远端。
 
 清单的 `management` 包含可选治理地址 `governor`、`createFee`（默认 1,000,000）、`publicitySlots`（默认 24 小时，2 秒槽为 43,200）、`fees`（新片初始费率）。登记片必须没有初始分配，费率等于 `management.fees`。
@@ -129,13 +133,13 @@ gochainkit-shard expand --network net.json
 
 ### 4.1 运行中自动激活演练
 
-运行 `bash scripts/shard-auto-activate-demo.sh`（默认单根片 4 节点、2 秒槽、K=2、公示 15 槽），或运行 `SHARDS=2 PARENT=2 bash scripts/shard-auto-activate-demo.sh`。除故意离线的节点外，其他节点持续运行，使用原配置。
+运行 `bash scripts/shard-auto-activate-demo.sh`（默认单根片 3 节点、2 秒槽、K=2、公示 15 槽），或运行 `SHARDS=2 PARENT=2 bash scripts/shard-auto-activate-demo.sh`。默认三个节点持续运行，新片沿用父片的成员、签名身份和进程。用 `VALIDATORS=4` 额外验证一名成员离线再追赶。
 
 1. 根片登记 2·PARENT+1 号片（右子片，ID 稀疏）。提前激活请求被拒（422）。脚本每 0.5 秒采样各根片节点的登记表（头块状态）和拓扑，断言：已登记但未确认的样本没有采纳，且 horizon 低于激活槽；采纳的样本根片确认不低于登记槽。
-2. 激活前停掉一个根片成员。
+2. 四节点演练在激活前停掉一个根片成员。
 3. `expand` 记录扩片端点。其余节点进程号不变，已在扩片端口上执行新片。
 4. 新片按时出块，所有运行中节点都在执行它。子片创世引用父片 H−K 的区块，父片在 H+K 首次引用子片创世。网关自动加路由。父→子转账到账，网关按 `本地高度 = 槽 − 激活槽` 追踪。
-5. 停掉的成员在激活槽之后重启，根片和新片都追上。
+5. 四节点演练中，停掉的成员在激活槽之后重启，根片和新片都追上。
 6. `SECOND=1` 时，新片再登记自己的右子片。该子片的父片本身是运行中采纳的，运行中节点用第二个扩片端口自动起片。
 7. 原节点进程号不变，所有节点报告的拓扑一致，`shardnet-convergence.py` 确认每片所有副本在新的确认块上一致。
 

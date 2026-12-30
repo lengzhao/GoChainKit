@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	shardaccount "github.com/lengzhao/GoChainKit/shard/account"
 	"github.com/lengzhao/GoChainKit/shard/accountbatchbft"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
@@ -112,7 +113,7 @@ func runInit(ctx context.Context, args []string) error {
 	profile := f.String("profile", "", "optional new chain profile account-batchbft")
 	name := f.String("name", "gck-local", "platform name")
 	shards := f.Uint("shards", 1, "number of shards")
-	validators := f.Int("validators", 21, "members per shard")
+	validators := f.Int("validators", 3, "members per shard (BatchBFT requires 21)")
 	slot := f.Int64("slot-seconds", shard.DefaultSlotSeconds, "slot length")
 	checkpoint := f.Uint64("checkpoint-slots", 0, "BatchBFT finality batch size in slots (default 24)")
 	refDelay := f.Int64("delay-seconds", shard.DefaultDelaySeconds, "neighbor reference delay D, a multiple of slot-seconds (account-batchbft default 300)")
@@ -205,12 +206,15 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	defaultTerm := false
 	if batchBFT {
-		if *locals != 0 || *validators != accountbatchbft.Seats {
-			return fmt.Errorf("account-batchbft requires full verification, 21 validators")
-		}
 		// Preserve explicit flags so an incompatible choice fails validation.
 		supplied := map[string]bool{}
 		f.Visit(func(flag *flag.Flag) { supplied[flag.Name] = true })
+		if !supplied["validators"] {
+			*validators = accountbatchbft.Seats
+		}
+		if *locals != 0 || *validators != accountbatchbft.Seats {
+			return fmt.Errorf("account-batchbft requires full verification, 21 validators")
+		}
 		if supplied["delay-seconds"] && *refDelay <= 0 || supplied["checkpoint-slots"] && *checkpoint == 0 || supplied["publicity-slots"] && *publicity == 0 {
 			return fmt.Errorf("BatchBFT delay, checkpoint and publicity must be positive")
 		}
@@ -272,6 +276,10 @@ func runInit(ctx context.Context, args []string) error {
 			return err
 		}
 		if err := accountbatchbft.ValidateTiming(&mf); err != nil {
+			return err
+		}
+	} else if *publicity != 0 {
+		if err := shardaccount.ValidatePoAPublicity(*validators, *publicity); err != nil {
 			return err
 		}
 	}

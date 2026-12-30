@@ -26,7 +26,7 @@
 # The node API hides rejection reasons (422 only); the model tests
 # (model/account management_test.go) assert each reason.
 # Report: $DIR/reports/create-demo.json. Environment: DEMO_DIR, SHARDS (1),
-# PARENT (1), VALIDATORS (4), LOCALS (0), CONTRACTS (0), PUBLICITY (15 slots),
+# PARENT (1), VALIDATORS (3), LOCALS (0), CONTRACTS (0), PUBLICITY (15 slots),
 # EXTRA (30 slots), DELAY_SECONDS (4), P2P_PORT/API_PORT, FOLLOW_P2P/FOLLOW_API, GATEWAY_LISTEN,
 # KEEP=1 leaves the network running. 3 -> 4 with both verification modes and
 # contracts: SHARDS=3 PARENT=2 LOCALS=1 CONTRACTS=1 EXTRA=90.
@@ -37,7 +37,7 @@ export PYTHONPATH="$ROOT/scripts${PYTHONPATH:+:$PYTHONPATH}"
 DIR=${DEMO_DIR:-$(mktemp -d)/create-demo}
 BIN="$DIR/bin"
 NETDIR="$DIR/net"
-VALIDATORS=${VALIDATORS:-4}
+VALIDATORS=${VALIDATORS:-3}
 SHARDS=${SHARDS:-1}
 PARENT=${PARENT:-1}
 CHILD=$((2 * PARENT))

@@ -1,4 +1,4 @@
-# 单分片 21 节点网络（分片 02）
+# 单分片 3 节点网络（分片 02）
 
 > 本文记录已有实现和测试，未覆盖新协议的连续槽位和邻片依赖。目标行为见[分片协议](protocol.md)。
 
@@ -23,14 +23,14 @@
 
 ```sh
 export GOCHAINKIT_KEYSTORE_PASSWORD=...      # 不设时脚本使用开发口令
-scripts/shardnet.sh init                     # 默认 1 个分片 × 21 个成员，2 秒 slot，创世 = 现在 + 30 s
+scripts/shardnet.sh init                     # 默认 1 个分片 × 3 个成员，2 秒 slot，创世 = 现在 + 30 s
 scripts/shardnet.sh start
 scripts/shardnet.sh status
 STEADY=10m scripts/shardnet-verify.sh        # 报告写入 data/shardnet/reports/
 scripts/shardnet.sh stop
 ```
 
-`init` 的常用参数：`--shards`、`--validators`（默认 21）、`--slot-seconds`（默认 2）、`--genesis-time` 或 `--genesis-delay`、`--host`、`--p2p-port`/`--api-port`（分片 s 的成员 i 使用 `base + 100·s + i`）、`--accounts`/`--balance`（每个分片的测试账户数与创世余额）、`--fee shard:gasPrice`（固定单价）、`--dynamic-fee shard:initial:min:max`（[每 60 块独立调价](dynamic-fees.md)，同一片不能重复配置）、`--contracts`（在清单中写入 `contracts.runtime: contract/vm`，所有分片启用 Go 合约；节点图装配 `contract/vm` 与 `storage/journal`，缓存目录为 `<成员目录>/contract-cache`，并把 `api-query` 交易上限放宽到 3 MiB、API 请求上限放宽到 5 MiB。合约开关进入模型版本，因而进入创世绑定，`Bindings()` 按同一运行时推导；清单只接受空值或 `contract/vm`）。输出目录必须不存在；任何已有材料都不会被覆盖。
+`init` 的常用参数：`--shards`、`--validators`（PoA 默认 3，BatchBFT 固定 21）、`--slot-seconds`（默认 2）、`--genesis-time` 或 `--genesis-delay`、`--host`、`--p2p-port`/`--api-port`（分片 s 的成员 i 使用 `base + 100·s + i`）、`--accounts`/`--balance`（每个分片的测试账户数与创世余额）、`--fee shard:gasPrice`（固定单价）、`--dynamic-fee shard:initial:min:max`（[每 60 块独立调价](dynamic-fees.md)，同一片不能重复配置）、`--contracts`（在清单中写入 `contracts.runtime: contract/vm`，所有分片启用 Go 合约；节点图装配 `contract/vm` 与 `storage/journal`，缓存目录为 `<成员目录>/contract-cache`，并把 `api-query` 交易上限放宽到 3 MiB、API 请求上限放宽到 5 MiB。合约开关进入模型版本，因而进入创世绑定，`Bindings()` 按同一运行时推导；清单只接受空值或 `contract/vm`）。输出目录必须不存在；任何已有材料都不会被覆盖。
 
 ## 2. 生成内容
 
@@ -53,7 +53,7 @@ data/shardnet/
 
 `node.yaml` 里只有 `shard`、成员、路径和端点是本地的；其余参数由清单推导，文件头注明了来源清单。多机部署的流程是：
 1. 各运营方运行 `keygen --dir <成员目录>`，把输出的公钥交给平台方；
-2. 平台方把 21 个公钥按出块顺序写进清单，然后带外分发清单；
+2. 平台方把各成员的公钥按出块顺序写进清单，然后带外分发清单；
 3. 各运营方运行 `config --manifest platform.yaml --shard k --member <ID> --dir <成员目录> --p2p ... --api ... --seed ...`。
 
 ## 3. 节点参数

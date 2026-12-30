@@ -327,3 +327,12 @@ func (a Assembly) NewProfile() *shard.Profile {
 		},
 	}
 }
+
+// ValidatePoAPublicity reserves one block plus a quorum of descendants.
+// Otherwise even uninterrupted production cannot advance the initial horizon.
+func ValidatePoAPublicity(n int, slots uint64) error {
+	if min := poa.Quorum(n) + 1; slots < uint64(min) {
+		return fmt.Errorf("account-poa: publicitySlots must be at least %d for %d validators (got %d)", min, n, slots)
+	}
+	return nil
+}
