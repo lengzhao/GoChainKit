@@ -20,6 +20,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	asset "github.com/lengzhao/GoChainKit/cap/asset"
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/cmd/gochainkit-shard/nodeapi"
@@ -236,6 +237,8 @@ func (g *Gateway) Handler() http.Handler {
 	handle("GET /v1/shards/{id}/{path...}", (*routes).perShard)
 	handle("GET /v1/accounts/{address}", (*routes).account)
 	handle("GET /v1/fees", (*routes).fees)
+	handle("GET /v1/fees/history", (*routes).fees)
+	handle("POST /v1/fees/estimate", (*routes).fees)
 	handle("POST /v1/transactions", (*routes).submit)
 	handle("GET /v1/transactions/{id}", (*routes).transaction)
 	return mux
@@ -376,8 +379,6 @@ func (g *routes) account(w http.ResponseWriter, r *http.Request) {
 	g.forward(w, r, s, "GET", path, nil)
 }
 
-// fees answers one shard's fee table from the manifest (protocol.md 各链独立
-// 定价): the initial entry, in force from height 0.
 func (g *routes) fees(w http.ResponseWriter, r *http.Request) {
 	s, ok := g.queryShard(w, r)
 	if !ok {
@@ -388,9 +389,60 @@ func (g *routes) fees(w http.ResponseWriter, r *http.Request) {
 		gatewayError(w, http.StatusNotFound, "unknown_shard", e.Error())
 		return
 	}
+	price := account.GasPrice(sh.Fees.GasPrice)
+	v := query.FeeView{Shard: s, BaseGasPrice: price, Fees: account.FeeRule{GasPrice: price}, MinGasPrice: price, MaxGasPrice: price}
+	if sh.Dynamic != nil {
+		path := "/v1/fees"
+		at := r.URL.Query().Get("at")
+		if at != "" {
+			path += "?at=" + url.QueryEscape(at)
+		}
+		rep, err := g.do(r.Context(), g.by[s], "GET", path, nil)
+		if err != nil {
+			gatewayError(w, 502, "shard_unavailable", err.Error())
+			return
+		}
+		if rep.status != 200 {
+			writeReply(w, s, rep)
+			return
+		}
+		v = query.FeeView{}
+		if json.Unmarshal(rep.body, &v) != nil || v.Shard != s || !v.Dynamic || v.At == "" || at != "" && v.At != at || v.BaseGasPrice != v.Fees.GasPrice || v.MinGasPrice != sh.Dynamic.Min || v.MaxGasPrice != sh.Dynamic.Max || v.BaseGasPrice.Less(v.MinGasPrice) || v.MaxGasPrice.Less(v.BaseGasPrice) {
+			gatewayError(w, 502, "invalid_fees", "invalid shard pricing snapshot")
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("X-Shard", strconv.FormatUint(s, 10))
-	_ = json.NewEncoder(w).Encode(map[string]any{"shard": s, "from": 0, "fees": sh.Fees})
+	if r.Method == "POST" {
+		var in struct {
+			Limit uint64 `json:"gasLimit,string"`
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1024))
+		if err != nil || json.Unmarshal(body, &in) != nil || in.Limit == 0 || in.Limit > account.DefaultGasSchedule.MaxGas {
+			gatewayError(w, 400, "invalid_input", "valid gasLimit required")
+			return
+		}
+		reserve, err := v.BaseGasPrice.MulUint64(in.Limit)
+		if err != nil {
+			gatewayError(w, 400, "invalid_input", "fee overflow")
+			return
+		}
+		maxFee, err := v.MaxGasPrice.MulUint64(in.Limit)
+		if err == nil {
+			maxFee, err = asset.SuggestedCap(reserve, maxFee)
+		}
+		if err != nil {
+			gatewayError(w, 400, "invalid_input", "fee overflow")
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"shard": s, "at": v.At, "baseGasPrice": v.BaseGasPrice, "reservation": reserve, "maxFee": maxFee})
+		return
+	}
+	if r.URL.Path != "/v1/fees/history" {
+		v.History = nil
+	}
+	_ = json.NewEncoder(w).Encode(v)
 }
 
 // submit routes an account transaction to tx.Shard. Signature and the full
@@ -475,6 +527,7 @@ func (g *routes) list(w http.ResponseWriter, r *http.Request) {
 			defer wg.Done()
 			st := query.ShardStatus{Publication: account.PublicationProfile(g.mf.Contracts.SourceWindow), ID: u.id, Network: g.mf.Network(u.id), Endpoints: u.nodes}
 			if sh, err := g.mf.Shard(u.id); err == nil {
+				st.DynamicFee = sh.Dynamic != nil
 				st.SPCTransfers = sh.SPCTransfers
 			}
 			defer func() { out[i] = st }()

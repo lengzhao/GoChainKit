@@ -28,3 +28,15 @@ func TestQuoteMatchesNativeMinimum(t *testing.T) {
 		}
 	}
 }
+
+func TestDynamicQuoteMargin(t *testing.T) {
+	u := assetcap.Units
+	p := query.Platform{Shards: []query.PlatformShard{{ID: 1, Fees: account.FeeRule{GasPrice: u(9)}, MaxGasPrice: u(100)}}}
+	tx := account.Transaction{Call: account.TransferCall(assetcap.Address{1}, u(1))}
+	for bound, want := range map[uint64]uint64{0: 9, 10: 10, 100: 12} {
+		p.Shards[0].MaxGasPrice = u(bound)
+		if got, err := Quote(&p, 1, tx); err != nil || got != u(want) {
+			t.Fatal(got, err)
+		}
+	}
+}

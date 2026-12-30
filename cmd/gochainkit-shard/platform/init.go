@@ -155,6 +155,30 @@ func runInit(ctx context.Context, args []string) error {
 	f.Var(&createFee, "create-fee", "amount a root shard-creation request burns: smallest units or coins with the \"coin\" suffix")
 	publicity := f.Uint64("publicity-slots", 0, "minimum notice in slots between registering a shard and its activation (default 24 h)")
 	var fees feeFlags
+	dynamic := map[uint64]*shard.FeeBounds{}
+	f.Func("dynamic-fee", "per-shard adaptive pricing shard:initial:min:max, repeatable", func(raw string) error {
+		parts := strings.Split(raw, ":")
+		if len(parts) != 4 {
+			return fmt.Errorf("--dynamic-fee requires shard:initial:min:max")
+		}
+		lo, err := amountcli.ParseQuantity(parts[2])
+		if err != nil {
+			return err
+		}
+		hi, err := amountcli.ParseQuantity(parts[3])
+		if err != nil {
+			return err
+		}
+		if err = fees.Set(strings.Join(parts[:2], ":")); err != nil {
+			return err
+		}
+		id, _ := strconv.ParseUint(parts[0], 10, 64)
+		if lo.IsZero() || !lo.Less(hi) || fees[id].GasPrice.Less(lo) || hi.Less(fees[id].GasPrice) {
+			return fmt.Errorf("invalid dynamic fee range for shard %d", id)
+		}
+		dynamic[id] = &shard.FeeBounds{Min: lo, Max: hi}
+		return nil
+	})
 	f.Var(&fees, "fee", "initial fees of one chain as shard:gasPrice, repeatable (default: model gas price)")
 	if e := f.Parse(args); e != nil {
 		return e
@@ -289,7 +313,7 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	var faucet [][32]byte
 	for s := uint64(1); s <= uint64(*shards); s++ {
-		sh := shard.Shard{ID: s, Fees: fees[s], SPCTransfers: transfers[s], SPCContracts: spcShards[s]}
+		sh := shard.Shard{ID: s, Fees: fees[s], Dynamic: dynamic[s], SPCTransfers: transfers[s], SPCContracts: spcShards[s]}
 		sl := workspace.ShardLayout{ID: s}
 		for i := 0; i < *validators; i++ {
 			id := fmt.Sprintf("s%d-v%02d", s, i)

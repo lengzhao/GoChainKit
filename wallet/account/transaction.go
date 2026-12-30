@@ -11,14 +11,22 @@ import (
 	"github.com/lengzhao/GoChainKit/model/account"
 )
 
-// Quote is the minimum Fee of t on chain shard: the chain's transfer or
-// cross-shard minimum, or GasLimit × gas price for contracts.
+// Quote returns the default signing cap. Dynamic shards reserve a 25%
+// margin above the current gas reservation, bounded by the policy maximum.
 func Quote(p *query.Platform, shard uint64, t account.Transaction) (assetcap.Amount, error) {
 	ps, ok := p.Shard(shard)
 	if !ok {
 		return assetcap.Amount{}, fmt.Errorf("shard %d not in platform (shards %v)", shard, p.IDs())
 	}
-	return account.MinimumFee(t, ps.Fees, account.DefaultGasSchedule.GasPrice)
+	reserve, err := account.MinimumFee(t, ps.Fees, account.DefaultGasSchedule.GasPrice)
+	if err != nil || ps.MaxGasPrice.IsZero() {
+		return reserve, err
+	}
+	limit, err := ps.MaxGasPrice.MulUint64(t.GasLimit)
+	if err != nil || limit.Less(reserve) {
+		return assetcap.Amount{}, errors.New("invalid fee policy bounds")
+	}
+	return assetcap.SuggestedCap(reserve, limit)
 }
 
 // DecodeSigned decodes the signed transaction.

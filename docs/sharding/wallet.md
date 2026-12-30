@@ -12,7 +12,7 @@
 ## 在 Go 中复用账户钱包
 
 - 用 `client/gateway` 的 `Gateway{BaseURL: url, HTTP: client}` 查询平台。签名域、费表和签名信封定义在 `cap/query/account`。离线加载快照后先调用 `Platform.Validate()`。
-- 向 `wallet/account` 的 `accountwallet.New(ctx, signer)` 传入 `cap/signer.Signer`。用 `Transfer`、`Deploy` 或 `Call` 构造交易，用 `accountwallet.Quote` 估算费用，或直接用 `QuoteAndSign` 报价并签名。费用覆盖值传 `nil` 时使用最低报价。
+- 向 `wallet/account` 的 `accountwallet.New(ctx, signer)` 传入 `cap/signer.Signer`。用 `Transfer`、`Deploy` 或 `Call` 构造交易，用 `accountwallet.Quote` 估算费用，或直接用 `QuoteAndSign` 报价并签名。费用覆盖值传 `nil` 时使用默认授权上限。
 - 用 `accountwallet.DecodeSigned` 检查离线签名交易。在线提交时调用 `Gateway.Submit`，用 `Wait` 等待源链确认，再用 `client/account` 的 `accountclient.DecodeReceipt` 解码回执。跨片转账用 `Track` 按交易 ID 跟踪，跨片委托用 `accountclient.WaitVote` 获取结果。
 
 UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据已取得的可用输出离线构造并签名，返回交易 ID 和编码后的数据。
@@ -27,7 +27,7 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 
 ## 费用
 
-每条链按高度设置 gasPrice，平台初始化用 `--fee 分片号:单价`。钱包按 GasLimit × GasPrice 报价，交易的 `--fee` 指定 MaxFee。高于报价的部分不预扣。跨片仅在执行链收费。普通转账使用 1 Gas，注册候选人使用 4 Gas，委托使用 2 Gas，建片使用 4 加成员数。详见[系统合约计费表](system-contracts.md#gas-计量)。
+支持固定价和[分片动态费率](dynamic-fees.md)。动态片每 60 块独立调价，默认授权上限在当前预扣基础上增加 25% 并受最高价约束。钱包按 GasLimit × GasPrice 计算预扣，交易的 `--fee` 指定 MaxFee。高于报价的部分不预扣。跨片仅在执行链收费。普通转账使用 1 Gas，注册候选人使用 4 Gas，委托使用 2 Gas，建片使用 4 加成员数。详见[系统合约计费表](system-contracts.md#gas-计量)。
 
 调用合约可用 `--allowance` 指定本笔授权。普通转账无需授权，跨片、质押和建片命令按本金构造授权。SDK 的 QuoteAndSign 保留传入的 Allowance。
 

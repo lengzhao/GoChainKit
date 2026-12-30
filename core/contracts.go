@@ -303,6 +303,10 @@ type ExecutableMempool interface {
 // and is opaque to the pool; empty disables the quota for that entry. Gap is
 // the number of missing sequence predecessors for sequenced models, else zero.
 type Admission struct {
+	// Reason is an optional model-specific explanation for deferred transactions.
+	Reason string
+	// Blocked prevents a pooled predecessor from making this transaction executable.
+	Blocked  bool
 	Deferred bool
 	Sender   string
 	Gap      uint64

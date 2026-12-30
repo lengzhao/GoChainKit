@@ -66,6 +66,27 @@ func (r *Routes) Protocol() core.ProtocolDescriptor { return r.query.Protocol() 
 func (r *Routes) LedgerID() *core.LedgerIdentity    { return r.query.LedgerID() }
 func (r *Routes) Routes() []httpcap.Route {
 	routes := []httpcap.Route{{Pattern: "GET /v1/accounts/{address}", Handler: http.HandlerFunc(r.read)}}
+	if fees, ok := r.engine.(query.FeeReader); ok {
+		routes = append(routes, httpcap.Route{Pattern: "GET /v1/fees", Handler: http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			at, err := wire.At(req, 4096)
+			if err != nil {
+				wire.WriteError(w, err)
+				return
+			}
+			anchor, s, err := api.OpenSnapshot(req.Context(), r.query, at)
+			if err != nil {
+				wire.WriteError(w, err)
+				return
+			}
+			v, readErr := fees.ReadFees(req.Context(), s)
+			if err = errors.Join(readErr, s.Close()); err != nil {
+				wire.WriteError(w, err)
+				return
+			}
+			v.At = wire.Hex(anchor)
+			wire.WriteJSON(w, 200, v)
+		})})
+	}
 	if !capability.IsNil(r.history) {
 		routes = append(routes, httpcap.Route{Pattern: "GET /v1/messages/{id}/source", Handler: http.HandlerFunc(r.source)})
 	}

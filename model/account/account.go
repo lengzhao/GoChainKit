@@ -50,6 +50,9 @@ type Engine struct {
 	network      string
 	allocations  []assetcap.Allocation
 	fees         FeeTable
+	pricing      FeePolicy
+	priceParams  FeeParameters
+	priceBinding string
 	signatures   signcap.Verifier
 	shard        *ShardConfig
 
@@ -182,7 +185,11 @@ func Unwrap(t core.Transaction) (Transaction, error) {
 	}
 	return v.value.clone(), nil
 }
-func New(c Config) (*Engine, error) {
+func New(c Config) (*Engine, error) { return NewWithPricing(c, PricingDeps{}) }
+
+type PricingDeps struct{ Policy FeePolicy }
+
+func NewWithPricing(c Config, d PricingDeps) (*Engine, error) {
 	if c.Network == "" || len(c.Network) > 128 {
 		return nil, fmt.Errorf("account network required")
 	}
@@ -236,6 +243,9 @@ func New(c Config) (*Engine, error) {
 	}
 	e.directory.system = e.native
 	e.fees = append(FeeTable(nil), c.Fees...)
+	if err := e.bindPricing(d.Policy); err != nil {
+		return nil, err
+	}
 	return e, nil
 }
 
@@ -311,6 +321,12 @@ func (e *Engine) check(ctx context.Context, p *transaction) error {
 	if t.GasLimit > e.schedule().MaxGas {
 		return fmt.Errorf("gas above maximum")
 	}
+	if e.pricing != nil {
+		minFee, err := gasFee(t.GasLimit, e.priceParams.Min)
+		if err != nil || t.MaxFee.Less(minFee) {
+			return fmt.Errorf("fee below policy minimum")
+		}
+	}
 	if t.isContract() {
 		if e.contracts == nil {
 			return fmt.Errorf("contract transactions disabled")
@@ -336,6 +352,7 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 	if len(e.fees) != 0 {
 		version += "+fees/" + e.fees.binding()
 	}
+	version += e.priceBinding
 	version += e.native.Binding()
 	if e.shard != nil && e.shard.ID == 1 {
 		version += "+spc-localhost-18725-gck18/v3"
@@ -383,6 +400,13 @@ func (e *Engine) Genesis(ctx context.Context) (map[string][]byte, error) {
 		return nil, err
 	}
 	state := map[string][]byte{}
+	if e.pricing != nil {
+		data, err := wirecodec.Marshal(feeState{Price: e.priceParams.Initial})
+		if err != nil {
+			return nil, err
+		}
+		state[feeKey] = data
+	}
 	for _, a := range e.allocations {
 		state[key(a.Address)] = encodeAccount(a.Amount, 0)
 	}
@@ -446,7 +470,7 @@ func (e *Engine) Execute(ctx context.Context, parent core.StateReader, txs []cor
 // height and time, a fee table that changes with height or the neighbor
 // protocol, whose blocks carry credits, are enabled.
 func (e *Engine) RequiresExecutionContext() bool {
-	return e.contracts != nil || len(e.fees) > 1 || e.shard != nil
+	return e.pricing != nil || e.contracts != nil || len(e.fees) > 1 || e.shard != nil
 }
 
 var _ model.ContextualEngine = (*Engine)(nil)
@@ -503,9 +527,14 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 			return core.Admission{}, &core.TransactionError{TransactionID: tx.ID(), Disposition: core.TransactionRejected, Cause: fmt.Errorf("invalid publish height")}
 		}
 	}
-	rule, err := e.feesAt(execution)
-	if err == nil {
-		err = e.checkFee(t, rule)
+	rule, _, err := e.nextRule(ctx, s, execution)
+	if err != nil {
+		return core.Admission{}, err
+	}
+	low := false
+	if err = e.checkFee(t, rule); err != nil && e.pricing != nil {
+		low = true
+		err = nil
 	}
 	var b *shardcap.Block
 	if err == nil {
@@ -528,7 +557,16 @@ func (e *Engine) CheckAdmission(ctx context.Context, s core.StateReader, tx core
 	if err != nil {
 		return core.Admission{}, fmt.Errorf("%w: cost overflow", core.ErrInvalidTransaction)
 	}
-	out.Deferred = out.Gap != 0 || a.Balance.Less(cost)
+	out.Blocked = low
+	switch {
+	case low:
+		out.Reason = "FeeTooLow"
+	case out.Gap != 0:
+		out.Reason = "NonceGap"
+	case a.Balance.Less(cost):
+		out.Reason = "InsufficientBalance"
+	}
+	out.Deferred = out.Reason != ""
 	return out, nil
 }
 

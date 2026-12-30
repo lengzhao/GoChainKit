@@ -219,7 +219,21 @@ func runCreate(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	quote, e := account.GasPrice(source.Fees.GasPrice).MulUint64(call.GasLimit)
+	price := account.GasPrice(source.Fees.GasPrice)
+	if source.Dynamic != nil {
+		var current struct {
+			BaseGasPrice assetcap.Amount
+			Shard        uint64
+		}
+		if e = c.Get(ctx, api+"/v1/fees", &current); e != nil {
+			return e
+		}
+		if current.Shard != *via || current.BaseGasPrice.IsZero() {
+			return fmt.Errorf("invalid dynamic fee response")
+		}
+		price = current.BaseGasPrice
+	}
+	quote, e := price.MulUint64(call.GasLimit)
 	if e != nil {
 		return e
 	}

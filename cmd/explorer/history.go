@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
+	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	db "github.com/lengzhao/GoChainKit/cap/storage"
 	"github.com/lengzhao/GoChainKit/client/httpapi"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
@@ -34,6 +35,7 @@ type historyWriter interface {
 	Advance(context.Context, indexer.Scope, indexer.Point, indexer.Source) (indexer.Point, error)
 }
 type historySource struct {
+	dynamic bool
 	reader
 	scope    indexer.Scope
 	head     indexer.Point
@@ -142,6 +144,7 @@ func (s historySource) At(ctx context.Context, h uint64) (indexer.Block, error) 
 	if b.receipts != nil && len(b.receipts) != len(b.Txs) {
 		return indexer.Block{}, indexer.ErrStale
 	}
+	var used uint64
 	rs := make([]core.Receipt, len(b.Txs))
 	for i := range b.Txs {
 		t := &b.Txs[i]
@@ -170,6 +173,10 @@ func (s historySource) At(ctx context.Context, h uint64) (indexer.Block, error) 
 		if e != nil {
 			return indexer.Block{}, e
 		}
+		if r.GasUsed > ^uint64(0)-used {
+			return indexer.Block{}, indexer.ErrStale
+		}
+		used += r.GasUsed
 		t.Status, t.Fee = r.Status, money(r.Fee)
 		if r.Status != account.StatusSuccess {
 			continue
@@ -196,6 +203,16 @@ func (s historySource) At(ctx context.Context, h uint64) (indexer.Block, error) 
 	}
 	if !b.env.MatchesReceipts(rs) {
 		return indexer.Block{}, errors.New("receipt root mismatch")
+	}
+	if s.dynamic {
+		v, e := s.pricing(ctx, b.ID, h)
+		if e != nil {
+			return indexer.Block{}, e
+		}
+		if v.GasUsed != used || v.Transactions != uint64(len(rs)) {
+			return indexer.Block{}, indexer.ErrStale
+		}
+		b.Pricing = &indexer.FeePoint{Applied: v.AppliedPrice.String(), Next: v.BaseGasPrice.String(), GasUsed: used, LoadBPS: v.Load}
 	}
 	return indexer.Block(b.block), nil
 }
@@ -233,9 +250,10 @@ func (app *explorer) follow(ctx context.Context, idx historyWriter) {
 		var list struct {
 			Platform string
 			Shards   []struct {
-				ID    uint64
-				Chain string
-				Head  struct{ ID string }
+				ID         uint64
+				DynamicFee bool
+				Chain      string
+				Head       struct{ ID string }
 			}
 		}
 		err := app.api.Request(ctx, http.MethodGet, "", nil, &list)
@@ -257,6 +275,7 @@ func (app *explorer) follow(ctx context.Context, idx historyWriter) {
 					e = errors.New("gateway chain mismatch")
 				}
 				if e == nil {
+					s.dynamic = sh.DynamicFee
 					copy(s.platform[:], raw)
 					var p indexer.Point
 					p, e = idx.Advance(ctx, s.scope, s.head, s)
@@ -396,4 +415,15 @@ func (rd reader) indexedDetail(ctx context.Context, kind, id string) (page, bool
 		}
 	}
 	return page{}, false
+}
+
+func (rd reader) pricing(ctx context.Context, id string, height uint64) (*query.FeeView, error) {
+	var v query.FeeView
+	if err := rd.checked(ctx, "fees?at="+id, &v); err != nil {
+		return nil, err
+	}
+	if !v.Dynamic || v.At != id || v.Height != height || fmt.Sprintf("/%d/", v.Shard) != rd.path || v.BaseGasPrice.IsZero() || v.Load > 10000 {
+		return nil, indexer.ErrStale
+	}
+	return &v, nil
 }

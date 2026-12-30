@@ -306,12 +306,21 @@ func TestInitFees(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	// The manifest (fees included) is the platform identity, so every
-	// chain's binding moves; the point is that fees are bound at all.
+	// Fee configuration changes the executing shard only.
 	if string(with[1].Binding) == string(without[1].Binding) {
 		t.Fatal("chain fees do not enter the binding")
 	}
-	for i, bad := range [][]string{{"--fee", "3:1"}, {"--fee", "0:1"}, {"--fee", "1:1:1"}, {"--fee", "1:1", "--fee", "1:2"}, {"--fee", "0:-1:1:1"}, {"--fee", "x"}} {
+	dynamic := *mf
+	dynamic.Shards = append([]shard.Shard(nil), mf.Shards...)
+	dynamic.Shards[1].Dynamic = &shard.FeeBounds{Min: assetcap.Units(1), Max: assetcap.Units(100)}
+	priced, err := shard.Bindings(&dynamic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dynamic.PlatformID() != mf.PlatformID() || string(with[0].Binding) != string(priced[0].Binding) || string(with[1].Binding) == string(priced[1].Binding) {
+		t.Fatal("dynamic fee binding must be local to shard 2")
+	}
+	for i, bad := range [][]string{{"--dynamic-fee", "2:10:0:30"}, {"--dynamic-fee", "1:40:10:30"}, {"--dynamic-fee", "1:20:10:30", "--fee", "1:20"}, {"--fee", "3:1"}, {"--fee", "0:1"}, {"--fee", "1:1:1"}, {"--fee", "1:1", "--fee", "1:2"}, {"--fee", "0:-1:1:1"}, {"--fee", "x"}} {
 		dir := filepath.Join(t.TempDir(), "bad")
 		args := append([]string{"--out", dir, "--shards", "2", "--validators", "1", "--accounts", "1"}, bad...)
 		if e := runInit(ctx, args); e == nil {

@@ -148,9 +148,16 @@ type Shard struct {
 	ParentBlock Bytes        `yaml:"parentBlock,omitempty" json:"parentBlock,omitempty"`
 	Members     []Member     `yaml:"members" json:"members"`
 	Allocations []Allocation `yaml:"allocations,omitempty" json:"allocations"`
+	// Dynamic sets local load-based pricing bounds. The initial price is Fees.GasPrice.
+	Dynamic *FeeBounds `yaml:"dynamicFee,omitempty" json:"dynamicFee,omitempty" cbor:",omitempty"`
 	// Fees is the chain's initial fee table entry, effective from height 0.
 	// Later entries come from versioned on-chain records (protocol.md D4–D8).
 	Fees Fees `yaml:"fees,omitempty" json:"fees"`
+}
+
+type FeeBounds struct {
+	Min assetcap.Amount `yaml:"min" json:"min"`
+	Max assetcap.Amount `yaml:"max" json:"max"`
 }
 
 // Fees are the shard gas price; zero selects the model default.
@@ -385,6 +392,11 @@ func (rules ManifestRules) validate(m *Manifest) error {
 	ids, keys := map[string]bool{}, map[string]bool{}
 	var total assetcap.Amount
 	for _, s := range m.Shards {
+		if d := s.Dynamic; d != nil {
+			if s.Activation != 0 || d.Min.IsZero() || !d.Min.Less(d.Max) || s.Fees.GasPrice.Less(d.Min) || d.Max.Less(s.Fees.GasPrice) {
+				return fail("invalid dynamic fee configuration on shard %d", s.ID)
+			}
+		}
 		// Shards activating after slot 0 come from the root management
 		// contract: they start empty with the platform's creation fees.
 		if s.Activation != 0 && (len(s.Allocations) != 0 || s.Fees != m.Management.Fees) {

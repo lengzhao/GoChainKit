@@ -77,7 +77,7 @@ func (ad Adapter) prepare(a Account, t Tx) (signcap.Domain, []byte, error) {
 	if t.DstShard != nil && *t.DstShard != shard && !shardcap.Adjacent(shard, *t.DstShard) {
 		return signcap.Domain{}, nil, errors.New("destination must be adjacent")
 	}
-	quote, err := p.Quote(t)
+	quote, err := p.quote(t, false)
 	if err != nil {
 		return signcap.Domain{}, nil, err
 	}

@@ -27,6 +27,8 @@ type blockBatch struct {
 	st            store
 	env           model.ExecutionContext
 	rule          FeeRule
+	prices        feeState
+	used          uint64
 	cross         *blockCross
 	gas           uint64
 	flow          system.Flow
@@ -62,6 +64,10 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 	}
 
 	batch := blockBatch{engine: e, st: st, env: env, receipts: make([]core.Receipt, 0, len(txs))}
+	batch.rule, batch.prices, err = e.nextRule(ctx, parent, env)
+	if err != nil {
+		return model.Transition{}, err
+	}
 	if err := batch.begin(ctx, b, journal); err != nil {
 		return model.Transition{}, err
 	}
@@ -92,8 +98,7 @@ func (batch *blockBatch) begin(ctx context.Context, b *shardcap.Block, journal c
 	if err != nil {
 		return err
 	}
-	batch.rule, err = e.feesAt(batch.env)
-	return err
+	return nil
 }
 
 func (batch *blockBatch) execute(ctx context.Context, tx core.Transaction) error {
@@ -112,7 +117,13 @@ func (batch *blockBatch) execute(ctx context.Context, tx core.Transaction) error
 		return &core.TransactionError{TransactionID: tx.ID(), Disposition: d, Cause: fmt.Errorf("%s", msg)}
 	}
 	if err != nil || t.MaxFee.Less(reserve) {
+		if batch.engine.pricing != nil && err == nil {
+			return reject(core.TransactionDeferred, "fee below current base price")
+		}
 		return reject(core.TransactionRejected, "insufficient MaxFee")
+	}
+	if batch.engine.pricing != nil && uint64(len(batch.receipts)) >= batch.engine.priceParams.MaxTransactions {
+		return reject(core.TransactionDeferred, "block transaction limit reached")
 	}
 	if t.GasLimit > batch.engine.schedule().BlockGas-batch.gas {
 		return reject(core.TransactionDeferred, "block gas limit reached")
@@ -165,6 +176,7 @@ func (batch *blockBatch) execute(ctx context.Context, tx core.Transaction) error
 	if result.Receipt.GasUsed > t.GasLimit {
 		return fmt.Errorf("gas exceeds limit")
 	}
+	batch.used += result.Receipt.GasUsed
 	result.Fee, err = gasFee(result.Receipt.GasUsed, price)
 	if err != nil {
 		return err
@@ -252,6 +264,11 @@ func (batch *blockBatch) record(id core.ID, result execution.Result) error {
 func (batch *blockBatch) finish(ctx context.Context, journal capstate.Journal, v *view.View) (model.Transition, error) {
 	if batch.engine.shard != nil {
 		if err := system.SettleTreasury(ctx, batch.st, batch.flow, batch.fees, batch.created); err != nil {
+			return model.Transition{}, err
+		}
+	}
+	if batch.engine.pricing != nil {
+		if err := batch.settlePricing(ctx); err != nil {
 			return model.Transition{}, err
 		}
 	}

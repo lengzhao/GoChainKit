@@ -72,8 +72,13 @@ func (w *Wallet) QuoteAndSign(ctx context.Context, p *query.Platform, shard uint
 	}
 	t.MaxFee = quote
 	if override != nil {
-		if override.Less(quote) {
-			return query.Signed{}, fmt.Errorf("--fee %s below chain %d's minimum %s for this transaction", *override, shard, quote)
+		ps, _ := p.Shard(shard)
+		minimum, err := account.MinimumFee(t, ps.Fees, account.DefaultGasSchedule.GasPrice)
+		if err != nil {
+			return query.Signed{}, err
+		}
+		if override.Less(minimum) {
+			return query.Signed{}, fmt.Errorf("--fee %s below chain %d's minimum %s for this transaction", *override, shard, minimum)
 		}
 		t.MaxFee = *override
 	}

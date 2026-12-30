@@ -235,13 +235,14 @@ func (s *Server) routes() []httpcap.Route {
 				status = "pending"
 			}
 			WriteJSON(w, 200, struct {
-				ID      string `json:"id"`
-				Data    []byte `json:"data"`
-				Status  string `json:"status"`
-				BlockID string `json:"blockId,omitempty"`
-				Index   uint64 `json:"index,string"`
-				Head    string `json:"head,omitempty"`
-			}{Hex(v.ID), v.Data, status, Hex(v.BlockID), v.Index, Hex(v.Head)})
+				ID            string `json:"id"`
+				Data          []byte `json:"data"`
+				Status        string `json:"status"`
+				BlockID       string `json:"blockId,omitempty"`
+				Index         uint64 `json:"index,string"`
+				Head          string `json:"head,omitempty"`
+				PendingReason string `json:"pendingReason,omitempty"`
+			}{Hex(v.ID), v.Data, status, Hex(v.BlockID), v.Index, Hex(v.Head), v.PendingReason})
 		}),
 		wrap("GET /v1/receipts/{id}", func(w http.ResponseWriter, r *http.Request) {
 			id, e := ParseID(r.PathValue("id"), s.cfg.MaxIDBytes)

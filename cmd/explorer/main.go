@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/cap/asset"
+	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	"github.com/lengzhao/GoChainKit/client/gateway"
 	"github.com/lengzhao/GoChainKit/client/httpapi"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
@@ -65,19 +66,33 @@ func selectedShard(r *http.Request) (string, bool) {
 
 // Navigation is optional. Never fall back to a different shard on a failed read.
 func (e *explorer) shardIDs(ctx context.Context) []string {
-	var list struct{ Shards []struct{ ID uint64 } }
+	ids, _ := e.navigation(ctx, "")
+	return ids
+}
+func (e *explorer) navigation(ctx context.Context, selected string) ([]string, bool) {
+	var list struct {
+		Shards []struct {
+			ID         uint64
+			DynamicFee bool
+		}
+	}
+	var dynamic bool
 	ctx, cancel := context.WithTimeout(ctx, time.Second)
 	defer cancel()
 	if e.api.Request(ctx, http.MethodGet, "", nil, &list) != nil {
-		return nil
+		return nil, false
 	}
 	var ids []string
 	for _, s := range list.Shards {
 		if s.ID > 0 {
-			ids = append(ids, strconv.FormatUint(s.ID, 10))
+			id := strconv.FormatUint(s.ID, 10)
+			ids = append(ids, id)
+			if id == selected {
+				dynamic = s.DynamicFee
+			}
 		}
 	}
-	return ids
+	return ids, dynamic
 }
 
 func (rd reader) get(ctx context.Context, path string, out any) error {
@@ -198,6 +213,7 @@ func (rd reader) finality(ctx context.Context, id string, height uint64, block s
 }
 
 type page struct {
+	Pricing                               *query.FeeView `json:",omitempty"`
 	Finality                              *gateway.Finality
 	headID                                string
 	Indexed                               bool
@@ -399,7 +415,12 @@ func (app *explorer) serve(w http.ResponseWriter, r *http.Request) {
 			height, block = p.Block.Height, p.Block.ID
 		}
 		p.Finality = rd.finality(ctx, id, height, block)
-		p.IDs = app.shardIDs(ctx)
+		var dynamic bool
+		p.IDs, dynamic = app.navigation(ctx, id)
+		if dynamic && block != "" && (kind == "" || p.Block != nil) {
+			p.Pricing, _ = rd.pricing(ctx, block, height)
+		}
+
 	}
 	status := http.StatusOK
 	if p.Error != "" {

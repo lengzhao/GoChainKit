@@ -23,7 +23,14 @@ type Transaction struct {
 	Events                                             []string
 	Messages                                           []string
 }
+
+// FeePoint stores the applied and next gas price with the canonical block.
+type FeePoint struct {
+	Applied, Next    string
+	GasUsed, LoadBPS uint64
+}
 type Block struct {
+	Pricing                     *FeePoint `json:",omitempty"`
 	ID, Parent, Producer, Chain string
 	Height                      uint64
 	Txs                         []Transaction

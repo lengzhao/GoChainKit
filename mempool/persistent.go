@@ -278,7 +278,7 @@ func (p *pool) replay(ctx context.Context, rows []saved, j *journal) (err error)
 		if e != nil {
 			return e
 		}
-		item := entry{tx: tx, id: row.id, data: row.r.Data, head: h.id, sender: a.Sender, deferred: a.Deferred, gap: a.Gap}
+		item := entry{tx: tx, id: row.id, data: row.r.Data, head: h.id, sender: a.Sender, reason: a.Reason, blocked: a.Blocked, deferred: a.Deferred, gap: a.Gap}
 		if row.r.DeferredAt != 0 {
 			item.since = time.Unix(0, row.r.DeferredAt)
 			age := p.now().Sub(item.since)

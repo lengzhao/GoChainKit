@@ -37,7 +37,7 @@
 | --- | --- |
 | `POST /v1/transactions` | 解析交易的 `Shard` 字段并转发给该片成员；节点若仍返回 421（例如钱包用了旧清单），按 `expected` 重路由一次 |
 | `GET /v1/accounts/{addr}?shard=k` | 账户按链独立（protocol.md D4）：必须带 `shard`，缺省、空值或非十进制返回 400 `shard_required`/`invalid_input`，不默认 0；未知片 404。同一地址在不同片是不同账户，余额与 nonce 互不推断 |
-| `GET /v1/fees?shard=k` | 返回该片清单中的初始费表 `{"shard","from":0,"fees":{"transfer","crossTransfer","gasPrice"}}`，同样必须显式指定片号 |
+| `GET /v1/fees?shard=k` | 返回指定片下一块的 Gas 单价，动态片读取[链上费率状态](dynamic-fees.md) |
 | `GET /v1/transactions/{id}` | 交易 ID 不含分片信息：带 `?shard=k` 时只查 k，否则并发查询所有分片，返回第一个 200 |
 | `GET /v1/shards` | 每片的 network、ShardChainID、可达性和链头 |
 | `GET /v1/shards/{id}/{path...}` | 按片查询：原样转发到该片的 `/v1/{path}`，例如 `/v1/shards/1/receipts/<id>` |

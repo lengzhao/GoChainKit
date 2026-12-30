@@ -179,12 +179,13 @@ type HeadView struct {
 	StateRoot core.Commitment
 }
 type TransactionView struct {
-	ID      core.ID
-	Data    []byte
-	Status  query.AdmissionStatus
-	BlockID core.ID
-	Index   uint64
-	Head    core.ID
+	PendingReason string
+	ID            core.ID
+	Data          []byte
+	Status        query.AdmissionStatus
+	BlockID       core.ID
+	Index         uint64
+	Head          core.ID
 }
 type ReceiptView struct {
 	TransactionID core.ID
@@ -239,7 +240,11 @@ func (s *Service) Transaction(ctx context.Context, id core.ID) (TransactionView,
 		}
 		if t != nil && t.ID() == id {
 			data, e := s.p.EncodeTransaction(t)
-			return TransactionView{ID: id, Data: bytes.Clone(data), Status: query.Accepted}, e
+			v := TransactionView{ID: id, Data: bytes.Clone(data), Status: query.Accepted}
+			if reader, ok := s.pool.(interface{ PendingReason(core.ID) string }); ok {
+				v.PendingReason = reader.PendingReason(id)
+			}
+			return v, e
 		}
 	}
 	// Imports commit a block before removing its transactions from the

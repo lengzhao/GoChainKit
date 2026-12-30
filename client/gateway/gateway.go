@@ -55,15 +55,18 @@ func (g *Gateway) SigningPlatform(ctx context.Context, payer uint64) (*query.Pla
 		if !s.Reachable {
 			return nil, fmt.Errorf("shard %d unreachable: %s", s.ID, s.Error)
 		}
-		var fees struct {
-			From uint64           `json:"from"`
-			Fees assetcap.FeeRule `json:"fees"`
-		}
+		var fees query.FeeView
 		if e := g.do(ctx, "GET", fmt.Sprintf("/v1/fees?shard=%d", s.ID), nil, &fees); e != nil {
 			return nil, fmt.Errorf("shard %d fees: %w", s.ID, e)
 		}
+		if fees.Shard != 0 && fees.Shard != s.ID || s.DynamicFee && (!fees.Dynamic || fees.Shard != s.ID || fees.At == "" || fees.BaseGasPrice != fees.Fees.GasPrice || fees.BaseGasPrice.IsZero() || fees.MaxGasPrice.Less(fees.BaseGasPrice)) {
+			return nil, fmt.Errorf("invalid fee response for shard %d", s.ID)
+		}
+		if !fees.Dynamic {
+			fees.MaxGasPrice = assetcap.Amount{}
+		}
 		fees.Fees.From = fees.From
-		p.Shards = append(p.Shards, query.PlatformShard{ID: s.ID, Network: s.Network, Chain: s.Chain, Fees: fees.Fees, Publication: s.Publication})
+		p.Shards = append(p.Shards, query.PlatformShard{ID: s.ID, Network: s.Network, Chain: s.Chain, Fees: fees.Fees, MaxGasPrice: fees.MaxGasPrice, Publication: s.Publication})
 	}
 	return p, p.ValidateForSigning(payer)
 }
@@ -134,11 +137,12 @@ func (g *Gateway) Submit(ctx context.Context, s query.Signed) (Admission, error)
 
 // TxStatus is GET /v1/transactions/{id} on one shard.
 type TxStatus struct {
-	ID      string `json:"id"`
-	Status  string `json:"status"`
-	BlockID string `json:"blockId,omitempty"`
-	Index   uint64 `json:"index,string"`
-	Head    string `json:"head,omitempty"`
+	PendingReason string `json:"pendingReason,omitempty"`
+	ID            string `json:"id"`
+	Status        string `json:"status"`
+	BlockID       string `json:"blockId,omitempty"`
+	Index         uint64 `json:"index,string"`
+	Head          string `json:"head,omitempty"`
 }
 
 func (g *Gateway) Transaction(ctx context.Context, id string, s uint64) (TxStatus, error) {

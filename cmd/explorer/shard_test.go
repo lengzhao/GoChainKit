@@ -29,11 +29,16 @@ func TestExplorerShardIsolation(t *testing.T) {
 	id := strings.Repeat("b", 64)
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/shards" {
-			fmt.Fprint(w, `{"shards":[{"id":1},{"id":2}]}`)
+			fmt.Fprint(w, `{"shards":[{"id":1},{"id":2,"dynamicFee":true}]}`)
 			return
 		}
 		for _, n := range []uint64{1, 2} {
 			base := fmt.Sprintf("/v1/shards/%d/", n)
+			if n == 2 && r.URL.Path == base+"fees" && r.URL.Query().Get("at") == id {
+				w.Header().Set("X-Shard", "2")
+				fmt.Fprintf(w, `{"shard":2,"at":"%s","height":"2","dynamic":true,"baseGasPrice":"111"}`, id)
+				return
+			}
 			if r.URL.Path == base+"chain/finality/"+fmt.Sprint(n) {
 				w.Header().Set("X-Shard", fmt.Sprint(n))
 				fmt.Fprintf(w, `{"shard":%d,"height":"%d","block":"%s","checkpointHeight":"%d","checkpoint":"%s","final":true}`, n, n, id, n, id)
@@ -67,7 +72,7 @@ func TestExplorerShardIsolation(t *testing.T) {
 			Kind    string
 			Data    page
 		}
-		if out.Code != 200 || out.Header().Get("Vary") != "Accept" || out.Header().Get("Content-Type") != "application/json" || json.Unmarshal(out.Body.Bytes(), &doc) != nil || doc.Version != 2 || doc.Kind != "page" || doc.Data.Shard != n || doc.Data.Block == nil || doc.Data.Block.ID != id || fmt.Sprint(doc.Data.Block.Height) != n || len(doc.Data.IDs) != 2 {
+		if out.Code != 200 || out.Header().Get("Vary") != "Accept" || out.Header().Get("Content-Type") != "application/json" || json.Unmarshal(out.Body.Bytes(), &doc) != nil || doc.Version != 2 || doc.Kind != "page" || doc.Data.Shard != n || doc.Data.Block == nil || doc.Data.Block.ID != id || fmt.Sprint(doc.Data.Block.Height) != n || len(doc.Data.IDs) != 2 || (doc.Data.Pricing != nil) != (n == "2") {
 			t.Fatalf("block JSON: %s", out.Body)
 		}
 

@@ -34,6 +34,7 @@ type pluginConfig struct {
 // Contract transactions are enabled by the optional contracts dependency
 // (contract/vm), which then requires journals (storage/journal).
 type pluginDeps struct {
+	Pricing  FeePolicy      `json:"pricing,omitempty"`
 	Resolver SourceResolver `json:"resolver,omitempty"`
 	// Signatures verifies transaction signatures (keystore/ed25519/verifier).
 	Signatures signcap.Verifier `json:"signatures"`
@@ -52,6 +53,6 @@ func newFactory(c pluginConfig, d pluginDeps) (model.Factory, error) {
 	}
 	return func(network string) (model.Engine, error) {
 		cfg := Config{SPCTransfers: c.SPCTransfers, SPCContracts: c.SPCContracts, Network: network, Allocations: c.Allocations, Signatures: d.Signatures, Shard: c.Shard, Contracts: contracts, Fees: c.Fees}
-		return New(cfg)
+		return NewWithPricing(cfg, PricingDeps{Policy: d.Pricing})
 	}, nil
 }

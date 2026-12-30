@@ -80,10 +80,9 @@ func (p *Platform) Chain(s uint64) (core.ID, error) {
 	return core.ID(c), nil
 }
 
-// Quote is the minimum Fee of t on its executing chain: the chain's transfer
-// or cross-shard minimum, or GasLimit × gas price for contracts. Only the
-// executing chain charges.
-func (p *Platform) Quote(t Tx) (uint64, error) {
+// Quote is the default signing cap for the executing shard.
+func (p *Platform) Quote(t Tx) (uint64, error) { return p.quote(t, true) }
+func (p *Platform) quote(t Tx, margin bool) (uint64, error) {
 	if t.Shard == nil {
 		return 0, errors.New("Shard required")
 	}
@@ -94,7 +93,16 @@ func (p *Platform) Quote(t Tx) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	cost, err := Quote((*query.Platform)(p), *t.Shard, v)
+	var cost assetcap.Amount
+	if margin {
+		cost, err = Quote((*query.Platform)(p), *t.Shard, v)
+	} else {
+		sh, e := p.entry(*t.Shard)
+		if e != nil {
+			return 0, e
+		}
+		cost, err = account.MinimumFee(v, sh.Fees, account.DefaultGasSchedule.GasPrice)
+	}
 	if err != nil {
 		return 0, err
 	}

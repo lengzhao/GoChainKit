@@ -19,6 +19,12 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 <form action="/search"><input type="hidden" name="shard" value="{{.Shard}}"><input required name="q" placeholder="高度、区块哈希、交易 ID 或地址"><button>搜索</button></form>
 <h1>{{.Title}}</h1>
 {{if .Error}}{{.Error}}{{else}}
+{{with .Pricing}}
+<article>分片 {{.Shard}} · 高度 #{{.Height}} · 每 {{.AdjustmentBlocks}} 块调价
+<section><div>本块单价<b>{{.AppliedPrice}}</b></div><div>下一块单价<b>{{.BaseGasPrice}}</b></div><div>本块负载<b>{{.Load}} bp</b></div></section>
+<small>单价以最小单位 / Gas 计，100 bp = 1%。本块使用 {{.GasUsed}} / {{.BlockGasLimit}} Gas，下次在 #{{.NextAdjustment}} 执行后调价。</small>
+{{if .History}}<details><summary>近期费率变化</summary><ol>{{range .History}}<li>从 #{{.From}} 起　单价 {{.Price}}　上期平均负载 {{.Load}} bp</li>{{end}}</ol></details>{{end}}
+</article>{{end}}
 {{if .Tx}}{{with .Tx}}<article><dl><dt>交易 ID</dt><dd>{{.ID}}</dd>
 <dt>签名类型</dt><dd>{{.Signature}}</dd><dt>发送方</dt><dd><a href="/address/{{.From}}?shard={{$.Shard}}">{{.From}}</a></dd>
 <dt>接收方</dt><dd>{{if .To}}<a href="/address/{{.To}}?shard={{$.Shard}}">{{.To}}</a>{{else}}未知{{end}}</dd>

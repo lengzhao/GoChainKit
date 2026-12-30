@@ -95,6 +95,9 @@ func (e *Engine) gasPrice(rule FeeRule) assetcap.Amount {
 // staticGasPrice is the gas price when it cannot change with height, for the
 // stateless fee check; 0 when the table changes it.
 func (e *Engine) staticGasPrice() assetcap.Amount {
+	if e.pricing != nil {
+		return e.priceParams.Min
+	}
 	if len(e.fees) > 1 {
 		return assetcap.Amount{}
 	}

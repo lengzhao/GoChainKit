@@ -92,9 +92,9 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   holding    shares and withdrawal tickets of the key (or --address) in
              --candidate's vault on --shard
 
-Fees are quoted by the executing chain: without --fee the wallet pays the
-chain's minimum (contracts: gas × the chain's gas price); an explicit --fee
-below it is refused before signing. A cross-shard transfer charges only the
+Fees use the executing chain's gas price. On dynamic shards the default cap
+includes up to 25% headroom. An explicit --fee must cover the current gas
+reservation. Actual cost follows gas used. A cross-shard transfer charges only the
 executing chain and credits the full amount on --dst-shard; with --wait the
 wallet tracks the transaction until arrival by default. Older gateways
 without transfer tracking only report an unverified balance change.

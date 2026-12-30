@@ -386,3 +386,26 @@ func TestConcurrentStatefulAccess(t *testing.T) {
 		}
 	}
 }
+
+func TestBlockedFeeDoesNotUnlockNonceChain(t *testing.T) {
+	f := newFixture(t, MemoryConfig{MaxTransactions: 16})
+	ctx := t.Context()
+	if err := f.add("a", from("sender", ready)); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.add("b", verdict{admission: core.Admission{Sender: "sender", Gap: 1, Deferred: true, Blocked: true, Reason: "FeeTooLow"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.add("c", verdict{admission: core.Admission{Sender: "sender", Gap: 2, Deferred: true}}); err != nil {
+		t.Fatal(err)
+	}
+	id := testprotocol.Tx{Label: "b"}.ID()
+	if txs, err := f.pool.Executable(ctx); err != nil || len(txs) != 1 || f.pool.PendingReason(id) != "FeeTooLow" {
+		t.Fatal(txs, err)
+	}
+	f.protocol.set("b", verdict{admission: core.Admission{Sender: "sender", Gap: 1, Deferred: true, Reason: "NonceGap"}})
+	f.ledger.advance()
+	if txs, err := f.pool.Executable(ctx); err != nil || len(txs) != 3 || f.pool.PendingReason(id) != "NonceGap" {
+		t.Fatal(txs, err)
+	}
+}

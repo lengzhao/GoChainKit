@@ -30,6 +30,7 @@ type PublicationProfile struct {
 }
 
 type PlatformShard struct {
+	MaxGasPrice assetcap.Amount     `json:"maxGasPrice,omitzero"`
 	Publication *PublicationProfile `json:"publication,omitempty"`
 	ID          uint64              `json:"id"`
 	Network     string              `json:"network"`
@@ -111,6 +112,7 @@ type Signed struct {
 
 // ShardStatus is one row of GET /v1/shards.
 type ShardStatus struct {
+	DynamicFee   bool                `json:"dynamicFee,omitempty"`
 	Publication  *PublicationProfile `json:"publication,omitempty"`
 	SPCTransfers bool                `json:"spcTransfers,omitempty"`
 	ID           uint64              `json:"id"`

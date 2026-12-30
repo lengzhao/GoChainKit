@@ -354,3 +354,40 @@ func TestPublicationProfileForPayingShard(t *testing.T) {
 		}
 	}
 }
+
+func TestDynamicFeesLiveAndAnchored(t *testing.T) {
+	mf, _, _, _ := gatewayFixture(t)
+	mf.Shards[1].Dynamic = &shard.FeeBounds{Min: assetcap.Units(1), Max: assetcap.Units(10000)}
+	anchor := strings.Repeat("b", 64)
+	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/fees" {
+			t.Error(r.URL)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"shard": 2, "at": anchor, "height": "60", "dynamic": true, "fees": map[string]any{"gasPrice": "875"}, "baseGasPrice": "875", "minGasPrice": "1", "maxGasPrice": "10000", "from": 61, "history": []any{map[string]any{"from": "61", "gasPrice": "875"}}})
+	}))
+	defer node.Close()
+	gw, err := NewGateway(mf, [][]string{{node.URL}, {node.URL}}, http.DefaultClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(gw.Handler())
+	defer srv.Close()
+	status, v, _ := call(t, "GET", srv.URL+"/v1/fees/history?shard=2&at="+anchor, nil)
+	if status != 200 || v["baseGasPrice"] != "875" || v["history"] == nil {
+		t.Fatal(status, v)
+	}
+	status, v, _ = call(t, "GET", srv.URL+"/v1/fees?shard=2&at="+strings.Repeat("a", 64), nil)
+	if status != 502 {
+		t.Fatal("foreign anchor accepted", status, v)
+	}
+	status, v, _ = call(t, "POST", srv.URL+"/v1/fees/estimate?shard=2", []byte(`{"gasLimit":"1"}`))
+	if status != 200 || v["maxFee"] != "1094" || v["reservation"] != "875" {
+		t.Fatal(status, v)
+	}
+	node.Close()
+	status, v, _ = call(t, "GET", srv.URL+"/v1/fees?shard=2", nil)
+	if status == 200 {
+		t.Fatal("fell back to stale manifest", v)
+	}
+}

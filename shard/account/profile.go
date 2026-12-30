@@ -28,7 +28,7 @@ import (
 // none when the manifest sets no fees. Fees are consensus rules and enter
 // the genesis binding.
 func ModelFees(s *shard.Shard) account.FeeTable {
-	if s.Fees == (shard.Fees{}) {
+	if s.Dynamic != nil || s.Fees == (shard.Fees{}) {
 		return nil
 	}
 	return account.FeeTable{{GasPrice: s.Fees.GasPrice}}
@@ -186,6 +186,10 @@ func (a Assembly) protocolGraph(g shard.GraphScope, p map[string]any, parts *sha
 		modelDeps["journals"] = "journals"
 	}
 	cfg := map[string]any{"allocations": modelCfg.Allocations, "fees": modelCfg.Fees, "shard": modelCfg.Shard}
+	if d := s.Dynamic; d != nil {
+		p["pricing"] = g.Plugin("fee/dynamic", map[string]any{"initial": s.Fees.GasPrice, "min": d.Min, "max": d.Max, "maxTransactions": mf.Limits.MaxBlockTransactions}, nil)
+		modelDeps["pricing"] = "pricing"
+	}
 	if s.SPCTransfers {
 		cfg["spcTransfers"] = true
 	}

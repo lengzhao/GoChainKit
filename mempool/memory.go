@@ -83,6 +83,8 @@ type entry struct {
 	// head is the canonical head the classification below was made against.
 	head     core.ID
 	deferred bool
+	blocked  bool
+	reason   string
 	sender   string
 	gap      uint64    // missing predecessors at head (Admission.Gap)
 	since    time.Time // when the entry last became deferred
@@ -289,6 +291,8 @@ func (p *pool) add(ctx context.Context, t core.Transaction) error {
 		if err != nil {
 			return err
 		}
+		e.reason = a.Reason
+		e.blocked = a.Blocked
 		e.head, e.deferred, e.sender, e.gap = h.id, a.Deferred, a.Sender, a.Gap
 	}
 	p.mu.Lock()
@@ -555,6 +559,8 @@ func (p *pool) refresh(ctx context.Context) error {
 				e.since = now
 			}
 		}
+		e.reason = r.a.Reason
+		e.blocked = r.a.Blocked
 		e.head, e.deferred, e.sender, e.gap = h.id, r.a.Deferred, r.a.Sender, r.a.Gap
 		p.seq++
 		e.checked = p.seq
@@ -586,6 +592,20 @@ func (p *pool) Candidates(ctx context.Context) ([]core.Transaction, error) {
 // reclassified at head are listed when they were executable before.
 func (p *pool) Executable(ctx context.Context) ([]core.Transaction, error) {
 	return p.list(ctx, true)
+}
+
+// PendingReason returns the last admission result without mutating the pool.
+func (p *pool) PendingReason(id core.ID) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.journal.status() == nil {
+		for _, e := range p.entries {
+			if e.id == id && e.deferred {
+				return e.reason
+			}
+		}
+	}
+	return ""
 }
 
 // Stats reads counters only; it never reclassifies entries.
@@ -631,7 +651,7 @@ func (p *pool) list(ctx context.Context, executable bool) ([]core.Transaction, e
 	ready := p.chains(head)
 	var current, rest []entry
 	for _, e := range p.entries {
-		if e.head == head && (!e.deferred || e.sender != "" && e.gap > 0 && e.gap < ready[e.sender]) {
+		if !e.blocked && e.head == head && (!e.deferred || e.sender != "" && e.gap > 0 && e.gap < ready[e.sender]) {
 			current = append(current, e)
 		} else {
 			rest = append(rest, e)
@@ -674,7 +694,7 @@ func (p *pool) list(ctx context.Context, executable bool) ([]core.Transaction, e
 func (p *pool) chains(head core.ID) map[string]uint64 {
 	gaps := map[string]map[uint64]bool{}
 	for _, e := range p.entries {
-		if e.head != head || e.sender == "" || e.gap == 0 && e.deferred {
+		if e.blocked || e.head != head || e.sender == "" || e.gap == 0 && e.deferred {
 			continue
 		}
 		if gaps[e.sender] == nil {
