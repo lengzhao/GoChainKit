@@ -69,6 +69,7 @@ API 分为领域服务、HTTP 传输和可选模型路由。`core` 不增加外�
 | 404 / 405 | `not_found` / `method_not_allowed` |
 | 408 / 504 | `canceled` / `timeout` |
 | 413 | `too_large` |
+| 409 | `replacement_rejected`，同一账户 nonce 已占用，交易内容改变或手续费上限增幅不足 10% |
 | 422 | `invalid_transaction` |
 | 429 | `capacity` |
 | 503 | `closed` |

@@ -37,7 +37,9 @@ func (p *chainSync) admit(ctx context.Context, tx core.Transaction) error {
 		return localService(e)
 	}
 	e = p.Pool.Add(ctx, tx)
-	if e == nil || onlyExpected(e, func(e error) bool { return e == core.ErrFull || e == core.ErrInvalidTransaction }) {
+	if e == nil || onlyExpected(e, func(e error) bool {
+		return e == core.ErrReplacement || e == core.ErrFull || e == core.ErrInvalidTransaction
+	}) {
 		return nil
 	}
 	return localService(e)

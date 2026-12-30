@@ -78,6 +78,8 @@ func errorClass(e error) (int, string) {
 		return 404, "not_found"
 	case core.ErrClosed:
 		return 503, "closed"
+	case core.ErrReplacement:
+		return 409, "replacement_rejected"
 	case core.ErrFull:
 		return 429, "capacity"
 	case context.Canceled:

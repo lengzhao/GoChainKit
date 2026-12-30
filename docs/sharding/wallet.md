@@ -132,11 +132,35 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 
 有 S6 接口时，钱包按上文逐跳跟踪，不再使用余额观察。
 
-**提交恢复**　在线签名时加 `--save-signed tx.json`，钱包会在广播前以 0600 权限新建并同步文件。文件已存在或保存失败时终止发送。文件含可广播的签名交易，请限制访问。默认不保存。自动 nonce 只读取链上状态，连续发送请等待上一笔确认，或自行指定连续的 `--nonce`。
+### 并发签名、重播与手续费替换
+
+多进程使用同一台机器上的同一私有 `--outbox` 目录，按签名链、分片和发送地址分别加锁。每个账户独立使用 Bolt 文件。队列保存可广播的交易及重播进度，不保存私钥。不要混用独立目录、未启用队列的发送进程、离线签名器或不同机器的本地副本。它们无法共享 nonce 预留。目录应仅允许钱包用户访问。
+
+```sh
+# 两次发送可以并行，共用一个账户队列
+gochainkit-wallet account transfer --api "$API" --key alice --shard 1 --to "$BOB" --amount 100 --outbox "$QUEUE" &
+gochainkit-wallet account transfer --api "$API" --key alice --shard 1 --to "$CAROL" --amount 50 --outbox "$QUEUE" &
+wait
+gochainkit-wallet account pending --api "$API" --shard 1 --address "$ALICE" --outbox "$QUEUE"
+
+# 后台进程只需地址和队列，不读取签名密钥。省略 --watch 只检查一次
+gochainkit-wallet account replay --api "$API" --shard 1 --address "$ALICE" --outbox "$QUEUE" --watch --timeout 1h
+
+# 例如把本地仍待处理的 nonce 7 的手续费上限从 11 提至 13
+gochainkit-wallet account bump --api "$API" --shard 1 --key alice --outbox "$QUEUE" --nonce 7 --fee 13
+```
+
+- 在线签名从链上 nonce 后的 64 个位置选最小空位，也可显式指定窗口内的空位。分配、签名和入队在同一数据库事务中完成，签名失败不占位。先提交队列再广播，命令报错后先查 `pending`，避免把同一笔付款作为新交易再签一次。队列模式与 `--offline`、`--platform`、`--save-signed` 互斥。
+- 每次管理队列都按链上已消耗的 nonce 清理记录。网关报告的 nonce 回退时停止分配，等待可信链头追平。队列清空只代表 nonce 已消耗，请按原交易 ID 核对回执和终局状态。重组后已清理的签名不会自动恢复。
+- 自动重播需要运行 `replay --watch`，默认运行两分钟，每五秒检查一次。初次等待五秒，之后最短间隔 10、20、40、80 秒，最多重播五次。只在原片返回 HTTP 404 且错误码为 `not_found` 时重发原签名，查询失败、pending 或 confirmed 均不会发送。尝试次数在发送前持久化，多个重播进程共享额度。明确的 4xx 拒绝（408、429 除外）暂停该条目。达到上限显示 exhausted，暂停显示 paused。先检查拒绝原因和链上状态，费率不足可用 bump。
+- `bump` 仅适用于此队列的原生账户交易。上限至少增加 10%，不足一个最小单位向上取整。钱包重新签署相同内容，交易 ID 会改变，旧记录不再自动重播。已在其他节点传播的旧交易仍可能先上链。实际费用仍按 gas 用量和链上价格结算，提高上限不保证加速。跨片交易请使用实际被收录的 ID 跟踪。
+- SDK 可以使用 `wallet/account.Outbox` 注入共享事务存储，通过 `Prepare` 预留和签名，通过 `Pending`、`Claim`、`Pause` 协调重播。调用方负责网络查询和调度。
+
+**提交恢复**　在线签名时加 `--save-signed tx.json`，钱包会在广播前以 0600 权限新建并同步文件。文件已存在或保存失败时终止发送。文件含可广播的签名交易，请限制访问。未启用队列时默认不保存。普通模式的自动 nonce 只读取链上状态，连续发送请等待上一笔确认，或自行指定连续的 `--nonce`。
 
 账户 CLI、账户 SDK 和 UTXO CLI 在提交超时、连接中断、HTTP 408 或 5xx 时，最多额外用 5 秒按原交易 ID 回查一次。账户交易只查原分片。查到 pending 或 confirmed 才恢复为已提交，二者都不保证执行成功或跨片结算完成。无法核实时返回 `httpapi.ErrSubmissionUnknown`，不会自动重签或重发。先按原 ID 查询，确认需要重播时使用 `gochainkit-wallet account submit --api "$API" --file tx.json --wait`。等待回执时如区块位置变化、暂缺回执或查询短暂失败，会重新读取交易位置，连续失败三次返回错误。
 
-**离线签名**：`transfer|deploy|call --offline --platform platform.json --shard k --nonce n` 只签名、打印已签交易，不访问网络。之后可在联网机器上执行 `submit --file`。不加 `--offline` 时，nonce 取网关返回的该链账户 nonce + 1。
+**离线签名**：`transfer|deploy|call --offline --platform platform.json --shard k --nonce n` 只签名、打印已签交易，不访问网络。之后可在联网机器上执行 `submit --file`。未启用队列且不加 `--offline` 时，nonce 取网关返回的该链账户 nonce + 1。
 
 ## 可执行示例
 

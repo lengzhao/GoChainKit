@@ -180,3 +180,19 @@ func TestBatchReceiptOrderAndFailureIsolation(t *testing.T) {
 		t.Fatalf("receipt buffers alias: %v", err)
 	}
 }
+
+func TestReplacementIntentAndCap(t *testing.T) {
+	e := testEngine(t, "accounts")
+	key := ed25519.NewKeyFromSeed(make([]byte, 32))
+	makeTx := func(fee, amount, nonce uint64) *transaction {
+		return signed(t, e, key, Transaction{Nonce: nonce, MaxFee: assetcap.Units(fee), Call: TransferCall(assetcap.Address{1}, assetcap.Units(amount))}).(*transaction)
+	}
+	old := makeTx(11, 1, 1)
+	if makeTx(12, 1, 1).CanReplace(old) || makeTx(13, 2, 1).CanReplace(old) || makeTx(13, 1, 2).CanReplace(old) || !makeTx(13, 1, 1).CanReplace(old) {
+		t.Fatal("invalid replacement decision")
+	}
+	max := assetcap.AmountFromParts(^uint64(0), ^uint64(0))
+	if !FeeBump(assetcap.Units(1), max) || FeeBump(max, max) {
+		t.Fatal("fee comparison overflow")
+	}
+}

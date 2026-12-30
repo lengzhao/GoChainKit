@@ -183,6 +183,7 @@ type Protocol interface {
 }
 
 var (
+	ErrReplacement         = errors.New("transaction conflicts with a pending transaction")
 	ErrFull                = errors.New("capacity exceeded")
 	ErrConflict            = errors.New("parent head conflict")
 	ErrAlreadyCommitted    = errors.New("already committed")

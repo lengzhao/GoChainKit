@@ -63,7 +63,16 @@ type Deps struct {
 	// Observer optionally counts admission rejections (full or invalid).
 	Observer observe.MempoolObserver `json:"observer,omitempty"`
 }
+
+// Replaceable is opt-in local pool policy. Keys must include the transaction
+// domain and identify one mutually exclusive slot. Empty keys opt out.
+type Replaceable interface {
+	ReplacementKey() string
+	CanReplace(core.Transaction) bool
+}
+
 type entry struct {
+	slot string
 	id   core.ID
 	data []byte
 	// tx is the decoded transaction. Transactions are immutable
@@ -100,6 +109,7 @@ type pool struct {
 	now                 func() time.Time
 	entries             []entry // arrival order
 	ids                 map[core.ID]bool
+	slots               map[string]int
 	bytes               int
 	deferred            int
 	senders             map[string]int
@@ -143,7 +153,7 @@ func newPool(cfg MemoryConfig, deps Deps) (*pool, error) {
 			return nil, fmt.Errorf("mempool/memory: deferredTTL must be a duration in (0, 24h]")
 		}
 	}
-	p := &pool{admissionConfigured: admissionConfigured, cfg: cfg, ttl: ttl, protocol: deps.Protocol, observer: deps.Observer, now: time.Now, ids: make(map[core.ID]bool), senders: make(map[string]int)}
+	p := &pool{admissionConfigured: admissionConfigured, cfg: cfg, ttl: ttl, protocol: deps.Protocol, observer: deps.Observer, now: time.Now, slots: make(map[string]int), ids: make(map[core.ID]bool), senders: make(map[string]int)}
 	if !capability.IsNil(deps.Policy) {
 		p.policy = deps.Policy
 	}
@@ -303,6 +313,39 @@ func (p *pool) add(ctx context.Context, t core.Transaction) error {
 func (p *pool) insert(e entry) error {
 	now := p.now()
 	p.expire(now)
+	if candidate, ok := e.tx.(Replaceable); ok {
+		e.slot = candidate.ReplacementKey()
+		if i, exists := p.slots[e.slot]; exists {
+			old := p.entries[i]
+			if old.sender != e.sender || !candidate.CanReplace(old.tx) {
+				return core.ErrReplacement
+			}
+			if len(e.data) > p.cfg.MaxBytes-(p.bytes-len(old.data)) || e.deferred && !old.deferred && p.deferred >= p.cfg.MaxDeferred {
+				return core.ErrFull
+			}
+			if e.deferred {
+				e.since = old.since
+				if !old.deferred {
+					e.since = now
+				}
+			}
+			// Keep arrival priority and deferred age. Both journal changes flush
+			// in the same write transaction, even at the sender/capacity limit.
+			p.seq++
+			e.order, e.checked = old.order, p.seq
+			p.account(old, -1)
+			p.account(e, 1)
+			delete(p.ids, old.id)
+			p.ids[e.id] = true
+			p.bytes += len(e.data) - len(old.data)
+			p.entries[i] = e
+			if p.journal != nil {
+				p.journal.drop(old.id)
+				p.journal.record(e)
+			}
+			return nil
+		}
+	}
 	if len(e.data) > p.cfg.MaxBytes || e.sender != "" && p.senders[e.sender] >= p.cfg.MaxPerSender {
 		return core.ErrFull
 	}
@@ -326,6 +369,9 @@ func (p *pool) insert(e entry) error {
 	e.order = p.seq
 	if p.journal != nil {
 		p.journal.record(e)
+	}
+	if e.slot != "" {
+		p.slots[e.slot] = len(p.entries)
 	}
 	p.entries = append(p.entries, e)
 	p.ids[e.id] = true
@@ -351,11 +397,15 @@ func (p *pool) filter(keep func(entry) bool) {
 	kept := p.entries[:0]
 	for _, e := range p.entries {
 		if keep(e) {
+			if e.slot != "" {
+				p.slots[e.slot] = len(kept)
+			}
 			kept = append(kept, e)
 		} else {
 			if p.journal != nil {
 				p.journal.drop(e.id)
 			}
+			delete(p.slots, e.slot)
 			delete(p.ids, e.id)
 			p.bytes -= len(e.data)
 			p.account(e, -1)

@@ -65,6 +65,9 @@ const accountUsage = `usage: gochainkit-wallet account <command> [flags]
   compile    compile Go contract source into a package (--source --out)
   deploy     sign and submit a contract deployment on --shard (--package --gas [--fee])
   call       sign and submit a contract call on --shard (--contract --function [--arg type:value]... [--allowance amount] --gas [--fee])
+  bump       replace a queued transaction (--outbox DIR --shard k --nonce n --fee NEW_CAP)
+  pending    list local queued transactions (--outbox DIR --shard k)
+  replay     rebroadcast missing queued transactions (--outbox DIR --shard k [--watch])
   submit     submit saved signed JSON (--file, - for stdin)
   tx         transaction status (--id [--shard])
   finality   canonical block and installed checkpoint (--shard k --height h)
@@ -99,7 +102,10 @@ without transfer tracking only report an unverified balance change.
 transfer, deploy and call with --offline only sign: they need --platform and
 --nonce, print the signed transaction and send nothing. --wait waits for
 confirmation and prints the receipt. Online signing accepts --save-signed FILE
-to save a new private JSON file before broadcasting. Reuse with submit --file FILE.`
+to save a new private JSON file before broadcasting. Reuse with submit --file FILE.
+Use --outbox DIR for shared nonce allocation and durable signing instead.
+pending and replay accept --address in place of --key. replay --watch runs
+until --timeout, sending only missing transactions at most five times.`
 
 // shard checks a --shard / --dst-shard value. Presence is decided by whether
 // the flag was given, never by its value: an absent flag is an error, and an
@@ -164,6 +170,8 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	keyID := f.String("key", "wallet", "key ID in the keystore")
 	api := f.String("api", "http://127.0.0.1:8000", "gateway URL (gochainkit-shard gateway)")
 	platformFile := f.String("platform", "", "saved platform file; required with --offline")
+	outbox := f.String("outbox", "", "shared private directory for managed signing and replay")
+	watch := f.Bool("watch", false, "repeat replay checks until timeout")
 	saveSigned := f.String("save-signed", "", "save signed JSON to a new private file before sending")
 	offline := f.Bool("offline", false, "sign only: print the signed transaction, send nothing")
 	nonce := f.Uint64("nonce", 0, "nonce (default: account nonce + 1 from the gateway)")
@@ -217,6 +225,33 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 	// before any request, signature or broadcast.
 	given := map[string]bool{}
 	f.Visit(func(fl *flag.Flag) { given[fl.Name] = true })
+	managed := *outbox != ""
+	if given["watch"] && command != "replay" {
+		return errors.New("--watch requires replay")
+	}
+	if (command == "bump" || command == "pending" || command == "replay" || given["outbox"]) && !managed {
+		return errors.New("--outbox DIR required")
+	}
+	if managed {
+		if given["address"] && (command != "pending" && command != "replay" || given["key"] || *address == "") {
+			return errors.New("--address is only for pending or replay without --key")
+		}
+		if (command == "pending" || command == "replay") && (given["nonce"] || given["fee"] || given["wait"]) {
+			return errors.New("pending and replay cover the whole account queue")
+		}
+		if *offline || given["save-signed"] || given["platform"] {
+			return errors.New("--outbox requires online signing without --save-signed or --platform")
+		}
+		switch command {
+		case "transfer", "deploy", "call", "candidate", "delegate", "unbond", "redeem", "resign", "replay", "pending":
+		case "bump":
+			if *nonce == 0 || !given["fee"] {
+				return errors.New("bump requires --nonce and --fee")
+			}
+		default:
+			return errors.New("--outbox requires signing, pending or replay")
+		}
+	}
 	if given["save-signed"] {
 		switch command {
 		case "transfer", "deploy", "call", "candidate", "delegate", "unbond", "redeem", "resign":
@@ -282,7 +317,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if *offline {
 			return nil, errors.New("--offline needs --platform (save one with `account platform --out`)")
 		}
-		if hasDst && hasShard && (command == "candidate" || command == "delegate") {
+		if hasShard && (command == "pending" || command == "bump" || command == "replay" || hasDst && (command == "candidate" || command == "delegate")) {
 			return gw.SigningPlatform(ctx, *shardFlag)
 		}
 		return gw.Platform(ctx)
@@ -540,7 +575,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			return e
 		}
 		return print(out)
-	case "transfer", "deploy", "call", "candidate", "delegate", "unbond", "redeem", "resign":
+	case "transfer", "deploy", "call", "candidate", "delegate", "unbond", "redeem", "resign", "bump", "pending", "replay":
 		p, e := platform()
 		if e != nil {
 			return e
@@ -560,97 +595,147 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 			}
 			dst = &d
 		}
+		if command == "pending" || command == "replay" {
+			var owner assetcap.Address
+			if given["address"] {
+				owner, e = asset.ParseAddress(*address)
+				if e != nil {
+					return e
+				}
+			} else {
+				w, err := key()
+				if err != nil {
+					return err
+				}
+				owner = w.Addr
+			}
+			return queuePath(*outbox, p.ChainID(shard), shard, owner).run(ctx, gw, command == "replay", *watch, print)
+		}
 		w, e := key()
 		if e != nil {
 			return e
 		}
-		n := *nonce
-		if n == 0 {
-			if *offline {
-				return errors.New("--offline needs --nonce")
+		build := func(n uint64, prior *account.Transaction) (query.Signed, error) {
+			if (command == "deploy" || command == "call") && *gas == 0 {
+				return query.Signed{}, errors.New("--gas required")
 			}
-			st, e := gw.Account(ctx, shard, w.Addr)
+			var t account.Transaction
+			var deployed assetcap.Address
+			var member *accountwallet.CandidateSigner
+			switch command {
+			case "bump":
+				if prior == nil || !account.FeeBump(prior.MaxFee, fee.Amount) {
+					return query.Signed{}, errors.New("raise fee cap by at least 10%")
+				}
+				t = *prior
+				t.Signature = nil
+			case "transfer":
+				recipient, e := asset.ParseAddress(*to)
+				if e != nil {
+					return query.Signed{}, e
+				}
+				if amount.IsZero() {
+					return query.Signed{}, errors.New("--amount required")
+				}
+				t = w.Transfer(recipient, amount.Amount, assetcap.Amount{}, n, dst)
+			case "deploy":
+				pkg, e := os.ReadFile(*pkgFile)
+				if e != nil {
+					return query.Signed{}, e
+				}
+				if t, deployed, e = w.Deploy(p, shard, pkg, *gas, assetcap.Amount{}, n); e != nil {
+					return query.Signed{}, e
+				}
+			case "call":
+				c, e := parseContract(*contractAddr)
+				if e != nil {
+					return query.Signed{}, e
+				}
+				values := make([]any, 0, len(callArgs))
+				for _, raw := range callArgs {
+					v, e := parseArg(raw)
+					if e != nil {
+						return query.Signed{}, e
+					}
+					values = append(values, v)
+				}
+				if t, e = w.Call(c, *function, values, *gas, assetcap.Amount{}, n); e != nil {
+					return query.Signed{}, e
+				}
+				t.Allowance = allowance.Amount
+			default:
+				if command == "candidate" {
+					device, e := memberSigner(ctx, *memberDir, *memberKeyID, *memberPassword, *signerKey)
+					if e != nil {
+						return query.Signed{}, e
+					}
+					member = &accountwallet.CandidateSigner{Signer: device, Verifier: suite.Verifier{}}
+					pub, e := device.PublicKey(ctx)
+					if e != nil {
+						return query.Signed{}, e
+					}
+					*signerKey = hex.EncodeToString(pub.Bytes)
+				}
+				if t, e = stakeTransaction(command, n, dst, amount.Amount, *candidateFlag, *memberID, *signerKey, *sharesFlag, *ticket); e != nil {
+					return query.Signed{}, e
+				}
+			}
+			var override *assetcap.Amount
+			if given["fee"] {
+				override = &fee.Amount
+			}
+			signed, e := w.QuoteAndSign(ctx, p, shard, t, override, member)
 			if e != nil {
-				return e
+				return query.Signed{}, e
 			}
-			if st.Nonce == ^uint64(0) {
-				return errors.New("account nonce exhausted")
+			if command == "transfer" {
+				if _, err := amount.Add(signed.Fee); err != nil {
+					return query.Signed{}, err
+				}
 			}
-			n = st.Nonce + 1
+			if command == "deploy" {
+				signed.Contract = hex.EncodeToString(deployed[:])
+			}
+			return signed, nil
 		}
-		if (command == "deploy" || command == "call") && *gas == 0 {
-			return errors.New("--gas required")
-		}
-		var t account.Transaction
-		var deployed assetcap.Address
-		var member *accountwallet.CandidateSigner
-		switch command {
-		case "transfer":
-			recipient, e := asset.ParseAddress(*to)
-			if e != nil {
-				return e
+		var signed query.Signed
+		var managedQueue *queue
+		if managed {
+			box := queuePath(*outbox, p.ChainID(shard), shard, w.Addr)
+			managedQueue = &box
+			for attempt := 0; attempt < 3; attempt++ {
+				st, err := gw.Account(ctx, shard, w.Addr)
+				if err != nil {
+					return err
+				}
+				e = box.withStore(ctx, func(o accountwallet.Outbox) error {
+					var err error
+					signed, err = o.Prepare(ctx, st.Nonce, *nonce, command == "bump", build)
+					return err
+				})
+				if !errors.Is(e, accountwallet.ErrStaleNonce) {
+					break
+				}
 			}
-			if amount.IsZero() {
-				return errors.New("--amount required")
-			}
-			t = w.Transfer(recipient, amount.Amount, assetcap.Amount{}, n, dst)
-		case "deploy":
-			pkg, e := os.ReadFile(*pkgFile)
-			if e != nil {
-				return e
-			}
-			if t, deployed, e = w.Deploy(p, shard, pkg, *gas, assetcap.Amount{}, n); e != nil {
-				return e
-			}
-		case "call":
-			c, e := parseContract(*contractAddr)
-			if e != nil {
-				return e
-			}
-			values := make([]any, 0, len(callArgs))
-			for _, raw := range callArgs {
-				v, e := parseArg(raw)
+		} else {
+			n := *nonce
+			if n == 0 {
+				if *offline {
+					return errors.New("--offline needs --nonce")
+				}
+				st, e := gw.Account(ctx, shard, w.Addr)
 				if e != nil {
 					return e
 				}
-				values = append(values, v)
-			}
-			if t, e = w.Call(c, *function, values, *gas, assetcap.Amount{}, n); e != nil {
-				return e
-			}
-			t.Allowance = allowance.Amount
-		default:
-			if command == "candidate" {
-				device, e := memberSigner(ctx, *memberDir, *memberKeyID, *memberPassword, *signerKey)
-				if e != nil {
-					return e
+				if st.Nonce == ^uint64(0) {
+					return errors.New("account nonce exhausted")
 				}
-				member = &accountwallet.CandidateSigner{Signer: device, Verifier: suite.Verifier{}}
-				pub, e := device.PublicKey(ctx)
-				if e != nil {
-					return e
-				}
-				*signerKey = hex.EncodeToString(pub.Bytes)
+				n = st.Nonce + 1
 			}
-			if t, e = stakeTransaction(command, n, dst, amount.Amount, *candidateFlag, *memberID, *signerKey, *sharesFlag, *ticket); e != nil {
-				return e
-			}
+			signed, e = build(n, nil)
 		}
-		var override *assetcap.Amount
-		if given["fee"] {
-			override = &fee.Amount
-		}
-		signed, e := w.QuoteAndSign(ctx, p, shard, t, override, member)
 		if e != nil {
 			return e
-		}
-		if command == "transfer" {
-			if _, err := amount.Add(signed.Fee); err != nil {
-				return err
-			}
-		}
-		if command == "deploy" {
-			signed.Contract = hex.EncodeToString(deployed[:])
 		}
 		if *offline {
 			return print(displaySigned(signed))
@@ -660,7 +745,11 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 				return fmt.Errorf("signed transaction not sent: %w", err)
 			}
 		}
-		return submit(ctx, gw, signed, *wait, *observe, *until, *result, print)
+		err := submit(ctx, gw, managedQueue, signed, *wait, *observe, *until, *result, print)
+		if err != nil && managed {
+			return fmt.Errorf("queued transaction %s nonce %d: %w", signed.ID, signed.Nonce, err)
+		}
+		return err
 	case "submit":
 		var r io.Reader = stdin
 		if *file != "-" {
@@ -675,7 +764,7 @@ func runAccount(args []string, stdout io.Writer, stdin io.Reader) error {
 		if e := json.NewDecoder(io.LimitReader(r, 8<<20)).Decode(&signed); e != nil {
 			return fmt.Errorf("signed transaction: %w", e)
 		}
-		return submit(ctx, gw, signed, *wait, *observe, *until, *result, print)
+		return submit(ctx, gw, nil, signed, *wait, *observe, *until, *result, print)
 	case "finality":
 		if !hasShard || !given["height"] {
 			return errors.New("--shard and --height required")
@@ -767,7 +856,7 @@ func displayReceipt(r accountclient.Receipt) any {
 		FeeGCK string `json:"feeGCK"`
 	}{r, r.Fee.Coins()}
 }
-func submit(ctx context.Context, gw *gateway.Gateway, signed query.Signed, wait bool, observe time.Duration, until, result string, print func(any) error) error {
+func submit(ctx context.Context, gw *gateway.Gateway, box *queue, signed query.Signed, wait bool, observe time.Duration, until, result string, print func(any) error) error {
 	// The signed bytes, not the summary fields, say where value goes.
 	t, e := accountwallet.DecodeSigned(signed)
 	if e != nil {
@@ -789,7 +878,7 @@ func submit(ctx context.Context, gw *gateway.Gateway, signed query.Signed, wait 
 		}
 		dst = gateway.NewObservation(*t.Destination(), target, amount, st.Balance)
 	}
-	a, e := gw.SubmitWithLookup(ctx, signed)
+	a, e := box.send(ctx, gw, signed)
 	if e != nil {
 		return e
 	}

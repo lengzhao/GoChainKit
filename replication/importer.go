@@ -439,7 +439,9 @@ func (p *branchImporter) requeue(ctx context.Context, blocks []core.Block, attac
 				return confirmedErr
 			}
 			if !attached[tx.ID()] && confirmedErr != nil {
-				if e = p.Pool.Add(ctx, tx); e != nil && !onlyExpected(e, func(e error) bool { return e == core.ErrFull || e == core.ErrInvalidTransaction }) {
+				if e = p.Pool.Add(ctx, tx); e != nil && !onlyExpected(e, func(e error) bool {
+					return e == core.ErrReplacement || e == core.ErrFull || e == core.ErrInvalidTransaction
+				}) {
 					return e
 				}
 			}
