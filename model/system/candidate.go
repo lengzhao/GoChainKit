@@ -74,7 +74,11 @@ func (t *Invocation) SignCandidate(ctx context.Context, member signcap.Signer, c
 	if err != nil {
 		return err
 	}
-	candidate := t.Args.(*CandidatePayload).Candidate
+	args := t.Args.(*CandidatePayload)
+	if err := args.checkMember(); err != nil {
+		return err
+	}
+	candidate := args.Candidate
 	proof, err := signing.Member(ctx, member, v, candidate.Member.Key, CandidateDomain(chain), payload)
 	if err != nil {
 		return err

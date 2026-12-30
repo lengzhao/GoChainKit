@@ -36,16 +36,9 @@ func (g *Gateway) Platform(ctx context.Context) (*query.Platform, error) {
 // Unreachable neighbors must not prevent a recovery transaction.
 func (g *Gateway) SigningPlatform(ctx context.Context, payer uint64) (*query.Platform, error) {
 	var in struct {
-		Platform   string `json:"platform"`
-		ShardCount uint64 `json:"shardCount"`
-		Shards     []struct {
-			ID           uint64 `json:"id"`
-			Network      string `json:"network"`
-			Chain        string `json:"chain"`
-			SPCTransfers bool   `json:"spcTransfers"`
-			Reachable    bool   `json:"reachable"`
-			Error        string `json:"error"`
-		} `json:"shards"`
+		Platform   string              `json:"platform"`
+		ShardCount uint64              `json:"shardCount"`
+		Shards     []query.ShardStatus `json:"shards"`
 	}
 	if e := g.do(ctx, "GET", "/v1/shards", nil, &in); e != nil {
 		return nil, e
@@ -70,7 +63,7 @@ func (g *Gateway) SigningPlatform(ctx context.Context, payer uint64) (*query.Pla
 			return nil, fmt.Errorf("shard %d fees: %w", s.ID, e)
 		}
 		fees.Fees.From = fees.From
-		p.Shards = append(p.Shards, query.PlatformShard{ID: s.ID, Network: s.Network, Chain: s.Chain, Fees: fees.Fees})
+		p.Shards = append(p.Shards, query.PlatformShard{ID: s.ID, Network: s.Network, Chain: s.Chain, Fees: fees.Fees, Publication: s.Publication})
 	}
 	return p, p.ValidateForSigning(payer)
 }

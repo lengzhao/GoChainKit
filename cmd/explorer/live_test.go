@@ -32,7 +32,7 @@ func TestGatewayReadOnly(t *testing.T) {
 			Kind    string
 			Data    page
 		}
-		if data.Code != 200 || json.Unmarshal(data.Body.Bytes(), &result) != nil || result.Version != 1 || result.Kind != "page" || result.Data.Shard != shard {
+		if data.Code != 200 || json.Unmarshal(data.Body.Bytes(), &result) != nil || result.Version != 2 || result.Kind != "page" || result.Data.Shard != shard {
 			t.Fatalf("unexpected JSON for %s: %d", path, data.Code)
 		}
 		tx := result.Data.Tx

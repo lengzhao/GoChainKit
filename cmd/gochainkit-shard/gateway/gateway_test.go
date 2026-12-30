@@ -16,6 +16,7 @@ import (
 	"time"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	gatewayclient "github.com/lengzhao/GoChainKit/client/gateway"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
@@ -312,5 +313,44 @@ func TestColdQueryBudget(t *testing.T) {
 				t.Fatal(w)
 			}
 		})
+	}
+}
+
+func TestPublicationProfileForPayingShard(t *testing.T) {
+	mf, _, server, _ := gatewayFixture(t)
+	client := gatewayclient.Gateway{BaseURL: server.URL}
+	for _, window := range []uint64{0, 37} {
+		mf.Contracts.SourceWindow = window
+		p, err := client.SigningPlatform(t.Context(), 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Shards[0].Publication != nil {
+			t.Fatal("unrequested shard carries signing data")
+		}
+		profile := p.Shards[1].Publication
+		cfg, err := account.PublicationConfig(profile)
+		if window == 0 {
+			if profile != nil || err == nil {
+				t.Fatal("disabled publication accepted")
+			}
+			continue
+		}
+		if err != nil || *cfg.Window != window {
+			t.Fatal("wrong profile", err)
+		}
+		gas, err := cfg.PublishGas(100)
+		if err != nil || gas != 900 {
+			t.Fatal(gas, err)
+		}
+		profile.Compiler[0] ^= 1
+		if _, err := account.PublicationConfig(profile); err == nil {
+			t.Fatal("foreign compiler")
+		}
+		profile.Compiler[0] ^= 1
+		profile.ByteGas++
+		if _, err := account.PublicationConfig(profile); err == nil {
+			t.Fatal("untrusted gas schedule")
+		}
 	}
 }

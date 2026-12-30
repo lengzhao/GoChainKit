@@ -7,6 +7,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/lengzhao/GoChainKit/cap/asset"
 	"github.com/lengzhao/GoChainKit/cap/signer"
 	"github.com/lengzhao/GoChainKit/cap/validator"
 	"github.com/lengzhao/GoChainKit/common/signing"
@@ -24,7 +25,7 @@ func TestCandidateVerifierReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &system.Candidate{Member: validator.Member{ID: "a", Key: pub}, Proof: []byte("old")}
-	tx := system.Invocation{Method: "Register", Args: &system.CandidatePayload{Candidate: c}}
+	tx := system.Invocation{Method: "Register", Args: &system.CandidatePayload{Stake: asset.Units(1), Candidate: c}}
 	tx.Nonce = 1
 	tx.PublicKey = pub.Bytes
 	payload, err := tx.CandidatePayload()

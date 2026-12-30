@@ -84,13 +84,13 @@ func (t Invocation) isVault() bool { return t.spec.contract == Election }
 func (t Invocation) checkVaultShape() error {
 	switch p := t.Args.(type) {
 	case *CandidatePayload:
-		if p.Candidate == nil || p.Stake.IsZero() {
-			return fmt.Errorf("candidate registration needs a self-stake")
+		if err := p.checkMember(); err != nil {
+			return err
 		}
 		if n := len(p.Candidate.Proof); n == 0 || n > MaxCandidateProof {
 			return fmt.Errorf("invalid member key's proof")
 		}
-		return shardcap.CheckMembers([]valcap.Member{p.Candidate.Member})
+
 	case *DelegatePayload:
 		if p.Amount.IsZero() || p.Candidate == (assetcap.Address{}) {
 			return fmt.Errorf("delegation needs a candidate and a positive amount")
@@ -203,4 +203,11 @@ func runElection(ctx context.Context, e *Engine, c *execution.Context, t Invocat
 	var err error
 	r.Receipt.Output, r.Out, err = e.vaultOp(ctx, st, c.Tx, t, c.Block, c.Outbound)
 	return r, err
+}
+
+func (p *CandidatePayload) checkMember() error {
+	if p.Candidate == nil || p.Stake.IsZero() {
+		return fmt.Errorf("candidate registration needs a self-stake")
+	}
+	return shardcap.CheckMembers([]valcap.Member{p.Candidate.Member})
 }

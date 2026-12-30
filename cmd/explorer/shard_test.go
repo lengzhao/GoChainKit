@@ -62,7 +62,7 @@ func TestExplorerShardIsolation(t *testing.T) {
 			Kind    string
 			Data    page
 		}
-		if out.Code != 200 || out.Header().Get("Vary") != "Accept" || out.Header().Get("Content-Type") != "application/json" || json.Unmarshal(out.Body.Bytes(), &doc) != nil || doc.Version != 1 || doc.Kind != "page" || doc.Data.Shard != n || doc.Data.Block == nil || doc.Data.Block.ID != id || fmt.Sprint(doc.Data.Block.Height) != n || len(doc.Data.IDs) != 2 {
+		if out.Code != 200 || out.Header().Get("Vary") != "Accept" || out.Header().Get("Content-Type") != "application/json" || json.Unmarshal(out.Body.Bytes(), &doc) != nil || doc.Version != 2 || doc.Kind != "page" || doc.Data.Shard != n || doc.Data.Block == nil || doc.Data.Block.ID != id || fmt.Sprint(doc.Data.Block.Height) != n || len(doc.Data.IDs) != 2 {
 			t.Fatalf("block JSON: %s", out.Body)
 		}
 
@@ -91,6 +91,24 @@ func TestExplorerShardIsolation(t *testing.T) {
 		app.contracts(w, httptest.NewRequest("GET", "/contracts?shard="+n, nil))
 		if w.Code != 200 || !strings.Contains(w.Body.String(), "#publish/example?shard="+n) || !strings.Contains(w.Body.String(), "高度 #"+n) {
 			t.Fatalf("catalog %s: %d", n, w.Code)
+		}
+	}
+}
+
+func TestSummaryDoesNotRepeatTransactions(t *testing.T) {
+	b := block{ID: "block", Txs: []tx{{ID: "first"}, {ID: "second"}}}
+	for _, p := range []page{
+		{Blocks: []*blockSummary{b.summary()}, Txs: b.Txs},
+		{Block: b.summary(), Txs: b.Txs},
+		{Block: b.summary(), Tx: &b.Txs[0]},
+	} {
+		w := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Accept", "application/json")
+		respond(w, r, 200, "page", p)
+		body := w.Body.String()
+		if strings.Count(body, `"first"`) != 1 || !strings.Contains(body, `"TxCount":2`) || strings.Contains(body, `"Parent"`) || p.Tx != nil && strings.Contains(body, `"second"`) {
+			t.Fatal(body)
 		}
 	}
 }

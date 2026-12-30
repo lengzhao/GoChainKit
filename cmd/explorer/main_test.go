@@ -1,10 +1,11 @@
 package main
 
 import (
-	"github.com/lengzhao/GoChainKit/cap/asset"
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/cap/asset"
 )
 
 func TestInvalidQueries(t *testing.T) {
@@ -19,7 +20,7 @@ func TestInvalidQueries(t *testing.T) {
 }
 func TestFinalityUnknown(t *testing.T) {
 	var out strings.Builder
-	if err := view.Execute(&out, page{Tx: &tx{Status: "success"}, Block: &block{Height: 117}}); err != nil {
+	if err := view.Execute(&out, page{Tx: &tx{Status: "success"}, Block: &blockSummary{Height: 117}}); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "最终性</dt><dd>未知") || !strings.Contains(out.String(), "#117") {
