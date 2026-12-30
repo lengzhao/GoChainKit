@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 func TestCheckAdmissionNonceRule(t *testing.T) {
@@ -20,7 +21,7 @@ func TestCheckAdmissionNonceRule(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	tx := func(nonce uint64) core.Transaction {
 		raw := Transaction{ChainID: "dev", Nonce: nonce, Key: []byte("k"), Value: []byte("v")}
-		if err := raw.Sign(key); err != nil {
+		if err := raw.Sign(t.Context(), signertest.Local(key)); err != nil {
 			t.Fatal(err)
 		}
 		w, err := WrapTransaction(raw)

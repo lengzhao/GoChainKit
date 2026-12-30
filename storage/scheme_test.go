@@ -11,6 +11,7 @@ import (
 	"github.com/lengzhao/GoChainKit/common/statetree"
 	"github.com/lengzhao/GoChainKit/core"
 	protocol "github.com/lengzhao/GoChainKit/protocol/kv"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
@@ -37,7 +38,7 @@ func TestStateTreeSchemeLedger(t *testing.T) {
 		head, _ := s.Head(ctx)
 		prev, _ := s.Block(ctx, head)
 		tx := protocol.Transaction{ChainID: "tree", Nonce: n, Key: []byte(fmt.Sprint("k", n)), Value: []byte{byte(n)}}
-		if err := tx.Sign(key); err != nil {
+		if err := tx.Sign(t.Context(), signertest.Local(key)); err != nil {
 			t.Fatal(err)
 		}
 		w, _ := protocol.WrapTransaction(tx)

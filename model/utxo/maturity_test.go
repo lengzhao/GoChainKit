@@ -11,6 +11,7 @@ import (
 	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/tests/modeltest"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 type heightContext struct{ height uint64 }
@@ -49,7 +50,7 @@ func TestCoinbaseMaturityBoundaryAndIsolation(t *testing.T) {
 		t.Fatal(coins[0])
 	}
 	raw := Transaction{Network: "maturity", Inputs: []Input{{Previous: coins[0].Outpoint}}, Outputs: []Output{{To: owner, Amount: 49}}}
-	if err = raw.Sign(key); err != nil {
+	if err = raw.Sign(t.Context(), signertest.Local(key)); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := Wrap(raw)

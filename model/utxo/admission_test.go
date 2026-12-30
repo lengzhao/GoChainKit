@@ -10,6 +10,7 @@ import (
 	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/tests/modeltest"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 func TestCheckAdmissionInputs(t *testing.T) {
@@ -27,7 +28,7 @@ func TestCheckAdmissionInputs(t *testing.T) {
 	state := modeltest.Reader(genesis)
 	spend := func(signer ed25519.PrivateKey, input Outpoint, amount uint64) core.Transaction {
 		raw := Transaction{Network: "utxos", Inputs: []Input{{Previous: input}}, Outputs: []Output{{To: assetcap.Address{1}, Amount: amount}}}
-		if err := raw.Sign(signer); err != nil {
+		if err := raw.Sign(t.Context(), signertest.Local(signer)); err != nil {
 			t.Fatal(err)
 		}
 		w, err := Wrap(raw)

@@ -12,6 +12,7 @@ import (
 	pool "github.com/lengzhao/GoChainKit/mempool"
 	kv "github.com/lengzhao/GoChainKit/protocol/kv"
 	store "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	"github.com/lengzhao/GoChainKit/tests/testledger"
 )
 
@@ -21,7 +22,7 @@ func TestKVStaleNonceCandidateConflictsBeforeExecution(t *testing.T) {
 	ledger, _ := testledger.Open(store.KVDeps{Protocol: p})
 	m, _ := pool.NewMemory(pool.MemoryConfig{MaxTransactions: 10, MaxBytes: 4096}, pool.Deps{Protocol: p})
 	tx := kv.Transaction{ChainID: "dev", Nonce: 1, Key: []byte("k"), Value: []byte("v")}
-	if err := tx.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); err != nil {
+	if err := tx.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); err != nil {
 		t.Fatal(err)
 	}
 	w, _ := kv.WrapTransaction(tx)

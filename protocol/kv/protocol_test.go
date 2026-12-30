@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/ed25519"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 func TestProtocolRoundTrip(t *testing.T) {
@@ -12,7 +14,7 @@ func TestProtocolRoundTrip(t *testing.T) {
 		t.Fatal(e)
 	}
 	tx := Transaction{ChainID: "test", Nonce: 1, Key: []byte("k"), Value: []byte("v")}
-	if e = tx.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); e != nil {
+	if e = tx.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); e != nil {
 		t.Fatal(e)
 	}
 	w, e := WrapTransaction(tx)

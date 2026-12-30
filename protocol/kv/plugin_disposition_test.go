@@ -5,9 +5,11 @@ import (
 	"crypto/ed25519"
 	"encoding/binary"
 	"errors"
+	"testing"
+
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
-	"testing"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 type nonceSnapshot struct {
@@ -36,7 +38,7 @@ func TestNonceDispositions(t *testing.T) {
 			}
 			parent, _, _ := p.Genesis(ctx)
 			raw := kv.Transaction{ChainID: "test", Nonce: test.nonce, Key: []byte("k")}
-			if err := raw.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); err != nil {
+			if err := raw.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); err != nil {
 				t.Fatal(err)
 			}
 			tx, err := kv.WrapTransaction(raw)

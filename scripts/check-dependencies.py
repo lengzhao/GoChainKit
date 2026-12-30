@@ -30,7 +30,7 @@ CLIENT_IMPORTS = {
     "wallet/utxo": {"model/utxo"},
 }
 # Test fixtures are explicitly named; no general tests/* escape hatch.
-FIXTURES = {"tests/wiretest", "tests/modeltest", "tests/routertest", "tests/testbackend", "tests/testprotocol"}
+FIXTURES = {"tests/signertest", "tests/wiretest", "tests/modeltest", "tests/routertest", "tests/testbackend", "tests/testprotocol"}
 FIXTURE_IMPORTS = {
     "tests/routertest": {"network/router"},
     "tests/testbackend": {"storage/backend"},
@@ -50,7 +50,7 @@ def violation(source, target, test=False):
         if source == "common/signing":
             return path != "signer/domain"
         if path == "signer/raw":
-            return source not in ("wallet/utxo", "model/utxo", "protocol/kv")
+            return source not in ("wallet/utxo", "model/utxo", "protocol/kv", "tests/signertest")
         if source == "model/account":
             return path not in {"keystore/ed25519", "signer/domain", "spc"}
         if source == "wallet/utxo":

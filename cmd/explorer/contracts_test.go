@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -45,6 +46,14 @@ func TestContractForms(t *testing.T) {
 	defer server.Close()
 	app := newExplorer(server.URL + "/v1/shards")
 	app.api.HTTP.Transport = budgetTransport{t}
+	path := "/contracts?shard=2&address=" + address + "&at=" + at
+	r := httptest.NewRequest("GET", path+"&download=abi", nil)
+	r.Header.Set("Accept", "application/json")
+	out := httptest.NewRecorder()
+	app.contracts(out, r)
+	if out.Code != 200 || out.Header().Get("Content-Disposition") == "" || !strings.Contains(out.Body.String(), `"version":3`) {
+		t.Fatal("ABI download", out.Body)
+	}
 	for body, want := range map[string]int{"method=Write": 400, "method=Get": 400, "method=Unknown": 400, "method=Get&param=bad": 400, "method=Get&param=%22a%22": 502} {
 		r := httptest.NewRequest("POST", "/contracts?shard=2&address="+address+"&at="+at, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
@@ -57,5 +66,15 @@ func TestContractForms(t *testing.T) {
 		if w.Code != want || !strings.Contains(s, "key (string)") || strings.Contains(s, "调用 Write") || strings.Contains(s, "<output>") || want == 502 && !strings.Contains(s, "锚点不匹配") {
 			t.Fatal(w.Code, s)
 		}
+		r = httptest.NewRequest("POST", path, strings.NewReader(body))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		r.Header.Set("Accept", "application/json")
+		out := httptest.NewRecorder()
+		app.contracts(out, r)
+		var doc struct{ Data contractPage }
+		if out.Code != want || json.Unmarshal(out.Body.Bytes(), &doc) != nil || doc.Data.Error == "" || doc.Data.At != at || !doc.Data.HasABI || len(doc.Data.Views) != 1 || doc.Data.Views[0].Name != "Get" || strings.Contains(out.Body.String(), `"ABI":`) {
+			t.Fatalf("view JSON: %s", out.Body)
+		}
+
 	}
 }

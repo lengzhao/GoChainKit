@@ -23,9 +23,9 @@ PoA 出块、检查点投票、超时投票和 BatchBFT 使用 `common/signing.M
 
 对于自行编码签名原文的 UTXO 和 KV 协议，使用 WalletKit 的 `signer/raw`。外部设备通过 `raw.Key{PublicKey: pub, Signer: device}` 绑定可信公钥。本地密钥通过 `raw.Local` 借用，由调用方在使用结束时清理。两条路径都只签署协议原文，不增加域前缀。
 
-- UTXO 的 `Transaction.SignWith` 按输入顺序接收设备，固定所有公钥后生成同一份交易载荷。全部签名通过本地验证后才写回交易。
-- 钱包的 `BuildTransferWith` 和 `SignEncodedWith` 复用同一设备。CLI 用 `wallet.Open` 打开本地签名器，命令结束时清除借用的密钥。
-- KV 的 `Transaction.SignWith` 保持 `tx-sign/v1` 字节格式。原有的 `Sign`、`BuildTransfer` 和 `SignEncoded` 仍可使用。
+- UTXO 的 `Transaction.Sign` 按输入顺序接收设备，固定所有公钥后生成同一份交易载荷。全部签名通过本地验证后才写回交易。
+- 钱包的 `BuildTransfer` 和 `SignEncoded` 复用同一设备。CLI 用 `wallet.Open` 打开本地签名器，命令结束时清除借用的密钥。
+- KV 的 `Transaction.Sign` 保持 `tx-sign/v1` 字节格式。以上入口均显式接收上下文和签名器，不再直接接收私钥。
 
 ## 组合边界
 

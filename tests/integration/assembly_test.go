@@ -3,6 +3,8 @@ package integration
 import (
 	"context"
 	"crypto/ed25519"
+	"path/filepath"
+	"testing"
 
 	_ "github.com/lengzhao/GoChainKit/builder"
 	_ "github.com/lengzhao/GoChainKit/builder/selector"
@@ -11,14 +13,11 @@ import (
 	_ "github.com/lengzhao/GoChainKit/node"
 	_ "github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
-	"github.com/lengzhao/GoChainKit/tests/testprotocol"
-
-	"path/filepath"
-	"testing"
-
 	_ "github.com/lengzhao/GoChainKit/protocol/powkv"
 	_ "github.com/lengzhao/GoChainKit/storage"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
+	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"github.com/lengzhao/pluginkit"
 	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/pluginkit/config"
@@ -61,7 +60,7 @@ func productionGraph(backend config.PluginUse, custom bool) map[string]any {
 func defaultTransaction(t *testing.T, nonce uint64) core.Transaction {
 	t.Helper()
 	raw := kv.Transaction{ChainID: "dev", Nonce: nonce, Key: []byte("hello"), Value: []byte("world")}
-	if err := raw.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); err != nil {
+	if err := raw.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := kv.WrapTransaction(raw)

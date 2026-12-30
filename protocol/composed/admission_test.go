@@ -28,6 +28,7 @@ import (
 	"github.com/lengzhao/GoChainKit/model/utxo"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 func powProtocol(t *testing.T, engine model.Engine) *composed.WorkProtocol {
@@ -263,7 +264,7 @@ func TestPropagatedFloodBoundedByStatefulAdmission(t *testing.T) {
 	victim := startNodeWith(t, p, filepath.Join(dir, "victim"), mempool.MemoryConfig{MaxTransactions: 20, MaxBytes: 1 << 20, MaxDeferred: 5}, true)
 	spend := func(signer ed25519.PrivateKey, input utxo.Outpoint, amount uint64) core.Transaction {
 		raw := utxo.Transaction{Network: "flood-utxo", Inputs: []utxo.Input{{Previous: input}}, Outputs: []utxo.Output{{To: assetcap.Address{1}, Amount: amount}}}
-		if err := raw.Sign(signer); err != nil {
+		if err := raw.Sign(t.Context(), signertest.Local(signer)); err != nil {
 			t.Fatal(err)
 		}
 		tx, err := utxo.Wrap(raw)

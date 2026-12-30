@@ -33,6 +33,7 @@ import (
 	storage "github.com/lengzhao/GoChainKit/storage"
 	transactions "github.com/lengzhao/GoChainKit/storage/archive"
 	"github.com/lengzhao/GoChainKit/tests/routertest"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 )
@@ -188,7 +189,7 @@ func TestComposedAccountUTXORealNetworkAndRestart(t *testing.T) {
 				m, _ := utxo.New(utxo.Config{Network: "real-" + kind, Allocations: []assetcap.Allocation{{Address: owner, Amount: assetcap.Units(100)}}})
 				engine = m
 				raw := utxo.Transaction{Network: "real-" + kind, Inputs: []utxo.Input{{Previous: m.GenesisOutpoints()[0]}}, Outputs: []utxo.Output{{To: to, Amount: 30}, {To: owner, Amount: 68}}}
-				if e := raw.Sign(key); e != nil {
+				if e := raw.Sign(t.Context(), signertest.Local(key)); e != nil {
 					t.Fatal(e)
 				}
 				tx, _ = utxo.Wrap(raw)

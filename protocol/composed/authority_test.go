@@ -26,6 +26,7 @@ import (
 	seal "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	static "github.com/lengzhao/GoChainKit/protocol/composed/poa"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
@@ -49,7 +50,7 @@ func TestAuthorityAccountUTXOReorgRecovery(t *testing.T) {
 				}
 				input = m.GenesisOutpoints()[0]
 				raw := utxo.Transaction{Network: "mix", Inputs: []utxo.Input{{Previous: input}}, Outputs: []utxo.Output{{To: recipient, Amount: 7}, {To: owner, Amount: 93}}}
-				if e = raw.Sign(key); e != nil {
+				if e = raw.Sign(t.Context(), signertest.Local(key)); e != nil {
 					t.Fatal(e)
 				}
 				tx, e = utxo.Wrap(raw)

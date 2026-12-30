@@ -118,7 +118,7 @@ func run(args []string) error {
 		if err != nil {
 			return err
 		}
-		signed, err := wallet.SignEncodedWith(ctx, key, data)
+		signed, err := wallet.SignEncoded(ctx, key, data)
 		if err != nil {
 			return err
 		}
@@ -147,7 +147,7 @@ func run(args []string) error {
 	if err != nil {
 		return err
 	}
-	signed, err := wallet.BuildTransferWith(ctx, network, key, to, *amount, *fee, balance.Coins)
+	signed, err := wallet.BuildTransfer(ctx, network, key, to, *amount, *fee, balance.Coins)
 	if err != nil {
 		return err
 	}

@@ -5,14 +5,16 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
-	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
-	"github.com/lengzhao/GoChainKit/core"
-	protocol "github.com/lengzhao/GoChainKit/protocol/kv"
-	"github.com/lengzhao/GoChainKit/tests/testbackend"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	capstorage "github.com/lengzhao/GoChainKit/cap/storage"
+	"github.com/lengzhao/GoChainKit/core"
+	protocol "github.com/lengzhao/GoChainKit/protocol/kv"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
+	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
 func TestProcessExitDurability(t *testing.T) {
@@ -88,7 +90,7 @@ func candidate(t *testing.T, s *KVStore) (core.ID, core.Block, core.ExecutionRes
 		t.Fatal(err)
 	}
 	tx := protocol.Transaction{ChainID: "dev", Nonce: 1, Key: []byte("k"), Value: []byte{0xff, 0, 0x80}}
-	if err = tx.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); err != nil {
+	if err = tx.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); err != nil {
 		t.Fatal(err)
 	}
 	w, _ := protocol.WrapTransaction(tx)

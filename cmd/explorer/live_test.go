@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"net/http/httptest"
 	"os"
 	"strings"
@@ -22,6 +23,22 @@ func TestGatewayReadOnly(t *testing.T) {
 		shard = "1"
 	}
 	for _, path := range []string{"/tx/" + id + "?shard=" + shard, "/search?q=" + id + "&shard=" + shard} {
+		req := httptest.NewRequest("GET", path, nil)
+		req.Header.Set("Accept", "application/json")
+		data := httptest.NewRecorder()
+		app.serve(data, req)
+		var result struct {
+			Version int
+			Kind    string
+			Data    page
+		}
+		if data.Code != 200 || json.Unmarshal(data.Body.Bytes(), &result) != nil || result.Version != 1 || result.Kind != "page" || result.Data.Shard != shard {
+			t.Fatalf("unexpected JSON for %s: %d", path, data.Code)
+		}
+		tx := result.Data.Tx
+		if tx == nil || tx.ID != id || tx.Status != "success" || tx.To == "" || tx.Fee == "未知" {
+			t.Fatalf("incomplete transfer %s: %+v", path, tx)
+		}
 		w := httptest.NewRecorder()
 		app.serve(w, httptest.NewRequest("GET", path, nil))
 		for _, want := range []string{"交易详情", "分片 " + shard + " · 高度", "执行状态</dt><dd>success", `接收方</dt><dd><a href="/address/`, "?shard=" + shard} {

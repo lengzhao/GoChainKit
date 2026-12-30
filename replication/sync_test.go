@@ -15,6 +15,7 @@ import (
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 func TestPoWWirePreservesBinaryID(t *testing.T) {
@@ -89,10 +90,10 @@ func TestPoWLargeTransactionBudgetAndRotation(t *testing.T) {
 	p, _ := pow.New(pow.Config{ChainID: "large"})
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	large := pow.Transaction{ChainID: "large", Nonce: 1, Key: []byte("large"), Value: make([]byte, 1<<20)}
-	large.Sign(key)
+	large.Sign(t.Context(), signertest.Local(key))
 	bigTx, _ := pow.WrapTransaction(large)
 	small := pow.Transaction{ChainID: "large", Nonce: 2, Key: []byte("small"), Value: []byte("v")}
-	small.Sign(key)
+	small.Sign(t.Context(), signertest.Local(key))
 	smallTx, _ := pow.WrapTransaction(small)
 	c := &chainSync{SyncDeps: SyncDeps{Rules: p, Pool: listPoWPool{txs: []core.Transaction{bigTx, smallTx}}}}
 	all, e := c.pendingBytes(context.Background(), "a", 2<<20)
@@ -122,7 +123,7 @@ func TestPendingPropagatesOnlyExecutable(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	wrap := func(nonce uint64) core.Transaction {
 		tx := pow.Transaction{ChainID: "gossip", Nonce: nonce, Key: []byte("k"), Value: []byte("v")}
-		tx.Sign(key)
+		tx.Sign(t.Context(), signertest.Local(key))
 		out, _ := pow.WrapTransaction(tx)
 		return out
 	}
@@ -149,7 +150,7 @@ func TestPendingSendsEachTransactionOncePerPeer(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(make([]byte, 32))
 	wrap := func(nonce uint64) core.Transaction {
 		tx := pow.Transaction{ChainID: "once", Nonce: nonce, Key: []byte("k"), Value: []byte("v")}
-		tx.Sign(key)
+		tx.Sign(t.Context(), signertest.Local(key))
 		out, _ := pow.WrapTransaction(tx)
 		return out
 	}

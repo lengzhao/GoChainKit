@@ -63,3 +63,13 @@ GCK_EXPLORER=http://127.0.0.1:18727 GCK_DEV_SPC=1/PUBLISH,1/CALL scripts/gck-spc
 4. 若开启子片转账，在两个分片分别核对余额、nonce 和回执。从回执进入交易详情，确认执行片号和交易 ID 一致。在合约列表与地址记录之间切换，检查链接保留片号。
 
 记录网络、分片、交易 ID、执行状态和查询锚点。回执不能单独证明最终性。虚拟认证器测试与实体设备验收分开记录，真机还需核对浏览器、设备、金额精度、长地址显示和取消行为。
+
+## Explorer 查询响应
+
+独立访问默认返回 HTML。统一入口使用相同的 GET /、/search、/block/{id}、/tx/{id}、/address/{id}、/contracts 和 POST /contracts，显式发送 `Accept: application/json`。每次请求只查询一次。分片参数为正整数，省略时选择 1。
+
+JSON 顶层包含 `Version`（当前为 1）、`Kind` 和 `Data`。普通查询的 Kind 为 `page`，合约为 `contracts`。两者都包含 Data.Shard、IDs、Title 和 Error。客户端应核对响应版本、种类与请求分片。数值高度按 uint64 解析，余额和金额按展示字符串读取。
+
+- 普通页提供 Blocks、Txs、Block、Tx 或地址余额。Partial 表示仅有部分历史结果。
+- 合约页提供 Catalog 或 Contract。列表按 Package 和 Callable 决定入口。只读表单仅使用 Views，提交时保留 address、shard 和 at。HasABI 表示可下载 ABI。
+- 查询错误保留 HTTP 状态及 Data.Error。请求格式错误可能返回纯文本。下载 ABI 时返回原始 JSON 附件，不包裹页面数据。

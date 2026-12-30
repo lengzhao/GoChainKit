@@ -8,6 +8,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	"github.com/lengzhao/GoChainKit/protocol/powkv"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 func TestKVCompatibility(t *testing.T) {
@@ -19,7 +20,7 @@ func TestKVCompatibility(t *testing.T) {
 	}
 	ctx := t.Context()
 	tx := kv.Transaction{ChainID: "compat", Nonce: 1, Key: []byte("key"), Value: []byte("value")}
-	if err := tx.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); err != nil {
+	if err := tx.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); err != nil {
 		t.Fatal(err)
 	}
 	wrapped, err := kv.WrapTransaction(tx)

@@ -12,8 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/tests/testledger"
-
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	"github.com/lengzhao/GoChainKit/core"
@@ -21,6 +19,8 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	backend "github.com/lengzhao/GoChainKit/storage/backend"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 )
 
 const txsPerBlock = 100
@@ -110,7 +110,7 @@ func (c *chain) fill(b *testing.B, n int) {
 		c.nonce++
 		c.keyN++
 		t := kv.Transaction{ChainID: "bench", Nonce: c.nonce, Key: []byte(fmt.Sprintf("k%012d", c.keyN)), Value: make([]byte, 64)}
-		if err := t.Sign(c.key); err != nil {
+		if err := t.Sign(b.Context(), signertest.Local(c.key)); err != nil {
 			b.Fatal(err)
 		}
 		w, err := kv.WrapTransaction(t)

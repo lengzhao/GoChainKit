@@ -18,6 +18,7 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	"github.com/lengzhao/GoChainKit/tests/testledger"
 )
 
@@ -140,7 +141,7 @@ func TestImporterRecoversValidatedSideBranchTransaction(t *testing.T) {
 		t.Fatal(e)
 	}
 	tx := pow.Transaction{ChainID: p.Protocol().Network, Nonce: 1, Key: []byte("key"), Value: []byte("side")}
-	if e = tx.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); e != nil {
+	if e = tx.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); e != nil {
 		t.Fatal(e)
 	}
 	wrapped, _ := pow.WrapTransaction(tx)

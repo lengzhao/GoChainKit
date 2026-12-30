@@ -26,7 +26,8 @@ type contractPage struct {
 	Height                                                   uint64
 	Contract                                                 *q.Source
 	CanQuery                                                 bool
-	ABI                                                      json.RawMessage
+	ABI                                                      json.RawMessage `json:"-"`
+	HasABI                                                   bool
 	Views                                                    []function
 }
 
@@ -49,9 +50,8 @@ func (app *explorer) contracts(w http.ResponseWriter, r *http.Request) {
 		if status == 200 && r.Method == "GET" {
 			p.IDs = app.shardIDs(r.Context())
 		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.WriteHeader(status)
-		_ = view.ExecuteTemplate(w, "contracts", p)
+		p.HasABI = len(p.ABI) > 0
+		respond(w, r, status, "contracts", p)
 	}
 	p.Address = strings.TrimPrefix(p.Address, "contract_")
 	explicit := v.Has("shard")

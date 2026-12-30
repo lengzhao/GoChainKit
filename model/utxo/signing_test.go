@@ -10,6 +10,7 @@ import (
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/model/utxo"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	wk "github.com/lengzhao/WalletKit"
 	rawsign "github.com/lengzhao/WalletKit/signer/raw"
 )
@@ -43,12 +44,12 @@ func TestExternalInputs(t *testing.T) {
 		want.Inputs[i].Signature = ed25519.Sign(k, payload)
 	}
 	got := blank()
-	if err = got.SignWith(t.Context(), providers...); err != nil || !reflect.DeepEqual(got, want) {
+	if err = got.Sign(t.Context(), providers...); err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatal("wire compatibility", err)
 	}
-	legacy := blank()
-	if err = legacy.Sign(keys...); err != nil || !reflect.DeepEqual(got, legacy) {
-		t.Fatal("legacy mismatch", err)
+	local := blank()
+	if err = local.Sign(t.Context(), signertest.Local(keys[0]), signertest.Local(keys[1])); err != nil || !reflect.DeepEqual(got, local) {
+		t.Fatal("local mismatch", err)
 	}
 	for _, failure := range []error{wk.ErrRejected, wk.ErrInvalidProof, context.Canceled} {
 		ctx, cancel := context.WithCancel(t.Context())
@@ -63,7 +64,7 @@ func TestExternalInputs(t *testing.T) {
 			return nil, failure
 		})
 		tx := blank()
-		err = tx.SignWith(ctx, providers...)
+		err = tx.Sign(ctx, providers...)
 		cancel()
 		if !errors.Is(err, failure) || !reflect.DeepEqual(tx, blank()) {
 			t.Fatalf("expected atomic failure %v, got %v", failure, err)

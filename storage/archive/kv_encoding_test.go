@@ -11,6 +11,7 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	"github.com/lengzhao/GoChainKit/protocol/powkv"
 	"github.com/lengzhao/GoChainKit/storage/backend"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 func TestKVEmptyEncoding(t *testing.T) {
@@ -37,7 +38,7 @@ func TestKVEmptyEncoding(t *testing.T) {
 			defer a.Stop(ctx)
 			v := kv.Transaction{ChainID: chain, Nonce: 1, Key: []byte("k")}
 			key := ed25519.NewKeyFromSeed(make([]byte, 32))
-			if err = v.Sign(key); err != nil {
+			if err = v.Sign(t.Context(), signertest.Local(key)); err != nil {
 				t.Fatal(err)
 			}
 			marshal := func(x any) []byte {
@@ -54,7 +55,7 @@ func TestKVEmptyEncoding(t *testing.T) {
 			canonical := marshal(empty)
 			foreign := empty
 			foreign.ChainID = "other"
-			if err := foreign.Sign(key); err != nil {
+			if err := foreign.Sign(t.Context(), signertest.Local(key)); err != nil {
 				t.Fatal(err)
 			}
 			for _, input := range []kv.Transaction{v, empty} {

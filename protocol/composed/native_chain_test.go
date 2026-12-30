@@ -26,6 +26,7 @@ import (
 	"github.com/lengzhao/GoChainKit/model/utxo"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 type nativeFixture struct {
@@ -46,7 +47,7 @@ func nativeFixtureFor(t *testing.T, kind string) nativeFixture {
 			t.Fatal(err)
 		}
 		raw := utxo.Transaction{Network: "native-utxo", Inputs: []utxo.Input{{Previous: e.GenesisOutpoints()[0]}}, Outputs: []utxo.Output{{To: recipient, Amount: 90}}}
-		if err := raw.Sign(key); err != nil {
+		if err := raw.Sign(t.Context(), signertest.Local(key)); err != nil {
 			t.Fatal(err)
 		}
 		tx, err := utxo.Wrap(raw)

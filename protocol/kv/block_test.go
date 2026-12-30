@@ -3,11 +3,13 @@ package kv
 import (
 	"crypto/ed25519"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 func TestBlockCommitments(t *testing.T) {
 	tx := Transaction{ChainID: "dev", Nonce: 1, Key: []byte("a"), Value: []byte("b")}
-	if err := tx.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); err != nil {
+	if err := tx.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); err != nil {
 		t.Fatal(err)
 	}
 	root, err := TransactionRoot([]Transaction{tx})

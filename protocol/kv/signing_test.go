@@ -19,7 +19,7 @@ func TestWalletKitLegacyPayload(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = tx.SignWith(t.Context(), s); err != nil || !bytes.Equal(tx.Signature, ed25519.Sign(key, p)) {
+	if err = tx.Sign(t.Context(), s); err != nil || !bytes.Equal(tx.Signature, ed25519.Sign(key, p)) {
 		t.Fatal("tx-sign/v1 changed", err)
 	}
 }

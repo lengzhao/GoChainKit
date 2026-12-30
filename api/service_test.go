@@ -14,6 +14,7 @@ import (
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 	"github.com/lengzhao/GoChainKit/tests/testledger"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
@@ -59,7 +60,7 @@ func TestAdmissionQueryRealProtocols(t *testing.T) {
 					p, _ = kv.New(kv.Config{ChainID: "api-matrix"})
 					ex, _ = kv.NewExecutor(p)
 					native := kv.Transaction{ChainID: "api-matrix", Nonce: 1, Key: []byte("k"), Value: []byte{255, 0, 128}}
-					if err := native.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); err != nil {
+					if err := native.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); err != nil {
 						t.Fatal(err)
 					}
 					tx, _ = kv.WrapTransaction(native)
@@ -200,7 +201,7 @@ func TestAdmissionLimitsAndBadSignature(t *testing.T) {
 	s, _ := api.New(api.Config{}, api.Deps{Protocol: p, Ledger: l, Pool: pool})
 	signed := func(n uint64) core.Transaction {
 		v := kv.Transaction{ChainID: "admit", Nonce: n, Key: []byte("k"), Value: []byte("v")}
-		v.Sign(ed25519.NewKeyFromSeed(make([]byte, 32)))
+		v.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32))))
 		w, _ := kv.WrapTransaction(v)
 		return w
 	}

@@ -5,12 +5,15 @@ import (
 	"crypto/ed25519"
 	"fmt"
 	"testing"
+
+	"github.com/lengzhao/GoChainKit/tests/signertest"
+	rawsign "github.com/lengzhao/WalletKit/signer/raw"
 )
 
 func TestTransactionSigning(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(make([]byte, ed25519.SeedSize))
 	tx := Transaction{ChainID: "dev", Nonce: 1, Key: []byte("key"), Value: []byte("value")}
-	if err := tx.Sign(key); err != nil {
+	if err := tx.Sign(t.Context(), signertest.Local(key)); err != nil {
 		t.Fatal(err)
 	}
 	if err := tx.Verify("dev"); err != nil {
@@ -38,7 +41,7 @@ func TestTransactionSigning(t *testing.T) {
 
 func TestRejectMalformedSigningInputs(t *testing.T) {
 	tx := Transaction{ChainID: "dev", Nonce: 1, Key: []byte("key")}
-	if err := tx.Sign(nil); err == nil {
+	if err := tx.Sign(t.Context(), rawsign.Key{}); err == nil {
 		t.Fatal("accepted nil key")
 	}
 	if err := tx.Verify("dev"); err == nil {

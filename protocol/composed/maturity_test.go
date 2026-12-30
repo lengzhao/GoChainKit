@@ -15,6 +15,7 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	pow "github.com/lengzhao/GoChainKit/protocol/composed/pow"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
@@ -90,7 +91,7 @@ func TestMatureCoinbaseFeesReorgAndReopen(t *testing.T) {
 		t.Fatal(coins, err)
 	}
 	raw := utxo.Transaction{Network: "mature-reorg", Inputs: []utxo.Input{{Previous: coins[0].Outpoint}}, Outputs: []utxo.Output{{To: recipient, Amount: 10}, {To: owner, Amount: 39}}}
-	if err = raw.Sign(key); err != nil {
+	if err = raw.Sign(t.Context(), signertest.Local(key)); err != nil {
 		t.Fatal(err)
 	}
 	tx, err := utxo.Wrap(raw)

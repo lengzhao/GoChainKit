@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/model/utxo"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	wallet "github.com/lengzhao/GoChainKit/wallet/utxo"
 	"github.com/lengzhao/WalletKit/keystore"
 )
@@ -22,7 +23,7 @@ func TestStoreSignerCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := wallet.SignEncoded(key, raw)
+	want, err := wallet.SignEncoded(t.Context(), signertest.Local(key), raw)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,12 +31,12 @@ func TestStoreSignerCompatibility(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, err := wallet.SignEncodedWith(ctx, s, raw)
+	got, err := wallet.SignEncoded(ctx, s, raw)
 	closeKey()
 	if err != nil || got.ID != want.ID || !bytes.Equal(got.Data, want.Data) {
 		t.Fatal("offline transaction changed", err)
 	}
-	if _, err = wallet.SignEncodedWith(ctx, s, raw); err == nil {
+	if _, err = wallet.SignEncoded(ctx, s, raw); err == nil {
 		t.Fatal("used closed key")
 	}
 }

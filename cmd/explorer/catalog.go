@@ -12,6 +12,7 @@ import (
 )
 
 type listing struct {
+	Package, Callable                   bool
 	Address, ID, Publisher, Kind, State string
 	Height, Due                         uint64
 }
@@ -151,6 +152,7 @@ func (p *catalogPage) statuses(ctx context.Context, rd reader) {
 	for i := range p.Rows {
 		row := &p.Rows[i]
 		if row.Kind == "合约包" {
+			row.Package = true
 			row.State = "已部署"
 			continue
 		}
@@ -168,6 +170,7 @@ func (p *catalogPage) statuses(ctx context.Context, rd reader) {
 		}
 		switch m.Status {
 		case "Active":
+			row.Callable = true
 			row.State = "已激活"
 		case "Pending":
 			row.State = "等待激活"

@@ -13,6 +13,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
@@ -20,7 +21,7 @@ func powChild(t *testing.T, p consensuscap.WorkProtocol, s chaincap.BranchLedger
 	t.Helper()
 	ctx := context.Background()
 	tx := pow.Transaction{ChainID: p.Protocol().Network, Nonce: nonce, Key: []byte("k"), Value: []byte(value)}
-	if e := tx.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); e != nil {
+	if e := tx.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); e != nil {
 		t.Fatal(e)
 	}
 	w, e := pow.WrapTransaction(tx)

@@ -8,8 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/lengzhao/GoChainKit/tests/testledger"
-
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	chaincap "github.com/lengzhao/GoChainKit/cap/chain"
@@ -20,6 +18,8 @@ import (
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	pow "github.com/lengzhao/GoChainKit/protocol/powkv"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 )
 
 type executeCounter struct {
@@ -88,7 +88,7 @@ func (s *powSource) mine(n int) []core.Block {
 func (s *powSource) distinct(p core.Protocol, value string) {
 	s.t.Helper()
 	tx := pow.Transaction{ChainID: p.Protocol().Network, Nonce: 1, Key: []byte("k"), Value: []byte(value)}
-	if e := tx.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); e != nil {
+	if e := tx.Sign(s.ctx, signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); e != nil {
 		s.t.Fatal(e)
 	}
 	wrapped, _ := pow.WrapTransaction(tx)

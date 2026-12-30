@@ -53,6 +53,19 @@ func TestExplorerShardIsolation(t *testing.T) {
 	defer api.Close()
 	app := newExplorer(api.URL + "/v1/shards")
 	for _, n := range []string{"2", "1", "2"} {
+		r := httptest.NewRequest("GET", "/block/"+id+"?shard="+n, nil)
+		r.Header.Set("Accept", "application/json")
+		out := httptest.NewRecorder()
+		app.serve(out, r)
+		var doc struct {
+			Version int
+			Kind    string
+			Data    page
+		}
+		if out.Code != 200 || out.Header().Get("Vary") != "Accept" || out.Header().Get("Content-Type") != "application/json" || json.Unmarshal(out.Body.Bytes(), &doc) != nil || doc.Version != 1 || doc.Kind != "page" || doc.Data.Shard != n || doc.Data.Block == nil || doc.Data.Block.ID != id || fmt.Sprint(doc.Data.Block.Height) != n || len(doc.Data.IDs) != 2 {
+			t.Fatalf("block JSON: %s", out.Body)
+		}
+
 		w := httptest.NewRecorder()
 		app.serve(w, httptest.NewRequest("GET", "/block/"+id+"?shard="+n, nil))
 		for _, want := range []string{"分片 " + n + " · 高度", "/block/" + id + "?shard=" + n, "#" + n + "</a>", `name="shard" value="` + n + `"`, "/contracts?shard=" + n, "切换到分片"} {
@@ -62,6 +75,18 @@ func TestExplorerShardIsolation(t *testing.T) {
 		}
 	}
 	for _, n := range []string{"1", "2"} {
+		r := httptest.NewRequest("GET", "/contracts?shard="+n, nil)
+		r.Header.Set("Accept", "application/json")
+		out := httptest.NewRecorder()
+		app.contracts(out, r)
+		var doc struct {
+			Kind string
+			Data contractPage
+		}
+		if out.Code != 200 || json.Unmarshal(out.Body.Bytes(), &doc) != nil || doc.Kind != "contracts" || !doc.Data.Index || doc.Data.Shard != n || doc.Data.Catalog == nil || fmt.Sprint(doc.Data.Catalog.Height) != n {
+			t.Fatalf("catalog JSON: %s", out.Body)
+		}
+
 		w := httptest.NewRecorder()
 		app.contracts(w, httptest.NewRequest("GET", "/contracts?shard="+n, nil))
 		if w.Code != 200 || !strings.Contains(w.Body.String(), "#publish/example?shard="+n) || !strings.Contains(w.Body.String(), "高度 #"+n) {

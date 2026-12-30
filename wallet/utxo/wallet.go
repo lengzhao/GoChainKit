@@ -39,16 +39,7 @@ func Open(ctx context.Context, store keycap.Store, id keycap.ID) (rawsign.Key, f
 
 // SignEncoded signs an explicitly constructed transaction offline. It performs
 // stateless validation; input existence, ownership and maturity require a node.
-func SignEncoded(key ed25519.PrivateKey, data []byte) (Signed, error) {
-	s, err := rawsign.Local(key)
-	if err != nil {
-		return Signed{}, err
-	}
-	return SignEncodedWith(context.Background(), s, data)
-}
-
-// SignEncodedWith uses the same signer for all inputs of an offline transaction.
-func SignEncodedWith(ctx context.Context, key rawsign.Key, data []byte) (Signed, error) {
+func SignEncoded(ctx context.Context, key rawsign.Key, data []byte) (Signed, error) {
 	if len(data) > 1<<20 {
 		return Signed{}, fmt.Errorf("transaction too large")
 	}
@@ -60,7 +51,7 @@ func SignEncodedWith(ctx context.Context, key rawsign.Key, data []byte) (Signed,
 	for i := range keys {
 		keys[i] = key
 	}
-	if err := raw.SignWith(ctx, keys...); err != nil {
+	if err := raw.Sign(ctx, keys...); err != nil {
 		return Signed{}, err
 	}
 	return encodeSigned(raw)
@@ -77,16 +68,7 @@ func encodeSigned(raw utxo.Transaction) (Signed, error) {
 
 // BuildTransfer uses ordered, confirmed spendable coins; change returns to the
 // signing key. Amount and fee are integer base units, with checked arithmetic.
-func BuildTransfer(network string, key ed25519.PrivateKey, to assetcap.Address, amount, fee uint64, coins []utxoapi.UTXOWireCoin) (Signed, error) {
-	s, err := rawsign.Local(key)
-	if err != nil {
-		return Signed{}, err
-	}
-	return BuildTransferWith(context.Background(), network, s, to, amount, fee, coins)
-}
-
-// BuildTransferWith binds change and input signatures to the same key.
-func BuildTransferWith(ctx context.Context, network string, key rawsign.Key, to assetcap.Address, amount, fee uint64, coins []utxoapi.UTXOWireCoin) (Signed, error) {
+func BuildTransfer(ctx context.Context, network string, key rawsign.Key, to assetcap.Address, amount, fee uint64, coins []utxoapi.UTXOWireCoin) (Signed, error) {
 	if len(key.PublicKey) != ed25519.PublicKeySize || amount == 0 {
 		return Signed{}, fmt.Errorf("valid key and positive amount required")
 	}
@@ -127,7 +109,7 @@ func BuildTransferWith(ctx context.Context, network string, key rawsign.Key, to 
 	if sum > required {
 		raw.Outputs = append(raw.Outputs, utxo.Output{To: asset.AddressOf(key.PublicKey), Amount: sum - required})
 	}
-	if err = raw.SignWith(ctx, keys...); err != nil {
+	if err = raw.Sign(ctx, keys...); err != nil {
 		return Signed{}, err
 	}
 	return encodeSigned(raw)

@@ -5,6 +5,12 @@ import (
 	"crypto/ed25519"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
 	builder "github.com/lengzhao/GoChainKit/builder"
 	selector "github.com/lengzhao/GoChainKit/builder/selector"
 	consensuscap "github.com/lengzhao/GoChainKit/cap/consensus"
@@ -21,12 +27,8 @@ import (
 	replication "github.com/lengzhao/GoChainKit/replication"
 	store "github.com/lengzhao/GoChainKit/storage"
 	"github.com/lengzhao/GoChainKit/tests/routertest"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
-	"path/filepath"
-	"reflect"
-	"sync"
-	"testing"
-	"time"
 )
 
 type powTestNode struct {
@@ -165,7 +167,7 @@ func signedPoW(t *testing.T, p consensuscap.WorkProtocol, sender byte, value str
 	seed := make([]byte, 32)
 	seed[0] = sender
 	tx := pow.Transaction{ChainID: p.Protocol().Network, Nonce: 1, Key: []byte("k"), Value: []byte(value)}
-	if e := tx.Sign(ed25519.NewKeyFromSeed(seed)); e != nil {
+	if e := tx.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(seed))); e != nil {
 		t.Fatal(e)
 	}
 	w, e := pow.WrapTransaction(tx)
@@ -463,7 +465,7 @@ func TestPoWLargeTransactionRealPropagation(t *testing.T) {
 		t.Fatal(e)
 	}
 	raw := pow.Transaction{ChainID: "large-gossip", Nonce: 1, Key: []byte("large"), Value: make([]byte, 1<<20)}
-	if e := raw.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); e != nil {
+	if e := raw.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); e != nil {
 		t.Fatal(e)
 	}
 	tx, e := pow.WrapTransaction(raw)

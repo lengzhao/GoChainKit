@@ -7,12 +7,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/lengzhao/GoChainKit/tests/testledger"
-
 	"github.com/lengzhao/GoChainKit/api"
 	mempool "github.com/lengzhao/GoChainKit/mempool"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
 	storage "github.com/lengzhao/GoChainKit/storage"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
+	"github.com/lengzhao/GoChainKit/tests/testledger"
 )
 
 // TestHTTPFloodOfDeferredTransactions submits far more never-executable
@@ -43,7 +43,7 @@ func TestHTTPFloodOfDeferredTransactions(t *testing.T) {
 	post := func(seed byte, nonce uint64) int {
 		t.Helper()
 		raw := kv.Transaction{ChainID: "flood", Nonce: nonce, Key: []byte("k"), Value: []byte{seed}}
-		if err := raw.Sign(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, 32))); err != nil {
+		if err := raw.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(bytes.Repeat([]byte{seed}, 32)))); err != nil {
 			t.Fatal(err)
 		}
 		tx, err := kv.WrapTransaction(raw)

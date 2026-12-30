@@ -3,9 +3,11 @@ package kv_test
 import (
 	"context"
 	"crypto/ed25519"
+	"testing"
+
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/protocol/kv"
-	"testing"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 type snapshot struct{}
@@ -23,7 +25,7 @@ func TestExecuteFinalize(t *testing.T) {
 	}
 	g, _, _ := p.Genesis(ctx)
 	tx := kv.Transaction{ChainID: "test", Nonce: 1, Key: []byte("k"), Value: []byte("v")}
-	tx.Sign(ed25519.NewKeyFromSeed(make([]byte, 32)))
+	tx.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32))))
 	w, _ := kv.WrapTransaction(tx)
 	d, err := p.Draft(ctx, g, []core.Transaction{w})
 	if err != nil {

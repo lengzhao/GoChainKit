@@ -64,6 +64,7 @@ import (
 	_ "github.com/lengzhao/GoChainKit/storage/archive"
 	_ "github.com/lengzhao/GoChainKit/storage/backend"
 	_ "github.com/lengzhao/GoChainKit/storage/journal"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 	"github.com/lengzhao/GoChainKit/tests/testprotocol"
 	"github.com/lengzhao/pluginkit/build"
 	"github.com/lengzhao/pluginkit/config"
@@ -304,7 +305,7 @@ func TestAPIModelTransfersAndSnapshots(t *testing.T) {
 				engine := p.(modelcap.Provider).ExecutionModel().(*utxo.Engine)
 				oldPoint = engine.GenesisOutpoints()[0]
 				raw := utxo.Transaction{Network: network, Inputs: []utxo.Input{{Previous: oldPoint}}, Outputs: []utxo.Output{{To: recipient, Amount: 25}, {To: sender, Amount: supply - 25}}}
-				if e = raw.Sign(key); e != nil {
+				if e = raw.Sign(t.Context(), signertest.Local(key)); e != nil {
 					t.Fatal(e)
 				}
 				tx, e = utxo.Wrap(raw)

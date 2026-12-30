@@ -54,17 +54,8 @@ func (t Transaction) payload() ([]byte, error) {
 	return b.Bytes(), nil
 }
 
-// Sign sets the public key and signature. A private key must be canonical.
-func (t *Transaction) Sign(key ed25519.PrivateKey) error {
-	s, err := rawsign.Local(key)
-	if err != nil {
-		return err
-	}
-	return t.SignWith(context.Background(), s)
-}
-
-// SignWith preserves the draft protocol's original tx-sign/v1 framing.
-func (t *Transaction) SignWith(ctx context.Context, s rawsign.Key) error {
+// Sign preserves the draft protocol's original tx-sign/v1 framing.
+func (t *Transaction) Sign(ctx context.Context, s rawsign.Key) error {
 	if t == nil {
 		return errors.New("nil transaction")
 	}

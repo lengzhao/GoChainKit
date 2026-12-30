@@ -79,25 +79,9 @@ func (t Transaction) payload() ([]byte, error) {
 	return append([]byte("gochainkit/utxo/sign/v1\x00"), data...), err
 }
 
-// Sign retains the original private-key API.
-func (t *Transaction) Sign(keys ...ed25519.PrivateKey) error {
-	if t == nil || len(keys) != len(t.Inputs) || len(keys) > 128 {
-		return fmt.Errorf("one key per input required")
-	}
-	signers := make([]rawsign.Key, len(keys))
-	for i, key := range keys {
-		signer, err := rawsign.Local(key)
-		if err != nil {
-			return err
-		}
-		signers[i] = signer
-	}
-	return t.SignWith(context.Background(), signers...)
-}
-
-// SignWith freezes every input key before preparing the shared signing bytes.
+// Sign freezes every input key before preparing the shared signing bytes.
 // Commit only after every proof has been checked.
-func (t *Transaction) SignWith(ctx context.Context, signers ...rawsign.Key) error {
+func (t *Transaction) Sign(ctx context.Context, signers ...rawsign.Key) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}

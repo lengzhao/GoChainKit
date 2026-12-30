@@ -4,6 +4,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"html/template"
@@ -329,14 +330,36 @@ func (app *explorer) serve(w http.ResponseWriter, r *http.Request) {
 	if p.Error == "" {
 		p.IDs = app.shardIDs(ctx)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	status := http.StatusOK
 	if p.Error != "" {
-		w.WriteHeader(404)
+		status = http.StatusNotFound
 	}
-	if err := view.Execute(w, p); err != nil {
+	respond(w, r, status, "page", p)
+}
+
+// The same lookup serves the standalone page and structured clients.
+// ABI downloads bypass this renderer.
+func respond(w http.ResponseWriter, r *http.Request, status int, kind string, data any) {
+	w.Header().Add("Vary", "Accept")
+	if r.Header.Get("Accept") == "application/json" {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		if err := json.NewEncoder(w).Encode(struct {
+			Version int
+			Kind    string
+			Data    any
+		}{1, kind, data}); err != nil {
+			log.Print(err)
+		}
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(status)
+	if err := view.ExecuteTemplate(w, kind, data); err != nil {
 		log.Print(err)
 	}
 }
+
 func main() {
 	gateway := "http://host.docker.internal:31900/v1/shards"
 	if base := os.Getenv("GCK_GATEWAY"); base != "" {

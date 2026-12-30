@@ -45,6 +45,7 @@ import (
 	replication "github.com/lengzhao/GoChainKit/replication"
 	storage "github.com/lengzhao/GoChainKit/storage"
 	backend "github.com/lengzhao/GoChainKit/storage/backend"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 const (
@@ -102,7 +103,7 @@ func (a *account) tx(b *testing.B, key string, size int) core.Transaction {
 		seed = sha256.Sum256(seed[:])
 	}
 	t := kv.Transaction{ChainID: benchChainID, Nonce: a.nonce, Key: []byte(key), Value: value[:size]}
-	if err := t.Sign(a.key); err != nil {
+	if err := t.Sign(b.Context(), signertest.Local(a.key)); err != nil {
 		b.Fatal(err)
 	}
 	w, err := kv.WrapTransaction(t)

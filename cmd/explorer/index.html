@@ -70,7 +70,7 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 <article>
 <small>{{.Kind}}　·　{{.State}}{{if .Due}}　·　结算高度 #{{.Due}}{{end}}　·　发布高度 #{{.Height}}</small>
 <p><code>contract_{{.Address}}</code></p>
-{{if eq .Kind "Go 源码"}}<a href="/contracts?shard={{$.Shard}}&address={{.Address}}">查看源码与只读方法</a>　{{if eq .State "已激活"}}<a href="http://localhost:18725/#contract/{{$.Shard}}/{{.Address}}">在钱包中调用</a>　{{end}}
+{{if not .Package}}<a href="/contracts?shard={{$.Shard}}&address={{.Address}}">查看源码与只读方法</a>　{{if .Callable}}<a href="http://localhost:18725/#contract/{{$.Shard}}/{{.Address}}">在钱包中调用</a>　{{end}}
 {{else}}<a href="http://localhost:18725/#package/{{$.Shard}}/{{.Address}}/{{.ID}}">用部署钱包调用</a>　{{end}}
 <a href="/tx/{{.ID}}?shard={{$.Shard}}">部署交易</a>　<a href="/address/{{.Publisher}}?shard={{$.Shard}}">发布账户</a></article>
 {{else}}{{if not .Partial}}<article>还没有成功的部署记录。发布示例后，可在这里跟踪激活状态。</article>{{end}}{{end}}
@@ -80,7 +80,7 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 <article><b>分片 {{$.Shard}} · {{.Status}}</b>高度 {{$.Height}} · 发布 {{.Published}} · 窗口 {{.Window}} · 结算 {{.Due}} · 状态码 {{.Code}}
 <p>锚点 <code id="anchor">{{$.At}}</code></p>源码哈希 {{.SourceHash}}</article>
 <details><summary>查看合约原文</summary><article><pre>{{$.Source}}</pre></article></details>
-{{if $.ABI}}<a class="wallet" href="http://localhost:18725/#contract/{{$.Shard}}/{{$.Address}}">在钱包中调用最新合约 →</a>　<a download href="/contracts?address={{$.Address}}&shard={{$.Shard}}&at={{$.At}}&download=abi">下载 ABI</a>
+{{if $.HasABI}}<a class="wallet" href="http://localhost:18725/#contract/{{$.Shard}}/{{$.Address}}">在钱包中调用最新合约 →</a>　<a download href="/contracts?address={{$.Address}}&shard={{$.Shard}}&at={{$.At}}&download=abi">下载 ABI</a>
 <h2>只读调用</h2>
 {{range $.Views}}<article><b>{{.Name}}</b>
 <form method="post" action="/contracts?address={{$.Address}}&shard={{$.Shard}}&at={{$.At}}">

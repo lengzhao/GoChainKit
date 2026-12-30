@@ -5,15 +5,15 @@ import (
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-
 	"github.com/lengzhao/GoChainKit/core"
+	"github.com/lengzhao/GoChainKit/tests/signertest"
 )
 
 func TestTrustedDecodeSkipsOnlySignatures(t *testing.T) {
 	pr, _ := New(Config{ChainID: "test"})
 	p := pr.(core.TrustedDecoder)
 	tx := Transaction{ChainID: "test", Nonce: 1, Key: []byte("k"), Value: []byte("v")}
-	if err := tx.Sign(ed25519.NewKeyFromSeed(make([]byte, 32))); err != nil {
+	if err := tx.Sign(t.Context(), signertest.Local(ed25519.NewKeyFromSeed(make([]byte, 32)))); err != nil {
 		t.Fatal(err)
 	}
 	tx.Signature[0] ^= 1
