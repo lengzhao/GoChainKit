@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="zh">
+  <meta charset="utf-8" />
+  <title>GCK 本地测试</title>
+  <style>
+    body {
+      font: 16px system-ui;
+      max-width: 680px;
+      margin: 6vh auto;
+      padding: 16px;
+      background: #101e29;
+      color: #eef;
+    }
+    input,
+    select,
+    button,
+    pre {
+      font: inherit;
+      border: 0;
+      padding: 12px;
+      border-radius: 6px;
+      margin: 6px 0 16px;
+    }
+    input,
+    pre {
+      box-sizing: border-box;
+      width: 100%;
+      background: #20364a;
+      color: white;
+      overflow-wrap: anywhere;
+      white-space: pre-wrap;
+    }
+    button {
+      background: #9ce6cd;
+      cursor: pointer;
+    }
+    label {
+      display: block;
+    }
+  </style>
+  <h1>GoChainKit · Shard 1</h1>
+  <p>
+    仅限本机测试资产。请核对 Flask 中的链 ID、收款人和费用。提交后另查回执。
+  </p>
+  <button id="install">连接 Flask</button>
+  <button id="account">查看账户</button>
+  <button id="balance">查询余额</button>
+  <label
+    >本地网关版本
+    <select id="format">
+      <option value="gck">GoChainKit</option>
+      <option>walletkit-v3</option>
+    </select></label
+  >
+  <label
+    >已核对的分片链 ID<input id="chain" placeholder="64 位小写十六进制"
+  /></label>
+  <label>收款地址<input id="to" placeholder="64 位小写十六进制" /></label>
+  <label>金额（最小单位）<input id="amount" inputmode="numeric" /></label>
+  <button id="transfer">在 Flask 中确认转账</button>
+  <pre id="out" aria-live="polite"></pre>
+  <script>
+    const snapId = "local:http://localhost:18706";
+    const el = (id) => document.getElementById(id);
+    async function invoke(method) {
+      const provider = window.ethereum;
+      if (!provider?.isMetaMask)
+        throw Error("请在仅启用 MetaMask Flask 的测试配置中打开");
+      if (method === "install")
+        return provider.request({
+          method: "wallet_requestSnaps",
+          params: { [snapId]: {} },
+        });
+      const request = { method };
+      if (method === "transfer")
+        request.params = Object.fromEntries(
+          ["format", "chain", "to", "amount"].map((id) => [
+            id,
+            el(id).value.trim(),
+          ]),
+        );
+      return provider.request({
+        method: "wallet_invokeSnap",
+        params: { snapId, request },
+      });
+    }
+    for (const button of document.querySelectorAll("button"))
+      button.onclick = async () => {
+        button.disabled = true;
+        el("out").textContent = "处理中…";
+        try {
+          el("out").textContent = JSON.stringify(
+            await invoke(button.id),
+            null,
+            2,
+          );
+        } catch (e) {
+          el("out").textContent = e.message;
+        } finally {
+          button.disabled = false;
+        }
+      };
+  </script>
+</html>

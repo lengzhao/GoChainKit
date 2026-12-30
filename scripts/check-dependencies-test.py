@@ -17,6 +17,14 @@ class Boundaries(unittest.TestCase):
             for target in ("passkey", "chains/gochainkit", "examples/gck", "keystore/signer"):
                 self.assertTrue(guard.violation(source, wallet + target))
 
+    def test_wallet_adapters(self):
+        wk = "github.com/lengzhao/WalletKit"
+        self.assertFalse(guard.violation("wallet/account", wk))
+        self.assertTrue(guard.violation("model/account", wk))
+        self.assertFalse(guard.violation("wallet/account/passkey", wk + "/passkey"))
+        self.assertTrue(guard.violation("wallet/account/gateway", wk + "/passkey"))
+        self.assertTrue(guard.violation("wallet/account", wk + "/chains/gochainkit", True))
+
     def test_signing_boundary(self):
         helper = guard.MODULE + "common/signing"
         wallet = "github.com/lengzhao/WalletKit/"

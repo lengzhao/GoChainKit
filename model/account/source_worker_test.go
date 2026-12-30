@@ -2,6 +2,7 @@ package account_test
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -10,10 +11,13 @@ import (
 	q "github.com/lengzhao/GoChainKit/contract/buildqueue"
 	"github.com/lengzhao/GoChainKit/contract/compiler"
 	"github.com/lengzhao/GoChainKit/core"
+	suite "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/protocol/composed"
 	sq "github.com/lengzhao/GoChainKit/shard/account/sourcequeue"
+	wallet "github.com/lengzhao/GoChainKit/wallet/account"
+	walletks "github.com/lengzhao/GoChainKit/wallet/account/keystore"
 	"os"
 	"testing"
 	"time"
@@ -90,7 +94,11 @@ func Pay() (string,error){return a.Collect("1")}`, "package contract\nfunc Bad("
 						}}
 						node := newSourceShard(t, 2, account.GasSchedule{}, cfg, res, relay)
 						nested := func() core.Transaction { return node.call(account.ContractID(relay.ID.Address()), "Relay", uint64(1)) }
-						node.run(nil, node.sign(tx))
+						if window == 30 {
+							node.run(nil, node.sign(tx))
+						} else {
+							node.run(nil, walletPublication(t, node, p.Source, *cfg))
+						}
 						addr := account.ContractID(p.Address())
 						query := func(method string, want string) {
 							in, _ := contract.EncodeCall(method)
@@ -187,4 +195,39 @@ func Pay() (string,error){return a.Collect("1")}`, "package contract\nfunc Bad("
 			}
 		})
 	}
+}
+
+// Exercise the same publication through the wallet and the node wire decoder.
+func walletPublication(t *testing.T, node *shardChain, source []byte, cfg account.SourceConfig) core.Transaction {
+	t.Helper()
+	ctx := t.Context()
+	platform := &wallet.Platform{Platform: fmt.Sprintf("%x", xPlatform), Shards: []wallet.Shard{
+		{ID: node.id, Network: "fixture", Chain: fmt.Sprintf("%x", []byte(node.engine.Chain()))},
+	}}
+	signer := walletks.Signer{S: suite.Key(node.key)}
+	owner, err := signer.Owner(ctx, platform)
+	if err != nil {
+		t.Fatal(err)
+	}
+	node.nonce++
+	intent, err := platform.BuildPublish(node.id, node.nonce, source, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signed, err := walletks.SignContract(ctx, wallet.Adapter{P: platform}, owner, &intent, nil, signer, func(context.Context, string) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := base64.StdEncoding.DecodeString(signed.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := node.engine.DecodeTransaction(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprintf("%x", []byte(admitted.ID())) != signed.ID {
+		t.Fatal("wallet and node transaction IDs differ")
+	}
+	return admitted
 }

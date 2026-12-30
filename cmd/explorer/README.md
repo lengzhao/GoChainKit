@@ -27,7 +27,7 @@ GCK_GATEWAY sets the gateway origin (default http://host.docker.internal:31900).
 
 ## 钱包联动
 
-地址页的「向该地址转账」和已激活源码合约的「在钱包中调用最新合约」链接到本机 WalletKit 站点（localhost:18725）。内嵌浏览时回到顶层钱包，独立浏览时在当前标签打开钱包。只传地址和必要的分片号。钱包重新查询当前 ABI，金额和参数由用户填写，浏览器不代为签名。历史详情中的链接也只打开最新合约。
+地址页的「向该地址转账」和已激活源码合约的「在钱包中调用最新合约」链接到本机钱包站点（localhost:18725）。内嵌浏览时回到顶层钱包，独立浏览时在当前标签打开钱包。只传地址和必要的分片号。钱包重新查询当前 ABI，金额和参数由用户填写，浏览器不代为签名。历史详情中的链接也只打开最新合约。
 
 ## 测试网合约列表
 
@@ -35,15 +35,15 @@ GCK_GATEWAY sets the gateway origin (default http://host.docker.internal:31900).
 
 进程内索引按网关和分片隔离，按区块哈希续接。重启、分叉或长时间未访问后可能需要回查。每次最多补查 2048 个历史块，时间上限 2 秒。界面显示已覆盖范围，刷新可继续，网关未保留的数据无法列出。其他分片的源码合约可按分片号和地址查找。
 
-## 与 WalletKit 联调原生 SPC
+## 与钱包联调原生 SPC
 
-统一站点由 WalletKit 的 `examples/gck` 提供。GoChainKit 的 Explorer 负责公开查询，钱包负责准备交易和请求设备确认，节点按[执行片的 SPC 规则](../../docs/execution-models.md#gck-本地合约-spc)验签。浏览公开页面和调用只读方法均无需打开钱包。首次创建钱包只注册一个 SPC 支付凭据，无需额外登录。
+统一站点由 本仓库的 `examples/gck` 提供。GoChainKit 的 Explorer 负责公开查询，钱包负责准备交易和请求设备确认，节点按[执行片的 SPC 规则](../../docs/execution-models.md#gck-本地合约-spc)验签。浏览公开页面和调用只读方法均无需打开钱包。首次创建钱包只注册一个 SPC 支付凭据，无需额外登录。
 
 ### 启动条件
 
 使用[隔离源码开发网](../../docs/source-shardnet.md)，为根片初始化时指定 `--source --spc-contract-shard 1`，并配置固定镜像的编译环境。若要验证子片本片转账，初始化时再加 `--shards 2 --spc-transfer-shard 2`。这些开关影响创世身份，请勿在已有网络上直接切换。
 
-以下示例假定测试网网关已在 `127.0.0.1:31900` 运行，两个终端分别在 GoChainKit 和 WalletKit 仓库根目录运行。若需领币，先在第二个终端按 [WalletKit 示例说明](https://github.com/lengzhao/WalletKit/blob/main/examples/gck/README.md) 设置指向同一测试网的 `GCK_SCRIPT`。
+以下示例假定测试网网关已在 `127.0.0.1:31900` 运行，两个终端均在 GoChainKit 仓库根目录运行。若需领币，先在第二个终端按 [钱包示例说明](../../examples/gck/README.md) 设置指向同一测试网的 `GCK_SCRIPT`。
 
 ```sh
 GCK_LISTEN=127.0.0.1:18727 GCK_GATEWAY=http://127.0.0.1:31900 go run ./cmd/explorer
@@ -53,7 +53,7 @@ GCK_LISTEN=127.0.0.1:18727 GCK_GATEWAY=http://127.0.0.1:31900 go run ./cmd/explo
 GCK_EXPLORER=http://127.0.0.1:18727 GCK_DEV_SPC=1/PUBLISH,1/CALL scripts/gck-spc.sh run
 ```
 
-使用依赖 GoChainKit v0.3.1 且支持分片直链的 WalletKit，默认构建包含原生合约 SPC，无需本地链源码。上例的钱包白名单只开放根片源码发布和调用。要部署原包，另加 `1/DEPLOY`。钱包配置不能替代链上能力。请在浏览器打开 [统一入口](http://localhost:18725/)，设备确认绑定这个来源。
+钱包默认构建包含原生合约 SPC。上例的钱包白名单只开放根片源码发布和调用。要部署原包，另加 `1/DEPLOY`。钱包配置不能替代链上能力。请在浏览器打开 [统一入口](http://localhost:18725/)，设备确认绑定这个来源。
 
 ### 验收路径
 

@@ -1,6 +1,6 @@
 # 本地 GCK 18 位小数测试网
 
-将 GoChainKit 和 WalletKit 并排检出到同一父目录，使用两仓配套的 feat/native-spc-contracts 分支。需要 Bash、Go 和 Docker Compose。进入本目录执行
+钱包和节点均从当前仓库构建。需要 Bash、Go 和 Docker Compose。进入本目录执行
 
 ```sh
 bash build.sh

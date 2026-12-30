@@ -1,0 +1,5 @@
+Manifest + checksum OK 2FsBquo9m2dPt6ueUG1dTh3IpYxSmFdZT6757UIqK1c=
+SES loaded
+c1 Go decode, signature, fields, tamper rejection and ID OK dc390b2c0f01
+walletkit-v3 Go decode, signature, fields, tamper rejection and ID OK 76c70f6d42c6
+Mock origin, balance, amount, funds, chain and rejection checks OK. Simulated posts: 2

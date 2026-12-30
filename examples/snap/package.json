@@ -1,0 +1,26 @@
+{
+  "name": "gck-local-snap",
+  "version": "0.1.0",
+  "main": "dist/bundle.js",
+  "scripts": {
+    "test": "npm run build && node test.mjs",
+    "build": "node build.mjs",
+    "start": "node serve.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "description": "Local GoChainKit test transfers",
+  "dependencies": {
+    "@metamask/snaps-sdk": "^13.1.0",
+    "@noble/curves": "^1.9.7",
+    "@noble/hashes": "^1.8.0",
+    "@scure/base": "^1.2.6",
+    "esbuild": "^0.25.12"
+  },
+  "devDependencies": {
+    "@metamask/snaps-utils": "^12.6.6",
+    "prettier": "^3.10.3",
+    "ses": "^2.4.1"
+  }
+}

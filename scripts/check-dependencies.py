@@ -11,6 +11,9 @@ LOCAL_HELPERS = {"api/http/ops/resource", "cmd/amountcli"}
 # These packages generate runnable devnet configurations and keys. Their exact
 # implementation dependencies are composition, never reusable node services.
 COMPOSITION = {
+    "wallet/account/gateway": {"client/account", "client/gateway", "client/httpapi", "model/account"},
+    "wallet/account/keystore": {"model/account"},
+    "wallet/account/webauthn": {"client/gateway", "model/account"},
     "node/devnet/utxopow": {"keystore", "keystore/secret", "keystore/ed25519", "network/identity", "protocol/composed/pow"},
     "node/devnet/authority": {"keystore", "keystore/ed25519", "keystore/secret"},
     # Sharded platform composition: node graphs and genesis identities from
@@ -41,10 +44,18 @@ def violation(source, target, test=False):
     wallet = "github.com/lengzhao/WalletKit"
     if target == wallet or target.startswith(wallet + "/"):
         path = target[len(wallet):].lstrip("/")
-        if path.startswith(("chains/", "examples/", "passkey")):
+        if path.startswith(("chains/", "examples/")):
+            return True
+        if path == "passkey":
+            return source not in {"wallet/account/passkey", "wallet/account/webauthn", "examples/passkey"} and not (
+                test and source in {"wallet/account", "examples/gck"})
+        if path.startswith("passkey/"):
             return True
         if test:
             return False
+        if not path:
+            return source not in {"wallet/account", "wallet/account/gateway", "wallet/account/keystore",
+                                  "wallet/account/passkey", "examples/passkey", "examples/terminal"}
         if source in ("cap/signer", "cap/keystore"):
             return path != source
         if source == "common/signing":
@@ -56,7 +67,7 @@ def violation(source, target, test=False):
         if source == "wallet/utxo":
             return path != "keystore/ed25519"
         if source == "wallet/account":
-            return path != "spc"
+            return path not in {"spc", "keystore/ed25519"}
         return not (source.split("/")[0] == "keystore" and path == source)
     if source == "common/contractabi" and not target.startswith(MODULE):
         # Only the value schema and binary codec belong on the ABI boundary.
@@ -64,11 +75,14 @@ def violation(source, target, test=False):
     if not target.startswith(MODULE):
         # Pure helpers cannot acquire third-party implementation dependencies.
         if target == "github.com/fxamacker/cbor/v2":
-            return source not in ("common/wirecodec", "tests/wiretest")
+            return source not in ("common/wirecodec", "tests/wiretest", "wallet/account/webauthn")
         return source in (PURE | LOCAL_HELPERS) and "." in target.split("/")[0]
     target = target[len(MODULE):]
     domain = source.split("/")[0]
     target_domain = target.split("/")[0]
+    if source in {"examples/gck", "examples/passkey"} and not test:
+        allowed = PURE | {"common/contractabi", "contract/artifact", "model/account", "model/system"}
+        return target_domain not in {"core", "cap", "client", "keystore", "wallet"} and target not in allowed
     if source == "common/contractabi":
         return target != "common/wirecodec"
     if not test and target == "common/contractabi":

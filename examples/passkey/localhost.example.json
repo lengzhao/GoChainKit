@@ -1,0 +1,6 @@
+{
+  "gateway": "http://127.0.0.1:48999",
+  "keystore": "/absolute/path/to/local-network/faucet/keys",
+  "key": "account-000",
+  "passwordEnv": "GOCHAINKIT_KEYSTORE_PASSWORD"
+}

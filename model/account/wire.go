@@ -92,15 +92,26 @@ func (t Transaction) IsTransfer() bool {
 
 // TransferAmount reads the fixed local Asset.Transfer payload using its registered decoder.
 func (t Transaction) TransferAmount() (asset.Amount, error) {
+	transfer, err := t.LocalTransfer()
+	return transfer.Amount, err
+}
+
+// LocalTransfer decodes the recipient and amount with the registered Asset decoder.
+func (t Transaction) LocalTransfer() (system.Transfer, error) {
 	if !t.IsTransfer() {
-		return asset.Amount{}, fmt.Errorf("not a local transfer")
+		return system.Transfer{}, fmt.Errorf("not a local transfer")
 	}
 	v, err := t.decodeNative()
 	if err != nil {
-		return asset.Amount{}, err
+		return system.Transfer{}, err
 	}
-	return v.DirectSpend(), nil
+	transfer, ok := v.Args.(*system.Transfer)
+	if !ok {
+		return system.Transfer{}, fmt.Errorf("invalid local transfer")
+	}
+	return *transfer, nil
 }
+
 func (t Transaction) metadata() execution.Metadata {
 	return execution.Metadata{Shard: t.Shard, Nonce: t.Nonce, Allowance: t.Allowance, PublicKey: t.PublicKey, Signature: t.Signature}
 }

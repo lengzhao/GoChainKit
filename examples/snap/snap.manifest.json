@@ -1,0 +1,24 @@
+{
+  "version": "0.1.0",
+  "description": "Local GoChainKit test transfers",
+  "proposedName": "GCK Local Test",
+  "source": {
+    "shasum": "Iqf+GSW6alsjxhfLwbU8xFvgiXoNAGPWmjiw51HPVdg=",
+    "location": {
+      "npm": {
+        "filePath": "dist/bundle.js",
+        "packageName": "gck-local-snap",
+        "registry": "https://registry.npmjs.org"
+      }
+    }
+  },
+  "initialPermissions": {
+    "endowment:rpc": {
+      "dapps": true
+    },
+    "endowment:network-access": {},
+    "snap_getEntropy": {},
+    "snap_dialog": {}
+  },
+  "manifestVersion": "0.1"
+}

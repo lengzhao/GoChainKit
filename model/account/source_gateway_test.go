@@ -11,6 +11,7 @@ import (
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/shard"
+	walletgw "github.com/lengzhao/GoChainKit/wallet/account/gateway"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -45,8 +46,10 @@ func (p publishedSnapshot) QueryContext(_ context.Context, _ model.BlockHistory,
 }
 func verifyGateway(t *testing.T, node *shardChain, p account.Publication) {
 	t.Helper()
+	anchor := core.ID(strings.Repeat("b", 32))
+	at := fmt.Sprintf("%x", []byte(anchor))
 	serve := func(node *shardChain) *httptest.Server {
-		fixture := publishedSnapshot{node.engine, node, core.NewLedgerIdentity(), core.ID("block")}
+		fixture := publishedSnapshot{node.engine, node, core.NewLedgerIdentity(), anchor}
 		r, err := routes.New(routes.Config{}, routes.Deps{Reader: node.engine, Protocol: fixture, Query: fixture})
 		if err != nil {
 			t.Fatal(err)
@@ -69,6 +72,25 @@ func verifyGateway(t *testing.T, node *shardChain, p account.Publication) {
 	}
 	gw := httptest.NewServer(g.Handler())
 	defer gw.Close()
+	client := walletgw.Gateway{Base: gw.URL, HTTP: gw.Client()}
+	snapshot, err := client.Contract(t.Context(), 2, p.Address(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, receipt, err := client.Query(t.Context(), snapshot, 1000000, "Read")
+	if err != nil || value != "1" {
+		t.Fatal(value, receipt, err)
+	}
+	if _, err = client.Contract(t.Context(), 2, p.Address(), strings.Repeat("ff", 32)); err == nil {
+		t.Fatal("unknown anchor")
+	}
+	pendingSnapshot, err := client.Contract(t.Context(), 1, p.Address(), "")
+	if err != nil || pendingSnapshot.Meta.Status != "Pending" {
+		t.Fatal(pendingSnapshot, err)
+	}
+	if _, _, err = client.Query(t.Context(), pendingSnapshot, 1000000, "Read"); err == nil {
+		t.Fatal("pending view")
+	}
 	addr := fmt.Sprintf("%x", [32]byte(p.Address()))
 	request := func(id, path, body string, status int) map[string]any {
 		method := "GET"
@@ -86,20 +108,20 @@ func verifyGateway(t *testing.T, node *shardChain, p account.Publication) {
 			t.Fatalf("%s %d %s", path, res.StatusCode, b)
 		}
 		var out map[string]any
-		if status == 200 && (json.Unmarshal(b, &out) != nil || out["at"] != "626c6f636b") {
+		if status == 200 && (json.Unmarshal(b, &out) != nil || out["at"] != at) {
 			t.Fatal(string(b))
 		}
 		return out
 	}
 	for _, suffix := range []string{"", "/source", "/abi"} {
-		v := request("2", addr+suffix+"?at=626c6f636b", "", 200)
+		v := request("2", addr+suffix+"?at="+at, "", 200)
 		if v["contract"].(map[string]any)["status"] != "Active" {
 			t.Fatal(v)
 		}
 		request("2", addr+suffix+"?at=ff", "", 404)
 	}
 	body := fmt.Sprintf(`{"address":"%s","method":"Read","params":[],"gasLimit":1000000}`, addr)
-	out := request("2", "query?at=626c6f636b", body, 200)
+	out := request("2", "query?at="+at, body, 200)
 	if out["value"] != "1" {
 		t.Fatal(out)
 	}

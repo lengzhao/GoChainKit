@@ -1,0 +1,88 @@
+name: Wallet integration
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: wallet-ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  explorer-chrome:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - run: node --test examples/passkey/online-ui.test.cjs examples/gck/vault.test.mjs
+      - run: node probe/decimal.mjs
+      - run: npm ci --ignore-scripts && npm test
+        working-directory: examples/snap
+      - name: GCK browser interaction tests
+        working-directory: examples/gck
+        run: |
+          export GOWORK=off
+          GCK_TEST_CHROME=$(command -v google-chrome)
+          export GCK_TEST_CHROME
+          go test -count=1 -v -run '^TestChrome' .
+
+  # Browser regression for examples/passkey/index.html in real headless Chrome
+  # (virtual authenticator, SPC auto-accept/cancel). SPC is unavailable on
+  # Linux; macOS runners ship Google Chrome.
+  spc-chrome:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - shell: bash
+        run: scripts/spc-e2e.sh 2>&1 | tee "$RUNNER_TEMP/spc-e2e.log"
+      - name: Localhost wallet with Chrome SPC and two real shards
+        shell: bash
+        run: DIR="$RUNNER_TEMP/localhost-wallet" BROWSER=1 scripts/localhost-wallet-e2e.sh
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: spc-chrome-e2e-log
+          path: |
+            ${{ runner.temp }}/spc-e2e.log
+            ${{ runner.temp }}/localhost-wallet/evidence.jsonl
+            ${{ runner.temp }}/localhost-wallet/test.log
+            ${{ runner.temp }}/localhost-wallet/browser/browser-evidence.jsonl
+            ${{ runner.temp }}/localhost-wallet/browser/chrome-version.txt
+            ${{ runner.temp }}/localhost-wallet/browser/wallet.log
+          if-no-files-found: ignore
+
+  gochainkit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - name: Real GoChainKit nodes (2 shards), receipts and passkey authorization
+        run: DIR="$RUNNER_TEMP/gck-e2e" scripts/gochainkit-e2e.sh
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: gochainkit-e2e-evidence
+          path: |
+            ${{ runner.temp }}/gck-e2e/evidence.jsonl
+            ${{ runner.temp }}/gck-e2e/test.log
+            ${{ runner.temp }}/gck-e2e/gateway.log
+          if-no-files-found: ignore

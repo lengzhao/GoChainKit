@@ -1,0 +1,71 @@
+// Run against a fresh isolated source-enabled G07 network only.
+const {chromium}=require('playwright-core');
+const assert=require('node:assert/strict');
+(async()=>{
+ const browser=await chromium.launch({channel:'chrome',headless:true});
+ const page=await browser.newPage();
+ const cdp=await page.context().newCDPSession(page);
+ await cdp.send('WebAuthn.enable');
+ await cdp.send('WebAuthn.addVirtualAuthenticator',{options:{protocol:'ctap2',transport:'internal',hasResidentKey:true,hasUserVerification:true,isUserVerified:true,automaticPresenceSimulation:true}});
+ const txt=id=>page.locator('#'+id).innerText();
+ let finishes=0;
+ page.on('request',r=>{if(r.url().includes('authorize/finish'))finishes++});
+ page.on('pageerror',e=>console.error(e.message));
+ try{
+ await page.goto('http://localhost:39751');
+ await page.click('#reg');
+ await page.waitForSelector('#creds tbody tr',{timeout:6000});
+ const source='package contract\n//vm:view\nfunc Read() uint64{return 42}\n';
+ const preview=async()=>{
+ await page.click('#previewPub');
+ await page.waitForFunction(()=>document.querySelector('#pubReview').textContent.length>0);
+ return txt('pubReview');
+ };
+ await page.setInputFiles('#sourceFile',{name:'contract.go',mimeType:'text/plain',buffer:Buffer.from(source)});
+ await page.waitForFunction(()=>document.querySelector('#sourceText').value.length>0);
+ const review=await preview();
+ assert.match(review,/Source SHA256/);
+ await page.fill('#sourceText',source);
+ assert.equal(await preview(),review);
+ console.log(review);
+ await page.click('#signPub');
+ await page.waitForFunction(()=>document.querySelector('#pubID').value.length===64,null,{timeout:7000});
+ const id=await page.inputValue('#pubID');
+ console.log('ID',id);
+ await page.reload();
+ await page.waitForFunction(()=>document.querySelector('#pubState').textContent.includes('Pending'),null,{timeout:15000});
+ console.log('refresh',await txt('pubState'));
+ assert.equal(await page.inputValue('#pubID'),id);
+ await page.context().setOffline(true);
+ await page.click('#checkPub');
+ await page.waitForFunction(()=>document.querySelector('#pubState').textContent.includes('查询失败'));
+ console.log('offline',await txt('pubState'));
+ await page.context().setOffline(false);
+ await page.fill('#sourceText',source);
+ assert.match(await preview(),/已存在 Pending/);
+ await page.waitForFunction(()=>document.querySelector('#pubState').textContent.includes('Active'),null,{timeout:150000});
+ console.log(await txt('pubState'));
+ const active=await txt('pubState');
+ const [,published,window,due]=active.match(/收录 (\d+) · 窗口 (\d+) · 结算 (\d+)/).map(Number);
+ assert.equal(published+window,due);
+ assert.equal(window,Number(process.env.WINDOW_BLOCKS||30));
+ await page.evaluate(()=>localStorage.clear());
+ await page.reload();
+ await page.waitForSelector('#publication');
+ await page.fill('#pubID',id);
+ await page.click('#checkPub');
+ await page.waitForFunction(()=>document.querySelector('#pubState').textContent.includes('Active'));
+ console.log('manual recovery',id);
+ await page.fill('#sourceText',source);
+ assert.match(await preview(),/已存在 Active/);
+ assert.equal(finishes,1);
+ console.log('duplicate blocked, finishes',finishes);
+ await page.fill('#sourceText','package contract\nfunc Bad( {\n');
+ await preview();await page.click('#signPub');
+ await page.waitForFunction(()=>document.querySelector('#pubState').textContent.includes('Rejected'),null,{timeout:150000});
+ console.log(await page.inputValue('#pubID'),await txt('pubState'));
+ assert.match(await txt('pubState'),/拒绝 1 · 语法错误/);
+ assert.equal(finishes,2);
+ }catch(e){console.error(e.message,await txt('pubState'),await txt('pubReview'),(await txt('log')).slice(0,300));process.exitCode=1}
+ finally{await browser.close()}
+})();

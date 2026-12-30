@@ -1,0 +1,898 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WalletKit passkey / SPC drill</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; color: #1f2328; }
+  h1 { font-size: 1.4rem; } h2 { font-size: 1.05rem; margin-top: 1.6rem; }
+  button { font: inherit; padding: .4rem .8rem; margin: .2rem .3rem .2rem 0; cursor: pointer; }
+  input, select { font: inherit; padding: .3rem; }
+  input.addr { width: 100%; max-width: 40rem; font-family: ui-monospace, monospace; font-size: 13px; }
+  pre { background: #f6f8fa; padding: .8rem; overflow-x: auto; font-size: 13px; white-space: pre-wrap; }
+  .ok { color: #1a7f37; } .err { color: #cf222e; } .muted { color: #59636e; font-size: 13px; }
+  table { border-collapse: collapse; margin: .4rem 0; } td, th { border: 1px solid #d0d7de; padding: .2rem .5rem; font-size: 13px; vertical-align: top; }
+  td code { word-break: break-all; }
+  .warn { border: 2px solid #cf222e; background: #fff5f5; padding: .6rem .8rem; margin: .6rem 0; }
+  .warn .full { font: 15px/1.6 ui-monospace, monospace; letter-spacing: .04em; word-break: break-all; }
+  .warn .full b { background: #ffd8b5; }
+</style>
+</head>
+<body>
+<h1>WalletKit passkey / SPC drill</h1>
+<p>GoChainKit 本地测试钱包。<b id="mode">正在连接…</b><br>网关 <code id="gateway">—</code><br>账户 <code id="acct">…</code>，平台 <code id="chain">…</code>。
+金额单位 <b>GCK</b> 为链上最小单位整数，不换算、不代表任何法币价值。所有步骤记录在下方日志，可复制进验收记录。</p>
+
+<p id="accountState" role="status">尚未查询分片账户</p>
+<button id="refreshAccount">刷新当前分片账户</button>
+<h2>0. 能力检测</h2>
+<button id="detect">检测浏览器 / 认证器 / SPC</button>
+<table id="caps"><tbody></tbody></table>
+
+<h2>1. Passkey</h2>
+<button id="reg">注册普通 passkey</button>
+<button id="regSpc">注册支付凭据（SPC，payment 扩展）</button>
+<button id="addApprove">批准添加备用 passkey</button>
+<button id="addReg">注册备用 passkey</button>
+<table id="creds"><thead><tr><th>credential</th><th>signCount</th><th>backup eligible</th><th>SPC 注册</th><th></th></tr></thead><tbody></tbody></table>
+
+<h2>2. 交易</h2>
+<label>收款地址（64 位十六进制）<br><input id="to" class="addr" value="b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"></label><br>
+<button id="toRepeat" title="重复图案：截断后看不出缺了哪一段">填入重复地址 b0b0…</button>
+<button id="toDistinct" title="64 位互不重复：截断位置一目了然">填入非重复地址 3f9c…7a51</button><br>
+<label>金额（GCK 最小单位整数）<input id="amount" value="10" size="24"></label>
+<span class="muted">精度对照：</span>
+<button class="amt" data-v="9007199254740991" title="2^53−1">2^53−1</button>
+<button class="amt" data-v="9007199254740992" title="2^53">2^53</button>
+<button id="big" class="amt" data-v="9007199254740993" title="2^53+1：JS 数字会变成 …992">2^53+1</button>
+<button class="amt" data-v="18446744073709551610" title="uint64 上限减最大手续费 5">2^64−6</button><br>
+<label>SPC 工具行前置收款地址尾号 <select id="payeeTail"><option value="8" selected>8 位</option><option value="16">16 位</option><option value="0">关（对照）</option></select></label>
+<span class="muted">仅为截断弹窗提供第二处核对点；完整地址仍在收款方行和签名中，尾号可被刻意碰撞（8 位约 2^32 次尝试），不能替代完整核对。</span><br>
+<label>执行分片 <select id="shard"><option>0</option><option>1</option></select></label>
+<label>目的分片 <select id="dst"><option>0</option><option selected>1</option></select></label>
+<p class="muted">在线模式从执行分片查询 nonce 与手续费；准备后请核对执行链和分片。取消不会提交，提交超时须用交易 ID 查询。</p>
+
+<section id="contracts" hidden>
+<h3>我的合约 · <span id="contractNetwork"></span></h3>
+<div id="contractList" style="overflow-wrap:anywhere"></div>
+<label>合约地址 <input id="contractAddress" maxlength="64" size="46"></label>
+<label>备注 <input id="contractNote" maxlength="80"></label>
+<button id="contractSave">添加 / 更新备注</button><button id="contractRefresh">查询 / 刷新</button>
+<div id="contractDetail" aria-live="polite" style="overflow:auto"></div>
+</section>
+<h3>A. 普通 WebAuthn（对照组：弹窗不显示交易）</h3>
+<button id="tx">批准并签名</button>
+<button id="tamper">批准后服务端篡改金额（应 403）</button>
+<button id="replay">重放上一次断言（应 403）</button>
+
+<h3>B. SPC 原生交易确认（要求 SPC，不降级）</h3>
+<p class="muted">建议先「准备」：页面列出完整地址与金额后，再点「调起原生弹窗」。原生弹窗不能单独确认完整地址。</p>
+<button id="spcPrep">① 准备 SPC 交易（页面核对完整地址）</button>
+<button id="spcGo">② 调起原生弹窗批准</button>
+<button id="spc">SPC 批准并签名（一步）</button>
+<button id="spcPage">页面篡改展示金额后调起 SPC（应 403）</button>
+<button id="spcAmount">SPC 批准后服务端篡改金额（应 403）</button>
+<button id="spcPayee">SPC 批准后服务端篡改收款方（应 403）</button>
+<button id="spcPlain">用普通断言冒充 SPC（应 403）</button>
+<button id="spcReplay">重放上一次 SPC 断言（应 403）</button>
+
+<div id="view"></div>
+
+<div id="compare"></div>
+<h3>交易结果查询</h3>
+<label>操作编号（finish 响应丢失时恢复）<input id="operationID" class="addr"></label>
+<button id="recover">恢复提交结果</button><br>
+<label>交易 ID <input id="txID" class="addr" placeholder="提交后自动填入，也可粘贴 64 位交易 ID"></label><br>
+<label>交易执行分片 <select id="resultShard"><option>0</option><option>1</option></select></label>
+<button id="lookup">查询交易与回执</button>
+<pre id="txResult" role="status">尚无交易结果</pre>
+
+<h3>原生弹窗实测记录（真机人工观察，每次 SPC 后填写；模拟/headless 不填）</h3>
+<label>弹窗收款方（照抄，含省略号） <input id="obsPayee" size="70"></label><br>
+<label>弹窗金额（照抄，含小数点/分隔符） <input id="obsAmount" size="30"></label>
+<label>单位 <input id="obsUnit" size="6"></label><br>
+<label>弹窗工具行（照抄） <input id="obsInstr" size="70"></label><br>
+<label><input type="checkbox" id="seeAddr"> 弹窗显示了完整 64 位收款地址（未截断/省略）</label><br>
+<label><input type="checkbox" id="seeAmount"> 金额数字与页面完全一致（含大数，无四舍五入/科学计数）</label><br>
+<label><input type="checkbox" id="seeUnit"> 显示单位 GCK，且没有被渲染成法币符号</label><br>
+<label><input type="checkbox" id="seeInstr"> 支付工具行完整显示了“分片 → 分片 · 手续费 · nonce”</label><br>
+<label>备注 <input id="seeNote" size="50"></label>
+<button id="record">记录到日志</button>
+
+<h2>日志</h2>
+<pre id="log"></pre>
+
+<section id="publication" hidden>
+<h2>源码合约 · 发布与跟踪</h2>
+<p>使用上方执行分片。只读函数标记 //vm:view，状态保存在 Object，禁止全局变量。最多 8192 字节。</p>
+<input id="sourceFile" type="file" accept=".go,.txt">
+<textarea id="sourceText" rows="8" style="width:100%" placeholder="粘贴 Go 源码" spellcheck="false"></textarea>
+<button id="previewPub">① 预览发布</button>
+<button id="signPub" disabled>② Passkey 确认签名并广播</button>
+<pre id="pubReview" style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+<label>交易 ID <input id="pubID" size="64"></label>
+<button id="checkPub">恢复 / 刷新状态</button>
+<pre id="pubState" aria-live="polite"></pre>
+</section>
+<script>
+const $ = (id) => document.getElementById(id);
+const b64u = {
+  enc: (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""),
+  dec: (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/").padEnd(Math.ceil(s.length / 4) * 4, "=")), c => c.charCodeAt(0)),
+};
+function log(msg, cls) {
+  const line = document.createElement("div");
+  line.textContent = `[${new Date().toISOString()}] ${msg}`;
+  if (cls) line.className = cls;
+  $("log").prepend(line);
+}
+async function api(path, body, raw) {
+  const res = await fetch(path, { method: body === undefined ? "GET" : "POST", headers: { "Content-Type": "application/json" }, body: raw ? body : JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(`${res.status} ${data.error}`);
+  return data;
+}
+function creationOptions(o) {
+  const pk = structuredClone(o.publicKey);
+  pk.challenge = b64u.dec(pk.challenge);
+  pk.user.id = b64u.dec(pk.user.id);
+  (pk.excludeCredentials || []).forEach(c => c.id = b64u.dec(c.id));
+  return { publicKey: pk };
+}
+function requestOptions(o) {
+  const pk = structuredClone(o.publicKey);
+  pk.challenge = b64u.dec(pk.challenge);
+  (pk.allowCredentials || []).forEach(c => c.id = b64u.dec(c.id));
+  return { publicKey: pk };
+}
+function credentialJSON(c) {
+  const r = c.response, out = { id: c.id, rawId: b64u.enc(c.rawId), type: c.type, response: { clientDataJSON: b64u.enc(r.clientDataJSON) } };
+  if (r.attestationObject) {
+    out.response.attestationObject = b64u.enc(r.attestationObject);
+    if (r.getTransports) out.response.transports = r.getTransports();
+  } else {
+    out.response.authenticatorData = b64u.enc(r.authenticatorData);
+    out.response.signature = b64u.enc(r.signature);
+    if (r.userHandle) out.response.userHandle = b64u.enc(r.userHandle);
+  }
+  out.clientExtensionResults = c.getClientExtensionResults ? c.getClientExtensionResults() : {};
+  out.authenticatorAttachment = c.authenticatorAttachment || undefined;
+  return out;
+}
+let state = null, accountSeq = 0, lookupSeq = 0;
+async function refreshAccount() {
+  const seq = ++accountSeq, shard = $("shard").value;
+  $("accountState").textContent = `分片 ${shard}：查询中…`;
+  if (state?.mode !== "online") { $("accountState").textContent = "离线演练：没有节点余额和 nonce；签名不会广播。"; return; }
+  try {
+    const a = await api(`/api/account?shard=${encodeURIComponent(shard)}`);
+    if (seq !== accountSeq || shard !== $("shard").value) return;
+    if (String(a.shard) !== shard) throw new Error("响应分片与所选分片不一致");
+    $("accountState").textContent = `执行分片 ${shard} · 余额 ${a.balance} GCK · nonce ${a.nonce}`;
+  } catch(e) {
+    if (seq === accountSeq && shard === $("shard").value)
+      $("accountState").textContent = `分片 ${shard} 账户查询失败：${e.message}`;
+  }
+}
+const contracts = (() => {
+  let sequence = 0, scope = "", entries = [];
+  const address = $("contractAddress"), note = $("contractNote"), detail = $("contractDetail");
+  function network() {
+    return state?.shards?.find(s => String(s.id) === $("shard").value);
+  }
+  function key() {
+    const s = network();
+    return JSON.stringify(["contracts-v1",state?.chain,s?.network,s?.chain,s?.id]);
+  }
+  function showError(e) {
+    detail.replaceChildren("操作失败：" + e.message);
+  }
+  function render() {
+    $("contractList").replaceChildren(...entries.map(item => {
+      const button = document.createElement("button");
+      button.textContent = (item.star ? "★ " : "") + item.note + " " + item.address;
+      button.onclick = () => {
+        address.value = item.address;
+        note.value = item.note;
+        void load();
+      };
+      return button;
+    }));
+  }
+  function save(next) {
+    localStorage.setItem(scope, JSON.stringify(next));
+    entries = next;
+    render();
+  }
+  function reset() {
+    ++sequence;
+    scope = key();
+    entries = [];
+    render();
+    note.value = "";
+    detail.replaceChildren();
+    const s = network();
+    $("contracts").hidden = state?.mode !== "online" || !s;
+    if ($("contracts").hidden) return;
+    $("contractNetwork").textContent = s.network + " · 分片 " + s.id;
+    try {
+      const saved = JSON.parse(localStorage.getItem(scope) || "[]");
+      if (!Array.isArray(saved) || !saved.every(x => x && /^[a-f0-9]{64}$/.test(x.address) &&
+          typeof x.note === "string" && typeof x.star === "boolean")) throw Error("本地合约列表格式错误");
+      entries = saved;
+      render();
+    } catch(e) { scope = ""; showError(e); return; }
+    if (address.value) {
+      note.value = entries.find(x => x.address === address.value)?.note || "";
+      void load();
+    }
+  }
+  function download(name, data) {
+    const button = document.createElement("button");
+    button.textContent = "下载 " + name;
+    button.onclick = () => {
+      try {
+        const bytes = Uint8Array.from(atob(data), c => c.charCodeAt(0));
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(new Blob([bytes]));
+        link.download = name;
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+        link.click();
+      } catch(e) { showError(e); }
+    };
+    return button;
+  }
+  function methodForm(f, params, current) {
+    const box=document.createElement("fieldset");
+    box.id="call-"+f.name;
+    function element(tag,text) {
+      const el=document.createElement(tag);
+      el.textContent=text;
+      box.append(el);
+      return el;
+    }
+    element("legend",f.name+(f.view?" · 免签读取":" · 签名写入"));
+    const fields=(f.inputs||[]).map((p,i)=>{
+      element("label",(p.name||"参数"+(i+1))+" ("+p.type+") ");
+      const input=element("input","");
+      input.placeholder="JSON 值";
+      return input;
+    });
+    element("label"," Gas 上限 ");
+    const gas=element("input","");
+    gas.value="100000";
+    const run=element("button",f.view?"读取":"预览写入");
+    const result=element("pre","");
+    run.onclick=async()=>{
+      run.disabled=true;
+      let id="";
+      try {
+        const limit=Number(gas.value);
+        if(!Number.isSafeInteger(limit)||limit<1) throw Error("Gas 须为正整数");
+        // Validate each JSON value separately and preserve large integer literals.
+        const args=fields.map(el=>{JSON.parse(el.value); return el.value});
+        const body={method:f.name,gas:limit,to:params.get("address"),shard:Number(params.get("shard")),purpose:"write",mode:"webauthn"};
+        const raw=JSON.stringify(body).slice(0,-1)+',"params":['+args.join(",")+']}';
+        if(f.view){
+          const out=await api("/api/contract?"+params,raw,true);
+          result.textContent="返回 "+out.value+" · Gas "+out.receipt.gasUsed+"\n区块 "+out.at;
+          return;
+        }
+        const b=await api("/api/authorize/begin",raw,true);
+        if(!current()||!confirm(b.summary))return;
+        const cred=await navigator.credentials.get(requestOptions(b.options));
+        if(!current())return;
+        const submitted=await api("/api/authorize/finish?ceremony="+encodeURIComponent(b.ceremony),credentialJSON(cred));
+        id=submitted.txID;
+        result.textContent=id+" · 等待确认";
+        for(let n=0;n<45 && current();n++){
+          await new Promise(resolve=>setTimeout(resolve,1500));
+          const out=await api("/api/transaction?id="+encodeURIComponent(id)+"&shard="+body.shard);
+          const r=out.receipt?.contract;
+          if(!r)continue;
+          result.textContent=[id,r.status==="success"?"成功":"已回滚 · "+r.status,
+            "Gas "+r.gasUsed+" · 手续费 "+r.fee+" · 退款 "+r.refund,
+            "事件 "+JSON.stringify(r.events||[],null,2),"区块 "+out.receipt.blockId].join("\n");
+          return;
+        }
+        throw Error("尚未确认，请按交易 ID 查询");
+      }catch(e){result.textContent=id+" "+e.message}
+      finally{run.disabled=false}
+    };
+    return box;
+  }
+  async function load(add = false) {
+    if (!scope || key() !== scope) return showError(Error("请重新加载当前网络的合约列表"));
+    const seq = ++sequence, s = network(), platform = state.chain;
+    const id = address.value.trim().toLowerCase();
+    address.value = id;
+    const current = () => seq === sequence && key() === scope && address.value === id;
+    detail.replaceChildren("正在核对源码与 ABI…");
+    try {
+      if (!/^[a-f0-9]{64}$/.test(id)) throw Error("地址须为 64 位十六进制");
+      const params = new URLSearchParams({platform,chain:s.chain,shard:s.id,address:id});
+      const d = await api("/api/contract?" + params);
+      if (!current()) return;
+      const m = d.contract;
+      if (d.platform !== platform || d.chain !== s.chain || d.shard !== s.id || m.address !== id)
+        throw Error("网络、分片或地址不符");
+      const old = entries.find(x => x.address === id);
+      if (add) save([...entries.filter(x => x !== old), {address:id,note:note.value,star:!!old?.star}]);
+      const status = {Pending:"已收录，编译中", Active:"已生效", Rejected:"编译拒绝，错误码 " + m.code};
+      const pre = document.createElement("pre");
+      pre.textContent = [
+        id, status[m.status], "发布交易 " + m.transaction, "发布者 " + m.publisher,
+        "收录高度 " + d.published + " · 当前高度 " + d.height,
+        "编译窗口 " + d.window + " · 固定结算高度 " + d.due,
+        "编译结果 " + (m.status === "Pending" ? "未结算" : "已结算") + " · 区块最终性未提供",
+        "锚点 " + d.at, "可用余额 " + d.balance + " GCK",
+        "源码 SHA-256 " + m.sourceHash, "ABI SHA-256 " + (m.abiHash || "暂不可用")
+      ].join("\n");
+      detail.replaceChildren(pre, download(id+".go",d.source));
+      if (d.abi) detail.append(download(id+".abi.json",d.abi));
+      if (m.status==="Active" && d.abi) {
+        const abi=JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(d.abi), c=>c.charCodeAt(0))));
+        for(const f of abi.functions||[]) detail.append(methodForm(f,params,current));
+      }
+      if (old || add) {
+        const star = document.createElement("button");
+        star.textContent = old?.star ? "取消收藏" : "收藏";
+        star.onclick = () => {
+          try {
+            save(entries.map(x => x.address === id ? {...x,star:!x.star} : x));
+            star.textContent = entries.find(x => x.address === id).star ? "取消收藏" : "收藏";
+          } catch(e) { showError(e); }
+        };
+        detail.append(star);
+      }
+    } catch(e) { if (current()) showError(e); }
+  }
+  address.addEventListener("input", () => {
+    ++sequence;
+    note.value = entries.find(x => x.address === address.value.trim().toLowerCase())?.note || "";
+    detail.replaceChildren();
+  });
+  $("contractSave").onclick = () => load(true);
+  $("contractRefresh").onclick = () => load();
+  return {reset,load,sync(){ if (key() !== scope) reset(); }};
+})();
+function switchShard() {
+  beginOp("切换执行分片");
+  $("dst").value = $("shard").value;
+  ++lookupSeq;
+  $("txResult").textContent = "已切换分片。历史交易仍须按其原始执行分片查询。";
+  contracts.reset();
+  void refreshAccount();
+}
+async function lookupTransaction() {
+  const seq = ++lookupSeq, id = $("txID").value.trim(), shard = $("resultShard").value;
+  $("txResult").textContent = `分片 ${shard} · ${id}：查询中…`;
+  try {
+    if (!/^[0-9a-f]{64}$/i.test(id)) throw new Error("交易 ID 必须是 64 位十六进制");
+    const out = await api(`/api/transaction?id=${encodeURIComponent(id)}&shard=${encodeURIComponent(shard)}`);
+    if (seq === lookupSeq) $("txResult").textContent = JSON.stringify(out, null, 2);
+    return out;
+  } catch(e) {
+    if (seq === lookupSeq) $("txResult").textContent = `分片 ${shard} · ${id}：查询失败 ${e.message}`;
+    throw e;
+  }
+}
+function showSubmission(o, out) {
+  if (op !== o || !out?.txID) return;
+  $("txID").value = out.txID;
+  $("resultShard").value = String(out.shard);
+  $("txResult").textContent = JSON.stringify(out, null, 2);
+  if (out.submissionUnknown) log(`交易 ${out.txID}，执行分片 ${out.shard}：提交结果未知，请查询状态，勿直接重试。${out.submissionError}`, "err");
+}
+
+async function refresh() {
+  state = await api("/api/state");
+  $("mode").textContent = state.mode === "online" ? "在线：localhost 测试节点（批准后提交）" : "离线演练（只验签，不广播）";
+  $("gateway").textContent = state.gateway || "无";
+  if (!$("shard").dataset.loaded) {
+    for (const id of ["shard", "dst", "resultShard"]) {
+      const options = state.shards.map(s => {const opt = document.createElement("option");opt.value=String(s.id);opt.textContent=`分片 ${s.id} · ${s.network}`;return opt;});
+      $(id).replaceChildren(...options);
+      $(id).value=String(state.shards[0].id);
+    }
+    $("shard").dataset.loaded="1";loadPublication();
+  }
+  for (const id of ["tx", "tamper", "replay"]) $(id).disabled = state.mode === "online";
+  $("lookup").disabled = state.mode !== "online";
+  contracts.reset();
+  void refreshAccount();
+  $("acct").textContent = state.account; $("chain").textContent = state.chain;
+  const tb = $("creds").querySelector("tbody"); tb.innerHTML = "";
+  for (const c of state.credentials || []) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td><code>${c.id.slice(0, 16)}…</code></td><td>${c.signCount}</td><td>${c.backupEligible}</td><td>${c.spc ? (c.paymentGet ? "是，已完成 payment.get" : "是，尚未完成 payment.get") : "否"}</td><td><button>Revoke</button></td>`;
+    tr.querySelector("button").onclick = () => step(`revoke ${c.id.slice(0, 16)}…`, () => authorize({ purpose: "revoke", credential: c.id }, "0", "撤销 passkey"));
+    tb.append(tr);
+  }
+}
+// errText explains a failure without guessing the user's intent. Browsers
+// report several unrelated causes as NotAllowedError or AbortError (no matching credential,
+// a credential provider that does not handle SPC, verification not completed,
+// timeout), so it is never reported as a user refusal.
+function errText(e) {
+  if (e.submissionUnknown) return "提交结果未知，不能认定未签名或未提交。请按交易 ID 与执行分片查询，不要直接重试。";
+  switch (e.name) {
+    // Chrome 159 also returns AbortError when the authenticator lacks the
+    // credential (simulated); only its "User closed" message means the
+    // dialog was closed.
+    case "AbortError": return /User closed/i.test(e.message)
+      ? "浏览器报告支付弹窗被关闭（AbortError: User closed…）。未签名。"
+      : "AbortError，但浏览器消息未表明弹窗被关闭：可能是认证器中没有该凭据、身份验证未完成或超时。不能认定为用户取消。未签名。";
+    case "NotAllowedError": return "浏览器返回 NotAllowedError 且未说明原因：可能是无匹配凭据、凭据提供方（如密码管理器）未处理该请求、系统身份验证未出现或未完成、超时。不能据此认定用户拒绝。未签名。";
+    case "OptOutError": return "用户选择退出（OptOutError）。未签名。";
+    case "SecurityError": return "安全限制（SecurityError，如缺少用户手势或 payment 权限策略）。未签名。";
+    case "NotSupportedError": return "不支持（NotSupportedError，如图标无法加载）。未签名。";
+  }
+  return "未签名。";
+}
+// at runs one stage of a ceremony and tags a failure with it, so the log says
+// where it stopped (e.g. inside show() versus in server verification).
+async function at(stage, fn) {
+  try { return await fn(); }
+  catch (e) { if (!e.stage) e.stage = stage; throw e; }
+}
+async function step(name, fn) {
+  try { log(`${name}: ${JSON.stringify(await fn())}`, "ok"); }
+  catch (e) {
+    // Name and message only: assertions and credentials are never logged.
+    log(`${name}: 失败阶段=${e.stage || "页面"}；${errText(e)} 原始错误 ${e.name}: ${e.message}`, "err");
+  }
+  refresh().catch(e => log(`状态刷新失败：${e.message}`, "err"));
+}
+
+// ---- capability detection ----
+async function capabilities() {
+  const c = { secureContext: window.isSecureContext, userAgent: navigator.userAgent };
+  c.publicKeyCredential = "PublicKeyCredential" in window;
+  c.platformAuthenticator = c.publicKeyCredential && PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable
+    ? await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable() : "API 不存在";
+  if (c.publicKeyCredential && PublicKeyCredential.getClientCapabilities) {
+    try { c.clientCapabilities = JSON.stringify(await PublicKeyCredential.getClientCapabilities()); } catch (e) { c.clientCapabilities = e.name; }
+  } else c.clientCapabilities = "API 不存在";
+  c.paymentRequest = "PaymentRequest" in window;
+  if (c.paymentRequest && PaymentRequest.securePaymentConfirmationAvailability) {
+    try { c.spcAvailability = await PaymentRequest.securePaymentConfirmationAvailability(); } catch (e) { c.spcAvailability = e.name; }
+  } else c.spcAvailability = c.paymentRequest ? "API 不存在（旧版浏览器，只能实际调起判断）" : "不支持 Payment Request";
+  state = await api("/api/state");
+  contracts.sync();
+  c.spcCredentials = (state.credentials || []).filter(x => x.spc).length;
+  return c;
+}
+// spcUnsupported returns why SPC cannot run here, or "" if it may.
+function spcUnsupported(c) {
+  if (!c.secureContext) return "非安全上下文（需 https 或 localhost）";
+  if (!c.paymentRequest) return "浏览器不支持 Payment Request（Safari / Firefox / iOS 均不支持 SPC）";
+  if (typeof c.spcAvailability === "string" && c.spcAvailability.startsWith("unavailable")) return `securePaymentConfirmationAvailability() = ${c.spcAvailability}`;
+  if (!c.spcCredentials) return "尚未注册支付凭据（SPC）：普通 passkey 在当前浏览器实现中不能用于 SPC";
+  return "";
+}
+$("detect").onclick = () => step("能力检测", async () => {
+  await refresh();
+  const c = await capabilities();
+  const tb = $("caps").querySelector("tbody"); tb.innerHTML = "";
+  for (const [k, v] of Object.entries(c)) {
+    const tr = document.createElement("tr");
+    tr.innerHTML = "<th></th><td><code></code></td>";
+    tr.firstChild.textContent = k; tr.querySelector("code").textContent = String(v);
+    tb.append(tr);
+  }
+  const why = spcUnsupported(c);
+  return { ...c, spc: why ? `不可用：${why}` : "可尝试" };
+});
+
+// ---- registration and ordinary authorization ----
+// register logs the three SPC states separately: payment extension
+// requested, registration returned by the browser, verified by the server.
+// Whether the credential can complete payment.get is only known after an SPC
+// approval succeeds (credential table: "已完成 payment.get").
+async function register(spc) {
+  const b = await at("服务端 register/begin", () => api("/api/register/begin", { spc }));
+  if (spc) log(`注册支付凭据：已申请 payment 扩展 ${JSON.stringify(b.options.publicKey.extensions?.payment ?? null)}`);
+  const cred = await at("navigator.credentials.create", () => navigator.credentials.create(creationOptions(b.options)));
+  const out = credentialJSON(cred);
+  if (spc) log(`注册支付凭据：浏览器返回成功，attachment=${cred.authenticatorAttachment}，扩展输出键=${JSON.stringify(Object.keys(out.clientExtensionResults))}`);
+  const r = await at("服务端 register/finish", () => api(`/api/register/finish?spc=${spc ? 1 : 0}&ceremony=${encodeURIComponent(b.ceremony)}`, JSON.stringify(out), true));
+  return spc ? { ...r, note: "已登记；能否完成 payment.get 以首次 SPC 批准为准" } : r;
+}
+// txBody builds the request JSON by hand so that the amount keeps all its
+// digits (a JS number loses precision above 2^53).
+function txBody(mode) {
+  const amount = $("amount").value.trim(), to = $("to").value.trim().toLowerCase();
+  if (!/^[0-9]+$/.test(amount)) throw new Error("金额必须是非负整数（最小单位）");
+  if (!/^[0-9a-f]{64}$/.test(to)) throw new Error("收款地址必须是完整的 64 位十六进制");
+  return `{"purpose":"tx","mode":"${mode}","to":"${to}","amount":${amount},"shard":${Number($("shard").value)},"dst":${Number($("dst").value)},"payeeTail":${Number($("payeeTail").value)}}`;
+}
+// truncationWarning is shown before every SPC approval: the native dialog
+// cannot by itself confirm the full address.
+function truncationWarning(tx) {
+  const box = document.createElement("div");
+  box.className = "warn";
+  box.innerHTML = "<b>批准前在此核对完整收款地址。</b>macOS Chrome 159 真机实测：原生弹窗收款方行只显示地址前缀，尾部被省略，" +
+    "<b>不能单靠原生弹窗确认完整地址</b>。签名绑定的是下方完整地址。<div class=full></div><div class=muted></div>";
+  const full = box.querySelector(".full");
+  tx.to.match(/.{1,16}/g).forEach((g, i, a) => {
+    const span = document.createElement(i === a.length - 1 ? "b" : "span");
+    span.textContent = g + (i < a.length - 1 ? " " : "");
+    full.append(span);
+  });
+  box.querySelector(".muted").textContent = tx.native.instrument.startsWith("to …")
+    ? `工具行前置尾号 "${tx.native.instrument.split(" · ")[0]}" 只是辅助，尾号相同不代表地址相同。金额 ${tx.amount} ${tx.unit}（最小单位整数，不换算法币）。`
+    : `工具行未前置尾号（对照）。金额 ${tx.amount} ${tx.unit}（最小单位整数，不换算法币）。`;
+  return box;
+}
+function showView(tx, spc) {
+  if (!tx) return;
+  const rows = [
+    ["付款账户", tx.from, "仅签名绑定"],
+    ["收款地址", tx.to, `SPC 原生：payeeName = ${tx.native.payeeName}`],
+    ["金额", `${tx.amount} ${tx.unit}`, `SPC 原生：total = ${tx.native.total}`],
+    ["手续费", `${tx.fee} ${tx.unit}`, "SPC 原生：instrument"],
+    ["源 → 目的分片", `${tx.shard} → ${tx.dst}`, "SPC 原生：instrument"],
+    ["nonce", tx.nonce, "SPC 原生：instrument"],
+    ["执行链 ID（签名域）", tx.chain, "仅签名绑定"],
+    ["签名字节 SHA-256", tx.payloadSHA256, "仅签名绑定"],
+    ["SPC 支付工具行", tx.native.instrument, ""],
+  ];
+  const t = document.createElement("table");
+  t.innerHTML = "<thead><tr><th>页面展示</th><th>值</th><th>原生弹窗 / 绑定方式</th></tr></thead><tbody></tbody>";
+  for (const r of rows) {
+    const tr = document.createElement("tr");
+    for (const v of r) { const td = document.createElement("td"); const c = document.createElement("code"); c.textContent = String(v); td.append(c); tr.append(td); }
+    t.tBodies[0].append(tr);
+  }
+  $("view").replaceChildren(...(spc ? [truncationWarning(tx)] : []), t);
+  $("compare").replaceChildren();
+}
+// showCompare lists each value from its three sources: the canonical
+// transaction (server state), what the browser signed back in
+// clientDataJSON, and what a person read off the native dialog. Only the
+// last one is evidence of what the dialog showed.
+function showCompare(o, out) {
+  if (!out || !out.canonical || op !== o) return;
+  const c = out.canonical, s = out.signedClientData || {};
+  o.compare = { canonical: c, signed: s };
+  const rows = [
+    ["来源", "收款方", "金额", "单位", "工具行"],
+    ["规范原值（服务端交易）", c.to, c.amount, c.unit, `fee ${c.fee} · nonce ${c.nonce}`],
+    ["签名回传值（clientDataJSON，浏览器声明，非可见性证据）", s.payeeName ?? "—（普通 WebAuthn 无）", s.amount ?? "—", s.unit ?? "—", s.instrument ?? "—"],
+    ["人工观察值（真机照抄，填在下方记录）", "见记录", "见记录", "见记录", "见记录"],
+  ];
+  const t = document.createElement("table");
+  rows.forEach((r, i) => {
+    const tr = document.createElement("tr");
+    r.forEach(v => { const td = document.createElement(i ? "td" : "th"); const k = document.createElement("code"); k.textContent = String(v); td.append(k); tr.append(td); });
+    t.append(tr);
+  });
+  $("compare").replaceChildren(t);
+}
+// ---- operations ----
+// Every approval request is one operation. Starting one discards any prepared
+// SPC transaction, clears the transaction view, the comparison table and the
+// manual observation form, and makes every older operation stale: a stale
+// operation may still finish (and is logged), but it never updates the page,
+// so a late or failed request cannot show or record another request's data.
+let op = null, opSeq = 0, prepared = null;
+function beginOp(name) {
+  prepared = null;
+  op = { id: ++opSeq, name, status: "进行中", ceremony: null, compare: null };
+  $("view").replaceChildren(); $("compare").replaceChildren();
+  for (const id of ["obsPayee", "obsAmount", "obsUnit", "obsInstr", "seeNote"]) $(id).value = "";
+  for (const id of ["seeAddr", "seeAmount", "seeUnit", "seeInstr"]) $(id).checked = false;
+  return op;
+}
+function staleError(o) {
+  const e = new Error(`请求 #${o.id} 已被后来的操作取代，结果不再展示到页面。`);
+  e.stage = "页面"; return e;
+}
+// track records how the operation ended; record() only cites the signed-back
+// values of an operation that succeeded.
+async function track(o, fn) {
+  try { const r = await fn(); o.status = "成功"; return r; }
+  catch (e) { o.status = "失败"; o.error = `${e.name}: ${e.message}`; throw e; }
+}
+let last = null;
+function authorize(body, tamper, name = "普通 WebAuthn 批准") {
+  const o = beginOp(name);
+  return track(o, async () => {
+    const b = await api("/api/authorize/begin", body, typeof body === "string");
+    if (op !== o) throw staleError(o);
+    o.ceremony = b.ceremony;
+    showView(b.tx, false);
+    log(`请求 #${o.id} 在设备上批准（普通 WebAuthn 弹窗不显示以下内容）：${b.summary}`);
+    const cred = await navigator.credentials.get(requestOptions(b.options));
+    if (op !== o) throw staleError(o);
+    last = { ceremony: b.ceremony, body: JSON.stringify(credentialJSON(cred)) };
+    const out = await api(`/api/authorize/finish?ceremony=${encodeURIComponent(b.ceremony)}&tamper=${tamper}`, last.body, true);
+    showCompare(o, out);
+    return out;
+  });
+}
+
+// ---- Secure Payment Confirmation ----
+let lastSpc = null;
+// txInput reads the transaction fields as strings (amount keeps every digit).
+function txInput() {
+  return { to: $("to").value.trim().toLowerCase(), amount: $("amount").value.trim(),
+    shard: $("shard").value, dst: $("dst").value, payeeTail: $("payeeTail").value };
+}
+// prepareSpc opens an SPC ceremony and shows the full transaction on the page
+// before any native dialog. It snapshots the request body: confirmSpc refuses
+// to continue if the inputs no longer produce the same body. pageEdit
+// simulates a page that changes what the browser is asked to display.
+async function prepareSpc(tamper, { pageEdit, plain } = {}) {
+  const o = beginOp(plain ? "普通断言冒充 SPC" : tamper === "0" ? "SPC 批准" : `SPC 批准（服务端篡改 ${tamper}）`);
+  try {
+    const why = spcUnsupported(await at("能力检测", capabilities));
+    if (why && !plain) { const e = new Error(`要求 SPC，但当前环境不可用：${why}。不会降级为普通 passkey。`); e.stage = "能力检测"; throw e; }
+    const input = txBody("spc"), want = txInput();
+    const b = await at("服务端 authorize/begin", () => api("/api/authorize/begin", input, true));
+    if (op !== o) throw staleError(o);
+    // The ceremony must be the transaction this request asked for.
+    if (b.tx.to !== want.to || b.tx.amount !== want.amount || String(b.tx.shard) !== want.shard || String(b.tx.dst) !== want.dst) {
+      const e = new Error(`服务端返回的交易与请求不一致（${b.tx.to} ${b.tx.amount}），拒绝展示。`); e.stage = "页面"; throw e;
+    }
+    o.ceremony = b.ceremony;
+    showView(b.tx, true);
+    const r = structuredClone(b.spc);
+    if (pageEdit) pageEdit(r);
+    log(`请求 #${o.id} SPC 请求字段（浏览器被要求展示，不代表实际可见）：收款方 ${r.payeeName}；金额 ${r.total.value} ${r.total.currency}；工具 ${r.instrument.displayName}`);
+    o.status = "已准备";
+    return { o, input, b, r, tamper, plain };
+  } catch (e) {
+    o.status = "失败"; o.error = `${e.name}: ${e.message}`; throw e;
+  }
+}
+// invalidatePrepared discards a prepared SPC transaction whose inputs
+// changed; the page then says so instead of showing it as approvable.
+function invalidatePrepared(why) {
+  if (!prepared) return;
+  const o = prepared.o;
+  prepared = null; o.status = "失败"; o.error = why;
+  const box = document.createElement("div");
+  box.className = "warn";
+  box.textContent = `请求 #${o.id} 已作废：${why}。请重新点 ① 准备，再核对完整地址与金额。`;
+  $("view").replaceChildren(box);
+  log(`请求 #${o.id} 已作废：${why}`, "err");
+}
+// confirmSpc shows the native dialog for a prepared ceremony (or, with plain,
+// substitutes an ordinary assertion) and has the server verify it. It only
+// continues the current operation, and only if the inputs still match the
+// prepared snapshot.
+async function confirmSpc(p) {
+  const { o, input, b, r, tamper, plain } = p;
+  if (op !== o) throw staleError(o);
+  if (o.status !== "已准备") { const e = new Error(`请求 #${o.id} 状态为「${o.status}」，不能再确认，请重新 ① 准备。`); e.stage = "页面"; throw e; }
+  let now = null;
+  try { now = txBody("spc"); } catch {}
+  if (now !== input) {
+    prepared = p; invalidatePrepared("准备后交易输入已改变（收款地址、金额、分片或尾号）");
+    const e = new Error(`请求 #${o.id} 的准备快照与当前输入不一致，未调起弹窗。请重新 ① 准备。`); e.stage = "页面"; throw e;
+  }
+  o.status = "确认中";
+  return track(o, async () => {
+    let cred, resp = null;
+    if (plain) {
+      cred = await at("navigator.credentials.get（普通断言）", () => navigator.credentials.get({ publicKey: { challenge: b64u.dec(r.challenge), rpId: r.rpId,
+        allowCredentials: r.credentialIds.map(id => ({ type: "public-key", id: b64u.dec(id) })), userVerification: "required" } }));
+    } else {
+      const data = { credentialIds: r.credentialIds.map(b64u.dec), challenge: b64u.dec(r.challenge), rpId: r.rpId,
+        instrument: r.instrument, timeout: r.timeout };
+      if (r.payeeName) data.payeeName = r.payeeName;
+      if (r.payeeOrigin) data.payeeOrigin = r.payeeOrigin;
+      const pr = new PaymentRequest([{ supportedMethods: "secure-payment-confirmation", data }],
+        { total: { label: "Total", amount: r.total } });
+      if (!(await at("canMakePayment", () => pr.canMakePayment()))) {
+        const e = new Error("canMakePayment() = false（图标无法加载或环境不支持）。未签名，不降级。"); e.stage = "canMakePayment"; throw e;
+      }
+      // The user may have edited the form or started another operation
+      // while the browser was checking payment support.
+      if (op !== o || txBody("spc") !== input) throw staleError(o);
+      resp = await at("PaymentRequest.show（原生弹窗与随后的系统身份验证）", () => pr.show());
+      cred = resp.details;
+    }
+    // A native prompt can outlive a shard switch or input edit.
+    if (op !== o || txBody("spc") !== input) {
+      if (resp) await resp.complete("fail");
+      throw staleError(o);
+    }
+    const body = JSON.stringify(credentialJSON(cred));
+    lastSpc = { ceremony: b.ceremony, body };
+    $("operationID").value=b.ceremony;
+    try {
+      const out = await at("服务端 authorize/finish 校验", () => api(`/api/authorize/finish?ceremony=${encodeURIComponent(b.ceremony)}&tamper=${tamper}`, body, true));
+      // The transaction result is authoritative even when browser UI cleanup
+      // fails. Preserve it before calling complete(), which can reject.
+      showSubmission(o, out);
+      showCompare(o, out);
+      await completePayment(resp, out.submissionUnknown ? "unknown" : "success");
+      return out;
+    } catch (e) {
+      if (state?.mode === "online") {
+        e.submissionUnknown = true;
+        try {
+          const recovered = await api(`/api/operation?ceremony=${encodeURIComponent(b.ceremony)}`);
+          showSubmission(o, recovered);
+        } catch (recoverError) {
+          log(`操作 ${b.ceremony} 结果恢复失败：${recoverError.message}；请保留操作编号稍后恢复，勿直接重试。`, "err");
+        }
+      }
+      await completePayment(resp, "fail");
+      throw e;
+    }
+  });
+}
+async function completePayment(resp, status) {
+  if (!resp) return;
+  try { await resp.complete(status); }
+  catch(e) { log(`浏览器支付界面结束失败：${e.message}；不改变已返回的交易提交结果。`, "err"); }
+}
+async function spc(tamper, opts) { return confirmSpc(await prepareSpc(tamper, opts)); }
+
+$("shard").addEventListener("change", switchShard);
+$("refreshAccount").onclick = () => refreshAccount();
+$("recover").onclick = () => step("恢复提交结果", async () => {
+  const out=await api(`/api/operation?ceremony=${encodeURIComponent($("operationID").value.trim())}`);
+  showSubmission(op,out);return out;
+});
+$("lookup").onclick = () => step("查询交易", lookupTransaction);
+for (const id of ["txID", "resultShard"]) $(id).addEventListener("input", () => { ++lookupSeq; $("txResult").textContent="查询条件已变更，请重新查询"; });
+$("reg").onclick = () => step("注册普通 passkey", () => register(false));
+$("regSpc").onclick = () => step("注册支付凭据（SPC）", () => register(true));
+$("addApprove").onclick = () => step("批准添加备用 passkey", () => authorize({ purpose: "add-passkey" }, "0", "批准添加备用 passkey"));
+$("addReg").onclick = () => step("注册备用 passkey", () => register(false));
+document.querySelectorAll("button.amt").forEach(btn => btn.onclick = () => { $("amount").value = btn.dataset.v; invalidatePrepared("准备后修改了金额"); });
+const repeatAddr = "b0".repeat(32), distinctAddr = "3f9c2a7e5b1d48c06e2f917a4bd3c5e80a6f1b2c9d7e43a5f0816c2e9b4d7a51";
+$("toRepeat").onclick = () => { $("to").value = repeatAddr; invalidatePrepared("准备后修改了收款地址"); };
+$("toDistinct").onclick = () => { $("to").value = distinctAddr; invalidatePrepared("准备后修改了收款地址"); };
+$("tx").onclick = () => step("普通 WebAuthn 批准", () => authorize(txBody("webauthn"), "0"));
+$("tamper").onclick = () => step("服务端篡改金额（应 403）", () => authorize(txBody("webauthn"), "amount"));
+$("replay").onclick = () => step("重放（应 403）", async () => {
+  if (!last) throw new Error("请先完成一次批准");
+  return api(`/api/authorize/finish?ceremony=${encodeURIComponent(last.ceremony)}`, last.body, true);
+});
+$("spc").onclick = () => step("SPC 批准", () => spc("0"));
+$("spcPrep").onclick = () => step("准备 SPC 交易", async () => {
+  const p = await prepareSpc("0");
+  if (op !== p.o) throw staleError(p.o);
+  prepared = p;
+  return { request: p.o.id, ceremony: p.b.ceremony.slice(0, 12) + "…", next: "核对页面上的完整地址与金额后，点 ② 调起原生弹窗" };
+});
+$("spcGo").onclick = () => step("SPC 批准（已准备）", async () => {
+  if (!prepared) { const e = new Error("没有可确认的已准备交易（未准备、已使用、已作废或已开始其他操作），请先点 ① 准备 SPC 交易"); e.stage = "页面"; throw e; }
+  const p = prepared; prepared = null;
+  return confirmSpc(p);
+});
+// Any edit to the transaction inputs discards the prepared transaction at
+// once; confirmSpc also re-checks the snapshot for programmatic changes.
+for (const id of ["to", "amount", "shard", "dst", "payeeTail"])
+  for (const ev of ["input", "change"]) $(id).addEventListener(ev, () => invalidatePrepared("准备后修改了交易输入"));
+$("spcPage").onclick = () => step("页面篡改展示金额（应 403）", () => spc("0", { pageEdit: r => { r.total.value = "1"; } }));
+$("spcAmount").onclick = () => step("SPC 后服务端篡改金额（应 403）", () => spc("amount"));
+$("spcPayee").onclick = () => step("SPC 后服务端篡改收款方（应 403）", () => spc("payee"));
+$("spcPlain").onclick = () => step("普通断言冒充 SPC（应 403）", () => spc("0", { plain: true }));
+$("spcReplay").onclick = () => step("重放 SPC（应 403）", async () => {
+  if (!lastSpc) throw new Error("请先完成一次 SPC");
+  return api(`/api/authorize/finish?ceremony=${encodeURIComponent(lastSpc.ceremony)}`, lastSpc.body, true);
+});
+// record logs the human observation next to the canonical and signed-back
+// values of the current request only; only the observation says what was
+// visible. A request that failed, was cancelled or is still running has no
+// signed-back values, and those of an earlier request are never cited.
+$("record").onclick = () => {
+  const obs = { payee: $("obsPayee").value.trim(), amount: $("obsAmount").value.trim(), unit: $("obsUnit").value.trim(), instrument: $("obsInstr").value.trim() };
+  const o = op, cmp = o && o.status === "成功" ? o.compare : null, c = cmp?.canonical;
+  log(`原生弹窗人工观察：${JSON.stringify({
+    请求: o ? { 序号: o.id, 操作: o.name, ceremony: o.ceremony ? o.ceremony.slice(0, 12) + "…" : null, 状态: o.status, ...(o.error ? { 错误: o.error } : {}) } : "无",
+    人工观察值: obs,
+    规范原值: c ? { to: c.to, amount: c.amount, unit: c.unit } : o ? `无（请求 #${o.id} ${o.status}，未签名或未通过校验；不引用其他请求的数据）` : "无（请先发起一次批准）",
+    签名回传值: cmp?.signed?.payeeName ? cmp.signed : "无",
+    // Dialogs format amounts ("GCK 11.00", grouping commas); compare after
+    // removing separators and a zero fraction, and keep the raw text above.
+    观察金额与规范一致: c ? obs.amount.replace(/[,\s]/g, "").replace(/\.0+$/, "") === c.amount : null,
+    观察收款方为完整地址: c ? obs.payee.toLowerCase() === c.to : null,
+    勾选: { 完整地址: $("seeAddr").checked, 金额一致: $("seeAmount").checked, 单位GCK: $("seeUnit").checked, 分片手续费nonce: $("seeInstr").checked },
+    备注: $("seeNote").value, ua: navigator.userAgent })}`);
+};
+// Publication uses a separate, non-payment WebAuthn ceremony.
+function initPublication(){
+ const source=$("sourceText"), shard=$("shard"), review=$("pubReview"), status=$("pubState");
+ const sign=$("signPub"), id=$("pubID"), preview=$("previewPub");
+ let draft, epoch=0, query=0, timer, busy=false, original;
+ const key=()=>JSON.stringify(["publish-v1",state.chain,state.gateway,state.account,shard.value]);
+ const invalidate=()=>{epoch++;draft=null;sign.disabled=true;review.textContent=""};
+ const stop=()=>{clearTimeout(timer);query++};
+ const retry=()=>{timer=setTimeout(restore,5000)};
+ async function restore(){
+   stop();
+   const n=query;
+   try{
+     const saved=JSON.parse(localStorage.getItem(key())||"{}");
+     if(!id.value && saved.ceremony){
+       const result=await api("/api/operation?ceremony="+encodeURIComponent(saved.ceremony));
+       if(query!==n)return;
+       if(!result.txID){status.textContent="广播结果未知，请勿重发";retry();return}
+       id.value=result.txID;
+     }
+     if(!id.value)return;
+     const tx=id.value.trim().toLowerCase();
+     if(!/^[a-f0-9]{64}$/.test(tx)){status.textContent="请输入 64 位十六进制交易 ID";return}
+     const r=await api("/api/transaction?publication=1&shard="+shard.value+"&id="+tx);
+     if(query!==n)return;
+     localStorage.setItem(key(),JSON.stringify({tx}));
+     const c=r.publication;
+     if(!c){
+       status.textContent="交易 "+r.transaction.status+(r.receipt?"\n"+JSON.stringify(r.receipt):"");
+       if(!r.receipt && r.transaction.status!=="rejected")retry();
+       return;
+     }
+     const reason=["","语法错误","类型错误","策略限制"][c.code]||"未知原因";
+     status.textContent=[c.status+" · "+c.address,"当前高度 "+r.height+" · 收录 "+c.published+" · 窗口 "+c.window+" · 结算 "+c.due,
+       c.status==="Rejected"?"拒绝 "+c.code+" · "+reason:c.status==="Pending"?"编译中，等待定高结算":"已激活"].join("\n");
+     if(c.status==="Pending")retry();
+   }catch(e){if(query===n){status.textContent="查询失败，保留记录，勿重发 · "+e.message;retry()}}
+ }
+ function load(){
+   invalidate();stop();status.textContent="";id.value="";
+   if(state?.mode!=="online")return;
+   $("publication").hidden=false;
+   try{id.value=JSON.parse(localStorage.getItem(key())||"{}").tx||"";void restore()}
+   catch(e){status.textContent=e.message}
+ }
+ source.oninput=()=>{original=undefined;invalidate()};
+ $("sourceFile").onchange=async e=>{
+   invalidate();source.value="";original=undefined;
+   const file=e.target.files[0], n=epoch;
+   if(!file)return;
+   try{
+     if(file.size>8192)throw Error("文件超过 8192 字节");
+     const text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(await file.arrayBuffer());
+     if(epoch===n){original=text;source.value=text}
+   }catch(e){if(epoch===n)review.textContent=e.message}
+ };
+ preview.onclick=async()=>{
+   invalidate();
+   const n=epoch, text=original??source.value;
+   try{
+     const size=new TextEncoder().encode(text).length;
+     if(!size||size>8192)throw Error("源码应为 1 至 8192 字节");
+     const b=await api("/api/authorize/begin",{purpose:"publish",mode:"webauthn",shard:Number(shard.value),source:text});
+     if(epoch!==n)return;
+     review.textContent=size+" 字节 · 编译窗口默认 30 块，以收录后链上配置为准\n请核对下列内容，设备弹窗不显示源码\n"+b.summary;
+     draft=b;sign.disabled=false;
+   }catch(e){if(epoch===n)review.textContent=e.message}
+ };
+ sign.onclick=async()=>{
+   if(!draft||busy)return;
+   const b=draft,n=epoch,k=key();
+   draft=null;busy=true;sign.disabled=preview.disabled=shard.disabled=true;
+   try{
+     const cred=await navigator.credentials.get(requestOptions(b.options));
+     if(n!==epoch||k!==key())throw Error("输入已变更，请重新预览");
+     stop();id.value="";
+     localStorage.setItem(k,JSON.stringify({ceremony:b.ceremony}));
+     status.textContent="正在提交，请勿重发";
+     const out=await api("/api/authorize/finish?ceremony="+encodeURIComponent(b.ceremony),credentialJSON(cred));
+     localStorage.setItem(k,JSON.stringify({tx:out.txID}));
+     id.value=out.txID;void restore();
+   }catch(e){status.textContent=e.message+" · 如已授权请先恢复查询，勿重发"}
+   finally{busy=false;shard.disabled=preview.disabled=false}
+ };
+ id.oninput=()=>{stop();status.textContent=""};
+ $("checkPub").onclick=restore;
+ shard.addEventListener("change",load);
+ window.addEventListener?.("online",()=>{if(!busy)void restore()});
+ return load;
+}
+const loadPublication=initPublication();
+
+log(`origin ${location.origin}, ${navigator.userAgent}`);
+refresh().catch(e => log(`状态读取失败：${e.message}`, "err"));
+</script>
+</body>
+</html>

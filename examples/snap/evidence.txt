@@ -1,0 +1,18 @@
+
+> gck-local-snap@0.1.0 test
+> npm run build && node test.mjs
+
+
+> gck-local-snap@0.1.0 build
+> node build.mjs
+
+Manifest + checksum OK CCy+dm7tKRzwSfZL7Uk5n16kUe1YvT4YNQ1sD0EwLt8=
+SES loaded
+c1 Go decode, signature, fields, tamper rejection and ID OK dc390b2c0f01
+walletkit-v3 Go decode, signature, fields, tamper rejection and ID OK 76c70f6d42c6
+Mock origin, balance, amount, funds, chain and rejection checks OK. Simulated posts: 2
+http://localhost:18706
+/ 200
+/snap.manifest.json 200
+/dist/bundle.js 200
+/package.json 404

@@ -116,3 +116,23 @@ func TestDecodedTransactionOwnsCanonicalBytes(t *testing.T) {
 		t.Fatal("accepted noncanonical nonce")
 	}
 }
+
+func TestLocalTransferDetails(t *testing.T) {
+	to, amount := asset.Address{42}, asset.Units(17)
+	tx := Transaction{Call: TransferCall(to, amount)}
+	got, err := tx.LocalTransfer()
+	if err != nil || got.To != to || got.Amount != amount {
+		t.Fatalf("local transfer %+v: %v", got, err)
+	}
+	if quoted, err := tx.TransferAmount(); err != nil || quoted != got.Amount {
+		t.Fatalf("amount %v: %v", quoted, err)
+	}
+	tx.Args = tx.Args[:len(tx.Args)-1]
+	if _, err := tx.LocalTransfer(); err == nil {
+		t.Fatal("accepted truncated arguments")
+	}
+	tx.Call = system.CrossShard.MustCall("Transfer", system.TransferArgs{DstShard: 2, To: to, Amount: amount})
+	if _, err := tx.LocalTransfer(); err == nil {
+		t.Fatal("accepted a cross-shard transfer as local")
+	}
+}

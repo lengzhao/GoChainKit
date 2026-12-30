@@ -6,6 +6,8 @@
 
 接口分层采用稳定的 `core` 与可演进的 `cap/<能力>`；领域实现和插件通过类型化 Deps 组合。先读 [架构与组合原则](docs/architecture.md)，再查 [能力分层与实现状态](docs/capabilities.md)。
 
+[钱包接入与迁移](docs/wallet/gochainkit.md) · [原生 SPC 示例](examples/gck/README.md)
+
 ## 数据格式与升级
 
 账户交易 v1 使用 [统一合约调用](docs/plans/2026-12-20-account-contracts.md)。本片转账调用 Asset.Transfer，部署调用 ContractManager.Deploy。所有调用显式指定方法和 GasLimit，MaxFee 限制总费用，Allowance 限制本次授权收款。详见[钱包](docs/sharding/wallet.md)和[交易格式](docs/sharding/data-structures.md)。

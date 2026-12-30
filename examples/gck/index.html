@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GCK Explorer · 本地测试网</title>
+<style>
+*{box-sizing:border-box} [hidden]{display:none!important}
+:root{--ink:#132d38;--blue:#145b58;--muted:#576e72;--line:#dbe3df}
+body{margin:0;background:#f6f7f2;color:var(--ink);font:15px/1.6 "PingFang SC","Microsoft YaHei",sans-serif}
+header,nav,.row,.brand,.tabs{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header,.row{justify-content:space-between}header{padding:19px 5vw;border-bottom:1px solid var(--line)}
+.brand{font:bold 21px Georgia;letter-spacing:-.5px}nav,small,p,footer{font-size:14px;color:var(--muted)}
+nav{gap:22px}.tag{background:#e2eee5;padding:5px 12px;border-radius:30px;font-size:13px;color:#285e4c}
+a{color:var(--blue);text-decoration:none;font-weight:600}a:hover{text-decoration:underline}
+main{width:min(960px,92%);margin:clamp(26px,8vh,92px) auto 30px}
+#entry,#home{display:grid;grid-template-columns:46% 54%;background:white;border-radius:25px;box-shadow:0 20px 64px #15312d0c;border:1px solid var(--line);overflow:hidden}
+aside{position:relative;isolation:isolate;background:#103b40;color:white;padding:46px 36px;min-height:490px}
+aside svg{position:absolute;bottom:0;left:0;width:100%;z-index:-1}aside small{color:#c6ded8}
+.eyebrow{font:600 12px monospace;letter-spacing:2px;color:#ffcb98}
+h1{font-size:34px;line-height:1.3;margin:18px 0 10px;letter-spacing:-1px}
+h2{font-size:24px;margin:0 0 12px}p{margin:8px 0 20px}
+.panel{padding:44px clamp(24px,4vw,52px);min-width:0}
+.tabs{gap:4px;padding:4px;background:#eff3ef;border-radius:14px;margin-bottom:28px}
+button,input,textarea,select{font:inherit;color:inherit;border-radius:11px;padding:12px 15px;border:1px solid var(--line);background:white;max-width:100%}
+button{cursor:pointer;font-weight:600;transition:background .15s}button:hover{background:#edf4ee}button:disabled{opacity:.52;cursor:wait}
+.tabs button{flex:1;border:none;background:transparent;color:var(--muted);padding:9px 3px}
+.tabs .selected{background:white;color:var(--ink);box-shadow:0 2px 5px #13342f14}
+input,textarea,select{display:block;width:100%;margin:7px 0 16px;font-size:16px}
+textarea,code,#network,#summary,#result{overflow-wrap:anywhere;white-space:pre-wrap}textarea{resize:vertical}
+label{font-weight:600;font-size:14px}
+:focus-visible{outline:3px solid #58aa95;outline-offset:2px}
+.primary{background:var(--blue);color:white;border:none;padding:14px;width:100%;margin:6px 0 12px}
+.primary:hover{background:#0b4947}
+#home{grid-template-columns:42% 58%}
+#home aside{min-width:0;background:#113c40;padding:34px}
+#balance{display:block;font:bold clamp(28px,4vw,45px) Georgia;overflow-wrap:anywhere;margin:14px 0}
+code{display:block;user-select:all;font-size:14px;margin:10px 0 18px}
+aside button{font-size:14px;background:#ffffff10;border-color:#ffffff42;padding:10px}
+aside button:hover{background:#ffffff20}aside a{color:#ffd4a8}
+hr{border:none;border-top:1px solid #ffffff38;margin:24px 0}
+details{margin:14px 0}summary{cursor:pointer;font-size:14px;font-weight:600}
+#summary,#result,#notice{padding:16px;background:#eff5ef;border-radius:12px;margin:12px 0}
+#result:empty,#summary:empty{display:none}#status{display:block;position:sticky;bottom:14px;margin:16px auto;background:#e4f0e7;color:#165446;border-radius:12px;padding:12px 18px;text-align:center;overflow-wrap:anywhere}
+#status:empty{display:none}#status.error{background:#fff0e6;color:#973b1b}
+footer{text-align:center;margin:22px auto}#network{display:block;font:12px monospace;color:#d5e6e2}
+@media(max-width:740px){#entry,#home{grid-template-columns:1fr}aside{min-height:0;padding:25px}aside svg{width:46%;opacity:.65}aside small{display:block;max-width:65%}h1{font-size:26px;margin:8px 0}.panel,#home aside{padding:24px}nav{gap:10px;font-size:13px}.brand{font-size:18px}main{margin-top:20px}.tabs{margin-bottom:20px}}
+a{color:#006c78;font-weight:600;text-underline-offset:4px}
+#library{display:grid;gap:8px;margin:12px 0}
+#library button{text-align:left;overflow-wrap:anywhere;background:#eff5ef;border:0}
+#library small{display:block;font-weight:400}
+#contractBox .row>*{flex:1;min-width:95px}
+#contractBox output{display:block;overflow-wrap:anywhere;white-space:pre-wrap;background:#eff5ef;padding:14px;border-radius:12px;margin:10px 0}
+#contractBox output:empty{display:none}
+#contractBox h3{margin:16px 0 6px}
+#reviewTitle{display:block;padding:12px 16px;border-left:3px solid var(--blue);background:#eff5ef;border-radius:8px;font-weight:600;overflow-wrap:anywhere}
+#review #summary{max-height:52vh;overflow:auto}
+#contractBox details{border-top:1px solid var(--line);padding-top:14px}
+#result{display:block;line-height:1.7;max-width:100%;user-select:text}
+#txBox .row{margin-top:12px}
+#network{display:block;margin-top:8px}
+#balance{font-variant-numeric:tabular-nums;line-height:1.2}
+nav a{padding:6px 0;border-bottom:2px solid transparent;color:var(--muted)}
+nav a[aria-current]{color:var(--blue);border-color:currentColor}
+#chain{margin-top:32px;overflow-wrap:anywhere}
+@media(max-width:580px){nav{width:100%;gap:14px}.tag{margin-left:auto;font-size:12px;padding:4px 8px}}
+</style>
+<header><a class="brand" href="#explorer/"><svg width="34" height="34" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="10" fill="#103b40"/><path fill="#ffbd86" d="M5 19 26 6 17 26 14 17Z"/><path fill="#fff" d="M5 19 26 6 14 17Z"/></svg> GCK Explorer</a>
+<nav aria-label="主导航"><a id="overviewNav" href="#explorer/">区块浏览器</a><a id="contractsNav" href="#explorer/contracts">合约</a><a id="walletNav" href="#wallet">钱包</a><span class="tag">本地测试网</span></nav></header>
+<main id="chain" aria-label="区块浏览器"></main>
+<main id="wallet" hidden>
+<div id="entry">
+<aside><div class="eyebrow">GCK &nbsp; / &nbsp; SPC</div><h1>你的测试钱包</h1><small>在本机管理密钥，用设备验证确认转账。</small>
+<svg viewBox="0 0 440 318" aria-hidden="true">
+<defs><linearGradient id="sun" x2="0" y2="1"><stop stop-color="#ffda98"/><stop offset="1" stop-color="#ef875a"/></linearGradient></defs>
+<circle cx="292" cy="148" r="100" fill="url(#sun)"/>
+<g fill="none" stroke="#ffe5bc" opacity=".32"><circle cx="292" cy="148" r="119"/><circle cx="292" cy="148" r="136"/></g>
+<path fill="#598e83" d="M0 145 70 175 150 136 250 202 380 130 440 159V318H0"/>
+<path fill="#2b6866" d="M0 179 92 151 223 215 337 166 440 145V318H0"/>
+<path fill="#9cc2ac" d="M0 214H440V318H0"/>
+<path fill="#fdd49d" d="M215 214H354L284 220 329 226 260 233 316 237 165 250 255 236 222 231 285 225Z"/>
+<path fill="#194a4d" d="M0 181 155 215 92 222 196 234 0 271M440 182 301 216 440 214"/>
+<path fill="#0b2f36" d="M0 249 105 262 180 293 320 250 440 228V318H0"/>
+<path d="M-5 123 Q65 131 85 75 T166 64" stroke="#e8f0d4" stroke-dasharray="4 6" fill="none"/>
+<path fill="#fff4d9" d="M126 63 244 26 181 105 169 75Z"/><path fill="#ee9d6d" d="M169 75 244 26 180 81 181 105Z"/>
+</svg></aside>
+<div class="panel">
+<h2 id="intro">创建钱包</h2><p id="hint">首次使用时创建一个 SPC 支付凭据。转账、发布和写入合约时，请在设备上确认交易。</p>
+<button class="primary" id="create">创建钱包 →</button><button class="primary" id="restore" hidden>打开 SPC 钱包 →</button>
+<small>打开钱包无需登录，同一浏览器的使用者可以查看余额和地址。请保留本站数据。</small>
+</div></div>
+<div id="home" hidden>
+<aside><div class="row"><span class="eyebrow">可用余额 · GCK</span><button id="refresh">刷新余额</button></div>
+<label>当前分片（余额、转账和合约）<input id="payShard" inputmode="numeric" value="1"></label><output id="balance">—</output><small>1 GCK = 10¹⁸ 最小单位</small><hr>
+我的收款地址<code id="address"></code><div class="row"><button id="copy">复制地址</button><a id="historyLink">地址记录</a></div>
+<hr><div class="row"><button id="lock">关闭钱包</button></div>
+<details><summary>链上信息</summary><output id="network"></output></details></aside>
+<div class="panel">
+<div class="tabs"><button id="sendTab" class="selected">转账</button><button id="fundTab">领币</button><button id="contractTab">合约</button><button id="txTab">查交易</button></div>
+<div id="sendBox">
+<div id="edit"><h2>发送测试币</h2>
+<label>收款地址<textarea rows="2" id="to" placeholder="粘贴 64 位收款地址" spellcheck="false"></textarea></label>
+<label>转账金额 · GCK<input id="amount" inputmode="decimal" placeholder="正数，最多 18 位小数"></label>
+<button class="primary" id="prepare">下一步 · 核对转账</button></div></div>
+<div id="contractBox" hidden>
+<div id="workspace">
+<div class="row"><h2>我的合约</h2><a id="catalogNav" href="#explorer/contracts">链上列表与部署指南 ↗</a></div>
+<small>本机保存最近 20 个地址。选择地址可刷新链上状态。</small>
+<div id="library"></div>
+<label>操作<select id="mode"><option value="CALL">导入与调用</option><option value="PUBLISH">发布源码</option><option value="DEPLOY">部署合约包</option></select></label>
+
+<div id="callFields">
+<label>合约地址<input id="target" placeholder="粘贴 64 位地址或 contract_ 地址" spellcheck="false"></label>
+<button id="loadContract" class="primary">导入并读取 ABI</button>
+<div id="loaded" hidden>
+<div class="row"><span class="tag" id="contractState"></span><a id="contractLink">浏览器详情 ↗</a></div>
+<div id="methods" hidden>
+<label>选择方法<select id="method"></select></label>
+<div id="params"></div>
+<label id="limit">授权上限 · GCK<input id="allowance" inputmode="decimal" placeholder="默认为 0"></label>
+</div></div></div>
+<div id="publishFields" hidden>
+<button class="secondary" type="button" id="fillExample">填入计数器示例</button> <a href="/counter.contract" download="counter.go">下载示例</a><label>上传 Go 源码<input type="file" id="sourceFile" accept=".go,.txt"></label>
+<label>合约源码<textarea id="source" rows="7" placeholder="也可以在此粘贴源码" spellcheck="false"></textarea></label>
+<small>源码会公开，请勿上传密钥。确认发布后，在链上列表等待激活。示例用 Count 读取、Incr 写入。</small></div>
+<div id="deployFields" hidden><label>选择编译包<input type="file" id="codeFile"></label><small>可上传编译生成的 .pkg（最大 32 MiB），钱包会自动压缩。压缩后不得超过 2 MiB。</small></div>
+<div id="execute" hidden><label>Gas 上限<input id="gas" inputmode="numeric" value="3000000"></label>
+<button class="primary" id="runMethod">下一步 · 核对合约交易</button></div>
+<output id="answer"></output>
+<details id="advanced"><summary>高级模式 · JSON 请求</summary>
+<p>可自定义编译参数，或用成功部署的交易 ID 填写 RawDeployID。仅保留当前服务最近 8 笔部署。</p>
+<label>合约请求 JSON<textarea id="contract" rows="6"></textarea></label><button id="previewContract">核对合约交易</button></details>
+</div></div>
+<div id="review" hidden><h2>核对交易</h2><output id="reviewTitle" hidden></output><div id="summary"></div><button class="primary" id="confirm" disabled>使用 SPC 确认支付</button><button id="cancel" disabled>返回修改</button></div>
+
+<div id="fundBox" hidden><h2>领取测试币</h2><p>每次领取 10,000 GCK。同一地址每分钟可领一次，仅供本地测试。</p><button class="primary" id="fund">领取 10,000 GCK</button></div>
+<div id="txBox" hidden><h2>交易回执</h2><label>执行片号<input id="receiptShard" value="1"></label><label>交易 ID<input id="tx" placeholder="粘贴交易 ID"></label><button id="receipt">查询状态</button><output id="result" aria-live="polite"></output><div class="row"><button hidden id="receiptContract">打开合约</button><a hidden id="detailLink">查看交易详情 ↗</a></div></div>
+</div></div>
+<output id="status" role="status"></output>
+<footer>仅限本地测试 · 请勿使用真实资产</footer>
+</main><template id="contractGuide">
+<article>
+<b>部署你的第一个合约</b>
+<p>从计数器开始，体验发布、读取和写入。浏览列表和只读调用无需连接钱包。</p>
+<a class="wallet" href="#publish/example">使用计数器示例 →</a>　<a href="#publish/source">发布 Go 源码</a>　<a href="#deploy/package">部署合约包</a>
+<details><summary>如何部署和调用合约？</summary>
+<ol>
+<li><strong>准备钱包。</strong>创建或解锁 Passkey 钱包，在「领币」中领取 GCK，等待余额到账。</li>
+<li><strong>发布源码。</strong>选择上方示例，或在钱包「合约 → 发布源码」上传单个 Go 文件。保留当前分片 和默认 Gas，核对源码、网络和扣款上限，再用 SPC 确认。源码上链后公开，请勿包含密钥。</li>
+<li><strong>等待激活。</strong>成功回执会给出地址。回到列表刷新，等到结算高度（本地测试网默认发布后 30 个区块）。若被拒绝，打开详情检查状态码和源码。</li>
+<li><strong>只读调用。</strong>打开已激活合约，点击「调用 Count」查看当前值。只读调用不签名、不扣费，结果对应详情页的区块锚点。</li>
+<li><strong>写入并验证。</strong>点击「在钱包中调用」，选择 Incr，参数 n 填 1，授权上限留空。核对后用 SPC 确认，等回执成功，再点「查看最新状态」后调用 Count，数值应增加 1。</li>
+</ol>
+<p><strong>已有编译包？</strong>选择「部署合约包」，上传 .pkg（最大 32 MiB，自动压缩后不超过 2 MiB）。成功后从回执进入调用。原包写入依赖部署账户及当前钱包服务最近 8 笔部署记录，不提供源码和只读入口。</p>
+<p>在 GoChainKit 仓库根目录可将 Go 源码编译为合约包。</p>
+<pre><code>go run ./cmd/gochainkit-wallet account compile --source counter.go --out counter.pkg</code></pre>
+</details></article>
+<h2>链上合约</h2>
+</template><script type="module" src="/app.mjs"></script></html>
