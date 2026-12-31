@@ -32,14 +32,14 @@ import "github.com/lengzhao/vm/contractapi"
 //
 //vm:view
 func Count() int64 {
-	v, _, _ := contractapi.GetAs[int64](contractapi.DefaultObject(), "count")
+	v, _, _ := contractapi.GetAs[int64](contractapi.OpenObject(""), "count")
 	return v
 }
 
 // Incr 增加计数并返回新值。
 func Incr(n int64) (int64, error) {
 	v := Count() + n
-	err := contractapi.SetAs(contractapi.DefaultObject(), "count", v)
+	err := contractapi.SetAs(contractapi.OpenObject(""), "count", v)
 	return v, err
 }
 ```

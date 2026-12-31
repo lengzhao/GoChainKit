@@ -205,3 +205,15 @@ echo '{"admission":{"id":"accepted"}}'
 		t.Fatal(err)
 	}
 }
+
+func TestFaucetCooldown(t *testing.T) {
+	t.Setenv("GCK_SCRIPT", "unused")
+	s := newServer()
+	s.next = time.Now().Add(10 * time.Second)
+	s.claims["first"] = time.Now().Add(time.Minute)
+	for addr, want := range map[string]faucetCooldown{"first": 60, "second": 10} {
+		if _, err := s.fund(t.Context(), addr, 1); err != want {
+			t.Fatalf("%s: %v, want %v", addr, err, want)
+		}
+	}
+}

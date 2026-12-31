@@ -108,6 +108,11 @@ func runChromeRoute(t *testing.T, title, script, route string) {
 	html, _ := files.ReadFile("index.html")
 	app, _ := files.ReadFile("app.mjs")
 	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/shards" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`["1","2"]`))
+			return
+		}
 		if r.URL.Path == "/counter.contract" {
 			code, _ := files.ReadFile("counter.contract")
 			w.Write(code)
@@ -253,7 +258,7 @@ for(const op of ["CALL","PUBLISH","DEPLOY"]){
  await $("cancel").onclick()
  if($("workspace").hidden)throw Error("back")
 }
-if(seen.join()==="/inspect,/view,/prepare,/cancel,/prepare,/cancel,/prepare,/cancel")document.title="PASS wallet links"
+if(seen.join()==="/inspect,/inspect,/view,/prepare,/cancel,/prepare,/cancel,/prepare,/cancel")document.title="PASS wallet links"
 `)
 }
 
@@ -335,6 +340,7 @@ if($("balance").textContent==="10000.00"&&$("result").textContent.includes("0.00
 
 func TestChromeTransferShardEdit(t *testing.T) {
 	runChromePage(t, "PASS transfer shard edit", `
+while(loadingShards)await new Promise(resolve=>setTimeout(resolve,10))
 token='test'
 const calls=[]
 globalThis.fetch=async (path,opts)=>{
@@ -430,4 +436,94 @@ late(Response.json({Version:2,Kind:"page",Data:{Title:"old block",Shard:"2"}}))
 await new Promise(r=>setTimeout(r,20))
 if(root.querySelector("h1").textContent==="/explorer/contracts?shard=2")document.title="PASS bound preview"
 `, "/#wallet?shard=2")
+}
+
+func TestWalletReachableShards(t *testing.T) {
+	for _, tc := range []struct {
+		body, want string
+		code       int
+	}{
+		{`{"shards":[{"id":7,"reachable":true},{"id":2,"reachable":false},{"id":1,"reachable":true},{"id":7,"reachable":true}]}`, `["1","7"]`, 200},
+		{`{"shards":[{"id":1}]}`, "[]", 200},
+		{"invalid", "gateway unavailable", 502},
+	} {
+		gw := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/v1/shards" {
+				t.Errorf("unexpected path %s", r.URL.Path)
+			}
+			fmt.Fprint(w, tc.body)
+		}))
+		s := newServer()
+		s.gw.BaseURL = gw.URL
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest("GET", origin+"/shards", nil))
+		gw.Close()
+		if w.Code != tc.code || strings.TrimSpace(w.Body.String()) != tc.want {
+			t.Fatalf("got %d %s", w.Code, w.Body.String())
+		}
+	}
+}
+
+func TestChromeShardDropdown(t *testing.T) {
+	runChromePage(t, "PASS shard dropdown", `
+while(loadingShards)await new Promise(resolve=>setTimeout(resolve,10))
+const picker=$('payShard')
+if(picker.tagName!=='SELECT'||picker.options.length!==2)throw Error('missing options')
+picker.value='2'
+picker.dispatchEvent(new Event('input'))
+if(executionShard()!==2||location.hash!=='#wallet?shard=2')throw Error('selection')
+globalThis.fetch=async()=>Response.json(['1','7'])
+await loadShards()
+if(picker.value!=='2'||!picker.selectedOptions[0].disabled)throw Error('retargeted')
+let blocked=false
+try{executionShard()}catch{blocked=true}
+picker.value='7'
+picker.dispatchEvent(new Event('input'))
+if(blocked&&executionShard()===7&&picker.options.length===2)document.title='PASS shard dropdown'
+`)
+}
+
+func TestChromeWriteRefreshesContract(t *testing.T) {
+	runChromePage(t, "PASS write refresh", `
+token="test"
+const target="ac".repeat(32),id="12".repeat(32)
+let anchor="11".repeat(32), reads=0, fail=false
+globalThis.fetch=async(path,opts)=>{
+ if(path==="/shards")return Response.json(["1","2"])
+ if(path==="/receipt")return Response.json({receipt:{status:"success",fee:"1"}})
+ if(path==="/balance")return Response.json({balance:"0",shard:1})
+ if(path==="/inspect"){
+   if(fail)throw Error("offline")
+   return Response.json({status:"Active",at:anchor,hash:"abc",write:true,methods:[{Name:"Count",View:true},{Name:"Incr",Inputs:[{Name:"n",Type:"int64"}]}]})
+ }
+ if(path==="/view"){
+   reads++
+   const at=JSON.parse(opts.body).contract.At
+   return Response.json({at,value:at===anchor?"4":"1"})
+ }
+ throw Error(path)
+}
+$("target").value=target
+await loadContract()
+$("method").selectedIndex=1
+fields()
+$("params").querySelector("input").value="3"
+snapshot.writeID=id
+anchor="22".repeat(32)
+await refreshWrittenContract(id,2,{status:"success"})
+await refreshWrittenContract(id,1,{status:"revert"})
+if(snapshot.at===anchor)throw Error("wrong receipt")
+await lookup(id,1)
+if(snapshot.at!==anchor||$("method").selectedIndex!==1||$("params").querySelector("input").value!=="3")throw Error("refresh")
+$("method").selectedIndex=0
+fields()
+anchor="33".repeat(32)
+await runMethod()
+if(!$("answer").textContent.includes("4")||snapshot.at!==anchor)throw Error("old state")
+fail=true
+await refreshWrittenContract(id,1,{status:"success",contract:"contract_"+target})
+if($("answer").textContent)throw Error("stale answer")
+try{await runMethod()}catch{}
+if(reads===1&&$("contractState").textContent.includes("刷新失败"))document.title="PASS write refresh"
+`)
 }

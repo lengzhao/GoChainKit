@@ -50,20 +50,20 @@ func Pong(n int64) (int64, error) {
 		return 0, errors.New("not a cross-chain call")
 	}
 	if n < 0 {
-		contractapi.SetAs(contractapi.DefaultObject(), "pong", int64(-999))
+		contractapi.SetAs(contractapi.OpenObject(""), "pong", int64(-999))
 		return 0, errors.New("negative")
 	}
 	if n == 0 {
 		// A delivered call may not derive further messages.
 		_,err:=crosschain.Send(crosschain.SourceShard(),"", 200000, "Pong", int64(1));return 0,err
 	}
-	v, _, _ := contractapi.GetAs[int64](contractapi.DefaultObject(), "pong")
+	v, _, _ := contractapi.GetAs[int64](contractapi.OpenObject(""), "pong")
 	v += n
-	contractapi.SetAs(contractapi.DefaultObject(), "from", int64(crosschain.SourceShard()))
-	return v, contractapi.SetAs(contractapi.DefaultObject(), "pong", v)
+	contractapi.SetAs(contractapi.OpenObject(""), "from", int64(crosschain.SourceShard()))
+	return v, contractapi.SetAs(contractapi.OpenObject(""), "pong", v)
 }
 func Pongs() int64 {
-	v, _, _ := contractapi.GetAs[int64](contractapi.DefaultObject(), "pong")
+	v, _, _ := contractapi.GetAs[int64](contractapi.OpenObject(""), "pong")
 	return v
 }
 `

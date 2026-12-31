@@ -2,4 +2,4 @@ package contract
 import "github.com/lengzhao/vm/contractapi"
 //vm:view
 func Bad() { mutate() }
-func mutate() { contractapi.SetAs(contractapi.DefaultObject(), "count", int64(1)) }
+func mutate() { contractapi.SetAs(contractapi.OpenObject(""), "count", int64(1)) }

@@ -91,12 +91,10 @@ func (r *runner) Run(ctx context.Context, a *capartifact.Artifact, req caprunner
 		defer func() { stack.depth-- }()
 	}
 	f := &crossFrame{readOnly: viewMethod(a, req.Function), parent: parent, x: x, stack: stack}
+	f.contract = core.ID(callcontext.FrameAddress(ctx))
 	if cc, ok := callcontext.CallContextFrom(ctx); ok && cc != nil {
 		if cc.GasLimit != nil {
 			f.limit = *cc.GasLimit
-		}
-		if cc.ContractAddress != nil {
-			f.contract = core.ID(*cc.ContractAddress)
 		}
 		if cc.Sender != nil {
 			f.sender = core.ID(*cc.Sender)

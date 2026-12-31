@@ -14,9 +14,11 @@
 
 | 组件 | 版本 | 说明 |
 | --- | --- | --- |
-| github.com/lengzhao/vm | v0.4.0 | go.mod 固定正式版本，无 `replace ../vm` |
+| github.com/lengzhao/vm | v0.5.0 | go.mod 固定正式版本，无 `replace ../vm` |
 | github.com/lengzhao/pluginkit | v0.2.1 | VM 与 GoChainKit 使用相同版本 |
 | github.com/tetratelabs/wazero | v1.12.0 | 由 vm 引入 |
+
+VM v0.5.0 采用 Object v2 存储和计费规则。合约使用 `contractapi.OpenObject("")` 访问默认对象，宿主通过 `callcontext.FrameAddress(ctx)` 获取当前执行帧的合约地址。升级时需重新编译合约，旧版产物和对象状态不提供兼容读取。
 
 `RuntimeID` = `vm/wasip1/<ArtifactRuntimeVersion>/<ArtifactGasVersion>`。升级 vm 时如果运行时或计费规则版本变了，RuntimeID 也会变，链必须在配置里明确选用新版本。`Runtime.Identity()` 在其后追加共识参数 `/crosschain=v1/maxGas=…/memoryMB=…/maxCallDepth=…`，模型把它写进创世 binding，配置不同的节点无法互连。
 

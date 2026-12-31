@@ -8,12 +8,12 @@ import (
 
 // Incr adds n to the stored counter and returns the new value.
 func Incr(n int64) (int64, error) {
-	v, _, err := contractapi.GetAs[int64](contractapi.DefaultObject(), "count")
+	v, _, err := contractapi.GetAs[int64](contractapi.OpenObject(""), "count")
 	if err != nil {
 		return 0, err
 	}
 	v += n
-	if err := contractapi.SetAs(contractapi.DefaultObject(), "count", v); err != nil {
+	if err := contractapi.SetAs(contractapi.OpenObject(""), "count", v); err != nil {
 		return 0, err
 	}
 	contractapi.Log("incr", "by", n, "sender", contractapi.Sender())
@@ -22,12 +22,12 @@ func Incr(n int64) (int64, error) {
 
 // Count returns the stored counter.
 func Count() int64 {
-	v, _, _ := contractapi.GetAs[int64](contractapi.DefaultObject(), "count")
+	v, _, _ := contractapi.GetAs[int64](contractapi.OpenObject(""), "count")
 	return v
 }
 
 // Fail writes and then reverts; the write must not survive.
 func Fail(n int64) error {
-	contractapi.SetAs(contractapi.DefaultObject(), "count", n)
+	contractapi.SetAs(contractapi.OpenObject(""), "count", n)
 	return errors.New("fail on purpose")
 }

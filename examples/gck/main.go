@@ -24,10 +24,13 @@ import (
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	accountclient "github.com/lengzhao/GoChainKit/client/account"
 	"github.com/lengzhao/GoChainKit/client/gateway"
+	"github.com/lengzhao/GoChainKit/client/httpapi"
 	"github.com/lengzhao/GoChainKit/common/asset"
 	"github.com/lengzhao/GoChainKit/model/system"
 	wallet "github.com/lengzhao/GoChainKit/wallet/account"
 	native "github.com/lengzhao/GoChainKit/wallet/account/webauthn"
+	"slices"
+	"strconv"
 )
 
 const origin = "http://localhost:18725"
@@ -198,6 +201,12 @@ func (s *server) call(ctx context.Context, op string, q request) (any, error) {
 	return nil, errors.New("unknown action")
 }
 
+type faucetCooldown int
+
+func (f faucetCooldown) Error() string {
+	return fmt.Sprintf("请在 %d 秒后再领取测试币。", f)
+}
+
 func (s *server) fund(ctx context.Context, addr string, shard uint64) (any, error) {
 	script := os.Getenv("GCK_SCRIPT")
 	if script == "" {
@@ -205,9 +214,9 @@ func (s *server) fund(ctx context.Context, addr string, shard uint64) (any, erro
 	}
 	s.mu.Lock()
 	now := time.Now()
-	if now.Before(s.next) || now.Before(s.claims[addr]) {
+	if remaining := max(s.next.Sub(now), s.claims[addr].Sub(now)); remaining > 0 {
 		s.mu.Unlock()
-		return nil, errors.New("rate limited: 10s global, 60s per address")
+		return nil, faucetCooldown((remaining + time.Second - 1) / time.Second)
 	}
 	s.next = now.Add(10 * time.Second)
 	s.claims[addr] = now.Add(time.Minute)
@@ -237,6 +246,32 @@ func newServer() *server {
 	url := "http://127.0.0.1:31900"
 	return &server{gw: &gateway.Gateway{BaseURL: url, HTTP: &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, requests: make(map[string]pending), claims: make(map[string]time.Time)}
 }
+
+// Only expose reachable IDs. A missing peer must not hide the rest of the network.
+func (s *server) shards(w http.ResponseWriter, r *http.Request) {
+	client := httpapi.Client{BaseURL: s.gw.BaseURL, HTTP: s.gw.HTTP}
+	var network struct {
+		Shards []query.ShardStatus `json:"shards"`
+	}
+	if err := client.Request(r.Context(), http.MethodGet, "/v1/shards", nil, &network); err != nil {
+		http.Error(w, "gateway unavailable", http.StatusBadGateway)
+		return
+	}
+	var ids []uint64
+	for _, sh := range network.Shards {
+		if sh.Reachable && sh.ID > 0 && sh.ID <= 1<<53-1 {
+			ids = append(ids, sh.ID)
+		}
+	}
+	slices.Sort(ids)
+	out := make([]string, 0, len(ids))
+	for _, id := range slices.Compact(ids) {
+		out = append(out, strconv.FormatUint(id, 10))
+	}
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(out)
+}
+
 func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-src 'none'; frame-ancestors 'none'; base-uri 'none'")
@@ -249,6 +284,10 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method == "GET" {
+		if r.URL.Path == "/shards" {
+			s.shards(w, r)
+			return
+		}
 		if r.URL.Path == "/icon.png" {
 			w.Header().Set("Content-Type", "image/png")
 			w.Write(iconPNG())
@@ -283,6 +322,11 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	out, e := s.call(ctx, r.URL.Path[1:], q)
+	if wait, ok := e.(faucetCooldown); ok {
+		w.Header().Set("Retry-After", fmt.Sprint(int(wait)))
+		http.Error(w, wait.Error(), http.StatusTooManyRequests)
+		return
+	}
 	if e != nil {
 		http.Error(w, e.Error(), 400)
 		return

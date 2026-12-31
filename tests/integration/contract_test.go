@@ -29,12 +29,12 @@ const counterContract = `package contract
 import "github.com/lengzhao/vm/contractapi"
 
 func Incr(n int64) (int64, error) {
-	v, _, err := contractapi.GetAs[int64](contractapi.DefaultObject(), "count")
+	v, _, err := contractapi.GetAs[int64](contractapi.OpenObject(""), "count")
 	if err != nil {
 		return 0, err
 	}
 	v += n
-	if err := contractapi.SetAs(contractapi.DefaultObject(), "count", v); err != nil {
+	if err := contractapi.SetAs(contractapi.OpenObject(""), "count", v); err != nil {
 		return 0, err
 	}
 	contractapi.Log("incr", "by", n)

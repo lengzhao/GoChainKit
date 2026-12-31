@@ -16,7 +16,7 @@ require (
 	github.com/holiman/uint256 v1.3.2
 	github.com/lengzhao/binary v0.4.0
 	github.com/lengzhao/pluginkit v0.2.1
-	github.com/lengzhao/vm v0.4.0
+	github.com/lengzhao/vm v0.5.0
 	github.com/libp2p/go-libp2p v0.50.0
 	github.com/multiformats/go-multiaddr v0.16.1
 	go.etcd.io/bbolt v1.5.0

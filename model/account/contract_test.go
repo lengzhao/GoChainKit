@@ -37,29 +37,29 @@ import (
 )
 
 func Incr(n int64) (int64, error) {
-	v, _, err := contractapi.GetAs[int64](contractapi.DefaultObject(), "count")
+	v, _, err := contractapi.GetAs[int64](contractapi.OpenObject(""), "count")
 	if err != nil {
 		return 0, err
 	}
 	v += n
-	if err := contractapi.SetAs(contractapi.DefaultObject(), "count", v); err != nil {
+	if err := contractapi.SetAs(contractapi.OpenObject(""), "count", v); err != nil {
 		return 0, err
 	}
 	contractapi.Log("incr", "by", n, "sender", contractapi.Sender())
 	return v, nil
 }
 func Count() int64 {
-	v, _, _ := contractapi.GetAs[int64](contractapi.DefaultObject(), "count")
+	v, _, _ := contractapi.GetAs[int64](contractapi.OpenObject(""), "count")
 	return v
 }
 func Height() uint64 { return contractapi.BlockHeight() }
 func Fail(n int64) error {
-	contractapi.SetAs(contractapi.DefaultObject(), "count", n)
+	contractapi.SetAs(contractapi.OpenObject(""), "count", n)
 	contractapi.Log("fail")
 	return errors.New("boom")
 }
 func Burn() int64 {
-	contractapi.DefaultObject().Set("burn", []byte("x"))
+	contractapi.OpenObject("").Set("burn", []byte("x"))
 	s := int64(0)
 	for i := int64(0); i < 100000000; i++ {
 		s += i
@@ -67,13 +67,13 @@ func Burn() int64 {
 	return s
 }
 func Erase() {
-	contractapi.DefaultObject().Delete("count")
+	contractapi.OpenObject("").Delete("count")
 }
 
 // Nested writes, logs and calls a peer successfully, then ignores a failing
 // nested call. The vm fails the whole call tree, so nothing may survive.
 func Nested(peer string) int64 {
-	contractapi.SetAs(contractapi.DefaultObject(), "count", int64(100))
+	contractapi.SetAs(contractapi.OpenObject(""), "count", int64(100))
 	contractapi.Log("outer")
 	contractapi.CallAs[int64](peer, "Incr", int64(1))
 	contractapi.CallAs[int64](peer, "Fail", int64(7))
@@ -82,7 +82,7 @@ func Nested(peer string) int64 {
 
 // NestedOK is Nested without the failing call; it must commit both contracts.
 func NestedOK(peer string) int64 {
-	contractapi.SetAs(contractapi.DefaultObject(), "count", int64(100))
+	contractapi.SetAs(contractapi.OpenObject(""), "count", int64(100))
 	contractapi.Log("outer")
 	contractapi.CallAs[int64](peer, "Incr", int64(1))
 	return 1

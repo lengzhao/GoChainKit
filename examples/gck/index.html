@@ -30,6 +30,7 @@ label{font-weight:600;font-size:14px}
 .primary{background:var(--blue);color:white;border:none;padding:14px;width:100%;margin:6px 0 12px}
 .primary:hover{background:#0b4947}
 #home{grid-template-columns:42% 58%}
+#payShard{color:var(--ink);background:white}
 #home aside{min-width:0;background:#113c40;padding:34px}
 #balance{display:block;font:bold clamp(28px,4vw,45px) Georgia;overflow-wrap:anywhere;margin:14px 0}
 code{display:block;user-select:all;font-size:14px;margin:10px 0 18px}
@@ -88,7 +89,7 @@ nav a[aria-current]{color:var(--blue);border-color:currentColor}
 </div></div>
 <div id="home" hidden>
 <aside><div class="row"><span class="eyebrow">可用余额 · GCK</span><button id="refresh">刷新余额</button></div>
-<label>当前分片（余额、转账和合约）<input id="payShard" inputmode="numeric" value="1"></label><output id="balance">—</output><small>1 GCK = 10¹⁸ 最小单位</small><hr>
+<label>当前分片（余额、转账和合约）<select id="payShard"><option disabled>正在获取分片…</option></select></label><small id="shardNotice" role="status"></small><output id="balance">—</output><small>1 GCK = 10¹⁸ 最小单位</small><hr>
 我的收款地址<code id="address"></code><div class="row"><button id="copy">复制地址</button><a id="historyLink">地址记录</a></div>
 <hr><div class="row"><button id="lock">关闭钱包</button></div>
 <details><summary>链上信息</summary><output id="network"></output></details></aside>
@@ -146,7 +147,7 @@ nav a[aria-current]{color:var(--blue);border-color:currentColor}
 <li><strong>发布源码。</strong>选择上方示例，或在钱包「合约 → 发布源码」上传单个 Go 文件。保留当前分片 和默认 Gas，核对源码、网络和扣款上限，再用 SPC 确认。源码上链后公开，请勿包含密钥。</li>
 <li><strong>等待激活。</strong>成功回执会给出地址。回到列表刷新，等到结算高度（本地测试网默认发布后 30 个区块）。若被拒绝，打开详情检查状态码和源码。</li>
 <li><strong>只读调用。</strong>打开已激活合约，点击「调用 Count」查看当前值。只读调用不签名、不扣费，结果对应详情页的区块锚点。</li>
-<li><strong>写入并验证。</strong>点击「在钱包中调用」，选择 Incr，参数 n 填 1，授权上限留空。核对后用 SPC 确认，等回执成功，再点「查看最新状态」后调用 Count，数值应增加 1。</li>
+<li><strong>写入并验证。</strong>点击「在钱包中调用」，选择 Incr，参数 n 填 1，授权上限留空。核对后用 SPC 确认，等回执成功，钱包会自动刷新状态。切换到 Count 并读取，数值应增加 1。</li>
 </ol>
 <p><strong>已有编译包？</strong>选择「部署合约包」，上传 .pkg（最大 32 MiB，自动压缩后不超过 2 MiB）。成功后从回执进入调用。原包写入依赖部署账户及当前钱包服务最近 8 笔部署记录，不提供源码和只读入口。</p>
 <p>在 GoChainKit 仓库根目录可将 Go 源码编译为合约包。</p>

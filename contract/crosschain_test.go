@@ -46,9 +46,9 @@ func Pong(n int64) (int64, error) {
 	if !crosschain.IsCrossChain() {
 		return 0, errors.New("not a cross-chain call")
 	}
-	v, _, _ := contractapi.GetAs[int64](contractapi.DefaultObject(), "pong")
+	v, _, _ := contractapi.GetAs[int64](contractapi.OpenObject(""), "pong")
 	v += n
-	return v, contractapi.SetAs(contractapi.DefaultObject(), "pong", v)
+	return v, contractapi.SetAs(contractapi.OpenObject(""), "pong", v)
 }
 func Nested(peer string) (string, error) { return contractapi.CallAs[string](peer, "Origin") }
 `

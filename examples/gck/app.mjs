@@ -29,6 +29,10 @@ const show = (id,value) => $(id).textContent=value
 let token, pending, busy=false
 async function api(op,body={},{contractJSON,signal}={}){
   const res=await fetch('/'+op,{signal,method:'POST',headers:{'Content-Type':'application/json'},body:contractJSON===undefined?JSON.stringify({token,...body}):`{"token":${JSON.stringify(token)},"contract":${contractJSON}}`})
+  if(op==='faucet'&&res.status===429){
+    cooldown(Number(res.headers.get('Retry-After')))
+    await refresh().catch(()=>{})
+  }
   if(!res.ok) throw Error(await res.text())
   return res.json()
 }
@@ -49,13 +53,13 @@ function action(id,fn){
         'contract SPC disabled on this shard':'当前分片未开启此操作，请检查开发网配置和钱包操作白名单。',
         'unverified local raw deployment':'无法核实原包部署记录，请检查账户和部署回执。',
         'contract not found':'当前分片未找到该合约。',
-        'insufficient balance including fee':'余额不足，请预留手续费或先领取测试币。',
-        'rate limited: 10s global, 60s per address':'领取过于频繁，请稍后重试。同一地址需间隔 60 秒。'
+        'insufficient balance including fee':'余额不足，请预留手续费或先领取测试币。'
       }
       if(browser){
         $('status').classList.add('error')
       }
       show('status',
+        id==='fund'&&fundUntil>Date.now()?'领取冷却中，请查看余额和上笔交易回执。':
         ['AbortError','NotAllowedError'].includes(e.name)?'已取消或超时，未提交':
         e.name==='NotSupportedError'?'当前环境不支持设备支付，请使用支持 SPC 的浏览器。':errors[e.message.trim()]||e.message)
     }
@@ -65,6 +69,7 @@ function action(id,fn){
       $('confirm').disabled=$('cancel').disabled=!pending
       $('create').disabled=$('restore').disabled=!!token
       if(browser)stage()
+      updateFundButton()
     }
   }
 }
@@ -112,9 +117,24 @@ function submitted(a,shard=1){
   show('result',JSON.stringify(a,null,2))
   return '网关状态 '+a.status+'，请稍后查回执和余额'
 }
+let fundUntil=0, fundTimer
+function updateFundButton(){
+  clearTimeout(fundTimer)
+  const left=Math.ceil((fundUntil-Date.now())/1000)
+  $('fund').disabled=busy||left>0
+  show('fund',left>0?left+' 秒后可再次领取':'领取 10,000 GCK')
+  if(left>0)fundTimer=setTimeout(updateFundButton,1000)
+}
+function cooldown(seconds){
+  if(!browser||!Number.isFinite(seconds)||seconds<=0)return
+  fundUntil=Date.now()+seconds*1000
+  updateFundButton()
+}
 action('fund',async()=>{
   const shard=executionShard()
-  return submitted(await api('faucet',{shard}),shard)
+  const claim=await api('faucet',{shard})
+  cooldown(60)
+  return submitted(claim,shard)
 })
 action('receipt',()=>{
   const raw=$('receiptShard').value.trim()
@@ -142,12 +162,44 @@ function latestRequest(){
   }
 }
 const balances=latestRequest(), receipts=latestRequest()
-let currentShard='1'
+let currentShard='1', shardIDs=null, loadingShards=false
+function renderShards(){
+  const select=$('payShard')
+  const ids=shardIDs??[]
+  const options=ids.map(id=>new Option('分片 '+id+(id==='1'?'（根分片）':''),id))
+  if(!ids.includes(currentShard)){
+    const missing=new Option('分片 '+currentShard+(shardIDs?'（不可用）':'（获取中）'),currentShard)
+    missing.disabled=true
+    options.unshift(missing)
+  }
+  select.replaceChildren(...options)
+  select.value=currentShard
+}
+async function loadShards(){
+  if(loadingShards)return
+  loadingShards=true
+  try{
+    const res=await fetch('/shards',{cache:'no-store'})
+    if(!res.ok)throw Error()
+    const ids=await res.json()
+    if(!Array.isArray(ids)||!ids.every(id=>typeof id==='string'&&validShard(id)))throw Error()
+    if(!shardIDs||ids.join()!==shardIDs.join()){
+      const recovered=shardIDs&&!shardIDs.includes(currentShard)&&ids.includes(currentShard)
+      shardIDs=ids
+      renderShards()
+      if(recovered&&token)void refresh().catch(()=>show('balance','—'))
+    }
+    show('shardNotice',ids.length?'':'暂无可用分片，将自动重试。')
+  }catch{
+    show('shardNotice',shardIDs?'分片列表更新失败，暂时显示上次结果。':'无法获取分片，将自动重试。')
+  }finally{loadingShards=false}
+}
 function validShard(id){
   return /^[1-9]\d*$/.test(id)&&Number.isSafeInteger(Number(id))
 }
 function executionShard(){
   if(!validShard(currentShard))throw Error('请输入有效的正整数片号')
+  if(shardIDs&&!shardIDs.includes(currentShard))throw Error('当前分片不可用，请选择其他分片。')
   return Number(currentShard)
 }
 function suffix(id){return id==='1'?'':'?shard='+id}
@@ -175,8 +227,9 @@ function clearReceipt(){
 function selectShard(id,writeURL=false){
   const changed=currentShard!==id
   currentShard=id
-  $('payShard').value=id
+  if(!browser)$('payShard').value=id
   if(browser){
+    if(changed||$('payShard').value!==id)renderShards()
     navigation()
     if(writeURL&&validShard(id))history.replaceState(null,'',$('walletNav').hash)
   }
@@ -274,12 +327,12 @@ async function previewContract(){
     show('reviewTitle',name+' · 分片 '+input.Shard+' · 最多扣除 '+r.total.value+' GCK')
     $('reviewTitle').hidden=false
   }
-  pending={...b,draft,shard:input.Shard}
+  pending={...b,draft,shard:input.Shard,writeTarget:input.Op==='CALL'?input.Target:null}
   show('summary',b.review)
   return '请核对目标、全部参数及扣款上限。显示不完整请取消。'
 }
 action('confirm',async()=>{
-  const {id,payment:r,draft,shard=1}=pending
+  const {id,payment:r,draft,shard=1,writeTarget}=pending
   pending=null
   let response, sent=false
   try{
@@ -293,6 +346,9 @@ action('confirm',async()=>{
     sent=true
     const result=await api('submit',{id,credential})
     await response.complete('success').catch(()=>{})
+    if(writeTarget&&snapshot?.target===writeTarget&&snapshot.shard===shard){
+      snapshot.writeID=result.id
+    }
     return submitted(result,shard)
   }catch(e){
     if(response)await response.complete('fail').catch(()=>{})
@@ -407,6 +463,32 @@ function fields(){
     $('params').append(label)
   }
 }
+// Keep the selected method and arguments. Only the read anchor may change.
+const contractReads=latestRequest()
+async function latestContract(current,signal){
+  const info=await api('inspect',{contract:{Shard:current.shard,Target:current.target}},{signal})
+  if(signal.aborted||snapshot!==current)return
+  if(info.status!=='Active'||!info.at||info.hash!==current.hash){
+    throw Error('合约状态或接口已变化，请重新导入合约。')
+  }
+  current.at=info.at
+  show('contractState','已激活 · 状态已更新')
+  return info.at
+}
+async function refreshWrittenContract(id,shard,receipt){
+  const current=snapshot
+  if(!current||current.raw||current.shard!==shard||receipt.status!=='success')return
+  const target=receipt.contract?.replace(/^contract_/,'')
+  if(target?target!==current.target:current.writeID!==id)return
+  const signal=contractReads.begin()
+  show('answer','')
+  show('contractState','写入成功，正在更新状态…')
+  try{
+    await latestContract(current,signal)
+  }catch{
+    if(!signal.aborted&&snapshot===current)show('contractState','写入成功，状态刷新失败。下次读取将重试。')
+  }
+}
 async function loadContract(){
   const raw=rawID
   resetForm()
@@ -458,7 +540,12 @@ async function runMethod(){
     q.ABIHash=snapshot.hash
     q.Params=Array.from($('params').querySelectorAll('input'),(input,i)=>param(f.Inputs[i].Type,input.value))
     if(f.View){
-      const r=await api('view',{contract:{...q,At:snapshot.at}})
+      const current=snapshot, signal=contractReads.begin()
+      show('answer','')
+      const at=await latestContract(current,signal)
+      if(!at)return '合约状态已变化，请重新读取。'
+      const r=await api('view',{contract:{...q,At:at}},{signal})
+      if(signal.aborted||snapshot!==current||r.at!==at)throw Error('合约状态已变化，请重新读取。')
       show('answer',JSON.stringify(r.value,null,2)+'\n锚点 '+r.at)
       return '读取完成，未发起交易。'
     }
@@ -573,14 +660,20 @@ async function lookup(id,shard,auto=false){
       }
       const address=a.contract&&!r.systemContract?'\n合约地址\n'+a.contract:''
       show('result',(a.status==='success'?'执行成功':'执行状态 · '+a.status)+'\n手续费  '+coins(a.fee)+' GCK'+address)
-      if(token)await refresh().catch(()=>{if(!signal.aborted)show('balance','—')})
+      if(token)await Promise.all([
+        refresh().catch(()=>{if(!signal.aborted)show('balance','—')}),
+        refreshWrittenContract(id,shard,a)
+      ])
       return
     }
     show('result','等待链上确认，请稍后再查。')
   }
 }
 if(browser){
-  for(const t of tabs)$(t+'Tab').onclick=()=>panel(t)
+  for(const t of tabs)$(t+'Tab').onclick=()=>{
+    panel(t)
+    if(t==='fund'&&token)void refresh().catch(()=>show('network','余额暂不可用，请刷新'))
+  }
   $('tx').oninput=$('receiptShard').oninput=clearReceipt
   action('copy',async()=>{await navigator.clipboard.writeText($('address').textContent);return '已复制收款地址'})
 }
@@ -670,10 +763,15 @@ if(browser){
     chain.hidden=wallet
     $('wallet').hidden=!wallet
     document.title=wallet?'钱包 · GCK Explorer':'GCK Explorer · 本地测试网'
-    if(wallet)handoff()
+    if(wallet){refreshList();handoff()}
     else loadPage(path)
     window.scrollTo(0,0)
   }
+  function refreshList(){
+    if(!document.hidden&&!$('wallet').hidden)void loadShards()
+  }
+  document.addEventListener('visibilitychange',refreshList)
+  setInterval(refreshList,15000)
   window.addEventListener('hashchange',route)
   route()
 }
