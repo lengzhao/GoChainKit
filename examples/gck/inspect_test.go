@@ -54,6 +54,9 @@ func TestContractFormSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if info.(object)["source"] != string(src) {
+		t.Fatal("missing snapshot source")
+	}
 	methods := info.(object)["methods"].([]methodInfo)
 	if len(methods) != 2 || !methods[0].View || methods[1].Inputs[0].Name != "count" {
 		t.Fatal(methods)

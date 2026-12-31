@@ -66,8 +66,8 @@ function catalog(root,c,s){
   if(c.Partial)root.append(el('p','当前只覆盖 #'+c.Low+' 至 #'+c.Height+'。刷新可继续读取更早的记录，缺失回执或区块也会中断回查。'))
   for(const row of c.Rows??[]){
     const addr=hash(row.Address)
-    const item=el('article',el('small',row.Kind+' · '+row.State+(row.Due?' · 结算高度 #'+row.Due:'')+' · 发布高度 #'+row.Height),el('p',el('code','contract_'+addr)))
-    if(row.Package)item.append(wallet('package/'+s+'/'+addr+'/'+hash(row.ID),'用部署钱包调用'))
+    const item=el('article',el('small',row.Kind+' · '+row.State+(row.Due?' · 结算高度 #'+row.Due:'')+' · 发布高度 #'+row.Height),el('p',row.Package?el('code','contract_'+addr):link('#explorer/contracts?shard='+s+'&address='+addr,'contract_'+addr)))
+    if(row.Package)item.append(wallet('package/'+s+'/'+addr+'/'+hash(row.ID),'编译包无公开源码 · 用部署钱包调用'))
     else{
       item.append(link('#explorer/contracts?shard='+s+'&address='+addr,'查看源码与只读方法'))
       if(row.Callable)item.append(wallet('contract/'+s+'/'+addr,'在钱包中调用'))
@@ -97,7 +97,7 @@ function contracts(root,p){
   }
   if(p.Catalog)catalog(root,p.Catalog,s)
   if(!c)return
-  root.append(el('article',el('b','分片 '+s+' · '+c.status),'高度 '+p.Height+' · 发布 '+c.published+' · 窗口 '+c.window+' · 结算 '+c.due+' · 状态码 '+c.code,el('p','锚点 ',el('code',p.At)),'源码哈希 '+c.sourceHash),el('details',el('summary','查看合约原文'),el('article',el('pre',p.Source))))
+  root.append(el('article',el('b','分片 '+s+' · '+c.status),'高度 '+p.Height+' · 发布 '+c.published+' · 窗口 '+c.window+' · 结算 '+c.due+' · 状态码 '+c.code,el('p','锚点 ',el('code',p.At)),'源码哈希 '+c.sourceHash),Object.assign(el('details',el('summary','合约源码'),el('article',el('pre',p.Source))),{open:true}))
   if(!p.HasABI)return
   const path='/contracts?address='+hash(p.Address)+'&shard='+s+'&at='+hash(p.At)
   const abi=link('/explorer'+path+'&download=abi','下载 ABI')

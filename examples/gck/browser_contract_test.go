@@ -184,6 +184,7 @@ token="test"
 const id="ab".repeat(32), target="cd".repeat(32)
 const calls=[]
 globalThis.fetch=async(path,opts)=>{
+ if(path.startsWith("/explorer/"))return Response.json({Version:2,Kind:"contracts",Data:{Shard:"1",Catalog:{Rows:[]}}})
  if(path==="/balance")return Response.json({shard:1,balance:"1"})
  if(path==="/receipt")return Response.json({localDeploy:true,receipt:{status:"success",fee:"1",contract:"contract_"+target}})
  if(path==="/inspect"){
@@ -526,4 +527,28 @@ if($("answer").textContent)throw Error("stale answer")
 try{await runMethod()}catch{}
 if(reads===1&&$("contractState").textContent.includes("刷新失败"))document.title="PASS write refresh"
 `)
+}
+
+func TestChromePublicContractSource(t *testing.T) {
+	runChromeRoute(t, "PASS shared source", `
+const root=$("chain").shadowRoot
+const waitFor=async fn=>{for(let i=0;i<150;i++){if(fn())return;await new Promise(r=>setTimeout(r,10))}throw Error("timeout")}
+const address="1".padStart(64,"0")
+await waitFor(()=>root.querySelector('a[href$="address='+address+'"]'))
+root.querySelector('a[href$="address='+address+'"]').click()
+await waitFor(()=>root.querySelector("details[open] pre")?.textContent.includes("<img"))
+if(root.querySelector("pre img"))throw Error("unsafe source")
+location.hash="#wallet"
+await waitFor(()=>!$("wallet").hidden)
+token="test"
+$("entry").hidden=true
+$("home").hidden=false
+const realFetch=globalThis.fetch
+globalThis.fetch=async(path,opts)=>path==="/inspect"?Response.json({source:"package contract",status:"Active",methods:[]}):realFetch(path,opts)
+panel("contract")
+await waitFor(()=>$("library").querySelector("button")?.title===address)
+$("library").querySelector("button").click()
+await waitFor(()=>!$("loaded").hidden)
+if($("target").value===address&&$("sourceDetails").open&&$("contractSource").textContent==="package contract")document.title="PASS shared source"
+`, "/#explorer/contracts")
 }

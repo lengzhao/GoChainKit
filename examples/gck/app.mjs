@@ -99,7 +99,7 @@ for(const id of ['create','restore'])action(id,async()=>{
   $('entry').hidden=true
   $('home').hidden=false
   const balance=await refresh().catch(()=>null)
-  if(browser){renderLibrary();panel(balance==='0'?'fund':'send');setTimeout(handoff,0)}
+  if(browser){panel(balance==='0'?'fund':'send');setTimeout(handoff,0)}
   if(!globalThis.PaymentRequest)return unsupported
   return balance===null?'钱包已打开，余额暂不可用，请刷新余额。':'钱包已打开'
 })
@@ -247,6 +247,7 @@ function selectShard(id,writeURL=false){
     clearReceipt()
     $('target').value=''
     resetForm()
+    if(token&&!$('contractBox').hidden)void renderLibrary()
     if(token&&validShard(id))void refresh().catch(()=>show('network','余额暂不可用，请刷新'))
   }
   return cancelled
@@ -369,6 +370,7 @@ function select(ids,current){
 function panel(tab){
   select(tabs,tab)
   for(const id of tabs)$(id+'Box').hidden=id!==tab
+  if(tab==='contract')void renderLibrary()
   show('status','')
 }
 function stage(){
@@ -418,23 +420,46 @@ function mode(op){
   $('gas').value=op==='DEPLOY'?'15000000':'3000000'
   resetForm()
 }
-function renderLibrary(item){
-  const key='gck.contracts.'+$('address').textContent
-  let list=[]
+const catalogReads=latestRequest()
+async function renderLibrary(page=1){
+  const signal=catalogReads.begin(), shard=currentShard, list=$('library')
+  list.replaceChildren('正在读取链上合约…')
   try{
-    list=JSON.parse(localStorage.getItem(key)||'[]').filter(x=>x&&hex64.test(x.target)&&Number.isSafeInteger(x.shard)&&x.shard>0)
-  }catch{}
-  if(item){
-    list=[item,...list.filter(x=>x.target!==item.target||x.shard!==item.shard)].slice(0,20)
-    try{localStorage.setItem(key,JSON.stringify(list))}catch{}
-  }
-  $('library').replaceChildren()
-  for(const {target,shard,raw} of list){
-    const b=document.createElement('button')
-    b.textContent='分片 '+shard+'　'+target.slice(0,10)+'…'+target.slice(-8)+'　↗'
-    b.title=target
-    b.onclick=()=>{if(!busy&&!pending)openContract(shard,target,raw)}
-    $('library').append(b)
+    if(!validShard(shard))throw Error()
+    const res=await fetch('/explorer/contracts?shard='+shard+'&page='+page,{signal,cache:'no-store'})
+    const {Version,Kind,Data}=await res.json()
+    if(signal.aborted)return
+    if(!res.ok||Version!==2||Kind!=='contracts'||Data.Shard!==shard||!Data.Catalog)throw Error()
+    const c=Data.Catalog
+    list.replaceChildren()
+    for(const row of c.Rows??[]){
+      if(!hex64.test(row.Address)||(row.Package&&!hex64.test(row.ID)))continue
+      const b=document.createElement('button')
+      b.textContent=row.State+' · '+row.Address.slice(0,10)+'…'+row.Address.slice(-8)
+      b.title=row.Address
+      const hint=document.createElement('small')
+      hint.textContent=row.Package?'编译包 · 无公开源码 · 仅部署钱包可调用':'查看源码与接口 →'
+      b.append(hint)
+      b.onclick=()=>{
+        if(busy||pending||signal.aborted)return
+        mode('CALL')
+        rawID=row.Package?row.ID:''
+        $('target').value=row.Address
+        $('loadContract').click()
+      }
+      list.append(b)
+    }
+    if(c.Partial)list.append('当前仅显示部分记录，刷新可继续回查。')
+    else if(!c.Rows?.length)list.append('当前分片暂无合约。')
+    for(const [n,label] of [[c.Prev,'上一页'],[c.Next,'下一页']]){
+      if(!n)continue
+      const b=document.createElement('button')
+      b.textContent=label
+      b.onclick=()=>renderLibrary(n)
+      list.append(b)
+    }
+  }catch{
+    if(!signal.aborted)list.replaceChildren('链上列表暂不可用，可刷新重试或手动输入地址。')
   }
 }
 function openContract(shard,target,raw){
@@ -498,13 +523,14 @@ async function loadContract(){
   if(!hex64.test(target))throw Error('请检查合约地址')
   const info=await api('inspect',{contract:{Shard:shard,Target:target,RawDeployID:raw}})
   snapshot={...info,shard,target,raw}
-  renderLibrary({target,shard,raw})
+  show('contractSource',info.source||'该合约没有公开源码。')
+  $('sourceDetails').open=true
   $('contractLink').hidden=!!raw
   $('loaded').hidden=false
   $('contractLink').href='#explorer/contracts?shard='+shard+'&address='+target
   show('contractState',info.status==='Active'?'已激活':info.status)
   $('methods').hidden=!info.methods?.length
-  if(!info.methods?.length)return '已保存地址，当前没有可调用的方法。'
+  if(!info.methods?.length)return '已读取合约，当前没有可调用的方法。'
   $('method').replaceChildren(...info.methods.map(f=>new Option((f.View?'读取 · ':'写入 · ')+f.Name)))
   fields()
   return '接口已加载，请选择方法。'
@@ -655,7 +681,6 @@ async function lookup(id,shard,auto=false){
         $('receiptContract').hidden=false
         const raw=local?id.toLowerCase():''
         show('receiptContract',local?'调用已部署的合约':'打开合约')
-        renderLibrary({target,shard,raw})
         $('receiptContract').onclick=()=>openContract(shard,target,raw)
       }
       const address=a.contract&&!r.systemContract?'\n合约地址\n'+a.contract:''
@@ -674,6 +699,7 @@ if(browser){
     panel(t)
     if(t==='fund'&&token)void refresh().catch(()=>show('network','余额暂不可用，请刷新'))
   }
+  $('refreshLibrary').onclick=()=>renderLibrary()
   $('tx').oninput=$('receiptShard').oninput=clearReceipt
   action('copy',async()=>{await navigator.clipboard.writeText($('address').textContent);return '已复制收款地址'})
 }

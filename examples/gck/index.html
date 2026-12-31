@@ -44,7 +44,8 @@ details{margin:14px 0}summary{cursor:pointer;font-size:14px;font-weight:600}
 footer{text-align:center;margin:22px auto}#network{display:block;font:12px monospace;color:#d5e6e2}
 @media(max-width:740px){#entry,#home{grid-template-columns:1fr}aside{min-height:0;padding:25px}aside svg{width:46%;opacity:.65}aside small{display:block;max-width:65%}h1{font-size:26px;margin:8px 0}.panel,#home aside{padding:24px}nav{gap:10px;font-size:13px}.brand{font-size:18px}main{margin-top:20px}.tabs{margin-bottom:20px}}
 a{color:#006c78;font-weight:600;text-underline-offset:4px}
-#library{display:grid;gap:8px;margin:12px 0}
+#contractSource{max-height:22rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;background:#eff5ef;padding:12px;border-radius:10px}
+#library{display:grid;max-height:18rem;overflow:auto;gap:8px;margin:12px 0}
 #library button{text-align:left;overflow-wrap:anywhere;background:#eff5ef;border:0}
 #library small{display:block;font-weight:400}
 #contractBox .row>*{flex:1;min-width:95px}
@@ -102,8 +103,8 @@ nav a[aria-current]{color:var(--blue);border-color:currentColor}
 <button class="primary" id="prepare">下一步 · 核对转账</button></div></div>
 <div id="contractBox" hidden>
 <div id="workspace">
-<div class="row"><h2>我的合约</h2><a id="catalogNav" href="#explorer/contracts">链上列表与部署指南 ↗</a></div>
-<small>本机保存最近 20 个地址。选择地址可刷新链上状态。</small>
+<div class="row"><h2>链上合约</h2><a id="catalogNav" href="#explorer/contracts">链上列表与部署指南 ↗</a></div>
+<small>当前分片 · 所有账户</small> <button id="refreshLibrary">刷新列表</button>
 <div id="library"></div>
 <label>操作<select id="mode"><option value="CALL">导入与调用</option><option value="PUBLISH">发布源码</option><option value="DEPLOY">部署合约包</option></select></label>
 
@@ -112,6 +113,7 @@ nav a[aria-current]{color:var(--blue);border-color:currentColor}
 <button id="loadContract" class="primary">导入并读取 ABI</button>
 <div id="loaded" hidden>
 <div class="row"><span class="tag" id="contractState"></span><a id="contractLink">浏览器详情 ↗</a></div>
+<details id="sourceDetails" open><summary>合约源码</summary><pre id="contractSource"></pre></details>
 <div id="methods" hidden>
 <label>选择方法<select id="method"></select></label>
 <div id="params"></div>

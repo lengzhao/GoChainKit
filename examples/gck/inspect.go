@@ -72,5 +72,5 @@ func (s *server) inspect(ctx context.Context, op string, pub []byte, q *contract
 	if c.Meta.Status == "Active" && (json.Unmarshal(c.ABI, &abi) != nil || abi.Version != 3) {
 		return nil, errors.New("合约 ABI 无效")
 	}
-	return object{"at": c.At, "status": c.Meta.Status, "methods": abi.Functions, "hash": c.Meta.ABIHash, "write": enabled(q.Shard, "CALL")}, nil
+	return object{"source": string(c.Source), "at": c.At, "status": c.Meta.Status, "methods": abi.Functions, "hash": c.Meta.ABIHash, "write": enabled(q.Shard, "CALL")}, nil
 }
