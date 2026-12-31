@@ -21,13 +21,15 @@ type function struct {
 	Inputs []struct{ Name, Type string }
 }
 type contractPage struct {
-	Finality                                                 *gateway.Finality
-	IDs                                                      []string
-	Catalog                                                  *catalogPage
-	Index                                                    bool
-	Title, Address, Shard, At, Error, Source, Method, Result string
-	Height                                                   uint64
-	Contract                                                 *q.Source
+	Systems                                                           []nativeEntry
+	Native                                                            *nativeEntry
+	Finality                                                          *gateway.Finality
+	IDs                                                               []string
+	Catalog                                                           *catalogPage
+	Index                                                             bool
+	Title, Address, Shard, At, Error, Source, Method, Result, Display string
+	Height                                                            uint64
+	Contract                                                          *q.Source
 
 	ABI    json.RawMessage `json:"-"`
 	HasABI bool
@@ -50,7 +52,7 @@ func (app *explorer) contracts(w http.ResponseWriter, r *http.Request) {
 	p := contractPage{Title: "源码合约", Shard: id, Address: strings.ToLower(strings.TrimSpace(v.Get("address")))}
 	render := func(status int, msg string) {
 		p.Error = msg
-		if p.At != "" {
+		if p.At != "" && p.Native == nil {
 			p.Finality = rd.finality(r.Context(), id, p.Height, p.At)
 		}
 		if status == 200 && r.Method == "GET" {
@@ -64,6 +66,7 @@ func (app *explorer) contracts(w http.ResponseWriter, r *http.Request) {
 	v.Del("shard")
 	if r.Method == "GET" && !v.Has("address") && (len(v) == 0 || (len(v) == 1 && v.Has("page"))) {
 		p.Title, p.Index = "合约", true
+		p.Systems = rd.nativeForms(r.Context(), id)
 		n := 1
 		if v.Has("page") {
 			var err error
@@ -86,6 +89,36 @@ func (app *explorer) contracts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Method == "GET" && explicit && v.Has("address") && !v.Has("at") {
+		entries := nativeDirectory()
+		if v.Get("download") != "abi" {
+			entries = rd.nativeForms(r.Context(), id)
+		}
+		for _, entry := range entries {
+			if entry.Address == p.Address {
+				if v.Get("download") == "abi" {
+					w.Header().Set("Content-Disposition", "attachment; filename="+entry.Address+".json")
+					w.Header().Set("Content-Type", "application/json")
+					json.NewEncoder(w).Encode(entry.ABI)
+					return
+				}
+				p.Native = &entry
+				p.Title = "系统合约详情"
+				if v.Has("method") {
+					p.Method = v.Get("method")
+					var err error
+					p.At, p.Result, err = rd.nativeRead(r.Context(), entry, p.Method, v.Get("arg"))
+					p.Display = displayResult(entry, p.Method, p.Result)
+					if err != nil {
+						render(400, err.Error())
+						return
+					}
+				}
+				render(200, "")
+				return
+			}
+		}
+	}
 	at := v.Get("at")
 	if !explicit || !validHash(p.Address) || (at != "" && !validHash(at)) || (at == "" && (r.Method == "POST" || v.Has("download"))) {
 		render(400, "请检查分片、地址及区块锚点")

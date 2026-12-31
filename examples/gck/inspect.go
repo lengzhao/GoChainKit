@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/lengzhao/GoChainKit/model/system"
 	kit "github.com/lengzhao/GoChainKit/wallet/account"
 	gckgw "github.com/lengzhao/GoChainKit/wallet/account/gateway"
 )
@@ -13,7 +14,7 @@ import (
 type methodInfo struct {
 	Name   string
 	View   bool
-	Inputs []struct{ Name, Type string }
+	Inputs []struct{ Name, Type, Format string }
 }
 
 // Reads use the selected snapshot. A write preview always reloads the current
@@ -25,6 +26,21 @@ func (s *server) inspect(ctx context.Context, op string, pub []byte, q *contract
 	addr, err := kit.ParseAddress(q.Target)
 	if err != nil {
 		return nil, err
+	}
+	if system.IsSystemAddress(addr) {
+		if op != "inspect" || q.RawDeployID != "" {
+			return nil, errors.New("请在系统合约详情中查询")
+		}
+		abi := kit.NativeABI(addr)
+		hash := abi.Hash()
+		state := s.systemState(ctx, q.Shard, pub)
+		for i, f := range abi.Functions {
+			abi.Functions[i].Disabled = state.Reason(f)
+			if f.Quote == "GetCreateFee" && !state.Fee.IsZero() {
+				abi.Functions[i].Hint += " 当前建片费 " + state.Fee.Coins() + " GCK。"
+			}
+		}
+		return object{"status": "系统合约", "methods": abi.Functions, "hash": hash, "write": enabled(q.Shard, "CALL"), "native": true}, nil
 	}
 	if q.RawDeployID != "" {
 		if op != "inspect" || !enabled(q.Shard, "CALL") {

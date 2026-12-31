@@ -143,7 +143,7 @@ func checkSPCPolicy(t *testing.T, raw []byte, chain core.ID) {
 			if !strings.HasSuffix(legacy, "+spc-localhost-18725-gck18/v3") {
 				t.Fatal(legacy)
 			}
-		} else if version != legacy+"+spc-contract-localhost-18725-gck18-max-debit/v3/S1" {
+		} else if version != legacy+"+spc-contract-localhost-18725-gck18-max-debit/v4/S1" {
 			t.Fatal(version)
 		}
 		tx, err := e.DecodeTransaction(raw)

@@ -37,11 +37,8 @@ func TestCatalog(t *testing.T) {
 		if fork {
 			return block{ID: id(200), Height: 1}, nil
 		}
-		k := "合约包"
-		if h == 14 {
-			k = "Go 源码"
-		}
-		return block{ID: id(h), Height: uint64(h), Parent: id(h - 1), Txs: []tx{{ID: id(h), Kind: k, From: id(900)}, {ID: id(500)}}}, nil
+		k := "Go 源码"
+		return block{ID: id(h), Height: uint64(h), Parent: id(h - 1), Txs: []tx{{ID: id(h), Kind: k, From: id(900)}, {ID: id(500), Kind: "合约包"}}}, nil
 	}
 	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/1/contracts/"+id(114) {
@@ -49,6 +46,10 @@ func TestCatalog(t *testing.T) {
 				t.Error("anchor")
 			}
 			fmt.Fprintf(w, `{"at":"%s","contract":{"transaction":"%s","published":14,"address":"%s","status":"Active"}}`, id(14), id(14), id(114))
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/1/contracts/") {
+			http.NotFound(w, r)
 			return
 		}
 		var n int
@@ -84,7 +85,7 @@ func TestCatalog(t *testing.T) {
 	if err = view.ExecuteTemplate(&html, "contracts", contractPage{Shard: "1", Index: true, Catalog: &p}); err != nil {
 		t.Fatal(err)
 	}
-	for _, s := range []string{"#publish/example", "#deploy/package", "#contract/1/" + id(114), "#package/1/" + id(113) + "/" + id(13), "/contracts?page=2", "已激活"} {
+	for _, s := range []string{"#publish/example", "#contract/1/" + id(114), "/contracts?page=2", "已激活"} {
 		if !strings.Contains(html.String(), s) {
 			t.Error(s)
 		}

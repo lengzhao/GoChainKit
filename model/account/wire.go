@@ -181,6 +181,11 @@ func (t Transaction) describe() (*transaction, error) {
 		if err = v.Validate(); err != nil {
 			return nil, err
 		}
+		// SPC quotes exactly the signed principal, never a governance
+		// parameter or an arbitrary extra authorization.
+		if len(t.PublicKey) == 65 && t.Allowance != v.Principal() {
+			return nil, fmt.Errorf("SPC allowance must equal system principal")
+		}
 		p.native = &v
 		p.cost = v.DirectSpend()
 	default:

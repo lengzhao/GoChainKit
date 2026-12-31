@@ -20,15 +20,15 @@ func TestRegistrationNotice(t *testing.T) {
 	st := lockStore{registryKey(2): raw, topologyKey: encodeTopology(map[uint64]uint64{2: 180})}
 	g := scopedStore{getFunc: func(_ context.Context, key string) ([]byte, bool, error) { v, ok := st[key]; return v, ok, nil }, fee: func(context.Context) (asset.Amount, error) { return asset.Units(1), nil }}
 	m.PublicitySlots = 23
-	if err := e.checkCreate(ctx, g, asset.Units(1), &CreateShard{Parent: 2, Activation: 360}, &shard.Block{Slot: 124, Layout: &shard.Layout{Shard: 1, Delay: 60}}); err == nil {
+	if err := e.checkCreate(ctx, g, asset.Units(1), &CreateShard{Parent: 2}, &shard.Block{Slot: 124, Layout: &shard.Layout{Shard: 1, Delay: 60}}); err == nil {
 		t.Fatal("accepted P=23")
 	}
 	m.PublicitySlots = 24
-	for _, tc := range []struct{ r, q, want uint64 }{{123, 360, 0}, {124, 360, 360}, {124, 179, 0}, {124, 0, 360}, {150, 240, 360}} {
-		c := CreateShard{Parent: 2, Activation: tc.q}
+	for _, tc := range []struct{ r, want uint64 }{{123, 0}, {124, 360}, {150, 360}, {300, 384}} {
+		c := CreateShard{Parent: 2}
 		err := e.checkCreate(ctx, g, asset.Units(1), &c, &shard.Block{Slot: tc.r, Layout: &shard.Layout{Shard: 1, Delay: 60}})
-		if (err != nil) != (tc.want == 0) || err == nil && c.Activation != tc.want {
-			t.Fatalf("%+v: G=%d err=%v", tc, c.Activation, err)
+		if (err != nil) != (tc.want == 0) || err == nil && c.activation != tc.want {
+			t.Fatalf("%+v: G=%d err=%v", tc, c.activation, err)
 		}
 	}
 }

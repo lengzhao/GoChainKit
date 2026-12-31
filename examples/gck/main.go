@@ -182,6 +182,22 @@ func (s *server) call(ctx context.Context, op string, q request) (any, error) {
 		q.Shard = 1
 	}
 	switch op {
+	case "bond":
+		if q.Contract == nil || q.Contract.Shard == 0 {
+			return nil, errors.New("请选择目标分片")
+		}
+		amount, err := s.bond(ctx, q.Contract.Shard)
+		if err != nil {
+			return nil, err
+		}
+		return object{"value": amount.Coins()}, nil
+	case "estimate":
+		if q.Contract == nil || q.Contract.Op != "PUBLISH" || !enabled(q.Contract.Shard, "PUBLISH") {
+			return nil, errors.New("请选择已启用源码发布的分片")
+		}
+		return s.estimatePublish(ctx, pub, *q.Contract)
+	case "electionOptions":
+		return s.electionOptions(ctx, pub, q.Contract)
 	case "inspect", "view":
 		return s.inspect(ctx, op, pub, q.Contract)
 	case "faucet":
@@ -301,7 +317,7 @@ func (s *server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := defaultBodyBytes
-	if r.URL.Path == "/prepare" {
+	if r.URL.Path == "/prepare" || r.URL.Path == "/estimate" {
 		limit = prepareBodyBytes
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, int64(limit)))

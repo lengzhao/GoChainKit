@@ -277,6 +277,13 @@ func TestNativePublishPreparation(t *testing.T) {
 			s := newServer()
 			s.gw.BaseURL = h.URL
 			input := contractInput{Shard: 1, Op: "PUBLISH", Gas: tc.gas, Source: "package contract"}
+			if tc.name == "valid" {
+				result, e := s.estimatePublish(t.Context(), pub, input)
+				if e != nil || result.(object)["fee"] == "0" || len(s.requests) != 0 {
+					t.Fatal(result, e)
+				}
+				input.Gas = result.(object)["gas"].(uint64)
+			}
 			out, err := s.contract(t.Context(), metadata{ID: a.ID}, pub, input)
 			if tc.name != "valid" {
 				if err == nil || len(s.requests) != 0 {

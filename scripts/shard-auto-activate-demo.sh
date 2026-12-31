@@ -21,8 +21,7 @@
 #      replicas agree on new finalized blocks of every shard
 #      (shardnet-convergence.py) and report the same topology.
 # Report: $DIR/reports/auto-activate.json. Environment: DEMO_DIR,
-# SHARDS (1), PARENT (1), VALIDATORS (3), PUBLICITY (15 slots), EXTRA (20
-# slots), DELAY_SECONDS (4),
+# SHARDS (1), PARENT (1), VALIDATORS (3), PUBLICITY (35 slots), DELAY_SECONDS (4),
 # OFFLINE (s1-v03 with 4+ validators), SECOND (1), P2P_PORT/API_PORT, FOLLOW_P2P/FOLLOW_API,
 # EXPAND_PORT, GATEWAY_LISTEN; KEEP=1 leaves the network running.
 set -euo pipefail
@@ -33,8 +32,7 @@ DIR=${DEMO_DIR:-$(mktemp -d)/auto-activate}
 BIN="$DIR/bin"
 NETDIR="$DIR/net"
 VALIDATORS=${VALIDATORS:-3}
-PUBLICITY=${PUBLICITY:-15}
-EXTRA=${EXTRA:-20}
+PUBLICITY=${PUBLICITY:-35}
 DELAY_SECONDS=${DELAY_SECONDS:-4}
 if [ "$VALIDATORS" -ge 4 ]; then OFFLINE=${OFFLINE-s1-v03}; else OFFLINE=${OFFLINE-}; fi
 SECOND=${SECOND:-1}
@@ -162,11 +160,7 @@ sample_topology >"$R/topology-samples.jsonl" &
 sampler=$!
 
 echo; echo "== 1. root registers shard $CHILD; nodes adopt it from finalized root blocks only"
-if out=$("$SHARD" create --network "$NETDIR/network.json" --wait 0 --parent "$PARENT" --right --account 1 --activation "$(( $(height "$API") + 2 ))" 2>&1); then
-	die "activation inside the publicity period accepted: $out"
-fi
-grep -q 422 <<<"$out" || die "early activation: $out"
-"$SHARD" create --network "$NETDIR/network.json" --parent "$PARENT" --right --account 1 --extra-slots "$EXTRA" | tee "$R/create.txt"
+"$SHARD" create --network "$NETDIR/network.json" --parent "$PARENT" --right --account 1 | tee "$R/create.txt"
 ACT=$(sed -n 's/.*activation slot \([0-9]*\).*/\1/p' "$R/create.txt" | head -1)
 [ -n "$ACT" ] || die "no activation slot"
 REG=$(json_of "$API/v1/shards/registry")
@@ -194,13 +188,13 @@ for line in open(path):
 print(f"samples: {pending} registered-but-not-final (not adopted, horizon below activation), {adopted} adopted (root final >= {rslot})")
 PY
 cat "$R/finality-check.txt"
-pass "shard $CHILD (right child of $PARENT; IDs {$(seq 1 "$SHARDS" | paste -sd, -),$CHILD}) registered at root slot $RSLOT for slot $ACT; early activation rejected (422); every root node adopted it only from a finalized root block: $(cat "$R/finality-check.txt")"
+pass "shard $CHILD (right child of $PARENT; IDs {$(seq 1 "$SHARDS" | paste -sd, -),$CHILD}) registered at root slot $RSLOT for slot $ACT; every root node adopted it only from a finalized root block: $(cat "$R/finality-check.txt")"
 
 if [ -n "$OFFLINE" ]; then
 	echo; echo "== 2. $OFFLINE goes offline before slot $ACT"
 	"$NET" stop "$OFFLINE"
 	NOW=$(height "$API")
-	[ "$NOW" -lt "$ACT" ] || die "stopped after the activation slot ($NOW >= $ACT): raise EXTRA"
+	[ "$NOW" -lt "$ACT" ] || die "stopped after the activation slot ($NOW >= $ACT): raise PUBLICITY"
 	pass "$OFFLINE stopped at root height $NOW < $ACT"
 else
 	NOW=$(height "$API")
@@ -266,10 +260,10 @@ fi
 
 if [ "$SECOND" = 1 ]; then
 	echo; echo "== 6. shard $CHILD registers its right child $GRANDCHILD"
-	"$SHARD" create --network "$NETDIR/network.json" --parent "$CHILD" --right --account 1 --extra-slots "$EXTRA" | tee "$R/create2.txt"
+	"$SHARD" create --network "$NETDIR/network.json" --parent "$CHILD" --right --account 1 | tee "$R/create2.txt"
 	ACT2=$(sed -n 's/.*activation slot \([0-9]*\).*/\1/p' "$R/create2.txt" | head -1)
 	"$SHARD" expand --network "$NETDIR/network.json" | tee "$R/expand2.txt"
-	wait_height "$API" $((ACT2 + 2 * (DELAY_SECONDS / 2) + 4)) $(( PUBLICITY * 3 + EXTRA * 3 + 120 ))
+	wait_height "$API" $((ACT2 + 2 * (DELAY_SECONDS / 2) + 4)) $(( PUBLICITY * 3 + 120 ))
 	wait_height "$(wait_served "$API" "$GRANDCHILD" 60)" 3 90
 	for m in $ORIGINAL; do
 		u=$(wait_served "$(root_of "$m")" "$GRANDCHILD" 60)

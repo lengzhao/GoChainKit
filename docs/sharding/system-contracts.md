@@ -11,7 +11,7 @@
 | 01 | [ShardManager](../../model/system/management.go)，根片 | CreateShard 校验费用、公示期、父片、编号和容量，写入登记 | GetShard、ListShards、GetCreateFee |
 | 02 | [Election](../../model/system/vault.go)，各片按配置启用 | Register、Delegate、Unbond、Redeem、Resign | GetElection、GetTopN，限启用选举的链 |
 | 03 | [Treasury](../../model/system/native_treasury.go)，各片 | 区块执行自动计入手续费、建片销毁额和出块奖励。 | GetSupply |
-| 04 | [Governance](../../model/system/native_governance.go)，根片 | SetCreateFee 调整平台最低建片费 | GetParameters |
+| 04 | [Governance](../../model/system/native_governance.go)，根片 | SetCreateFee 调整平台建片费 | GetParameters |
 | 05 | [CrossShard](../../model/system/cross_shard.go)，各片 | Transfer 扣款并发出消息，Receive 只接受验证后的跨片输入 | 按 MessageID 查询到账结果 |
 | 06 | [Asset](../../model/system/asset.go) | Transfer 从直接调用者转出，Collect 仅供受权合约收款 | BalanceOf |
 | 07 | [ContractManager](../../model/account/contract.go) | Deploy 部署不可升级的 VM 代码 | 无 |
@@ -117,7 +117,7 @@ return tx.Sign(ctx, signer, rootChainID)
 ## 治理与查询
 
 - 创世清单可显式配置 `management.governor`，值为 32 字节账户地址的十六进制文本。省略或全零时关闭参数写入。此地址只获准在根片设置正数建片费，无权直接发币、指定出块人或替换 Go 代码。
-- 初始最低费用来自 `management.createFee`。SetCreateFee 仅从治理账户扣除交易费，参数金额不会被扣除。后续交易按执行顺序读取新值，历史状态仍保留原值。新费用超过清单默认值时，建片命令要求显式指定销毁额。
+- 初始费用来自 `management.createFee`。SetCreateFee 仅从治理账户扣除交易费，参数金额不会被扣除。后续交易按执行顺序读取新值，历史状态仍保留原值。建片命令和钱包自动读取费用，执行时必须与签名报价相等，任何变化都需重新签名。
 - 原生实现随节点二进制发布。升级需要节点采用一致的协议版本。当前没有链上替换 Go 代码的入口，也没有赋予治理账户任意修改平台参数的权限。
 - [只读 HTTP 接口](../../api/http/account/routes.go)采用 `GET /v1/system/{contract}/{method}`，contract 填 64 位十六进制地址。GetShard 必须附带 `?id=5`。可用 `at` 指定区块，返回 at 和 result。ListShards 包括创世和动态登记的分片，按 ID 排序。每项含 ID、Parent 和 Activation。动态登记的完整成员和交易信息仍可从 `GET /v1/shards/registry` 获取。
 - [验证用例](../../model/account/native_test.go)覆盖签名往返、预留地址与方法匹配、治理授权、历史查询、建片费用和动态注册。[实时前 2N 名与届中锁定](validator-election.md#实时排名与候补)和跨片 Send 返回 MessageID 的执行顺序见[正常路径](2026-12-19-normal-path.md)。

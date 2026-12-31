@@ -34,6 +34,10 @@ func TestExplorerShardIsolation(t *testing.T) {
 		}
 		for _, n := range []uint64{1, 2} {
 			base := fmt.Sprintf("/v1/shards/%d/", n)
+			if r.URL.Path == base+"system/"+nativeDirectory()[1].Address+"/GetTopN" || n == 1 && r.URL.Path == base+"system/"+nativeDirectory()[3].Address+"/GetParameters" {
+				http.NotFound(w, r)
+				return
+			}
 			if n == 2 && r.URL.Path == base+"fees" && r.URL.Query().Get("at") == id {
 				w.Header().Set("X-Shard", "2")
 				fmt.Fprintf(w, `{"shard":2,"at":"%s","height":"2","dynamic":true,"baseGasPrice":"111"}`, id)

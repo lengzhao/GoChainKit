@@ -70,17 +70,19 @@ ES256 DER 签名覆盖 authenticatorData 与 SHA-256(clientDataJSON) 的拼接�
 
 仅在隔离新创世的目标 `shards[]` 项设置 `spcContracts: true`。要求已配置合约 runtime，
 源码发布还须启用 sourceWindow。模型插件同名开关对应 `account.Config.SPCContracts`。
-合约 SPC 统一使用 `+spc-contract-localhost-18725-gck18-max-debit/v3/S<片号>`。
+合约 SPC 统一使用 `+spc-contract-localhost-18725-gck18-max-debit/v4/S<片号>`。
 不能在已有网络上直接切换。合约 SPC 不改变转账展示，也不自动启用子片转账。
 
 挑战沿用上面的三项编码，域为 `gochainkit/account/spc/contract/v1`，绑定执行片创世。
-节点从交易重算 `GCK S<片号> Max debit`、GCK 金额及以下 v3 收款方字段。
+节点从交易重算 `GCK S<片号> Max debit`、GCK 金额及以下 v4 收款方字段。
 
 | 操作 | PayeeName |
 | --- | --- |
-| CALL | `方法名@完整合约地址`，仅允许非保留地址 |
+| CALL | `方法名@完整合约地址`，普通合约与已注册的系统合约共用此格式 |
 | PUBLISH | `Publish`、一个 ASCII 空格和 SHA-256(Args) |
 | DEPLOY | `Deploy`、一个 ASCII 空格和 SHA-256(Args) |
+
+系统合约与源码合约的 CALL 使用相同的挑战、显示和验签规则。系统调用通过注册表编码，授权额必须等于方法本金。治理费率参数不计为本金。内部方法不能直接签署。候选人注册仍需成员密钥单独签署证明。
 
 地址和摘要均为 64 位小写十六进制。发布和部署的 Allowance 必须为零。
 MaxFee 必须为正。整棵调用树只有根合约能 Collect，累计不超过 Allowance；

@@ -38,7 +38,7 @@ func dynamicNode(t *testing.T, x *elections, anchor, authorization core.ID, dela
 		l := &shard.Layout{Platform: [32]byte{1}, Shard: uint64(i + 1), Delay: delay, PairMessages: 8, Chains: table}
 		var allocations []assetcap.Allocation
 		if i == 0 {
-			n.management = &system.Management{BatchBFTHandoff: true, CheckpointSlots: timing.CheckpointSlots, CreateFee: assetcap.Units(1), PublicitySlots: 24, Members: 21, PairMessages: 8, MaxInbound: 4000, MaxShards: 100, Initial: map[uint64]uint64{1: 0}}
+			n.management = &system.Management{BatchBFTHandoff: true, CheckpointSlots: timing.CheckpointSlots, CreateFee: assetcap.Units(1), PublicitySlots: 180 - 23, Members: 21, PairMessages: 8, MaxInbound: 4000, MaxShards: 100, Initial: map[uint64]uint64{1: 0}}
 			for _, k := range x.rosters[1].keys {
 				allocations = append(allocations, assetcap.Allocation{Address: asset.AddressOf(k[32:]), Amount: assetcap.Units(1000000)})
 			}
@@ -90,7 +90,7 @@ func rootThrough167(t *testing.T, n *fullShard, x *elections) core.ID {
 		case 1:
 			id = n.add(id, false, root.register(1)...)
 		case 23:
-			raw := account.Transaction{MaxFee: assetcap.Units(8), Shard: account.ShardID(1), Nonce: 1, Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: 2, Activation: 180, Burn: assetcap.Units(1)})}
+			raw := account.Transaction{MaxFee: assetcap.Units(8), Shard: account.ShardID(1), Nonce: 1, Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: 2, Burn: assetcap.Units(1)})}
 			v, _ := raw.Native()
 			raw.Allowance = v.Principal()
 			binding := n.protocols[0].ExecutionModel().(*account.Engine).Chain()

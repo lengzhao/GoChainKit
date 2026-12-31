@@ -13,6 +13,12 @@ func ReviewSPCContract(tx account.Transaction, c *Contract) (string, error) {
 	if e != nil {
 		return "", e
 	}
+	if v, ok := tx.Native(); ok {
+		if c != nil {
+			return "", walletkit.ErrUnauthorized
+		}
+		return reviewSystem(tx, v, header)
+	}
 	if tx.IsDeploy() {
 		if len(tx.Args) == 0 || c != nil || !tx.Allowance.IsZero() {
 			return "", walletkit.ErrUnauthorized

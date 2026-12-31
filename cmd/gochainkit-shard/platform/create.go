@@ -29,7 +29,6 @@ import (
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/account"
 	"github.com/lengzhao/GoChainKit/model/system"
-	"github.com/lengzhao/GoChainKit/protocol/composed"
 	"github.com/lengzhao/GoChainKit/shard"
 )
 
@@ -54,26 +53,6 @@ func loadLayout(path string) (*workspace.Layout, *shard.Manifest, error) {
 	return &l, mf, nil
 }
 
-// rootHead returns the root head height from a member API.
-func rootHead(ctx context.Context, c nodeapi.Client, api string) (uint64, error) {
-	var head struct {
-		Data string `json:"data"`
-	}
-	if e := c.Get(ctx, api+"/v1/chain/head", &head); e != nil {
-		return 0, e
-	}
-	raw, e := base64.StdEncoding.DecodeString(head.Data)
-	if e != nil {
-		return 0, e
-	}
-	var b composed.Envelope
-	if e = wirecodec.Unmarshal(raw, &b); e != nil {
-		return 0, e
-	}
-	return b.Header.Height, nil
-}
-
-// postTx submits a signed account transaction to api and returns its ID.
 func postTx(ctx context.Context, c nodeapi.Client, api string, raw account.Transaction) (string, error) {
 	data, e := wirecodec.Marshal(raw)
 	if e != nil {
@@ -124,10 +103,7 @@ func runCreate(ctx context.Context, args []string) error {
 	network := f.String("network", "data/shardnet/network.json", "network.json from init")
 	parent := f.Uint64("parent", 1, "initial or approved parent shard")
 	right := f.Bool("right", false, "create the right child 2·parent+1 (default left 2·parent)")
-	extra := f.Uint64("extra-slots", 0, "activation slots beyond the minimum notice")
-	activation := f.Uint64("activation", 0, "earliest activation slot (default: calculated by the root at execution)")
-	var amount, fee amountcli.Flag
-	f.Var(&amount, "amount", "amount to burn in smallest units or with the \"coin\" suffix (default: the platform create fee)")
+	var fee amountcli.Flag
 	f.Var(&fee, "fee", "transaction fee in smallest units or with the \"coin\" suffix")
 	faucetIndex := f.Int("account", -1, "root faucet account index (default: the last one)")
 	wait := f.Duration("wait", time.Minute, "wait for the root receipt (0: do not wait)")
@@ -157,32 +133,14 @@ func runCreate(ctx context.Context, args []string) error {
 	}
 	c := nodeapi.Client{HTTP: &http.Client{Timeout: 5 * time.Second}}
 	api := root.Nodes[0].API
-	req.Activation = *activation
-	if req.Activation == 0 && *extra != 0 {
-		h, err := rootHead(ctx, c, api)
-		if err != nil {
-			return err
-		}
-		req.Activation = h + 1 + mf.Management.PublicitySlots + *extra
-		if req.Activation <= h || req.Activation <= *extra {
-			return fmt.Errorf("activation overflow")
-		}
+	var current struct{ Result assetcap.Amount }
+	if e = c.Get(ctx, fmt.Sprintf("%s/v1/system/%x/GetCreateFee", api, system.ShardManager.Address()), &current); e != nil {
+		return e
 	}
-	if amount.IsZero() {
-		amount.Amount = mf.Management.CreateFee
-		if mf.Management.Governor != (shard.HexAddress{}) {
-			var current struct {
-				Result assetcap.Amount `json:"result"`
-			}
-			if e = c.Get(ctx, fmt.Sprintf("%s/v1/system/%x/GetCreateFee", api, system.ShardManager.Address()), &current); e != nil {
-				return e
-			}
-			if current.Result.IsZero() || amount.Amount.Less(current.Result) {
-				return fmt.Errorf("current creation fee is %s, specify --amount explicitly", current.Result)
-			}
-			amount.Amount = current.Result
-		}
+	if current.Result.IsZero() {
+		return fmt.Errorf("invalid creation fee")
 	}
+	fmt.Printf("Creation fee: %s GCK\n", current.Result.Coins())
 	idx := *faucetIndex
 	if idx < 0 {
 		idx = len(signer.Faucet.Accounts) - 1
@@ -211,7 +169,7 @@ func runCreate(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	call, e := system.ShardManager.Call("CreateShard", system.CreatePayload{ID: id, Activation: req.Activation, Burn: amount.Amount})
+	call, e := system.ShardManager.Call("CreateShard", system.CreatePayload{ID: id, Burn: current.Result})
 	if e != nil {
 		return e
 	}
@@ -247,7 +205,7 @@ func runCreate(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	tx.Allowance = amount.Amount
+	tx.Allowance = current.Result
 	if e = tx.Sign(ctx, gcked.Key(key), chain); e != nil {
 		return e
 	}
@@ -255,7 +213,7 @@ func runCreate(ctx context.Context, args []string) error {
 	if e != nil {
 		return e
 	}
-	fmt.Printf("shard %d: requested child of %d, requested earliest slot %d (0 = automatic), tx %s\n", id, *parent, req.Activation, txID)
+	fmt.Printf("shard %d: requested child of %d, tx %s\n", id, *parent, txID)
 	if *wait == 0 {
 		return nil
 	}

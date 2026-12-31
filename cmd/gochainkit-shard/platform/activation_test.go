@@ -135,7 +135,7 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 	// Shard 6 (left child of 3) registered by the root block of slot 10.
 	snap, _ := topo.Snapshot(100)
 	before := snapshot(f.state)
-	if id, e := f.create(10, 3, false, 150); e != nil || id != 6 {
+	if id, e := f.create(10, 3, false); e != nil || id != 6 {
 		t.Fatalf("create 6: %d %v", id, e)
 	}
 	// Not final yet: the finalized state (slot 9) has no registration.
@@ -148,7 +148,7 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 	if unchanged, e := topo.Snapshot(109); e != nil || unchanged != snap {
 		t.Fatal("snapshot replaced without topology change")
 	}
-	beyond(t, topo, 150)
+	beyond(t, topo, 110+f.mf.Delay())
 	// Final: adopted, with the genesis the offline derivation computes.
 	regs := registrations(t, f.state)
 	added, e := topo.Advance(ctx, regs, 10)
@@ -166,7 +166,7 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	if !reflect.DeepEqual(table, layouts[6].Chains) || table[6].Activation != 150 {
+	if !reflect.DeepEqual(table, layouts[6].Chains) || table[6].Activation != 110+f.mf.Delay() {
 		t.Fatalf("adopted table %v, want %v", table, layouts[6].Chains)
 	}
 	beyond(t, topo, 111)
@@ -184,7 +184,7 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 	}
 
 	// Sparse IDs: 13 (right child of 6) once 6 is active.
-	if id, e := f.create(160, 6, true, 300); e != nil || id != 13 {
+	if id, e := f.create(160, 6, true); e != nil || id != 13 {
 		t.Fatalf("create 13: %d %v", id, e)
 	}
 	regs = registrations(t, f.state)
@@ -235,18 +235,18 @@ func TestTopologyAdoptsFinalizedRegistrations(t *testing.T) {
 func TestTopologyPendingConfiguredShards(t *testing.T) {
 	f := newGrowFixture(t, false)
 	ctx := context.Background()
-	if _, e := f.create(10, 3, false, 150); e != nil {
+	if _, e := f.create(10, 3, false); e != nil {
 		t.Fatal(e)
 	}
 	grown := f.adopt()
 	topo := newTopology(t, grown, filepath.Join(t.TempDir(), "topology.json"))
-	if _, e := topo.Advance(ctx, nil, 40); e != nil || topo.Horizon() != 140 {
+	if _, e := topo.Advance(ctx, nil, 9); e != nil || topo.Horizon() != 109 {
 		t.Fatalf("pending shard 6: horizon %d, %v", topo.Horizon(), e)
 	}
 	if _, e := topo.Advance(ctx, nil, 60); e == nil || !strings.Contains(e.Error(), "not registered") {
 		t.Fatalf("unregistered shard 6 past its activation: %v", e)
 	}
-	beyond(t, topo, 141)
+	beyond(t, topo, 110)
 	if _, e := topo.Advance(ctx, registrations(t, f.state), 60); e != nil || topo.Horizon() != 160 {
 		t.Fatalf("confirmed: horizon %d, %v", topo.Horizon(), e)
 	}
@@ -323,7 +323,7 @@ func TestDynamicTopologyConsumers(t *testing.T) {
 	if _, e := v.Genesis(6); e == nil {
 		t.Fatal("verifier knows shard 6 before its registration")
 	}
-	if _, e := f.create(10, 3, false, 150); e != nil {
+	if _, e := f.create(10, 3, false); e != nil {
 		t.Fatal(e)
 	}
 	regs := registrations(t, f.state)
@@ -371,18 +371,18 @@ func TestDynamicTopologyConsumers(t *testing.T) {
 	if e != nil || g.Height != 0 || g.Shard != 6 {
 		t.Fatalf("verifier genesis of 6: %+v %v", g, e)
 	}
-	if got := svc.Sync().Neighbors(); len(got) != 2 || got[1] != (neighbor.Peer{Shard: 6, Activation: 150}) {
+	if got := svc.Sync().Neighbors(); len(got) != 2 || got[1] != (neighbor.Peer{Shard: 6, Activation: regs[0].Activation}) {
 		t.Fatalf("sync neighbors %v", got)
 	}
-	// The protocol's table now has the edge 3→6 from slot 150.
-	l, e := shardcap.At(l3, topo, 150)
+	// The protocol's table now has the edge 3→6 from the computed activation slot.
+	l, e := shardcap.At(l3, topo, regs[0].Activation)
 	if e != nil {
 		t.Fatal(e)
 	}
-	if edge := l.Edge(150, shardcap.Left); edge.State != shardcap.Early || edge.Neighbor != 6 {
+	if edge := l.Edge(regs[0].Activation, shardcap.Left); edge.State != shardcap.Early || edge.Neighbor != 6 {
 		t.Fatalf("edge at activation %+v", edge)
 	}
-	if edge := l.Edge(149, shardcap.Left); edge.State != shardcap.Absent {
+	if edge := l.Edge(regs[0].Activation-1, shardcap.Left); edge.State != shardcap.Absent {
 		t.Fatalf("edge before activation %+v", edge)
 	}
 	// Shard 6's references are unavailable (wait), never invalid, until its
@@ -396,7 +396,7 @@ func TestDynamicTopologyConsumers(t *testing.T) {
 // shard type-checks and uses the node's own keystore and the lent topology.
 func TestNestedGraphAssembles(t *testing.T) {
 	f := newGrowFixture(t, false)
-	if _, e := f.create(10, 3, false, 150); e != nil {
+	if _, e := f.create(10, 3, false); e != nil {
 		t.Fatal(e)
 	}
 	dir := t.TempDir()
@@ -427,7 +427,7 @@ func TestNestedGraphAssembles(t *testing.T) {
 // reports the shard adopted and served, never for one only registered.
 func TestGatewayRoutesAdoptedShards(t *testing.T) {
 	f := newGrowFixture(t, false)
-	if _, e := f.create(10, 3, false, 150); e != nil {
+	if _, e := f.create(10, 3, false); e != nil {
 		t.Fatal(e)
 	}
 	regs := registrations(t, f.state)
@@ -454,7 +454,7 @@ func TestGatewayRoutesAdoptedShards(t *testing.T) {
 			v := shard.TopologyView{Platform: shard.PlatformHex(f.mf), Shards: []shard.TopologyShard{{ID: 1, Initial: true}}}
 			if served != "" && runtime != "missing" {
 				slot := uint64(10)
-				v.Shards = append(v.Shards, shard.TopologyShard{ID: 6, Activation: 150, ParentBlock: regs[0].ParentBlock, Registered: &slot, API: served, Runtime: runtime})
+				v.Shards = append(v.Shards, shard.TopologyShard{ID: 6, Activation: regs[0].Activation, ParentBlock: regs[0].ParentBlock, Registered: &slot, API: served, Runtime: runtime})
 			}
 			_ = json.NewEncoder(w).Encode(v)
 		default:
@@ -533,7 +533,7 @@ func TestGatewayRoutesAdoptedShards(t *testing.T) {
 
 func TestPendingGenesisLaunchSurvivesRestart(t *testing.T) {
 	f := newGrowFixture(t, false)
-	if _, err := f.create(10, 3, false, 150); err != nil {
+	if _, err := f.create(10, 3, false); err != nil {
 		t.Fatal(err)
 	}
 	regs := registrations(t, f.state)
@@ -549,17 +549,17 @@ func TestPendingGenesisLaunchSurvivesRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	slot := 150 - f.mf.Delay()
+	slot := regs[0].Activation - f.mf.Delay()
 	for i := 0; i < 2; i++ {
-		if topo.Horizon() != 149 {
+		if topo.Horizon() != regs[0].Activation-1 {
 			t.Fatalf("horizon %d", topo.Horizon())
 		}
-		beyond(t, topo, 150)
+		beyond(t, topo, regs[0].Activation)
 		l, err := shardcap.At(layouts[1], topo, slot)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Contains(l.Launches(slot), uint64(6)) || l.LaunchSlot(6) != 150 || l.Genesis(6) != "" {
+		if !slices.Contains(l.Launches(slot), uint64(6)) || l.LaunchSlot(6) != regs[0].Activation || l.Genesis(6) != "" {
 			t.Fatal("missing relay or premature genesis")
 		}
 		topo = newTopology(t, f.mf, file)
@@ -573,7 +573,7 @@ func TestPendingGenesisLaunchSurvivesRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	again := newTopology(t, f.mf, file)
-	l, err := shardcap.At(layouts[1], again, 150)
+	l, err := shardcap.At(layouts[1], again, regs[0].Activation)
 	if err != nil || l.Genesis(6) == "" || l.ParentBlock(6) != core.ID(anchor) {
 		t.Fatalf("restored genesis: %v", err)
 	}
@@ -583,7 +583,7 @@ func TestRequiredNeighborFailure(t *testing.T) {
 	f := newGrowFixture(t, false)
 	file := filepath.Join(t.TempDir(), "topology")
 	topo := newTopology(t, f.mf, file)
-	if _, err := f.create(10, 3, false, 150); err != nil {
+	if _, err := f.create(10, 3, false); err != nil {
 		t.Fatal(err)
 	}
 	regs := registrations(t, f.state)
@@ -621,7 +621,7 @@ func TestCheckpointWriteFailureAndRetry(t *testing.T) {
 	if _, err := topo.Advance(t.Context(), nil, 9); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.create(10, 3, false, 150); err != nil {
+	if _, err := f.create(10, 3, false); err != nil {
 		t.Fatal(err)
 	}
 	regs := registrations(t, f.state)
@@ -664,7 +664,7 @@ func TestCheckpointWriteFailureAndRetry(t *testing.T) {
 func TestNestedReadinessAfterBind(t *testing.T) {
 	t.Setenv(shardkeys.PasswordEnv, "test-password")
 	f := newGrowFixture(t, false)
-	if _, err := f.create(10, 3, false, 150); err != nil {
+	if _, err := f.create(10, 3, false); err != nil {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()

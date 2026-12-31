@@ -53,12 +53,12 @@ func creationMembers(shard uint64, n int) []shardcap.ShardMember {
 	return out
 }
 
-func createReq(parent uint64, right bool, activation uint64, nonce uint64) Transaction {
+func createReq(parent uint64, right bool, nonce uint64) Transaction {
 	child := parent * 2
 	if right {
 		child++
 	}
-	return Transaction{Shard: ShardID(system.RootShard), Nonce: nonce, MaxFee: assetcap.Units(8), Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: child, Activation: activation, Burn: assetcap.Units(testCreateFee)})}
+	return Transaction{Shard: ShardID(system.RootShard), Nonce: nonce, MaxFee: assetcap.Units(8), Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: child, Burn: assetcap.Units(testCreateFee)})}
 }
 
 type mgmtFixture struct {
@@ -119,7 +119,7 @@ func (f *mgmtFixture) registrations() []shardcap.Registration {
 // and leaves a readable registration.
 func TestCreateShardRegisters(t *testing.T) {
 	f := newMgmt(t, nil)
-	receipt, err := f.try(100, createReq(3, false, 100+testPublicity, 0))
+	receipt, err := f.try(100, createReq(3, false, 0))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,8 +153,8 @@ func TestCreateShardRejects(t *testing.T) {
 		"missing parent":     {req: func(r *system.CreatePayload) { r.ID = 10 }, want: "parent shard 5 is not active"},
 		"initial duplicate":  {req: func(r *system.CreatePayload) { r.ID = 2 }, want: "already exists"},
 		"root duplicate":     {req: func(r *system.CreatePayload) { r.ID = 1 }, want: "shard 0 has no children"},
-		"publicity":          {req: func(r *system.CreatePayload) { r.Activation = 100 + testPublicity - 1 }, want: "publicity"},
 		"publicity overflow": {change: func(m *system.Management) { m.PublicitySlots = ^uint64(0) }, want: "publicity"},
+		"overpayment":        {req: func(r *system.CreatePayload) { r.Burn = assetcap.Units(testCreateFee + 1) }, want: "creation amount"},
 		"low fee":            {req: func(r *system.CreatePayload) { r.Burn = assetcap.Units(testCreateFee - 1) }, want: "creation amount"},
 		"roster override":    {req: func(r *system.CreatePayload) { r.Members = creationMembers(6, 4) }, want: "inherit"},
 		"clock overflow":     {change: func(m *system.Management) { m.LastSlot = 159 }, want: "startup slot overflows"},
@@ -163,7 +163,7 @@ func TestCreateShardRejects(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newMgmt(t, c.change)
-			raw := createReq(3, false, 100+testPublicity, 0)
+			raw := createReq(3, false, 0)
 			if c.req != nil {
 				editArgs(&raw, c.req)
 			}
@@ -184,20 +184,20 @@ func TestCreateShardRejects(t *testing.T) {
 // An approved parent may still be awaiting launch. Reservation is immediate.
 func TestCreateShardBoundaries(t *testing.T) {
 	f := newMgmt(t, nil)
-	if _, err := f.try(100, createReq(3, true, 100+testPublicity, 0)); err != nil {
+	if _, err := f.try(100, createReq(3, true, 0)); err != nil {
 		t.Fatal("boundary slot rejected:", err)
 	}
-	if _, err := f.try(101, createReq(3, true, 500, 0)); !errors.Is(err, system.ErrShardExists) {
+	if _, err := f.try(101, createReq(3, true, 0)); !errors.Is(err, system.ErrShardExists) {
 		t.Fatalf("pending duplicate: %v", err)
 	}
 	// Shard 7 completes notice at 150: its child 15 can be requested from slot 150.
-	if _, err := f.try(149, createReq(7, true, 1000, 0)); err == nil || !strings.Contains(err.Error(), "not active at slot 149") {
+	if _, err := f.try(149, createReq(7, true, 0)); err == nil || !strings.Contains(err.Error(), "not active at slot 149") {
 		t.Fatalf("child of a pending shard: %v", err)
 	}
-	if _, err := f.try(150, createReq(7, true, 150+testPublicity, 0)); err != nil {
+	if _, err := f.try(150, createReq(7, true, 0)); err != nil {
 		t.Fatal("child of an active registered shard:", err)
 	}
-	if _, err := f.try(300, createReq(7, true, 400, 0)); !errors.Is(err, system.ErrShardExists) {
+	if _, err := f.try(300, createReq(7, true, 0)); !errors.Is(err, system.ErrShardExists) {
 		t.Fatalf("active duplicate: %v", err)
 	}
 	// Sparse IDs: 1, 2, 3 initial; 7 and 15 registered, 4–6 and 8–14 absent.
@@ -215,7 +215,7 @@ func TestCreateShardAuthority(t *testing.T) {
 	key := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{3}, 32))
 	addr := Transaction{}.withKey(key).Sender()
 	child, env := neighborEngine(t, 3, 100, nil, assetcap.Allocation{Address: addr, Amount: assetcap.Units(100 * testCreateFee)})
-	raw := createReq(3, false, 200, 1)
+	raw := createReq(3, false, 1)
 	raw.Shard = ShardID(3)
 	tx, err := sign(child, key, raw)
 	if err != nil {
@@ -292,15 +292,15 @@ func TestManagementBindsRootGenesis(t *testing.T) {
 // not execute.
 func TestCreateShardAdmission(t *testing.T) {
 	f := newMgmt(t, nil)
-	raw := createReq(3, false, 100+testPublicity-1, 1)
+	raw := createReq(5, false, 1)
 	tx, err := sign(f.e, f.key, raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = f.e.CheckAdmission(context.Background(), modeltest.Reader(f.state), tx, rootAt(100)); !is(err, core.TransactionRejected) || !strings.Contains(err.Error(), "publicity") {
+	if _, err = f.e.CheckAdmission(context.Background(), modeltest.Reader(f.state), tx, rootAt(100)); !is(err, core.TransactionRejected) || !strings.Contains(err.Error(), "parent shard 5") {
 		t.Fatalf("admission: %v", err)
 	}
-	editArgs(&raw, func(p *system.CreatePayload) { p.Activation++ })
+	editArgs(&raw, func(p *system.CreatePayload) { p.ID = 6 })
 	tx, _ = sign(f.e, f.key, raw)
 	if _, err = f.e.CheckAdmission(context.Background(), modeltest.Reader(f.state), tx, rootAt(100)); err != nil {
 		t.Fatal(err)
@@ -317,16 +317,13 @@ func TestParentOverflowBeforeEncoding(t *testing.T) {
 
 func TestParentNoticeBeforeLaunch(t *testing.T) {
 	f := newMgmt(t, nil)
-	if _, err := f.try(100, createReq(3, true, 500, 0)); err != nil {
+	if _, err := f.try(100, createReq(3, true, 0)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := f.try(149, createReq(7, true, 501, 0)); err == nil || !strings.Contains(err.Error(), "notice") {
+	if _, err := f.try(149, createReq(7, true, 0)); err == nil || !strings.Contains(err.Error(), "notice") {
 		t.Fatalf("during notice: %v", err)
 	}
-	if _, err := f.try(150, createReq(7, true, 499, 0)); err == nil || !strings.Contains(err.Error(), "precedes parent") {
-		t.Fatalf("early launch: %v", err)
-	}
-	if _, err := f.try(150, createReq(7, true, 501, 0)); err != nil {
+	if _, err := f.try(150, createReq(7, true, 0)); err != nil {
 		t.Fatal(err)
 	}
 }

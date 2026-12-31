@@ -12,7 +12,7 @@ import (
 )
 
 type listing struct {
-	Package, Callable                   bool
+	Callable                            bool
 	Address, ID, Publisher, Kind, State string
 	Height, Due                         uint64
 }
@@ -24,7 +24,7 @@ type catalogPage struct {
 	Partial                 bool
 }
 
-// Index successful publish/deploy receipts only. No source, ABI or wallet data
+// Index successful publish receipts only. No source, ABI or wallet data
 // is retained. New entries are joined to the prior chain only by block hash.
 type catalog struct {
 	sync.Mutex
@@ -51,7 +51,7 @@ func (rd reader) deployments(ctx context.Context, b block) ([]listing, error) {
 	var rows []listing
 	for i := len(b.Txs) - 1; i >= 0; i-- {
 		t := b.Txs[i]
-		if t.Kind == "" {
+		if t.Kind != "Go 源码" {
 			continue
 		}
 		var w wire
@@ -151,11 +151,6 @@ func (c *catalog) page(ctx context.Context, n int, rd catalogReader) (catalogPag
 func (p *catalogPage) statuses(ctx context.Context, rd reader) {
 	for i := range p.Rows {
 		row := &p.Rows[i]
-		if row.Kind == "合约包" {
-			row.Package = true
-			row.State = "已部署"
-			continue
-		}
 		var data struct {
 			At       string
 			Contract *q.Source

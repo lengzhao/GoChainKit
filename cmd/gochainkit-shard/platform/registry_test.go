@@ -99,14 +99,14 @@ func binding(t *testing.T, mf *shard.Manifest, id uint64) core.ID {
 }
 
 // create executes a creation request on the root at slot.
-func (f *growFixture) create(slot, parent uint64, right bool, activation uint64) (uint64, error) {
+func (f *growFixture) create(slot, parent uint64, right bool) (uint64, error) {
 	f.t.Helper()
-	req := system.CreateShard{Parent: parent, Right: right, Activation: activation}
+	req := system.CreateShard{Parent: parent, Right: right}
 	id, e := req.Child()
 	if e != nil {
 		return 0, e
 	}
-	raw := account.Transaction{MaxFee: assetcap.Units(uint64(4 + len(req.Members))), Shard: account.ShardID(1), Nonce: f.nonce + 1, Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: id, Activation: activation, Members: req.Members, Burn: f.mf.Management.CreateFee})}
+	raw := account.Transaction{MaxFee: assetcap.Units(uint64(4 + len(req.Members))), Shard: account.ShardID(1), Nonce: f.nonce + 1, Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: id, Members: req.Members, Burn: f.mf.Management.CreateFee})}
 	if v, ok := raw.Native(); ok {
 		raw.Allowance = v.Principal()
 	}
@@ -173,14 +173,14 @@ func checkGrowth(t *testing.T, governed bool) {
 	oldTx, _ := account.Wrap(old, shard2.Chain())
 
 	a6 := uint64(200) + f.mf.Delay()
-	if id, e := f.create(100, 3, false, a6); e != nil || id != 6 {
+	if id, e := f.create(100, 3, false); e != nil || id != 6 {
 		t.Fatalf("create 6: %d %v", id, e)
 	}
 	// 13 is the right child of 6: allowed once 6 is active.
-	if _, e = f.create(199, 6, true, 400); e == nil || !strings.Contains(e.Error(), "not active") {
+	if _, e = f.create(199, 6, true); e == nil || !strings.Contains(e.Error(), "not active") {
 		t.Fatalf("child of an inactive parent: %v", e)
 	}
-	if id, e := f.create(a6, 6, true, a6+100); e != nil || id != 13 {
+	if id, e := f.create(a6, 6, true); e != nil || id != 13 {
 		t.Fatalf("create 13: %d %v", id, e)
 	}
 	grown := f.adopt()
@@ -288,10 +288,10 @@ func checkGrowth(t *testing.T, governed bool) {
 // registrations and never changes the platform.
 func TestAdoptRules(t *testing.T) {
 	f := newGrowFixture(t, false)
-	if _, e := f.create(100, 1, false, 300); e == nil {
+	if _, e := f.create(100, 1, false); e == nil {
 		t.Fatal("shard 2 created twice")
 	}
-	if _, e := f.create(100, 2, true, 300); e != nil {
+	if _, e := f.create(100, 2, true); e != nil {
 		t.Fatal(e)
 	}
 	regs := registrations(t, f.state)

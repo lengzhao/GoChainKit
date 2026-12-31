@@ -50,7 +50,7 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 <article>
 <b>部署你的第一个合约</b>
 <p>从计数器开始，体验发布、读取和写入。浏览列表和只读调用无需连接钱包。</p>
-<a class="wallet" href="http://localhost:18725/#publish/example?shard={{$.Shard}}">使用计数器示例 →</a>　<a href="http://localhost:18725/#publish/source?shard={{$.Shard}}">发布 Go 源码</a>　<a href="http://localhost:18725/#deploy/package?shard={{$.Shard}}">部署合约包</a>
+<a class="wallet" href="http://localhost:18725/#publish/example?shard={{$.Shard}}">使用计数器示例 →</a>　<a href="http://localhost:18725/#publish/source?shard={{$.Shard}}">发布 Go 源码</a>
 <details><summary>如何部署和调用合约？</summary>
 <ol>
 <li><strong>准备钱包。</strong>创建或解锁 Passkey 钱包，在「领币」中领取 GCK，等待余额到账。</li>
@@ -59,16 +59,13 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 <li><strong>只读调用。</strong>打开已激活合约，点击「调用 Count」查看当前值。只读调用不签名、不扣费，结果对应详情页的区块锚点。</li>
 <li><strong>写入并验证。</strong>点击「在钱包中调用」，选择 Incr，参数 n 填 1，授权上限留空。核对后用 SPC 确认，等回执成功，再点「查看最新状态」后调用 Count，数值应增加 1。</li>
 </ol>
-<p><strong>已有编译包？</strong>选择「部署合约包」，上传 .pkg（最大 32 MiB，自动压缩后不超过 2 MiB）。成功后从回执进入调用。原包写入依赖部署账户及当前钱包服务最近 8 笔部署记录，不提供源码和只读入口。</p>
-<p>在 GoChainKit 仓库根目录可将 Go 源码编译为合约包。</p>
-<pre><code>go run ./cmd/gochainkit-wallet account compile --source counter.go --out counter.pkg</code></pre>
 </details></article>
 <h2>链上合约</h2>
-{{else}}<a href="/contracts?shard={{.Shard}}">← 返回合约列表</a><h1>源码合约详情</h1>{{end}}
+{{else}}<a href="/contracts?shard={{.Shard}}">← 返回合约列表</a><h1>{{if .Native}}系统合约详情{{else}}源码合约详情{{end}}</h1>{{end}}
 <form action="/contracts">
 <label>分片 <input name="shard" type="number" min="1" required value="{{.Shard}}" style="width:7em"></label>
-<input required name="address" placeholder="源码合约地址，支持 contract_ 前缀" value="{{.Address}}">
-<button>{{if .Index}}查找源码合约{{else}}查看最新状态{{end}}</button></form>
+<input required name="address" placeholder="合约地址，支持 contract_ 前缀" value="{{.Address}}">
+<button>{{if .Index}}查找合约{{else}}查看最新状态{{end}}</button></form>
 {{if .Error}}<article role="alert">{{.Error}}</article>{{end}}
 {{with .Catalog}}
 <p>分片 {{$.Shard}} · 已收录 {{.Total}} 条 · 高度 #{{.Height}}　<a href="/contracts?page={{.Page}}&shard={{$.Shard}}">刷新列表 ↻</a></p>
@@ -76,13 +73,21 @@ summary{color:#145b58;font-weight:600;cursor:pointer;margin-top:18px}li{margin:1
 {{range .Rows}}
 <article>
 <small>{{.Kind}}　·　{{.State}}{{if .Due}}　·　结算高度 #{{.Due}}{{end}}　·　发布高度 #{{.Height}}</small>
-<p>{{if .Package}}<code>contract_{{.Address}}</code> · 编译包无公开源码{{else}}<a href="/contracts?shard={{$.Shard}}&address={{.Address}}"><code>contract_{{.Address}}</code></a>{{end}}</p>
-{{if not .Package}}<a href="/contracts?shard={{$.Shard}}&address={{.Address}}">查看源码与只读方法</a>　{{if .Callable}}<a href="http://localhost:18725/#contract/{{$.Shard}}/{{.Address}}">在钱包中调用</a>　{{end}}
-{{else}}<a href="http://localhost:18725/#package/{{$.Shard}}/{{.Address}}/{{.ID}}">用部署钱包调用</a>　{{end}}
+<p><a href="/contracts?shard={{$.Shard}}&address={{.Address}}"><code>contract_{{.Address}}</code></a></p>
+<a href="/contracts?shard={{$.Shard}}&address={{.Address}}">查看源码与只读方法</a>　{{if .Callable}}<a href="http://localhost:18725/#contract/{{$.Shard}}/{{.Address}}">在钱包中调用</a>　{{end}}
 <a href="/tx/{{.ID}}?shard={{$.Shard}}">部署交易</a>　<a href="/address/{{.Publisher}}?shard={{$.Shard}}">发布账户</a></article>
 {{else}}{{if not .Partial}}<article>还没有成功的部署记录。发布示例后，可在这里跟踪激活状态。</article>{{end}}{{end}}
 {{if .Prev}}<a href="/contracts?page={{.Prev}}&shard={{$.Shard}}">上一页</a>　{{end}}{{if or .Prev .Next}}第 {{.Page}} 页{{end}}{{if .Next}}　<a href="/contracts?page={{.Next}}&shard={{$.Shard}}">下一页</a>{{end}}
 {{end}}
+{{with .Systems}}<h2>系统合约 · {{len .}}</h2><p>节点内置，方法可用性取决于分片配置和调用权限。</p>
+{{range .}}<article><a href="/contracts?shard={{$.Shard}}&address={{.Address}}">{{.Name}}</a> · {{.Scope}}<br><code>contract_{{.Address}}</code></article>{{end}}{{end}}
+{{with .Native}}<article><b>{{.Name}}</b>{{.Scope}}<p><code>contract_{{.Address}}</code></p>节点内置，无链上源码。<a href="https://github.com/lengzhao/GoChainKit/blob/main/model/{{.File}}">查看 Go 实现（main）</a> · <a download href="/contracts?shard={{$.Shard}}&address={{.Address}}&download=abi">下载 ABI</a>
+{{if $.Result}}<h2>{{$.Method}} 返回值</h2>{{if $.Display}}<pre>{{$.Display}}</pre><details><summary>原始数据</summary><pre>{{$.Result}}</pre></details>{{else}}<pre>{{$.Result}}</pre>{{end}}区块锚点 <code>{{$.At}}</code>{{end}}
+<h2>注册方法</h2>{{range .Methods}}<p>{{.Name}} · {{.Kind}}</p>
+{{if .Disabled}}<button disabled>{{.Disabled}}</button>{{else if .Read}}<form action="/contracts"><input type="hidden" name="shard" value="{{$.Shard}}"><input type="hidden" name="address" value="{{$.Address}}"><input type="hidden" name="method" value="{{.Name}}">{{if .Param}}<input name="arg" required placeholder="{{.Param}}">{{end}}<button>调用 {{.Name}}</button></form>
+{{else if eq .Action "transfer"}}<a href="http://localhost:18725/#transfer?shard={{$.Shard}}">钱包转账</a>
+{{else if eq .Action "publish"}}<a href="http://localhost:18725/#publish/source?shard={{$.Shard}}">在钱包中发布源码</a>
+{{else if eq .Action "call"}}<a href="http://localhost:18725/#contract/{{$.Shard}}/{{$.Address}}?method={{.Name}}">调用 {{.Name}}</a>{{else}}仅供内部调用{{end}}{{end}}</article>{{end}}
 {{with .Contract}}
 <article><b>分片 {{$.Shard}} · {{.Status}}</b>高度 {{$.Height}} · 快照{{template "finality" $.Finality}} · 发布 {{.Published}} · 窗口 {{.Window}} · 结算 {{.Due}} · 状态码 {{.Code}}
 <p>锚点 <code id="anchor">{{$.At}}</code></p>源码哈希 {{.SourceHash}}</article>

@@ -38,8 +38,8 @@ type CreateShard struct {
 	Parent uint64
 	// Right selects the right child 2·Parent+1, else the left 2·Parent.
 	Right bool `json:",omitempty"`
-	// Activation is the global slot of the new shard's genesis.
-	Activation uint64
+	// Computed by checkCreate from the root block and consensus configuration.
+	activation uint64
 	// Members must be empty. Reject legacy requests with explicit keys.
 	Members []shardcap.ShardMember
 }
@@ -125,16 +125,7 @@ func (m *Management) Binding() string {
 	keys := slices.Clone(m.Keys)
 	slices.SortFunc(keys, bytes.Compare)
 	h := sha256.New()
-	if m.BatchBFTHandoff {
-		if m.checkpoint() == shardcap.LegacyCheckpointSlots {
-			// Preserve the original domain for the implicit batch size. K is bound by the platform.
-			h.Write([]byte("parent-notice/v2/21/24/120\x00"))
-		} else {
-			fmt.Fprintf(h, "parent-notice/v3/21/%d\x00", m.checkpoint())
-		}
-	} else {
-		h.Write([]byte("parent-notice/v1\x00"))
-	}
+	fmt.Fprintf(h, "system-activation/v2/%t/%d\x00", m.BatchBFTHandoff, m.checkpoint())
 	h.Write(binary.BigEndian.AppendUint64(nil, m.LastSlot))
 	h.Write(m.Governor[:])
 	fmt.Fprintf(h, "%s/%d/%d/%d/%d/%d/", m.CreateFee, m.PublicitySlots, m.Members, m.PairMessages, m.MaxInbound, m.MaxShards)
@@ -233,8 +224,8 @@ func (e *Engine) createShard(ctx context.Context, st store, tx core.Transaction,
 	if err != nil {
 		return nil, assetcap.Amount{}, err
 	}
-	topo[id] = c.Activation
-	r := shardcap.Registration{ID: id, Parent: c.Parent, Activation: c.Activation, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
+	topo[id] = c.activation
+	r := shardcap.Registration{ID: id, Parent: c.Parent, Activation: c.activation, Requester: sender, Burned: t.Amount(), Slot: b.Slot, Tx: []byte(tx.ID())}
 	if e.shard.Management.BatchBFTHandoff {
 		r.Sequence = uint64(len(topo))
 	}
@@ -273,8 +264,8 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 	if err != nil {
 		return err
 	}
-	if amount.Less(fee) {
-		return fmt.Errorf("creation amount %s below the platform's %s", amount, fee)
+	if amount != fee {
+		return fmt.Errorf("creation amount %s must equal the platform fee %s", amount, fee)
 	}
 	id, err := c.Child()
 	if err != nil {
@@ -314,8 +305,8 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 		return fmt.Errorf("shard %d: %w", id, ErrShardExists)
 	}
 	least, carry := bits.Add64(slot, m.PublicitySlots, 0)
-	if carry != 0 || c.Activation != 0 && c.Activation < least {
-		return fmt.Errorf("activation slot %d inside the publicity period (earliest %d)", c.Activation, least)
+	if carry != 0 {
+		return fmt.Errorf("publicity period overflows")
 	}
 	if uint64(len(m.Initial)+len(topo)) >= m.MaxShards {
 		return fmt.Errorf("platform already has %d shards", m.MaxShards)
@@ -332,9 +323,6 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 	if k == 0 || k > ^uint64(0)/64 {
 		return fmt.Errorf("invalid creation delay")
 	}
-	if c.Activation != 0 && c.Activation < parentSlot {
-		return fmt.Errorf("child activation precedes parent slot %d", parentSlot)
-	}
 	first, overflow := bits.Add64(least, uint64(bits.Len64(c.Parent)-1)*k, 0)
 	if overflow != 0 {
 		return fmt.Errorf("creation route overflows")
@@ -346,11 +334,11 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 		}
 		first = max(first, ready)
 	}
-	c.Activation = max(first, c.Activation, k)
-	if c.Activation >= ^uint64(0)-2*k || m.LastSlot != 0 && c.Activation+2*k >= m.LastSlot {
+	c.activation = max(first, k)
+	if c.activation >= ^uint64(0)-2*k || m.LastSlot != 0 && c.activation+2*k >= m.LastSlot {
 		return fmt.Errorf("startup slot overflows")
 	}
-	table := map[uint64]shardcap.Chain{id: {Activation: c.Activation}}
+	table := map[uint64]shardcap.Chain{id: {Activation: c.activation}}
 	for s, a := range m.Initial {
 		table[s] = shardcap.Chain{Activation: a}
 	}

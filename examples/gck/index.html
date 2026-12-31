@@ -63,9 +63,35 @@ nav a{padding:6px 0;border-bottom:2px solid transparent;color:var(--muted)}
 nav a[aria-current]{color:var(--blue);border-color:currentColor}
 #chain{margin-top:32px;overflow-wrap:anywhere}
 @media(max-width:580px){nav{width:100%;gap:14px}.tag{margin-left:auto;font-size:12px;padding:4px 8px}}
+.picker{display:flex;align-items:center;gap:10px;margin-left:auto}
+header nav{margin-left:auto}#payShard{width:auto;max-width:48vw;padding:8px;margin:0;font-size:14px}
+#shardNotice:empty{display:none}#shardNotice{width:100%;text-align:right}
+#help{max-width:780px;margin-top:36px}#help section{background:white;border:1px solid var(--line);padding:24px;border-radius:16px;margin:16px 0}
+#help h2{font-size:20px}#help p,#help li{font-size:16px;line-height:1.85;color:var(--ink)}#help li{margin:8px 0}#help a{text-decoration:underline}
+@media(max-width:850px){header nav{order:3;width:100%;justify-content:space-between}.picker .tag{display:none}.brand{font-size:17px}.brand svg{width:24px}#payShard{max-width:40vw}#help section{padding:16px}}
 </style>
 <header><a class="brand" href="#explorer/"><svg width="34" height="34" viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="10" fill="#103b40"/><path fill="#ffbd86" d="M5 19 26 6 17 26 14 17Z"/><path fill="#fff" d="M5 19 26 6 14 17Z"/></svg> GCK Explorer</a>
-<nav aria-label="主导航"><a id="overviewNav" href="#explorer/">区块浏览器</a><a id="contractsNav" href="#explorer/contracts">合约</a><a id="walletNav" href="#wallet">钱包</a><span class="tag">本地测试网</span></nav></header>
+<nav aria-label="主导航"><a id="overviewNav" href="#explorer/">区块浏览器</a><a id="contractsNav" href="#explorer/contracts">合约</a><a id="walletNav" href="#wallet">钱包</a><a id="helpNav" href="#help">帮助</a></nav>
+<div class="picker"><span class="tag">本地测试网</span><select aria-label="当前分片" id="payShard"><option disabled>正在获取分片…</option></select></div>
+<small id="shardNotice" role="status"></small></header>
+<main id="help" hidden>
+<div class="eyebrow">GOCHAINKIT / 本地测试网</div>
+<h1>从区块到第一份合约</h1>
+<p>在<a id="helpOverview">区块浏览器</a>查看出块进度。在右上角切换分片后，钱包和合约目录也会切换。浏览器记住上次选择，带分片号的链接优先。</p>
+<section><h2>01　如何读链上数据</h2>
+<p>这套本地网络由一个节点运行两个分片。每个分片独立记录区块、余额、交易序号和合约状态。同一地址在不同分片上的余额可能不同。1 GCK 等于 10¹⁸ 个最小单位，测试币仅用于本地调试。</p>
+<p>区块高度表示区块的位置，区块哈希标识具体区块。查询结果中的锚点说明读取的是哪个区块的状态。交易提交后，用交易 ID 在执行分片查询回执。回执显示执行结果，最终性未知时仍可能发生变化。</p></section>
+<section><h2>02　SPC 如何确认交易</h2>
+<p>打开<a id="helpWallet">钱包</a>，在支持安全支付确认（Secure Payment Confirmation，SPC）的浏览器和设备上创建支付凭据，再到「领币」获取测试币。公开查询无需创建钱包。</p>
+<p>钱包将交易内容和执行链绑定到本次签名请求。转账时核对分片、收款地址、金额和手续费。合约写入时核对目标、方法、参数和最大扣款（手续费上限加授权额度）。核对无误后，在系统弹窗中使用设备验证完成签名。取消确认不会广播交易。</p>
+<p>如果没有出现确认窗口，请检查是否使用 localhost:18725、浏览器是否支持 SPC，以及设备是否已设置屏幕锁。清除站点数据会丢失本地钱包记录。</p></section>
+<section><h2>03　发布 Go 源码合约</h2>
+<ol><li>选择执行分片并确认有足够的测试币。打开<a id="helpExample">计数器示例</a>，或在钱包的「合约 → 发布源码」粘贴 Go 源码。源码会公开，请勿写入密钥。</li>
+<li>核对源码、Gas 和扣款上限，完成 SPC 确认。保存交易 ID 和合约地址。</li>
+<li>在<a id="helpContracts">合约列表</a>查看结算高度。发布成功后仍要等待编译和激活。若被拒绝，请查看状态码并修正源码。</li>
+<li>激活后可直接读取 Count。要修改状态，在钱包调用 Incr，输入整数并确认交易，再读取 Count 验证结果。</li></ol></section>
+<section><h2>04　调用系统合约</h2><p>在合约列表选择「国库」，点击 GetSupply 查看当前分片的资金流量。选择「资产」并输入账户地址可查询 BalanceOf，转账会进入钱包确认。点击系统写方法会打开钱包中的 ABI 表单。创建分片只需输入新片编号，钱包从根片读取建片费。请核对销毁金额和交易费。费率改变后需重新签名。金额以 GCK 展示，原始金额单位为 10⁻¹⁸ GCK。根片按系统公示期和跨片延迟计算激活时隙，登记后可用 GetShard 查询。成功登记后还需等待激活。选举和治理操作受节点配置及权限限制。</p></section>
+</main>
 <main id="chain" aria-label="区块浏览器"></main>
 <main id="wallet" hidden>
 <div id="entry">
@@ -90,7 +116,7 @@ nav a[aria-current]{color:var(--blue);border-color:currentColor}
 </div></div>
 <div id="home" hidden>
 <aside><div class="row"><span class="eyebrow">可用余额 · GCK</span><button id="refresh">刷新余额</button></div>
-<label>当前分片（余额、转账和合约）<select id="payShard"><option disabled>正在获取分片…</option></select></label><small id="shardNotice" role="status"></small><output id="balance">—</output><small>1 GCK = 10¹⁸ 最小单位</small><hr>
+<output id="balance">—</output><small>1 GCK = 10¹⁸ 最小单位</small><hr>
 我的收款地址<code id="address"></code><div class="row"><button id="copy">复制地址</button><a id="historyLink">地址记录</a></div>
 <hr><div class="row"><button id="lock">关闭钱包</button></div>
 <details><summary>链上信息</summary><output id="network"></output></details></aside>
@@ -99,14 +125,14 @@ nav a[aria-current]{color:var(--blue);border-color:currentColor}
 <div id="sendBox">
 <div id="edit"><h2>发送测试币</h2>
 <label>收款地址<textarea rows="2" id="to" placeholder="粘贴 64 位收款地址" spellcheck="false"></textarea></label>
-<label>转账金额 · GCK<input id="amount" inputmode="decimal" placeholder="正数，最多 18 位小数"></label>
+<label>转账金额 · GCK<input id="amount" inputmode="decimal" placeholder="正数，最多 18 位小数"></label><small id="transferTools"></small>
 <button class="primary" id="prepare">下一步 · 核对转账</button></div></div>
 <div id="contractBox" hidden>
 <div id="workspace">
 <div class="row"><h2>链上合约</h2><a id="catalogNav" href="#explorer/contracts">链上列表与部署指南 ↗</a></div>
 <small>当前分片 · 所有账户</small> <button id="refreshLibrary">刷新列表</button>
-<div id="library"></div>
-<label>操作<select id="mode"><option value="CALL">导入与调用</option><option value="PUBLISH">发布源码</option><option value="DEPLOY">部署合约包</option></select></label>
+<div id="library"></div><details id="nativeList" hidden><summary>系统合约</summary><div id="nativeLinks"></div></details>
+<label>操作<select id="mode"><option value="CALL">导入与调用</option><option value="PUBLISH">发布源码</option></select></label>
 
 <div id="callFields">
 <label>合约地址<input id="target" placeholder="粘贴 64 位地址或 contract_ 地址" spellcheck="false"></label>
@@ -122,13 +148,13 @@ nav a[aria-current]{color:var(--blue);border-color:currentColor}
 <div id="publishFields" hidden>
 <button class="secondary" type="button" id="fillExample">填入计数器示例</button> <a href="/counter.contract" download="counter.go">下载示例</a><label>上传 Go 源码<input type="file" id="sourceFile" accept=".go,.txt"></label>
 <label>合约源码<textarea id="source" rows="7" placeholder="也可以在此粘贴源码" spellcheck="false"></textarea></label>
-<small>源码会公开，请勿上传密钥。确认发布后，在链上列表等待激活。示例用 Count 读取、Incr 写入。</small></div>
-<div id="deployFields" hidden><label>选择编译包<input type="file" id="codeFile"></label><small>可上传编译生成的 .pkg（最大 32 MiB），钱包会自动压缩。压缩后不得超过 2 MiB。</small></div>
+<button type="button" id="estimate">检查源码并估算费用</button><output id="estimateResult"></output><small>源码会公开，请勿上传密钥。确认发布后，在链上列表等待激活。示例用 Count 读取、Incr 写入。</small></div>
+
 <div id="execute" hidden><label>Gas 上限<input id="gas" inputmode="numeric" value="3000000"></label>
 <button class="primary" id="runMethod">下一步 · 核对合约交易</button></div>
 <output id="answer"></output>
 <details id="advanced"><summary>高级模式 · JSON 请求</summary>
-<p>可自定义编译参数，或用成功部署的交易 ID 填写 RawDeployID。仅保留当前服务最近 8 笔部署。</p>
+<p>可填写源码发布或调用请求。提交前请核对分片、参数和 Gas 上限。</p>
 <label>合约请求 JSON<textarea id="contract" rows="6"></textarea></label><button id="previewContract">核对合约交易</button></details>
 </div></div>
 <div id="review" hidden><h2>核对交易</h2><output id="reviewTitle" hidden></output><div id="summary"></div><button class="primary" id="confirm" disabled>使用 SPC 确认支付</button><button id="cancel" disabled>返回修改</button></div>
@@ -142,7 +168,7 @@ nav a[aria-current]{color:var(--blue);border-color:currentColor}
 <article>
 <b>部署你的第一个合约</b>
 <p>从计数器开始，体验发布、读取和写入。浏览列表和只读调用无需连接钱包。</p>
-<a class="wallet" href="#publish/example">使用计数器示例 →</a>　<a href="#publish/source">发布 Go 源码</a>　<a href="#deploy/package">部署合约包</a>
+<a class="wallet" href="#publish/example">使用计数器示例 →</a>　<a href="#publish/source">发布 Go 源码</a>
 <details><summary>如何部署和调用合约？</summary>
 <ol>
 <li><strong>准备钱包。</strong>创建或解锁 Passkey 钱包，在「领币」中领取 GCK，等待余额到账。</li>
@@ -151,9 +177,6 @@ nav a[aria-current]{color:var(--blue);border-color:currentColor}
 <li><strong>只读调用。</strong>打开已激活合约，点击「调用 Count」查看当前值。只读调用不签名、不扣费，结果对应详情页的区块锚点。</li>
 <li><strong>写入并验证。</strong>点击「在钱包中调用」，选择 Incr，参数 n 填 1，授权上限留空。核对后用 SPC 确认，等回执成功，钱包会自动刷新状态。切换到 Count 并读取，数值应增加 1。</li>
 </ol>
-<p><strong>已有编译包？</strong>选择「部署合约包」，上传 .pkg（最大 32 MiB，自动压缩后不超过 2 MiB）。成功后从回执进入调用。原包写入依赖部署账户及当前钱包服务最近 8 笔部署记录，不提供源码和只读入口。</p>
-<p>在 GoChainKit 仓库根目录可将 Go 源码编译为合约包。</p>
-<pre><code>go run ./cmd/gochainkit-wallet account compile --source counter.go --out counter.pkg</code></pre>
 </details></article>
 <h2>链上合约</h2>
 </template><script type="module" src="/app.mjs"></script></html>

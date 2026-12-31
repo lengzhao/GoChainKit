@@ -10,7 +10,7 @@ const assert=require('node:assert/strict')
  await page.getByText('合约',{exact:true}).first().click()
  const address='5f32aa357be5883bec5662cc026f860285ded533590314c4e02ba31576af3587'
  await page.fill('[name=address]',address)
- const search=()=>page.getByRole('button',{name:/查找源码合约|查看最新状态/}).click()
+ const search=()=>page.getByRole('button',{name:/查找合约|查看最新状态/}).click()
  await search()
  console.log(await page.innerText('body'))
  assert.ok(await page.locator('pre').isVisible())

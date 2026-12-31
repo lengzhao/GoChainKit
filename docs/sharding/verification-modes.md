@@ -45,7 +45,7 @@
 | 两片各 7 个成员，两个独立网络 | 4 秒 | 两轮各 17 项通过。每片 14 个副本，第一轮检查高度 55，第二轮 52 |
 | 三片扩为四片，每片 4 个成员 | 60 秒 | 9 项通过。每片 16 个副本，前三片检查高度 222，第四片 153，激活槽 69 |
 
-扩片复现命令为 `GOMAXPROCS=2 FULL_CHECK=1 SHARDS=3 PARENT=2 VALIDATORS=4 LOCALS=0 CONTRACTS=1 EXTRA=45 DELAY_SECONDS=60 bash scripts/shard-create-demo.sh`。演练核对旧签名、重启、2→4 转账和 2↔4 合约调用。两组演练都没有测持续 TPS，也未验证已被邻片引用的块换叉后的自动恢复。
+扩片复现命令为 `GOMAXPROCS=2 FULL_CHECK=1 SHARDS=3 PARENT=2 VALIDATORS=4 LOCALS=0 CONTRACTS=1 PUBLICITY=60 DELAY_SECONDS=60 bash scripts/shard-create-demo.sh`。演练核对旧签名、重启、2→4 转账和 2↔4 合约调用。两组演练都没有测持续 TPS，也未验证已被邻片引用的块换叉后的自动恢复。
 
 ## 1. 部署模式
 

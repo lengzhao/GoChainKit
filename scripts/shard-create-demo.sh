@@ -6,8 +6,7 @@
 # process, the default), then creates CHILD = 2·PARENT:
 #   1. signs a root transfer offline (not submitted yet) and records the root
 #      chain binding (signing domain) and platform ID;
-#   2. rejected creations: zero parent, overflowing parent, activation inside
-#      the publicity period, a parent that does not exist, and (SHARDS > 1) a
+#   2. rejected creations: zero parent, overflowing parent, a parent that does not exist, and (SHARDS > 1) a
 #      request signed for and submitted to a non-root shard;
 #   3. the root management contract registers CHILD (left child of PARENT);
 #      a second request for CHILD is rejected as a duplicate;
@@ -26,10 +25,10 @@
 # The node API hides rejection reasons (422 only); the model tests
 # (model/account management_test.go) assert each reason.
 # Report: $DIR/reports/create-demo.json. Environment: DEMO_DIR, SHARDS (1),
-# PARENT (1), VALIDATORS (3), LOCALS (0), CONTRACTS (0), PUBLICITY (15 slots),
-# EXTRA (30 slots), DELAY_SECONDS (4), P2P_PORT/API_PORT, FOLLOW_P2P/FOLLOW_API, GATEWAY_LISTEN,
+# PARENT (1), VALIDATORS (3), LOCALS (0), CONTRACTS (0), PUBLICITY (45 slots),
+# DELAY_SECONDS (4), P2P_PORT/API_PORT, FOLLOW_P2P/FOLLOW_API, GATEWAY_LISTEN,
 # KEEP=1 leaves the network running. 3 -> 4 with both verification modes and
-# contracts: SHARDS=3 PARENT=2 LOCALS=1 CONTRACTS=1 EXTRA=90.
+# contracts: SHARDS=3 PARENT=2 LOCALS=1 CONTRACTS=1 PUBLICITY=105.
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
@@ -43,8 +42,7 @@ PARENT=${PARENT:-1}
 CHILD=$((2 * PARENT))
 LOCALS=${LOCALS:-0}
 CONTRACTS=${CONTRACTS:-0}
-PUBLICITY=${PUBLICITY:-15}
-EXTRA=${EXTRA:-30}
+PUBLICITY=${PUBLICITY:-45}
 DELAY_SECONDS=${DELAY_SECONDS:-4}
 GATEWAY_LISTEN=${GATEWAY_LISTEN:-127.0.0.1:28998}
 GATEWAY="http://$GATEWAY_LISTEN"
@@ -143,23 +141,22 @@ pass "transfers signed offline under root chain $CHAIN1${CHAINP:+ and shard $PAR
 echo; echo "== 2. rejected creations"
 create_fails "shard 0 has no children" --parent 0 --account 1
 create_fails "overflow" --parent 9223372036854775808 --account 1
-create_fails "422" --parent 1 --account 1 --activation "$(( $(height "$API") + 2 ))"
 create_fails "422" --parent $((SHARDS + 2)) --account 1
 nonroot=""
 if [ "$SHARDS" -gt 1 ]; then
-	create_fails "submit: 4[02][02]" --parent "$PARENT" --account 1 --extra-slots "$EXTRA" --shard 2
+	create_fails "submit: 4[02][02]" --parent "$PARENT" --account 1 --shard 2
 	nonroot="; a request signed for and sent to shard 2 rejected (root only)"
 fi
-pass "zero parent and depth-63 parent refused before signing; activation inside the publicity period and a parent that does not exist ($((SHARDS + 2))) rejected by the root pool (422)$nonroot"
+pass "zero parent and depth-63 parent refused before signing; a parent that does not exist ($((SHARDS + 2))) rejected by the root pool (422)$nonroot"
 
 echo; echo "== 3. root registers shard $CHILD (left child of $PARENT)"
-"$SHARD" create --network "$NETDIR/network.json" --parent "$PARENT" --account 1 --extra-slots "$EXTRA" | tee "$R/create.txt"
+"$SHARD" create --network "$NETDIR/network.json" --parent "$PARENT" --account 1 | tee "$R/create.txt"
 ACT=$(sed -n 's/.*activation slot \([0-9]*\).*/\1/p' "$R/create.txt" | head -1)
 [ -n "$ACT" ] || die "no activation slot"
 REG=$(registry "$API")
 echo "registry: $REG"
 [ "$(field "$REG" 0.ID)" = "$CHILD" ] && [ "$(field "$REG" 0.Parent)" = "$PARENT" ] && [ "$(field "$REG" 0.Activation)" = "$ACT" ] && [ "$(field "$REG" 0.Burned)" = 1000 ] || die "registry content"
-create_fails "422" --parent "$PARENT" --account 1 --extra-slots "$EXTRA"
+create_fails "422" --parent "$PARENT" --account 1
 pass "shard $CHILD registered on the root (activation slot $ACT, 1000 burned); duplicate rejected"
 
 echo; echo "== 4. expand: adopt the registry"
@@ -195,7 +192,7 @@ for i in $(seq 0 $((VALIDATORS - 1))); do
 done
 [ -z "${CHAINP:-}" ] || [ "$(chain_of "$(shard_api "$PARENT" 0)")" = "$CHAINP" ] || die "shard $PARENT chain binding changed"
 NOW=$(height "$API")
-[ "$NOW" -lt "$ACT" ] || die "restart finished after the activation slot ($NOW >= $ACT): raise EXTRA"
+[ "$NOW" -lt "$ACT" ] || die "restart finished after the activation slot ($NOW >= $ACT): raise PUBLICITY"
 start_gateway
 wallet submit --file "$DIR/presigned.json" --wait >"$R/presigned-receipt.json"
 [ -z "${CHAINP:-}" ] || wallet submit --file "$DIR/presigned-parent.json" --wait >"$R/presigned-parent-receipt.json"

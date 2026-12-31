@@ -130,7 +130,22 @@ func runChromeRoute(t *testing.T, title, script, route string) {
 				kind = "contracts"
 				data["Index"] = true
 				data["Catalog"] = map[string]any{"Rows": []any{map[string]any{"ID": id, "Address": id, "Publisher": id, "Callable": true}}}
-				if r.URL.Query().Get("address") != "" {
+				if r.URL.Query().Get("address") == strings.Repeat("b", 64) {
+					delete(data, "Catalog")
+					data["Index"] = false
+					data["Address"] = strings.Repeat("b", 64)
+					data["Native"] = map[string]any{"Name": "ShardManager", "Address": data["Address"], "Methods": []any{map[string]any{"Name": "CreateShard", "Action": "call", "Kind": "写入"}}}
+				} else if r.URL.Query().Get("address") == strings.Repeat("a", 64) {
+					delete(data, "Catalog")
+					data["Index"] = false
+					data["Address"] = strings.Repeat("a", 64)
+					data["Native"] = map[string]any{"Name": "Treasury", "Address": data["Address"], "Methods": []any{map[string]any{"Name": "GetSupply", "Read": true, "Kind": "只读"}}}
+					if r.URL.Query().Get("method") == "GetSupply" {
+						data["Method"] = "GetSupply"
+						data["Result"] = "12345678901234567890"
+						data["At"] = id
+					}
+				} else if r.URL.Query().Get("address") != "" {
 					data["Index"] = false
 					data["Contract"] = map[string]any{"status": "Active"}
 					data["Address"] = id
@@ -178,38 +193,6 @@ func runChromeRoute(t *testing.T, title, script, route string) {
 	t.Log(title)
 }
 
-func TestChromeRawSelection(t *testing.T) {
-	runChromePage(t, "PASS raw selection", `
-token="test"
-const id="ab".repeat(32), target="cd".repeat(32)
-const calls=[]
-globalThis.fetch=async(path,opts)=>{
- if(path.startsWith("/explorer/"))return Response.json({Version:2,Kind:"contracts",Data:{Shard:"1",Catalog:{Rows:[]}}})
- if(path==="/balance")return Response.json({shard:1,balance:"1"})
- if(path==="/receipt")return Response.json({localDeploy:true,receipt:{status:"success",fee:"1",contract:"contract_"+target}})
- if(path==="/inspect"){
-   if(JSON.parse(opts.body).contract.RawDeployID!==id)throw Error("wrong deployment")
-   return Response.json({methods:[{Name:"Relay",Inputs:[{Type:"string"}]}],write:true})
- }
- calls.push(path)
- if(path==="/cancel")return Response.json({})
- if(path==="/balance")return Response.json({shard:JSON.parse(opts.body).shard,balance:"0"})
- const q=JSON.parse(opts.body).contract
- if(q.RawDeployID!==id||q.Target!==target||q.Shard!==1||q.Method!=="Relay")throw Error("selection")
- const payeeName="Relay@"+target
- return Response.json({id:"test",review:payeeName+"\nMax debit 1 GCK\nDeploy "+id,payment:{payeeName,total:{currency:"GCK",value:"1"}}})
-}
-await lookup(id,1)
-$("receiptContract").click()
-while(busy)await new Promise(r=>setTimeout(r,5))
-$("params").querySelector("input").value="contract_"+"ef".repeat(32)
-await $("runMethod").onclick()
-if(!$("summary").textContent.includes(id))throw Error("review")
-await $("cancel").onclick()
-if(calls.join()==="/prepare,/cancel")document.title="PASS raw selection"
-`)
-}
-
 func TestChromeWalletLinks(t *testing.T) {
 	runChromePage(t, "PASS wallet links", `
 token="test"
@@ -246,20 +229,15 @@ if(!$("answer").textContent.includes("18446744073709551615"))throw Error("view")
 $("method").selectedIndex=1
 $("method").onchange()
 $("params").querySelector("input").value="18446744073709551615"
-for(const op of ["CALL","PUBLISH","DEPLOY"]){
+for(const op of ["CALL","PUBLISH"]){
  if(op!=="CALL")mode(op)
  if(op==="PUBLISH")$("source").value="package contract"
- if(op==="DEPLOY"){
-  const files=new DataTransfer()
-  files.items.add(new File([new Uint8Array([0,255])],"code"))
-  $("codeFile").files=files.files
- }
  await $("runMethod").onclick()
  if($("review").hidden||!$("summary").textContent.startsWith({CALL:"Write@",DEPLOY:"Deploy ",PUBLISH:"Publish "}[op]))throw Error("review")
  await $("cancel").onclick()
  if($("workspace").hidden)throw Error("back")
 }
-if(seen.join()==="/inspect,/inspect,/view,/prepare,/cancel,/prepare,/cancel,/prepare,/cancel")document.title="PASS wallet links"
+if(seen.join()==="/inspect,/inspect,/view,/prepare,/cancel,/prepare,/cancel")document.title="PASS wallet links"
 `)
 }
 
@@ -301,7 +279,7 @@ func TestChromeGuide(t *testing.T) {
 const root=$("chain").shadowRoot
 const until=async check=>{for(let i=0;i<160;i++){if(check())return;await new Promise(r=>setTimeout(r,10))}throw Error("timeout")}
 await until(()=>root.querySelector("details li"))
-if(!root.querySelector('a[href="#deploy/package?shard=1"]'))throw Error("package")
+if(root.querySelector('a[href*="#deploy/package"]'))throw Error("package")
 root.querySelector('a[href="#publish/example?shard=1"]').click()
 await until(()=>!$("wallet").hidden)
 if($("source").value||!location.hash.startsWith("#publish"))throw Error("locked")
@@ -314,9 +292,7 @@ if($("mode").value!=="PUBLISH"||$("source").value.indexOf("//vm:view")<0||pendin
 $("source").value="draft"
 await $("fillExample").onclick()
 if($("source").value!=="draft")throw Error("draft")
-location.hash="#deploy/package"
-await until(()=>$("mode").value==="DEPLOY")
-if(!pending&&$("gas").value==="15000000")document.title="PASS guide"
+if(!pending&&$("mode").value==="PUBLISH")document.title="PASS guide"
 `, "/#explorer/contracts")
 }
 
@@ -390,7 +366,8 @@ globalThis.fetch=(url,opts)=>{
 const oldBalance=refresh(),oldReceipt=lookup(id,2)
 if(oldSignal.aborted||receiptSignal.aborted)throw Error("independent reads cancelled each other")
 if($("detailLink").hash!=="#explorer/tx/"+id+"?shard=2"||$("detailLink").hidden)throw Error("receipt link")
-root.querySelector('a[href="#explorer/?shard=1"]').click()
+$("payShard").value="1"
+$("payShard").dispatchEvent(new Event("input"))
 await waitFor(()=>$("payShard").value==="1")
 if(!oldSignal.aborted||!receiptSignal.aborted)throw Error("stale request not aborted")
 if($("tx").value||!$("detailLink").hidden||$("receiptShard").value!=="1")throw Error("stale receipt")
@@ -551,4 +528,85 @@ $("library").querySelector("button").click()
 await waitFor(()=>!$("loaded").hidden)
 if($("target").value===address&&$("sourceDetails").open&&$("contractSource").textContent==="package contract")document.title="PASS shared source"
 `, "/#explorer/contracts")
+}
+
+func TestChromeSharedShardHelp(t *testing.T) {
+	runChromeRoute(t, "PASS shared help", `
+const until=async fn=>{for(let i=0;i<120;i++){if(fn())return;await new Promise(r=>setTimeout(r,10))}throw Error("timeout")}
+await until(()=>$("payShard").options.length===2)
+if($("help").hidden||!$("payShard").closest("header")||$("codeFile")||$("helpExample").hash!=="#publish/example?shard=2")throw Error("help")
+$("payShard").value="1"
+$("payShard").dispatchEvent(new Event("input"))
+await until(()=>location.hash==="#help?shard=1"&&localStorage.getItem("gck.currentShard")==="1")
+$("helpContracts").click()
+await until(()=>$("chain").shadowRoot.querySelector("h1"))
+if(executionShard()===1&&$("help").hidden&&$("wallet").hidden)document.title="PASS shared help"
+`, "/#help?shard=2")
+}
+
+func TestChromeNativeRead(t *testing.T) {
+	runChromeRoute(t, "PASS native read", `
+const root=$("chain").shadowRoot
+const until=async fn=>{for(let i=0;i<120;i++){if(fn())return;await new Promise(r=>setTimeout(r,10))}throw Error("timeout")}
+await until(()=>root.querySelector('input[name=method]'))
+root.querySelector('input[name=method]').form.requestSubmit()
+await until(()=>root.querySelector('pre'))
+if(!token&&root.querySelector('pre').textContent==="12345678901234567890"&&location.hash.includes("shard=2"))document.title="PASS native read"
+`, "/#explorer/contracts?shard=2&address="+strings.Repeat("a", 64))
+}
+
+func TestChromeNativeABIWrite(t *testing.T) {
+	runChromeRoute(t, "PASS native ABI", `
+const root=$("chain").shadowRoot, target="b".repeat(64)
+const until=async fn=>{for(let i=0;i<150;i++){if(fn())return;await new Promise(r=>setTimeout(r,10))}throw Error("timeout")}
+await until(()=>root.querySelector('a[href*="method=CreateShard"]'))
+token="test"
+$("entry").hidden=true
+$("home").hidden=false
+const original=globalThis.fetch
+globalThis.fetch=async(path,options)=>{
+ if(path==="/inspect")return Response.json({native:true,status:"系统合约",write:true,hash:"hash",methods:[{Name:"GetShard",View:true,Gas:2},{Name:"CreateShard",Gas:4,Inputs:[{Type:"uint64",Format:"new-shard"}]}]})
+ if(path==="/prepare"){
+   const q=JSON.parse(options.body).contract
+   if(q.Op!=="CALL"||q.Method!=="CreateShard"||q.Target!==target||q.Gas!==4||q.Allowance!=="0"||q.Params.join()!=="3"||q.ABIHash!=="hash")throw Error("wrong native payload")
+   const payeeName=q.Method+"@"+target
+   return Response.json({id:"pay/id",review:payeeName+"\nMax debit 1.1 GCK\n",payment:{payeeName,total:{currency:"GCK",value:"1.1"}}})
+ }
+ if(path==="/cancel")return Response.json({})
+ return original(path,options)
+}
+root.querySelector('a[href*="method=CreateShard"]').click()
+await until(()=>!busy&&$("params").children.length===1)
+if(!$("limit").hidden||!$("gas").readOnly)throw Error("unsafe amount override")
+$("params").querySelectorAll("input").forEach((el,i)=>el.value=["3","1"][i])
+await $("runMethod").onclick()
+if(!pending||$("review").hidden)throw Error("no review")
+await $("cancel").onclick()
+if(!pending)document.title="PASS native ABI"
+`, "/#explorer/contracts?shard=1&address="+strings.Repeat("b", 64))
+}
+
+func TestChromeABIControls(t *testing.T) {
+	runChromeRoute(t, "PASS semantic controls", `
+ shardIDs=["1","2"];currentShard="1"
+ snapshot={native:true,shard:1,write:true,methods:[{Name:"Write",Gas:1,Inputs:[{Format:"other-shard",Type:"uint64"},{Format:"amount",Type:"string"}]}]}
+ $("balance").title="8 GCK"
+ $("method").replaceChildren(new Option("Write"))
+ fields()
+ const dst=$("params").querySelector("select")
+ if(dst.length!==1||dst.value!=="2")throw Error("source shard listed")
+ $("params").querySelector("button").click()
+ if($("params").querySelector("input").value!=="2")throw Error("wrong amount")
+ snapshot.methods[0].Disabled="仅根片可用"
+ fields()
+ if(!$("execute").hidden||$("answer").textContent!=="仅根片可用")throw Error("method not blocked")
+ snapshot.methods[0]={Name:"Write",Gas:2,Inputs:[{Format:"position",Type:"string"},{Format:"ticket",Type:"uint64"}]}
+ const original=globalThis.fetch
+ globalThis.fetch=async(path,opts)=>path==="/electionOptions"?Response.json(JSON.parse(opts.body).contract.Target?{tickets:[{number:"9007199254740993",unlock:"55",value:"2"}]}:[{member:"member",address:"a".repeat(64)}]):original(path,opts)
+ fields()
+ for(let i=0;i<100;i++){
+ if($("params").querySelectorAll("select")[1]?.value==="9007199254740993"){document.title="PASS semantic controls";break}
+ await new Promise(r=>setTimeout(r,10))
+ }
+ `, "/#wallet?shard=1")
 }

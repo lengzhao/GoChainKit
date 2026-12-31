@@ -66,12 +66,9 @@ function catalog(root,c,s){
   if(c.Partial)root.append(el('p','当前只覆盖 #'+c.Low+' 至 #'+c.Height+'。刷新可继续读取更早的记录，缺失回执或区块也会中断回查。'))
   for(const row of c.Rows??[]){
     const addr=hash(row.Address)
-    const item=el('article',el('small',row.Kind+' · '+row.State+(row.Due?' · 结算高度 #'+row.Due:'')+' · 发布高度 #'+row.Height),el('p',row.Package?el('code','contract_'+addr):link('#explorer/contracts?shard='+s+'&address='+addr,'contract_'+addr)))
-    if(row.Package)item.append(wallet('package/'+s+'/'+addr+'/'+hash(row.ID),'编译包无公开源码 · 用部署钱包调用'))
-    else{
-      item.append(link('#explorer/contracts?shard='+s+'&address='+addr,'查看源码与只读方法'))
-      if(row.Callable)item.append(wallet('contract/'+s+'/'+addr,'在钱包中调用'))
-    }
+    const item=el('article',el('small',row.Kind+' · '+row.State+(row.Due?' · 结算高度 #'+row.Due:'')+' · 发布高度 #'+row.Height),el('p',link('#explorer/contracts?shard='+s+'&address='+addr,'contract_'+addr)))
+    item.append(link('#explorer/contracts?shard='+s+'&address='+addr,'查看源码与只读方法'))
+    if(row.Callable)item.append(wallet('contract/'+s+'/'+addr,'在钱包中调用'))
     item.append('　',detail('tx',row.ID,s,'部署交易'),'　',detail('address',row.Publisher,s,'发布账户'))
     root.append(item)
   }
@@ -86,16 +83,48 @@ function contracts(root,p){
     const intro=document.getElementById('contractGuide').content.cloneNode(true)
     for(const a of intro.querySelectorAll('a'))a.setAttribute('href',a.getAttribute('href')+'?shard='+s)
     root.append(el('h1',p.Title),intro)
-  }else root.append(link('#explorer/contracts?shard='+s,'← 返回合约列表'),el('h1','源码合约详情'))
-  const shard=input('shard',s,'number')
-  shard.min='1'
-  root.append(form('/contracts',el('label','分片 ',shard),input('address',p.Address,'text','源码合约地址，支持 contract_ 前缀'),el('button',p.Index?'查找源码合约':'查看最新状态')))
+  }else root.append(link('#explorer/contracts?shard='+s,'← 返回合约列表'),el('h1',p.Native?'系统合约详情':'源码合约详情'))
+  root.append(form('/contracts',input('shard',s,'hidden'),input('address',p.Address,'text','合约地址，支持 contract_ 前缀'),el('button',p.Index?'查找合约':'查看最新状态')))
   if(p.Error){
     const error=el('article',p.Error)
     error.setAttribute('role','alert')
     root.append(error)
   }
   if(p.Catalog)catalog(root,p.Catalog,s)
+  if(p.Systems?.length){
+    root.append(el('h2','系统合约 · '+p.Systems.length),el('p','节点内置，方法可用性取决于分片配置和调用权限。'))
+    for(const item of p.Systems){
+      const url='#explorer/contracts?shard='+s+'&address='+hash(item.Address)
+      root.append(el('article',link(url,item.Name),' · '+item.Scope,el('br'),el('code','contract_'+item.Address)))
+    }
+  }
+  if(p.Native){
+    const n=p.Native
+    const card=el('article',el('b',n.Name),n.Scope,el('p',el('code','contract_'+hash(n.Address))),'节点内置，无链上源码。')
+    if(/^(system|account)\/[a-z_]+\.go$/.test(n.File))card.append(link('https://github.com/lengzhao/GoChainKit/blob/main/model/'+n.File,'查看 Go 实现（main）'))
+    const download=link('/explorer/contracts?shard='+s+'&address='+hash(n.Address)+'&download=abi','下载 ABI')
+    download.download=''
+    card.append(' · ',download)
+    root.append(card)
+    if(p.Result)root.append(el('article',el('b',p.Method+' 返回值'),el('pre',p.Display||p.Result),...(p.Display?[el('details',el('summary','原始数据'),el('pre',p.Result))]:[]),el('small','区块锚点 '+p.At)))
+    root.append(el('h2','注册方法'),el('small','只读调用无需签名。金额按 GCK 展示，原始金额为最小单位。'))
+    for(const m of n.Methods){
+      const row=el('article',el('b',m.Name+' · '+m.Kind))
+      if(m.Disabled&&(!m.Governor||m.Governor!==document.getElementById('address')?.textContent)){
+ row.append(Object.assign(el('button',m.Disabled),{disabled:true}))
+ }else if(m.Read){
+        const f=form('/contracts',input('shard',s,'hidden'),input('address',hash(n.Address),'hidden'),input('method',m.Name,'hidden'))
+        if(m.Param)f.append(el('label',m.Param,input('arg','','text',m.Name==='GetShard'?'正整数':'64 位十六进制地址')))
+        f.append(el('button','调用 '+m.Name))
+        row.append(f)
+      }else if(m.Action==='transfer')row.append(wallet('transfer?shard='+s,'在钱包中转账 →'))
+      else if(m.Action==='publish')row.append(wallet('publish/source?shard='+s,'在钱包中发布源码 →'))
+      else if(m.Action==='call')row.append(wallet('contract/'+s+'/'+hash(n.Address)+'?method='+encodeURIComponent(m.Name),'在钱包中调用 '+m.Name+' →'))
+      else row.append(el('small','仅供内部调用'))
+      root.append(row)
+    }
+    return
+  }
   if(!c)return
   root.append(el('article',el('b','分片 '+s+' · '+c.status),'高度 '+p.Height+' · 发布 '+c.published+' · 窗口 '+c.window+' · 结算 '+c.due+' · 状态码 '+c.code,el('p','锚点 ',el('code',p.At)),'源码哈希 '+c.sourceHash),Object.assign(el('details',el('summary','合约源码'),el('article',el('pre',p.Source))),{open:true}))
   if(!p.HasABI)return
@@ -124,9 +153,6 @@ export function renderExplorer(text,path){
   const isContract=url.pathname==='/contracts'
   if(Version!==2||Kind!==(isContract?'contracts':'page')||!p.Title||p.Shard!==(url.searchParams.get('shard')??'1')||!/^[1-9]\d*$/.test(p.Shard))throw Error('Unexpected Explorer response')
   const root=document.createDocumentFragment()
-  const nav=el('p','当前分片 '+p.Shard)
-  for(const id of p.IDs??[])if(id!==p.Shard&&/^[1-9]\d*$/.test(id))nav.append('　',link('#explorer/?shard='+id,'切换到分片 '+id))
-  root.append(nav)
   if(isContract)contracts(root,p)
   else chain(root,p)
   return root

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -90,5 +91,68 @@ func TestContractForms(t *testing.T) {
 			t.Fatalf("view JSON: %s", out.Body)
 		}
 
+	}
+}
+
+func TestNativeDirectory(t *testing.T) {
+	entries := nativeDirectory()
+	if len(entries) != 7 {
+		t.Fatal(entries)
+	}
+	for i, e := range entries {
+		if e.Address != fmt.Sprintf("ff47434b%056x", i+1) || len(e.Methods) == 0 || !slices.IsSortedFunc(e.Methods, func(a, b nativeMethod) int { return strings.Compare(a.Name, b.Name) }) {
+			t.Fatal(e)
+		}
+	}
+	if !slices.ContainsFunc(entries[5].Methods, func(m nativeMethod) bool { return m.Name == "BalanceOf" && m.Read }) {
+		t.Fatal(entries[5])
+	}
+	w := httptest.NewRecorder()
+	respond(w, httptest.NewRequest("GET", "/contracts", nil), 200, "contracts", contractPage{Shard: "2", Index: true, Systems: entries})
+	if !strings.Contains(w.Body.String(), "shard=2&address="+entries[5].Address) {
+		t.Fatal(w.Body.String()[max(0, w.Body.Len()-650):])
+	}
+}
+
+func TestNativeRead(t *testing.T) {
+	entries := nativeDirectory()
+	at, addr := strings.Repeat("a", 64), strings.Repeat("b", 64)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.RequestURI() {
+		case "/2/system/" + entries[2].Address + "/GetSupply", "/2/system/" + entries[0].Address + "/GetShard?id=7":
+			fmt.Fprintf(w, `{"at":"%s","result":18446744073709551615}`, at)
+		case "/2/accounts/" + addr:
+			fmt.Fprintf(w, `{"at":"%s","address":"%s","balance":"42"}`, at, addr)
+		default:
+			t.Error(r.URL)
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	rd := newExplorer(api.URL).reader("2")
+	for _, tc := range []struct {
+		index           int
+		name, arg, want string
+	}{
+		{2, "GetSupply", "", "18446744073709551615"}, {0, "GetShard", "7", "18446744073709551615"}, {5, "BalanceOf", addr, `"42"`},
+		{0, "GetShard", "0", ""}, {5, "Transfer", "", ""}, {5, "BalanceOf", "abc", ""}, {2, "GetSupply", "unexpected", ""},
+	} {
+		anchor, result, err := rd.nativeRead(t.Context(), entries[tc.index], tc.name, tc.arg)
+		if (err == nil) != (tc.want != "") || result != tc.want || (err == nil && anchor != at) {
+			t.Fatal(tc, anchor, result, err)
+		}
+	}
+}
+
+func TestSystemAmountDisplay(t *testing.T) {
+	entries := nativeDirectory()
+	if got := displayResult(entries[0], "GetCreateFee", `"1000000"`); got != "0.000000000001 GCK" {
+		t.Fatal(got)
+	}
+	got := displayResult(entries[2], "GetSupply", `{"In":"1000000000000000001","Out":"0","Burned":"1"}`)
+	for _, want := range []string{"跨片流入 1.000000000000000001 GCK", "跨片流出 0 GCK", "已销毁 0.000000000000000001 GCK"} {
+		if !strings.Contains(got, want) {
+			t.Fatal(got)
+		}
 	}
 }

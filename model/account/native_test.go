@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	asset "github.com/lengzhao/GoChainKit/cap/asset"
+	"github.com/lengzhao/GoChainKit/cap/shard"
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/model/system"
 	"github.com/lengzhao/GoChainKit/tests/modeltest"
@@ -52,7 +53,7 @@ func TestNativeManagementAndGovernance(t *testing.T) {
 	if err != nil || v != asset.Units(testCreateFee) {
 		t.Fatalf("historical state %v %v", v, err)
 	}
-	req := createReq(2, true, 100, 2)
+	req := createReq(2, true, 2)
 	if _, err = f.try(2, req); err == nil {
 		t.Fatal("accepted old fee")
 	}
@@ -60,14 +61,14 @@ func TestNativeManagementAndGovernance(t *testing.T) {
 	if _, err = f.try(2, req); err != nil {
 		t.Fatal(err)
 	}
-	if read(system.ShardManager, "GetShard", 5) != (system.ShardInfo{ID: 5, Parent: 2, Activation: 100}) || len(read(system.ShardManager, "ListShards", 0).([]system.ShardInfo)) != 4 {
+	if read(system.ShardManager, "GetShard", 5) != (system.ShardInfo{ID: 5, Parent: 2, Activation: 55}) || len(read(system.ShardManager, "ListShards", 0).([]system.ShardInfo)) != 4 {
 		t.Fatal("registration lost")
 	}
 }
 
 func TestNativeWireAndReservedAddresses(t *testing.T) {
 	f := newMgmt(t, nil)
-	raw := createReq(2, true, 100, 1)
+	raw := createReq(2, true, 1)
 	tx, err := sign(f.e, f.key, raw)
 	if err != nil {
 		t.Fatal(err)
@@ -80,6 +81,20 @@ func TestNativeWireAndReservedAddresses(t *testing.T) {
 	var args system.CreatePayload
 	if wirecodec.Unmarshal(data, &w) != nil || w.Contract != system.ShardManager.Address() || w.Method != "CreateShard" || wirecodec.Unmarshal(w.Args, &args) != nil || args.ID != 5 {
 		t.Fatalf("invalid call %s", data)
+	}
+	// A caller cannot reintroduce an activation override in the wire payload.
+	legacy, err := wirecodec.Marshal(struct {
+		ID, Activation uint64
+		Members        []shard.ShardMember
+		Burn           asset.Amount
+	}{ID: args.ID, Activation: 1000, Burn: args.Burn})
+	if err != nil {
+		t.Fatal(err)
+	}
+	badCall := raw.withKey(f.key)
+	badCall.Args = legacy
+	if _, err = badCall.SigningPayload(); err == nil {
+		t.Fatal("accepted caller-specified activation")
 	}
 	got, err := f.e.DecodeTransaction(data)
 	if err != nil || got.ID() != tx.ID() {

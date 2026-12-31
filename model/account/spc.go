@@ -33,7 +33,7 @@ func (t Transaction) spcOperation() string {
 		return "DEPLOY"
 	case t.IsPublish():
 		return "PUBLISH"
-	case !system.Reserved(t.Contract):
+	case !system.Reserved(t.Contract) || system.IsSystemAddress(t.Contract):
 		return "CALL"
 	}
 	return ""

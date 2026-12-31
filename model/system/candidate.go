@@ -3,7 +3,9 @@ package system
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"encoding/binary"
 	"fmt"
 
@@ -42,7 +44,12 @@ func CandidateDomain(chain core.ID) signcap.Domain {
 // proof registers once; a later registration of the same pair needs a new one.
 func (t Invocation) CandidatePayload() ([]byte, error) {
 	args, ok := t.Args.(*CandidatePayload)
-	if t.Method != "Register" || !ok || args == nil || args.Candidate == nil || len(t.PublicKey) != ed25519.PublicKeySize || t.Nonce == 0 {
+	if len(t.PublicKey) != ed25519.PublicKeySize {
+		if _, err := ecdsa.ParseUncompressedPublicKey(elliptic.P256(), t.PublicKey); err != nil {
+			return nil, fmt.Errorf("invalid registration account key")
+		}
+	}
+	if t.Method != "Register" || !ok || args == nil || args.Candidate == nil || t.Nonce == 0 {
 		return nil, fmt.Errorf("candidate payload needs a candidate registration with its account key and nonce")
 	}
 	var shard uint64
