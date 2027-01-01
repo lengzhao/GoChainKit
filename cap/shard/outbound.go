@@ -539,6 +539,9 @@ const MaxCallsPerTransaction = 16
 // callHeader is the encoded Call size without the input.
 const callHeader = 64 + 8
 
+// MaxCallInput is the space left for encoded arguments and method in a call.
+const MaxCallInput = MaxPayload - callHeader
+
 // Encode is From ‖ Contract ‖ u64 Gas ‖ Input.
 func (c Call) Encode() []byte {
 	out := make([]byte, 0, callHeader+len(c.Input))

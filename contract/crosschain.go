@@ -37,15 +37,15 @@ import (
 //   - Send(target, contract, gas, function, args...) returns the message ID
 //     for an asynchronous VM call. An empty contract uses the sender's
 //     address on the target shard. Gas is charged to the
-//     sending call at once together with CrossChainSendGas and becomes the
+//     sending call at once together with the configured send charge and becomes the
 //     target call's budget; unused gas is not refunded. Encoded input above
-//     CrossChainMaxInput, a non-neighbor target or a host without a context
+//     the configured input limit, a non-neighbor target or a host without a context
 //     fail the call tree, which discards every queued message with it.
 const (
 	CrossChainAddress  = "crosschain"
 	CrossChainQueryGas = 1_000
-	CrossChainSendGas  = 20_000
-	CrossChainMaxInput = 768
+	CrossChainSendGas  = capcontract.DefaultCrossSendGas
+	CrossChainMaxInput = capcontract.DefaultCrossMaxInput
 )
 
 const runnerPlugin = "contract/vm/runner"
@@ -64,16 +64,31 @@ func withCrossChain(ctx context.Context, host capcontract.Host) context.Context 
 	return ctx
 }
 
-// The VM graph owns inner and stops it once, even under nested wrappers.
-type runner struct{ inner caprunner.Runner }
+type sendPolicy struct {
+	Base     uint64 `json:"crossSendGas"`
+	PerByte  uint64 `json:"crossByteGas"`
+	MaxInput uint64 `json:"crossMaxInput"`
+}
 
-func newRunner(_ struct{}, d struct {
+// The VM graph owns inner and stops it once, even under nested wrappers.
+type runner struct {
+	inner  caprunner.Runner
+	policy sendPolicy
+}
+
+func newRunner(c sendPolicy, d struct {
 	Inner caprunner.Runner `json:"inner"`
 }) (caprunner.Runner, error) {
 	if d.Inner == nil {
 		return nil, fmt.Errorf("contract runner: inner runner required")
 	}
-	return &runner{inner: d.Inner}, nil
+	if c.Base == 0 {
+		c.Base = CrossChainSendGas
+	}
+	if c.MaxInput == 0 {
+		c.MaxInput = CrossChainMaxInput
+	}
+	return &runner{inner: d.Inner, policy: c}, nil
 }
 
 // Run wraps one frame: calls to CrossChainAddress are answered here, all
@@ -90,7 +105,7 @@ func (r *runner) Run(ctx context.Context, a *capartifact.Artifact, req caprunner
 		stack.depth++
 		defer func() { stack.depth-- }()
 	}
-	f := &crossFrame{readOnly: viewMethod(a, req.Function), parent: parent, x: x, stack: stack}
+	f := &crossFrame{policy: r.policy, readOnly: viewMethod(a, req.Function), parent: parent, x: x, stack: stack}
 	f.contract = core.ID(callcontext.FrameAddress(ctx))
 	if cc, ok := callcontext.CallContextFrom(ctx); ok && cc != nil {
 		if cc.GasLimit != nil {
@@ -135,6 +150,7 @@ func viewMethod(a *capartifact.Artifact, name string) bool {
 }
 
 type crossFrame struct {
+	policy   sendPolicy
 	readOnly bool
 	stack    *hostStack
 	limit    uint64
@@ -152,7 +168,7 @@ func crossError(format string, a ...any) error {
 
 func (f *crossFrame) Call(ctx context.Context, req capcall.CrossCallRequest) (*caprunner.CallResult, error) {
 	// Native and shard routes bypass the VM's child dispatcher.
-	if f.readOnly && (len(req.Events) > 0 || strings.HasPrefix(req.Address, "go:") || req.Address == capcontract.AssetAddress && req.Function != "BalanceOf" || req.Address == CrossChainAddress && req.Function == "Send") {
+	if f.readOnly && (len(req.Events) > 0 || strings.HasPrefix(req.Address, "go:") || req.Address == capcontract.AssetAddress && req.Function != "BalanceOf" && req.Function != "ObjectBalanceOf" || req.Address == CrossChainAddress && req.Function == "Send") {
 		if f.stack != nil {
 			f.stack.failed = true
 		}
@@ -270,21 +286,23 @@ func (f *crossFrame) Call(ctx context.Context, req capcall.CrossCallRequest) (*c
 		}
 		args := append([]capprotocol.Value{}, req.Args[4:]...)
 		input, err := wirecodec.Marshal(codec.Call{Function: function, Args: args})
-		if err != nil || len(input) > CrossChainMaxInput {
-			return nil, crossError("Send input exceeds %d bytes", CrossChainMaxInput)
+		if err != nil || uint64(len(input)) > f.policy.MaxInput {
+			return nil, crossError("Send input exceeds %d bytes", f.policy.MaxInput)
 		}
 		if f.contract == "" {
 			return nil, crossError("Send outside a contract")
 		}
 
-		if budget > ^uint64(0)-CrossChainSendGas {
+		// Check both additions and the multiplication before staging a message.
+		size := uint64(len(input))
+		if budget > ^uint64(0)-f.policy.Base || (size != 0 && f.policy.PerByte > (^uint64(0)-f.policy.Base-budget)/size) {
 			return nil, crossError("Send gas overflows")
 		}
 		sent, err := x.Send(f.contract, core.ID(destination), target, budget, input)
 		if err != nil {
 			return nil, crossError("%v", err)
 		}
-		gas, value = CrossChainSendGas+budget, hex.EncodeToString(sent[:])
+		gas, value = f.policy.Base+size*f.policy.PerByte+budget, hex.EncodeToString(sent[:])
 	default:
 		return nil, crossError("unknown function %q", req.Function)
 	}

@@ -17,6 +17,8 @@ type hostStack struct {
 	source sourceHost
 	bound  map[string]string
 
+	objects      contract.ObjectHost
+	rent         uint64
 	assets       contract.NativeHost
 	depth, limit int
 	failed       bool

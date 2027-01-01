@@ -16,6 +16,7 @@ import (
 	"strconv"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
+	capcontract "github.com/lengzhao/GoChainKit/cap/contract"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	signcap "github.com/lengzhao/GoChainKit/cap/signer"
 	valcap "github.com/lengzhao/GoChainKit/cap/validator"
@@ -132,6 +133,9 @@ const ContractRuntime = "contract/vm"
 // ContractRuntime; empty leaves contracts off. It is part of the platform
 // identity, so all shards agree.
 type Contracts struct {
+	CrossByteGas      uint64 `yaml:"crossByteGas,omitempty" json:"crossByteGas,omitempty" cbor:",omitempty"`
+	CrossMaxInput     uint64 `yaml:"crossMaxInput,omitempty" json:"crossMaxInput,omitempty" cbor:",omitempty"`
+	CrossSendGas      uint64 `yaml:"crossSendGas,omitempty" json:"crossSendGas,omitempty" cbor:",omitempty"`
 	SourceWindow      uint64 `yaml:"sourceWindow,omitempty" json:"sourceWindow,omitempty" cbor:",omitempty"`
 	Runtime           string `yaml:"runtime,omitempty" json:"runtime,omitempty"`
 	DeterminismPolicy string `yaml:"determinismPolicy,omitempty" json:"determinismPolicy,omitempty"`
@@ -364,6 +368,12 @@ func (rules ManifestRules) validate(m *Manifest) error {
 	if e := m.checkCapacity(); e != nil {
 		return e
 	}
+	if m.Contracts.CrossMaxInput > shardcap.MaxCallInput {
+		return fail("crossMaxInput exceeds %d bytes", shardcap.MaxCallInput)
+	}
+	if (m.Contracts.CrossSendGas != 0 || m.Contracts.CrossByteGas != 0 || m.Contracts.CrossMaxInput != 0) && m.Contracts.Runtime != ContractRuntime {
+		return fail("cross-chain send parameters require contract/vm")
+	}
 	if m.Contracts.SourceWindow != 0 && m.Contracts.Runtime != ContractRuntime {
 		return fail("sourceWindow requires contract/vm")
 	}
@@ -462,6 +472,13 @@ func (rules ManifestRules) validate(m *Manifest) error {
 // slot, so registering a shard never changes another chain's identity.
 func (m *Manifest) PlatformID() [32]byte {
 	stable := *m
+	// Explicit and implicit legacy prices must bind identically.
+	if stable.Contracts.CrossMaxInput == capcontract.DefaultCrossMaxInput {
+		stable.Contracts.CrossMaxInput = 0
+	}
+	if stable.Contracts.CrossSendGas == capcontract.DefaultCrossSendGas {
+		stable.Contracts.CrossSendGas = 0
+	}
 	// Old manifests implicitly used 24 slots. Preserve their canonical CBOR.
 	if stable.CheckpointSlots == shardcap.LegacyCheckpointSlots {
 		stable.CheckpointSlots = 0

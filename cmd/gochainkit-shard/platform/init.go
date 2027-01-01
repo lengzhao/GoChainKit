@@ -127,6 +127,9 @@ func runInit(ctx context.Context, args []string) error {
 	f.Var(&balance, "balance", "genesis balance of each test account: smallest units (10^18 per coin) or coins with the \"coin\" suffix")
 	source := f.Bool("source", false, "enable source v1 on a new contract network")
 	window := f.Uint64("source-window", 30, "source settlement window in blocks")
+	crossSendGas := f.Uint64("cross-send-gas", 0, "fixed VM Send gas per message, excluding destination budget (default 20000)")
+	crossByteGas := f.Uint64("cross-byte-gas", 0, "VM Send gas per encoded input byte")
+	crossMaxInput := f.Uint64("cross-max-input", 0, "VM Send encoded input limit in bytes (default 768, maximum 952)")
 	contracts := f.Bool("contracts", false, "enable Go contract transactions (contract/vm) on every shard")
 	transfers := map[uint64]bool{}
 	f.Func("spc-transfer-shard", "enable local SPC transfers on a child shard (repeatable)", func(v string) error {
@@ -183,6 +186,9 @@ func runInit(ctx context.Context, args []string) error {
 	f.Var(&fees, "fee", "initial fees of one chain as shard:gasPrice, repeatable (default: model gas price)")
 	if e := f.Parse(args); e != nil {
 		return e
+	}
+	if (*crossSendGas != 0 || *crossByteGas != 0 || *crossMaxInput != 0) && !*contracts && !*source {
+		return fmt.Errorf("--cross-send-gas, --cross-byte-gas and --cross-max-input require --contracts or --source")
 	}
 	for id := range transfers {
 		if id > uint64(*shards) {
@@ -307,6 +313,9 @@ func runInit(ctx context.Context, args []string) error {
 	}
 	if *contracts || *source {
 		mf.Contracts.Runtime = shard.ContractRuntime
+		mf.Contracts.CrossSendGas = *crossSendGas
+		mf.Contracts.CrossByteGas = *crossByteGas
+		mf.Contracts.CrossMaxInput = *crossMaxInput
 	}
 
 	layout := workspace.Layout{Manifest: filepath.Join(root, "platform.yaml")}

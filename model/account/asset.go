@@ -14,6 +14,10 @@ import (
 // The VM asset library uses decimal strings. In-process callers may pass
 // addresses and uint128 amounts directly without textual conversion.
 func (h *host) assetCall(ctx context.Context, caller asset.Address, method string, args capcontract.Arguments) (any, error) {
+	switch method {
+	case "ObjectBalanceOf", "DepositToObject", "ObjectWithdraw":
+		return h.objectAsset(ctx, caller, method, args)
+	}
 	var to asset.Address
 	var amount asset.Amount
 	var err error

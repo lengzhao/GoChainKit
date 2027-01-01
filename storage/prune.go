@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sort"
 	"sync"
@@ -391,4 +392,33 @@ func forEachKey(ctx context.Context, pager capstorage.KeyPager, bucket string, f
 		}
 		after = keys[len(keys)-1]
 	}
+}
+
+// Local housekeeping runs after recovery and never participates in execution.
+// Use a fresh delay after each sweep to avoid back-to-back long transactions.
+func (s *KVStore) startPruning() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pruneInterval == 0 || s.stopped || s.pruneCancel != nil {
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.pruneCancel, s.pruneDone = cancel, done
+	go func() {
+		defer close(done)
+		timer := time.NewTimer(s.pruneInterval)
+		defer timer.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-timer.C:
+				if err := s.Prune(ctx, s.pruneRetain); err != nil && ctx.Err() == nil {
+					slog.Error("automatic state prune failed", "error", err)
+				}
+				timer.Reset(s.pruneInterval)
+			}
+		}
+	}()
 }

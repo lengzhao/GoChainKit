@@ -104,6 +104,12 @@ type Engine interface {
 	Deployer
 }
 
+// DefaultCrossSendGas is the original fixed VM send charge, excluding the destination budget.
+const DefaultCrossSendGas = 20_000
+
+// DefaultCrossMaxInput preserves the original VM Send limit in bytes.
+const DefaultCrossMaxInput = 768
+
 // CrossChain is the trusted sharding context a chain binds to one top-level
 // contract call. Hosts offering it implement CrossChainHost; contracts reach
 // it through the crosschain library and the runtime, never through call

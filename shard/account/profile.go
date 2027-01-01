@@ -186,6 +186,9 @@ func (a Assembly) protocolGraph(g shard.GraphScope, p map[string]any, parts *sha
 		modelDeps["journals"] = "journals"
 	}
 	cfg := map[string]any{"allocations": modelCfg.Allocations, "fees": modelCfg.Fees, "shard": modelCfg.Shard}
+	if mf.Contracts.Runtime == shard.ContractRuntime {
+		cfg["gas"] = map[string]any{"objectBlockSeconds": mf.SlotSeconds}
+	}
 	if d := s.Dynamic; d != nil {
 		p["pricing"] = g.Plugin("fee/dynamic", map[string]any{"initial": s.Fees.GasPrice, "min": d.Min, "max": d.Max, "maxTransactions": mf.Limits.MaxBlockTransactions}, nil)
 		modelDeps["pricing"] = "pricing"
@@ -220,7 +223,17 @@ func (a Assembly) protocolGraph(g shard.GraphScope, p map[string]any, parts *sha
 	// contract/vm against the block journal. Requests and pool entries must
 	// fit a compressed deploy package.
 	if mf.Contracts.Runtime == shard.ContractRuntime {
-		p["contracts"] = g.Plugin("contract/vm", map[string]any{"cacheDir": filepath.Join(dir, "contract-cache")}, nil)
+		vm := map[string]any{"cacheDir": filepath.Join(dir, "contract-cache")}
+		if cost := mf.Contracts.CrossSendGas; cost != 0 {
+			vm["crossSendGas"] = cost
+		}
+		if cost := mf.Contracts.CrossByteGas; cost != 0 {
+			vm["crossByteGas"] = cost
+		}
+		if size := mf.Contracts.CrossMaxInput; size != 0 {
+			vm["crossMaxInput"] = size
+		}
+		p["contracts"] = g.Plugin("contract/vm", vm, nil)
 		p["journals"] = g.Plugin("storage/journal", nil, nil)
 		parts.MaxTransactionBytes, parts.MaxRequestBytes = account.MaxContractTransactionBytes, 5<<20
 	}

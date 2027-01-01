@@ -13,7 +13,7 @@
 | 03 | [Treasury](../../model/system/native_treasury.go)，各片 | 区块执行自动计入手续费、建片销毁额和出块奖励。 | GetSupply |
 | 04 | [Governance](../../model/system/native_governance.go)，根片 | SetCreateFee 调整平台建片费 | GetParameters |
 | 05 | [CrossShard](../../model/system/cross_shard.go)，各片 | Transfer 扣款并发出消息，Receive 只接受验证后的跨片输入 | 按 MessageID 查询到账结果 |
-| 06 | [Asset](../../model/system/asset.go) | Transfer 从直接调用者转出，Collect 仅供受权合约收款 | BalanceOf |
+| 06 | [Asset](../../model/system/asset.go) | Transfer 从直接调用者转出，Collect 仅供受权合约收款，DepositToObject / ObjectWithdraw 操作当前合约对象 | BalanceOf、ObjectBalanceOf |
 | 07 | [ContractManager](../../model/account/contract.go) | Deploy 部署不可升级的 VM 代码 | 无 |
 
 ## 执行边界
@@ -53,6 +53,9 @@ Asset 统一执行余额操作。系统方法消费本金时，由调度器按�
 | 05 | Transfer | 交易、子调用 | 1 |
 | 06 | BalanceOf | 交易、子调用、查询 | 1 |
 | 06 | Collect | 仅子调用 | 1 |
+| 06 | DepositToObject | 仅子调用 | 200 |
+| 06 | ObjectBalanceOf | 仅子调用 | 100 |
+| 06 | ObjectWithdraw | 仅子调用 | 200 |
 | 06 | Transfer | 交易、子调用 | 1 |
 | 07 | Deploy | 仅交易 | 部署费表 |
 

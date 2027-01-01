@@ -75,6 +75,9 @@ const (
 
 // GasSchedule holds consensus gas rules. Zero fields take the defaults.
 type GasSchedule struct {
+	// ObjectBlockSeconds converts lease durations to heights on this chain.
+	ObjectBlockSeconds uint64 `json:"objectBlockSeconds,omitempty"`
+	ObjectGasPerKiBDay uint64 `json:"objectGasPerKiBDay,omitempty"`
 	// MaxGas bounds GasLimit of one transaction; BlockGas bounds the sum of
 	// GasLimit over all account transactions in a block (MaxGas <= BlockGas).
 	MaxGas   uint64 `json:"maxGas"`
@@ -92,14 +95,14 @@ type GasSchedule struct {
 
 // DefaultGasSchedule fits the reference 4.8 MB Go contract (about 10.2M gas to
 // deploy) within the default journal limits.
-var DefaultGasSchedule = GasSchedule{MaxGas: 20_000_000, BlockGas: 30_000_000, GasPrice: assetcap.Units(1), CallGas: 21_000, DeployGas: 100_000, ByteGas: 4, StoreByteGas: 1, CrossGas: 10_000_000}
+var DefaultGasSchedule = GasSchedule{ObjectBlockSeconds: 1, ObjectGasPerKiBDay: 1000, MaxGas: 20_000_000, BlockGas: 30_000_000, GasPrice: assetcap.Units(1), CallGas: 21_000, DeployGas: 100_000, ByteGas: 4, StoreByteGas: 1, CrossGas: 10_000_000}
 
 func (g GasSchedule) withDefaults() GasSchedule {
 	d := DefaultGasSchedule
 	if g.GasPrice.IsZero() {
 		g.GasPrice = d.GasPrice
 	}
-	for _, f := range []struct{ v, d *uint64 }{{&g.MaxGas, &d.MaxGas}, {&g.BlockGas, &d.BlockGas}, {&g.CallGas, &d.CallGas}, {&g.DeployGas, &d.DeployGas}, {&g.ByteGas, &d.ByteGas}, {&g.StoreByteGas, &d.StoreByteGas}, {&g.CrossGas, &d.CrossGas}} {
+	for _, f := range []struct{ v, d *uint64 }{{&g.ObjectBlockSeconds, &d.ObjectBlockSeconds}, {&g.ObjectGasPerKiBDay, &d.ObjectGasPerKiBDay}, {&g.MaxGas, &d.MaxGas}, {&g.BlockGas, &d.BlockGas}, {&g.CallGas, &d.CallGas}, {&g.DeployGas, &d.DeployGas}, {&g.ByteGas, &d.ByteGas}, {&g.StoreByteGas, &d.StoreByteGas}, {&g.CrossGas, &d.CrossGas}} {
 		if *f.v == 0 {
 			*f.v = *f.d
 		}
@@ -160,6 +163,10 @@ func newContracts(c ContractConfig) (*contracts, error) {
 		return nil, errors.New("invalid call depth")
 	}
 	g := c.Gas.withDefaults()
+	// Bound the product of bytes, lease seconds and rate in uint64.
+	if g.ObjectBlockSeconds > leaseDay || g.ObjectGasPerKiBDay > 100000 {
+		return nil, errors.New("invalid object lease parameters")
+	}
 	if g.MaxGas > g.BlockGas {
 		return nil, errors.New("account contracts: maxGas exceeds blockGas")
 	}

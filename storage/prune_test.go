@@ -54,37 +54,8 @@ func TestPruneKeepsLiveSnapshotAndRestart(t *testing.T) {
 		return s
 	}
 	s := open()
-	head, _ := s.Head(ctx)
-	var ids []core.ID
-	for _, label := range []string{"a", "b", "c", "d"} {
-		parent, err := s.Block(ctx, head)
-		if err != nil {
-			t.Fatal(err)
-		}
-		draft, err := p.Draft(ctx, parent, []core.Transaction{testprotocol.Tx{Label: label, Body: []byte(label)}})
-		if err != nil {
-			t.Fatal(err)
-		}
-		snap, err := s.Snapshot(ctx, head)
-		if err != nil {
-			t.Fatal(err)
-		}
-		result, err := (testprotocol.Executor{P: p}).Execute(ctx, snap, draft)
-		snap.Close()
-		if err != nil {
-			t.Fatal(err)
-		}
-		block, err := p.Finalize(ctx, draft, result)
-		if err != nil {
-			t.Fatal(err)
-		}
-		result.BlockID = block.ID()
-		if _, err = s.Import(ctx, head, block, result); err != nil {
-			t.Fatal(err)
-		}
-		head = block.ID()
-		ids = append(ids, head)
-	}
+	ids := pruneTestChain(t, s, p)
+	head := ids[len(ids)-1]
 	live, err := s.Snapshot(ctx, ids[0])
 	if err != nil {
 		t.Fatal(err)
@@ -388,5 +359,83 @@ func TestPruneRetainsSideBlocksWithoutProtocolPromise(t *testing.T) {
 	}
 	if _, e = s.Block(ctx, side); e != nil {
 		t.Fatalf("side block lost without protocol promise: %v", e)
+	}
+}
+
+func pruneTestChain(t *testing.T, s *KVStore, p linearFormat) []core.ID {
+	t.Helper()
+	ctx := t.Context()
+	head, _ := s.Head(ctx)
+	var ids []core.ID
+	for _, label := range []string{"a", "b", "c", "d"} {
+		parent, err := s.Block(ctx, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		draft, err := p.Draft(ctx, parent, []core.Transaction{testprotocol.Tx{Label: label, Body: []byte(label)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		snap, err := s.Snapshot(ctx, head)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := (testprotocol.Executor{P: p}).Execute(ctx, snap, draft)
+		snap.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		block, err := p.Finalize(ctx, draft, result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result.BlockID = block.ID()
+		if _, err = s.Import(ctx, head, block, result); err != nil {
+			t.Fatal(err)
+		}
+		head = block.ID()
+		ids = append(ids, head)
+	}
+	return ids
+}
+
+func TestAutomaticPrune(t *testing.T) {
+	p := linearFormat{testprotocol.New("auto-prune")}
+	deps := KVDeps{Backend: testbackend.Bolt(t, filepath.Join(t.TempDir(), "store.db")), Protocol: p, Policy: heightPolicy{p: p, final: true}}
+	if _, e := NewKV(KVConfig{AutoPruneInterval: "1s"}, deps); e == nil {
+		t.Fatal("missing retain window accepted")
+	}
+	s, err := NewKV(KVConfig{AutoPruneInterval: "20ms", AutoPruneRetain: 2}, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if err = s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Stop(context.Background())
+	ids := pruneTestChain(t, s, p)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		snap, e := s.Snapshot(ctx, ids[0])
+		if errors.Is(e, core.ErrNotFound) {
+			break
+		}
+		if e != nil {
+			t.Fatal(e)
+		}
+		snap.Close()
+		if time.Now().After(deadline) {
+			t.Fatal("old snapshot retained")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if err = s.Stop(ctx); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-s.pruneDone:
+	default:
+		t.Fatal("pruner still running")
 	}
 }

@@ -81,6 +81,11 @@ func (e *Engine) ExecuteInContext(ctx context.Context, parent core.StateReader, 
 
 func (batch *blockBatch) begin(ctx context.Context, b *shardcap.Block, journal capstate.Journal) error {
 	e := batch.engine
+	if height, ok := batch.env.(model.HeightContext); ok && e.contracts != nil {
+		if err := expireObjects(ctx, batch.st, height.Height()); err != nil {
+			return err
+		}
+	}
 	if e.contracts != nil && e.contracts.source != nil {
 		if err := batch.settleSources(ctx); err != nil {
 			return err

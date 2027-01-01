@@ -13,3 +13,13 @@ func Collect(amount string) (string, error) {
 func Transfer(to, amount string) (string, error) {
 	return contractapi.CallAs[string]("asset", "Transfer", to, amount)
 }
+
+func ObjectBalanceOf(id string) (string, error) {
+	return contractapi.CallAs[string]("asset", "ObjectBalanceOf", id)
+}
+func DepositToObject(id, amount string) (string, error) {
+	return contractapi.CallAs[string]("asset", "DepositToObject", id, amount)
+}
+func WithdrawFromObject(id, to, amount string) (string, error) {
+	return contractapi.CallAs[string]("asset", "ObjectWithdraw", id, to, amount)
+}

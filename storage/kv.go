@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	bodycap "github.com/lengzhao/GoChainKit/cap/body"
 	"github.com/lengzhao/GoChainKit/cap/capability"
@@ -26,6 +27,9 @@ var buckets = []string{"meta", "blocks", "stateRoots", "nodes", "transactions", 
 const storageFormat = "5"
 
 type KVConfig struct {
+	// AutoPruneInterval and AutoPruneRetain are local, opt-in history policy.
+	AutoPruneInterval string `json:"autoPruneInterval,omitempty"`
+	AutoPruneRetain   uint64 `json:"autoPruneRetain,omitempty"`
 	// NodeCacheBytes bounds the state-tree node cache; 0 selects
 	// DefaultNodeCacheBytes and a negative value disables caching.
 	NodeCacheBytes int `json:"nodeCacheBytes,omitempty"`
@@ -55,29 +59,33 @@ type TransactionRecord = core.ConfirmedTransaction
 func (s *KVStore) FreshLedger() bool { s.mu.Lock(); defer s.mu.Unlock(); return s.fresh }
 
 type KVStore struct {
-	fresh       bool
-	finality    decisionViewVerifier
-	group       chaincap.BranchGroup
-	linked      chaincap.LinkedProtocol
-	leave       func()
-	pruneMu     sync.RWMutex
-	pinsMu      sync.Mutex
-	pins        map[statetree.NodeID]int
-	body        *bodyAccess
-	mu          sync.RWMutex
-	owner       *core.LedgerIdentity
-	backend     capstorage.Backend
-	p           core.LedgerProtocol
-	policy      chaincap.BranchPolicy
-	db          capstorage.Database
-	stopped     bool
-	starting    bool
-	startDone   chan struct{}
-	startCancel context.CancelFunc
-	beforeHead  func() error
-	observer    observe.StorageObserver
-	nodes       *nodeStore
-	fullCheck   bool
+	pruneInterval time.Duration
+	pruneRetain   uint64
+	pruneCancel   context.CancelFunc
+	pruneDone     chan struct{}
+	fresh         bool
+	finality      decisionViewVerifier
+	group         chaincap.BranchGroup
+	linked        chaincap.LinkedProtocol
+	leave         func()
+	pruneMu       sync.RWMutex
+	pinsMu        sync.Mutex
+	pins          map[statetree.NodeID]int
+	body          *bodyAccess
+	mu            sync.RWMutex
+	owner         *core.LedgerIdentity
+	backend       capstorage.Backend
+	p             core.LedgerProtocol
+	policy        chaincap.BranchPolicy
+	db            capstorage.Database
+	stopped       bool
+	starting      bool
+	startDone     chan struct{}
+	startCancel   context.CancelFunc
+	beforeHead    func() error
+	observer      observe.StorageObserver
+	nodes         *nodeStore
+	fullCheck     bool
 	// genesis is the prepared genesis bound at Start, for VerifyAll.
 	genesis    preparedCommit
 	side       sideLimits
@@ -119,6 +127,13 @@ func NewKV(c KVConfig, d KVDeps) (*KVStore, error) {
 	policySafety, policyOK := policy.(chaincap.SideBranchPruning)
 	evict := protocolOK && policyOK && protocolSafety.AllowsSideBranchPruning() && policySafety.AllowsSideBranchPruning()
 	s := &KVStore{pins: make(map[statetree.NodeID]int), policy: policy, body: body, owner: core.NewLedgerIdentity(), backend: d.Backend, p: d.Protocol, observer: d.Observer, side: side, evictSides: evict, fullCheck: c.FullBranchCheck}
+	if c.AutoPruneInterval != "" || c.AutoPruneRetain != 0 {
+		interval, err := time.ParseDuration(c.AutoPruneInterval)
+		if err != nil || interval <= 0 || c.AutoPruneRetain == 0 || policy == nil {
+			return nil, fmt.Errorf("automatic pruning requires branch finality, positive interval and retain window")
+		}
+		s.pruneInterval, s.pruneRetain = interval, c.AutoPruneRetain
+	}
 	if source, ok := d.Protocol.(interface {
 		DecisionVerifier() chaincap.DecisionVerifier
 	}); ok {
@@ -180,6 +195,7 @@ func (s *KVStore) Start(ctx context.Context) error {
 		return err
 	}
 	if s.group == nil {
+		s.startPruning()
 		return nil
 	}
 	var peer chaincap.LinkedLedger = linkedLedger{s, s.linked}
@@ -200,6 +216,7 @@ func (s *KVStore) Start(ctx context.Context) error {
 	}
 	s.leave = leave
 	s.mu.Unlock()
+	s.startPruning()
 	return nil
 }
 func (s *KVStore) openLedger(ctx context.Context) (err error) {
@@ -411,6 +428,17 @@ func (s *KVStore) Stop(ctx context.Context) error {
 	}
 	s.mu.Lock()
 	s.stopped = true
+	if s.pruneCancel != nil {
+		s.pruneCancel()
+		done := s.pruneDone
+		s.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		s.mu.Lock()
+	}
 	if s.leave != nil {
 		leave := s.leave
 		s.leave = nil

@@ -191,3 +191,61 @@ func TestCrossChainLibraryOffShard(t *testing.T) {
 	}
 	_ = errors.New
 }
+
+func TestCrossSendGas(t *testing.T) {
+	ctx := context.Background()
+	pkg := compile(t, crossSource)
+	run := func(cost, perByte, maxInput uint64, reject bool) (capcontract.RuntimeID, uint64) {
+		t.Helper()
+		rt, err := contract.Open(ctx, contract.Config{CacheDir: t.TempDir(), Timeout: testTimeout, CrossSendGas: cost, CrossByteGas: perByte, CrossMaxInput: maxInput})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer rt.Stop(ctx)
+		x := &fakeCross{}
+		h := crossHost{newHost(t, map[string][]byte{}, 1), x}
+		addr, err := rt.Deploy(ctx, h.j, pkg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := crossCall(t, rt, h, "alice", addr, "Ping", uint64(4), int64(7))
+		if reject {
+			if r.Status == capcontract.Success || len(x.sends) != 0 {
+				t.Fatalf("oversize send: %+v", r)
+			}
+			return rt.Identity(), r.Used
+		}
+		if r.Status != capcontract.Success || len(x.sends) != 1 || x.sends[0].gas != 50000 {
+			t.Fatalf("cost %d: %+v", cost, r)
+		}
+		return rt.Identity(), r.Used
+	}
+	id, used := run(0, 0, 0, false)
+	if explicit, gas := run(20000, 0, 768, false); explicit != id || gas != used {
+		t.Fatal("explicit default changed identity or gas")
+	}
+	if custom, gas := run(80000, 0, 0, false); custom == id || gas != used+60000 {
+		t.Fatalf("custom identity %s, gas %d, baseline %d", custom, gas, used)
+	}
+	input, err := contract.EncodeCall("Pong", int64(7))
+	if err != nil {
+		t.Fatal(err)
+	}
+	size := uint64(len(input))
+	priced, gas := run(0, 4, 0, false)
+	if priced == id || gas != used+4*size {
+		t.Fatalf("byte fee: got %d want %d", gas, used+4*size)
+	}
+	limited, gas := run(0, 4, size, false)
+	if limited == priced || gas != used+4*size {
+		t.Fatal("exact size or limit identity")
+	}
+	run(0, 4, size-1, true)
+	for _, cfg := range []contract.Config{{CrossSendGas: contract.DefaultMaxGas}, {CrossMaxInput: 953}, {CrossByteGas: ^uint64(0)}} {
+		cfg.CacheDir = t.TempDir()
+		if rt, err := contract.Open(ctx, cfg); err == nil {
+			rt.Stop(ctx)
+			t.Fatalf("accepted invalid config %+v", cfg)
+		}
+	}
+}

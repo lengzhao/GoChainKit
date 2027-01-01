@@ -225,15 +225,25 @@ func TestInitWithContracts(t *testing.T) {
 	t.Setenv(shardkeys.PasswordEnv, "test-password")
 	ctx := context.Background()
 	out := filepath.Join(t.TempDir(), "net")
-	if e := runInit(ctx, []string{"--out", out, "--shards", "2", "--validators", "1", "--accounts", "1", "--contracts", "--genesis-time", "1700000000", "--p2p-port", "29200", "--api-port", "28200"}); e != nil {
+	if e := runInit(ctx, []string{"--out", out, "--shards", "2", "--validators", "1", "--accounts", "1", "--contracts", "--cross-send-gas", "80000", "--cross-byte-gas", "4", "--cross-max-input", "900", "--genesis-time", "1700000000", "--p2p-port", "29200", "--api-port", "28200"}); e != nil {
 		t.Fatal(e)
 	}
 	mf, e := shard.Load(filepath.Join(out, "platform.yaml"))
 	if e != nil {
 		t.Fatal(e)
 	}
-	if mf.Contracts.Runtime != shard.ContractRuntime {
+	if mf.Contracts.Runtime != shard.ContractRuntime || mf.Contracts.CrossSendGas != 80000 || mf.Contracts.CrossByteGas != 4 || mf.Contracts.CrossMaxInput != 900 {
 		t.Fatalf("manifest contracts %+v", mf.Contracts)
+	}
+	legacy := *mf
+	legacy.Contracts.CrossSendGas = 0
+	legacy.Contracts.CrossByteGas = 0
+	legacy.Contracts.CrossMaxInput = 0
+	explicit := legacy
+	explicit.Contracts.CrossSendGas = 20000
+	explicit.Contracts.CrossMaxInput = 768
+	if legacy.PlatformID() != explicit.PlatformID() || legacy.PlatformID() == mf.PlatformID() {
+		t.Fatal("incorrect cross-send-gas platform binding")
 	}
 	plain := *mf
 	plain.Contracts = shard.Contracts{}
@@ -254,7 +264,7 @@ func TestInitWithContracts(t *testing.T) {
 		if e != nil {
 			t.Fatal(e)
 		}
-		for _, want := range []string{"use: contract/vm", "use: storage/journal", "contracts: s1-contracts", "contracts: s2-contracts", "maxRequestBytes:"} {
+		for _, want := range []string{"use: contract/vm", "crossSendGas: 80000", "crossByteGas: 4", "crossMaxInput: 900", "use: storage/journal", "contracts: s1-contracts", "contracts: s2-contracts", "maxRequestBytes:"} {
 			if !strings.Contains(string(data), want) {
 				t.Fatalf("shard %d config lacks %q", s, want)
 			}

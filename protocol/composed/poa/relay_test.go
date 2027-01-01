@@ -24,7 +24,8 @@ func Finish()uint64{return crosschain.SourceShard()}
 	if err != nil {
 		t.Fatal(err)
 	}
-	runtime, err := contract.Open(ctx, contract.Config{CacheDir: t.TempDir(), Timeout: "5m"})
+	const perByte = 5000
+	runtime, err := contract.Open(ctx, contract.Config{CacheDir: t.TempDir(), Timeout: "5m", CrossByteGas: perByte})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,6 +65,17 @@ func Finish()uint64{return crosschain.SourceShard()}
 	_, rs, err := node.store.ReceiptBlock(ctx, at)
 	if err != nil || len(rs) != 1 || !node.p.IsBlockReceipt(rs[0]) {
 		t.Fatalf("relay receipts: %v %v", rs, err)
+	}
+	record, err := account.DecodeReceipt(rs[0].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	finish, err := contract.EncodeCall("Finish")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if minGas := uint64(200000 + contract.CrossChainSendGas + len(finish)*perByte); record.GasUsed < minGas || record.GasUsed > 700000 {
+		t.Fatalf("relay used %d gas, want %d..700000", record.GasUsed, minGas)
 	}
 	if len(relay.block(node, at).Transactions) != 0 {
 		t.Fatal("unexpected local transaction")

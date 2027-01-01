@@ -54,9 +54,16 @@ func (r *Runtime) Execute(ctx context.Context, req capcontract.Request, host cap
 	}
 	stack := &hostStack{limit: r.maxDepth}
 	stack.source, _ = host.(sourceHost)
+	stack.objects, _ = host.(capcontract.ObjectHost)
 	stack.assets, _ = host.(capcontract.NativeHost)
 	ctx = context.WithValue(ctx, hostStackKey{}, stack)
 	result, err := r.run(withCrossChain(withState(ctx, j), host), req, in, host)
+	budget := min(req.Budget, r.maxGas)
+	if stack.rent > budget-result.Used {
+		result = capcontract.Result{Status: capcontract.OutOfGas, Used: budget}
+	} else {
+		result.Used += stack.rent
+	}
 	if stack.fault != nil {
 		err = stack.fault
 	}
