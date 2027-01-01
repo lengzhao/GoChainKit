@@ -150,7 +150,7 @@ Asset.Transfer 的 Args 依次为 32 字节地址与 16 字节大端金额。Con
 
 ## 5. 范围与验证
 
-多跳消息编码可复用，实际执行仍限直接邻片。Send 在入队时返回 MessageID。[Election v1](validator-election.md#实时排名与候补)的前 2N 名保存在合约状态，届中仅锁定前 N 名。区块、交易和消息均不追加排名字段。
+路由编码可以表示多个路径段。[用户消息发送](../../model/execution/send.go)仅允许直接邻片。Send 在入队时返回 MessageID。[Election v1](validator-election.md#实时排名与候补)的前 2N 名保存在合约状态，届中仅锁定前 N 名。区块、交易和消息均不追加排名字段。
 
 - [输出与拓扑测试](../../cap/shard/outbound_test.go)验证回执和方向列表共享信封编码、发送配额及冻结快照隔离。
 - [批量重建测试](../../protocol/composed/neighbor_test.go)验证三个方向复用同一次读取，拒绝错误父块与回执根。[Hub 直读测试](../../replication/neighbor/plugin_test.go)验证命中时无需读取完整区块。

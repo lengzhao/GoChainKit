@@ -1,12 +1,12 @@
 # 领域布局与配置迁移（GCK-22）
 
 在 GCK-21 的注册同包规则之上，取消 `plugins/` 并按使用领域归并。
-顶层按领域组织，公共契约见 [架构与组合原则](architecture.md)。`shard` 是分片平台的领域包（平台清单与身份推导，见 [分片协议](sharding/protocol.md)），只依赖 core/cap；生成密钥和节点配置的组合代码在 `cmd/gochainkit-shard`。`contract` 是 Go 合约运行时领域（见 [Go 合约运行时](contract-vm.md)）。
+顶层按领域组织，公共契约见 [架构与组合原则](architecture.md)。`shard` 是分片平台的领域包（平台清单与身份推导，见 [分片协议](sharding/protocol.md)），[账户配置](../shard/account/profile.go)负责选择交易池等组件。生成密钥和节点配置的组合代码在 `cmd/gochainkit-shard`。`contract` 是 Go 合约运行时领域（见 [Go 合约运行时](contract-vm.md)）。
 
 - storage 包保留原子提交 owner；后端、管理服务、归档和 journal 是其子包。
 - composed 的 PoW 规则归入 `protocol/composed/pow`；PoA 规则、成员、选链和本地封印归入同一 `protocol/composed/poa` 包，分别使用 `New`、`NewMembers`、`NewChoice`、`NewSealer` 构造。通用工作量策略也被 powkv 使用，放在 `protocol/work`。
 - network 包旁放 identity/router；replication 包旁放正文获取与补齐；builder/selector 保留可替换策略边界。
-- api 包旁放高度查询、metrics 和通用 HTTP transport；node 包旁放 application/startup、assembly、devnet；钱包位于 wallet。
+- api 包旁放高度查询、metrics 和通用 HTTP transport；node 包旁放 application/startup、assembly、devnet；[钱包适配器](../wallet)供独立 Go 包使用，命令行位于 [cmd/gochainkit-wallet](../cmd/gochainkit-wallet)。[Explorer](../cmd/explorer)使用独立的[历史索引](history-index.md)。
 - 注册与实现同包。二进制显式 import 所需实现，不增加聚合包或路径别名。
 
 ## Network 的唯一来源

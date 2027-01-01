@@ -1,6 +1,6 @@
 # Go 合约运行时（contract/vm）
 
-本文描述现有产物包部署流程。源码发布与延迟激活的提案见 [Go 源码合约设计与三仓开发任务](plans/2026-12-26-source-contracts.md)。
+本文描述产物包部署。启用源码发布时，按[源码开发网](source-shardnet.md)配置编译服务，再通过[源码和 ABI 查询](source-query.md)核对激活状态与只读结果。
 
 [账户模型 v1](sharding/data-structures.md) 允许同一代码地址在各片独立持有状态。账户交易 v1 通过签名指定执行片，各片独立计费。
 

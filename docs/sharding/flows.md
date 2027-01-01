@@ -2,7 +2,7 @@
 
 2026-12-19 · [系统合约](system-contracts.md) · [已实现的数据结构](data-structures.md) · [设计正文](2026-12-19-normal-path.md)
 
-S 为全局槽，A 为激活槽，K 为邻片引用延迟。各页从左上角沿箭头阅读。第六图展示未来多跳转账，合约调用仍限直接邻片。
+S 为全局槽，A 为激活槽，K 为邻片引用延迟。各页从左上角沿箭头阅读。图 3、4 以普通分片 PoA 为例。检查点终局见 [BatchBFT](../../protocol/composed/batchbft/README.md)。
 
 ## 1　全验证节点如何运行多条链
 
@@ -10,9 +10,9 @@ S 为全局槽，A 为激活槽，K 为邻片引用延迟。各页从左上角�
 
 全局槽 S · 激活槽 A · 邻片引用延迟 K · 全验证模式
 
-## 2　出块前准备输入，出块后准备下一跳
+## 2　出块前准备输入，出块后准备邻片输出
 
-![出块前准备输入，出块后准备下一跳](flows/block.svg)
+![出块前准备输入，出块后准备邻片输出](flows/block.svg)
 
 按哈希准备输入 · 确定顺序执行 · 按块复用输出
 
@@ -69,11 +69,23 @@ flowchart LR
 
 实时前 2N 名 → 锁定前 N 名 → 下届启用
 
-## 6　中间片没有本地交易，如何继续转发
+## 6　应用如何衔接两次邻片调用
 
-![中间片没有本地交易，如何继续转发](flows/transit.svg)
+```mermaid
+sequenceDiagram
+    participant A as 片 2
+    participant B as 片 1
+    participant App as 应用
+    participant C as 片 3
+    A->>B: 消息 M1
+    B->>B: 消费消息并记录结果
+    App->>B: 核对 M1 结果和终局状态
+    App->>B: 提交独立交易
+    B->>C: 新消息 M2
+    C->>C: 记录独立执行结果
+```
 
-片 2 → 片 1 → 片 3 · 保留消息身份 · 零本地交易仍可中转
+每次调用都只发往直接邻片。应用决定是否继续，详见[非邻片业务](cross-shard.md#非邻片业务)。
 
 ## 7　跨片合约调用立即返回 MessageID
 

@@ -109,7 +109,7 @@ CI 通过 `scripts/check.sh static` 和 `scripts/check.sh test` 检查所有 Go 
 
 ## 跨片到账与终局
 
-源片回执确认后，用 `gw.Track(ctx, signed.Shard, signed.ID, "arrived", time.Minute)` 等待到账。检查错误和 `Reached`，观察超时可能只返回部分历史。目标可选 `included`（源片已包含）、`arrived`（目的片已到账）或 `final`（两片均已终局）。到账后仍可能重组，需要跟踪撤销和再次到账时，应从开始就等待 `final` 并查看同一次跟踪的 `History`。
+源片回执确认后，用 `gw.Track(ctx, signed.Shard, signed.ID, "arrived", 10*time.Minute)` 等待到账。检查错误和 `Reached`，观察超时可能只返回部分历史。目标可选 `included`（源片已包含）、`arrived`（目的片已到账）或 `final`（两片均已终局）。到账后仍可能重组。普通分片 PoA 等待 `arrived`，启用 BatchBFT 才使用 `final`，可检查同一次跟踪的 `History`。默认 300 秒的处理延迟不保证在该时间内达到终局，见[钱包跟踪](../sharding/wallet.md)。
 
 `gw.Transfer(ctx, origin, id)` 读取一次。持有签名交易时，用 `gw.TransferOf(ctx, platform, signed)` 在执行链上重算 ID，并核对目的片和金额。两者均用返回值的 `Stage()` 判断当前阶段。GoChainKit 客户端负责相邻分片、实际处理槽位和规范块证据检查。网关缺少查询接口时返回 `gateway.ErrNoTransferQuery`，不会用余额推断到账。
 

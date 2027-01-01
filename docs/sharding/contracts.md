@@ -56,7 +56,7 @@ func PingTo(target uint64, remote string, n int64) (string, error) {
 - 每个块（包括占位块）在处理用户交易之前，按“父、左、右”的列表顺序强制消费全部入站消息。
 - 调用对 `Call.Contract` 执行，Caller 为 `crosschain/<origin>`，预算为 `Gas`，不收费，因为源片已经收取。
 - 失败（revert、out of gas、合约未部署、本链无合约运行时）只回滚这一条调用，不阻塞后续消息。
-- 被投递的调用暂不允许再派生消息，此时 `Send` 失败，该调用记为 failed。
+- [入站调用](../../model/account/crosschain.go)禁止再次 `Send`，尝试发送会使该调用失败。应用需要继续发送时可通过后续独立交易调用合约，产生新的消息 ID。
 - 每条已消费的调用都在状态中写入 `shard/message/<id>` → [MessageResult](data-structures.md#messageresult)。同一分支上重复消费会使区块非法。结果是状态的一部分，分支回滚时一并回滚，重放时重新生成。没有回调，也没有回执交易。
 
 ## 6. 查询
@@ -69,8 +69,7 @@ func PingTo(target uint64, remote string, n int64) (string, error) {
 ## 7. 未覆盖 / 待定
 
 - 架构表中的 `Reverted`（“原执行分支已回滚，保留可查历史”）需要分支历史索引。目前回滚后查询会回到 pending、unknown 或 incomplete，不保留旧分支的执行记录。
-- 治理预留容量、派生消息的标识与收费规则：架构文档标为待定，本次只禁止派生。
-- 多跳调用不在本阶段范围内，只支持直接邻片。
+- 治理预留容量未单独划分。普通业务只支持直接邻片，不提供自动多跳、跨片回调或业务编排。
 
 ## 8. 验证
 

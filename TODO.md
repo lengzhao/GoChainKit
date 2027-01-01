@@ -1,6 +1,6 @@
 # GoChainKit 待办
 
-2026-12-22 更新。框架接口评审结论见[架构与组合原则](docs/architecture.md)和[查询绑定](docs/api.md#绑定与失败行为)。部署与分片验收分别以[部署手册](docs/production-deployment.md)和[验证模式](docs/sharding/verification-modes.md)为准。组合场景仅供评审，不要求实现对应插件。
+当前能力、验收范围和待开发候选统一见[功能矩阵](docs/feature-matrix.md)。下文保留历史验收记录。框架接口评审结论见[架构与组合原则](docs/architecture.md)和[查询绑定](docs/api.md#绑定与失败行为)。部署与分片验收分别以[部署手册](docs/production-deployment.md)和[验证模式](docs/sharding/verification-modes.md)为准。组合场景仅供评审，不要求实现对应插件。
 
 装配、分片、恢复和客户端的验证结果与复跑命令见[框架与节点验收记录](docs/testing/2026-12-20-framework.md)。
 
@@ -38,18 +38,15 @@
 - P2 由 `TestSupervisorRetryAndStop`、`TestCheckpointWriteFailureAndRetry`、`TestLegacyCheckpointAndView` 覆盖启动退避、取消回收、写盘失败、重启和旧版检查点兼容。运行状态含义见[运行新片](docs/sharding/root-management.md#33-运行新片)。
 - 复跑命令为 `go test -race ./node ./shard ./cmd/gochainkit-shard/gateway ./cmd/gochainkit-shard/platform ./replication/neighbor ./protocol/composed/poa`。范围为本地测试，未进行多进程扩片压测或断电演练。
 
-## 可靠性原则与待验证边界
+## 待验收
 
-以下按实际验证范围记录进度。按需复用现有接口，不要求预先开发多共识组合器或独立 BFT 服务。
+以下是已有功能的验证工作，不新增协议要求。
 
-- [ ] P0 验证[组合终局性](docs/architecture.md#终局性组合)的全员认可、同分支祖先判断、缺失结果、冲突拒绝和终局不可回退。
-- [x] P0 实现[同进程全验证节点的跨片联动重组](docs/sharding/linked-reorg.md)，用 `TestLinkedReorg57` 和 `TestLinkedReorgRecovery` 检查资产守恒、去重、级联回退、终局冲突和中断恢复。
-- [ ] P0 验证[跨片终局发布](docs/sharding/finality.md#跨片终局约束)逐级覆盖真实依赖。
-- [ ] P1 验证父片换叉对已发布创世的影响、拓扑检查点断电恢复、重组中重启及网络分区恢复后的收敛。
+- [ ] 使用当前费表跑通多节点创建分片、根片确定激活时间、子片首块与重启，核对扣费和拓扑。
+- [ ] 在分区恢复、父片换叉、检查点写入中断和重启场景核对各片块 ID、状态根和资产守恒。已有[同进程全验证重组](docs/sharding/linked-reorg.md)与[单机多节点冷启](docs/plans/2026-12-25-c1-08-host.md)记录。
+- [ ] 用真实设备和支付凭据验证 SPC 注册、确认、取消与签名提交。
+- [ ] 在多机持续负载下记录出块、终局耗时、跨片到账延迟和资源增长。默认 300 秒是 BatchBFT 跨片处理延迟，不作为超时即终局的判据。
 
-## 暂缓与候选方向
+## 设计范围
 
-- 分片先覆盖全量验证和直接邻接路径。多跳转发、局部验证扩展及全网压力演练暂缓。旧阶段脚本不自动纳入当前验收。
-- 共识与协议方向包括独立 BFT 最终性、GOVM 专属协议、轻客户端状态证明和外链结算。立项前明确所需信任假设和验证规则。
-- 服务扩展包括地址与事件索引、可处理重组的订阅、钱包密钥管理、持久交易池与冲突替换。先确认使用方和恢复语义。
-- 新签名套件、数据库后端、对象模型与并行执行按实际需求评估。并行执行须能验证结果与规定的串行顺序一致。
+沿用直接邻片引用和联动重组。目标处理块终局即该次处理完成，不新增递归终局机制。多跳转发与跨片业务协作由应用按需实现。分片按需创建，不提供销毁或合并。详见[默认分片边界](docs/feature-matrix.md#默认分片边界)。

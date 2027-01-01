@@ -34,7 +34,7 @@ GOCHAINKIT_PORT1=28081 GOCHAINKIT_PORT2=28082 GOCHAINKIT_PORT3=28083 \
 ### 旧数据卷
 
 - 存储格式仅支持格式 5。旧数据卷请保留备份，并使用新的 Compose project 名初始化独立开发网络。
-- 协议版本：UTXO 模型升级为 `3/owner-index`（GCK-11）后，创世和状态承诺都变了，GCK-11 之前创建的开发网络无法迁移，请用新的 Compose project 名（或删除旧卷后）重新初始化。
+- 协议版本：[UTXO 模型](../model/utxo/README.md)使用 `1/owner-index`，启用成熟期后追加 `/maturity/<n>`。旧网络与当前创世或模型描述符不一致时，请用新的 Compose project 名初始化，保留原卷。
 
 ## 钱包与转账
 

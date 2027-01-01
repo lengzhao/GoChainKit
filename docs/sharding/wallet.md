@@ -54,7 +54,7 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 - `--timeout`（默认 2 分钟）：请求，以及等待执行链确认；
 - `--observe-timeout`（默认 10 分钟）：执行链确认之后跨片跟踪的独立预算，`track --wait` 也用它。
 
-两者不叠加截断：跟踪不受 `--timeout` 限制。当前仅支持直接邻片。以 K=30、2 秒一槽为例，目标处理槽比源槽晚 60 秒，还需预留确认时间，所以跟踪预算默认取 10 分钟。实网脚本用 `WAIT_TIMEOUT`、`OBSERVE_TIMEOUT` 分别传入这两个值。
+两者不叠加截断：跟踪不受 `--timeout` 限制。当前仅支持直接邻片。普通 PoA 在 K=30、2 秒一槽时延迟 60 秒。[BatchBFT](../../protocol/composed/batchbft/README.md#新链时序)默认延迟 300 秒。跟踪预算默认 10 分钟，需给同步和终局留出时间，超时后可继续按 ID 查询。实网脚本用 `WAIT_TIMEOUT`、`OBSERVE_TIMEOUT` 分别传入这两个值。
 
 **等待参数先校验**：`--until`（`included`/`arrived`/`final`）和两个超时在签名、提交之前校验，拼错时不会发出任何交易。片号参数（`--shard`、`--dst-shard`、`--origin`）使用 uint64，超出范围时由参数解析器拒绝。
 
@@ -89,17 +89,17 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 查询信任配置的完整节点。节点在发布和恢复时验证决议，客户端没有独立验签。网关按每跳的分片、高度和处理块 ID 核对 `hops[].finality`，两端均终局才返回 `final=true`。两片可在不同时间读取。普通分片 PoA 的签名确认不计作终局，使用默认的 `--until arrived`。BatchBFT 可用 `--until final`。升级时先更新节点，再更新网关及客户端。
 全局槽号为分片激活槽加本地高度，查询目标块时需要减去目标片激活槽。
 
-[钱包客户端](../../client/gateway/track.go)检查 `credited` 的证据。至少需要源、目的两端，首尾片号须匹配，每跳均需 verified、found、非空处理块且无错误或冲突。到账证据矛盾时降为 `incomplete`。已验证到账但缺少终局记录时保留 `arrived`，包括仅返回布尔标志的旧网关。单次证据不足不能断定回滚。默认等待到 `arrived`，显式选择 `--until final` 才等待两端[确认](finality.md)，该阶段仍无不可逆保证。
+[钱包客户端](../../client/gateway/track.go)检查 `credited` 的证据。至少需要源、目的两端，首尾片号须匹配，每跳均需 verified、found、非空处理块且无错误或冲突。到账证据矛盾时降为 `incomplete`。已验证到账但缺少终局记录时保留 `arrived`，包括仅返回布尔标志的旧网关。单次证据不足不能断定回滚。默认等待到 `arrived`，显式选择 `--until final` 才等待网关核实两端的[终局决议](finality.md)。
 
 **整体状态**（网关）与**钱包阶段**：
 
 | 网关 `status` | `final` | 钱包 `stage` | 含义 |
 | --- | --- | --- | --- |
 | `unknown` | — | `unknown` | 源链规范链上没有这笔发出：未包含，或已被回滚 |
-| `in_flight`，首跳已核验 | — | `included` | 已包含：源链已扣款，其余跳尚未处理 |
+| `in_flight`，首跳已核验 | — | `included` | 已包含：源链已扣款，尚未核实目标片入账 |
 | `in_flight`，无已核验跳 | — | `in_flight` | 尚无可核验的跳 |
 | `incomplete` | — | `incomplete` | 某跳读不到或记录冲突（如处于另一分支），通常是暂时状态 |
-| `credited` | false | `arrived` | 已到账：每一跳都已核验，目的链已入账，尚未全部确认 |
+| `credited` | false | `arrived` | 已到账：目的片已入账，尚未核实两端终局 |
 | `credited` | true | `final` | 已到账且两端检查点均已覆盖处理块 |
 
 **每一跳**区分两个块：

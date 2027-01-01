@@ -218,7 +218,7 @@ gochainkit-storage prune --config /srv/gck/node/production.yaml --retain 128
 
 协议版本变化可能改变创世或状态承诺。节点会拒绝协议或创世不匹配的旧库。已知的例子：
 
-- UTXO 模型 `3/owner-index`（GCK-11）：所有者索引进入共识状态，创世和状态承诺随之改变。旧 UTXO 链需要在新链身份下重新开始，或由所有节点协调一次迁移（重放），没有自动工具。
+- [UTXO 模型](../model/utxo/README.md)（基础版本 `1/owner-index`）：所有者索引进入共识状态，创世和状态承诺随之改变。旧 UTXO 链需要在新链身份下重新开始，或由所有节点协调一次迁移（重放），没有自动工具。
 - 预设默认 `stateCommitment: state-tree/v1`：用旧预设生成的库需要重新生成，或在配置中显式写回 `stateCommitment: flat/v1`。
 
 升级前对照版本说明确认是否有协议变化；有变化时按新链规划，或所有节点在同一高度协调切换。
