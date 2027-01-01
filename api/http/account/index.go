@@ -90,5 +90,19 @@ func (r *Routes) source(w http.ResponseWriter, req *http.Request) {
 		wire.WriteError(w, err)
 		return
 	}
-	wire.WriteJSON(w, 200, map[string]any{"found": found, "id": wire.Hex(id), "block": wire.Hex(loc.Block), "index": loc.Index, "tx": wire.Hex(loc.Tx), "seq": loc.Seq, "origin": loc.Origin})
+	result := map[string]any{"found": found, "id": wire.Hex(id), "block": wire.Hex(loc.Block), "index": loc.Index, "tx": wire.Hex(loc.Tx), "seq": loc.Seq, "origin": loc.Origin}
+	if found && loc.Derived {
+		_, records, err := r.history.ReceiptBlock(req.Context(), loc.Block)
+		if err != nil {
+			wire.WriteError(w, err)
+			return
+		}
+		if loc.Index >= uint64(len(records)) {
+			wire.WriteError(w, fmt.Errorf("missing derived receipt"))
+			return
+		}
+		result["parentMessage"] = wire.Hex(loc.Tx)
+		result["data"] = records[loc.Index].Data
+	}
+	wire.WriteJSON(w, 200, result)
 }

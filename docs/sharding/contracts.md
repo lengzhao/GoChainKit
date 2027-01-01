@@ -25,7 +25,7 @@
 
 实现方式是：库函数通过跨合约调用访问保留地址 `crosschain`，该地址永远不会是可部署地址。包装后的 runner（`contract/vm/runner`）在本地应答这些调用，依据是链为本次调用绑定的可信上下文（`cap/contract.CrossChainHost`）。vm 本身不了解分片拓扑。RuntimeID 中增加 `crosschain=v1`。
 
-- `Send` 立即向发送调用收取 `20,000 + gas`；`gas` 是目标调用的预算，未用完的部分不退。编码后的输入最多 768 字节，单笔交易最多 16 条消息。
+- `Send` 立即向发送调用收取 `20,000 + gas`；`gas` 是目标调用的预算，未用完的部分不退。编码后的输入最多 768 字节，每笔交易或每次入站执行最多发送 16 条消息。
 - 目标为非邻片、超出预算或没有上下文时，`Send` 失败会使**整个调用树**失败，即使合约忽略了返回的错误。失败交易不产生任何消息。
 - 来源帧之前和之后记录的事件按原顺序保留。
 
@@ -56,8 +56,18 @@ func PingTo(target uint64, remote string, n int64) (string, error) {
 - 每个块（包括占位块）在处理用户交易之前，按“父、左、右”的列表顺序强制消费全部入站消息。
 - 调用对 `Call.Contract` 执行，Caller 为 `crosschain/<origin>`，预算为 `Gas`，不收费，因为源片已经收取。
 - 失败（revert、out of gas、合约未部署、本链无合约运行时）只回滚这一条调用，不阻塞后续消息。
-- [入站调用](../../model/account/crosschain.go)禁止再次 `Send`，尝试发送会使该调用失败。应用需要继续发送时可通过后续独立交易调用合约，产生新的消息 ID。
+- [入站调用](../../model/account/crosschain.go)可以显式调用 `Send`，每次只发送到一个已激活的直接邻片。
 - 每条已消费的调用都在状态中写入 `shard/message/<id>` → [MessageResult](data-structures.md#messageresult)。同一分支上重复消费会使区块非法。结果是状态的一部分，分支回滚时一并回滚，重放时重新生成。没有回调，也没有回执交易。
+
+### 入站调用再次发送
+
+接收合约可以在同一次 VM 调用中再次发送，无需新的用户交易。每次 `Send` 都从当前调用剩余 Gas 扣除 20,000 加上为目标调用指定的预算。目标片不再从中间合约余额扣款。未用完的目标预算不返还，没有 100 倍乘数。
+
+例如片 4 向片 2 发送时预付 700,000 目标 Gas，发送开销合计 720,000 Gas，另计片 4 自身的执行费用。片 2 已执行 50,000 Gas，再向片 5 分配 200,000 时扣 220,000，片 2 还可使用 430,000。片 5 看到的来源是片 2 以及片 2 的发送合约。接收方应验证来源并自行决定是否继续。
+
+- Gas 不足、超过配额或合约回滚时，本次调用的状态修改与全部待发消息一起撤销，不消耗出站配额。后续入站仍继续执行。已成功发送后，下一片业务执行失败不会撤销上一片的执行。
+- 多条入站和本地交易共享各邻片的条数与 `CrossGas` 上限。先处理入站，再按交易顺序执行本地调用。子消息有新 ID，按新的发送槽再等待 K 槽，不自动继承原路径或回调。
+- 分片账户模型启用 VM 后，协议描述符增加 `+inbound-send/v1`。新旧链身份不同。部署时同步更新节点、网关与钱包使用的链配置，按[升级说明](../../README.md#数据格式与升级)初始化新网络，保留原数据。
 
 ## 6. 查询
 
@@ -66,6 +76,8 @@ func PingTo(target uint64, remote string, n int64) (string, error) {
   - 源块已被替换：`incomplete`（conflict）。源回执消失：`unknown`。
   - 目标尚未到达对应槽：`pending`。目标引用了另一个源分叉：`incomplete`。
 
+派生消息可直接按新 MessageID 查询，或用发送片、父 MessageID 和 Seq 查询。网关返回的 `parentMessage` 标明父消息，此时 `tx` 复用该 ID，不能当作签名交易查询。每个消息的 `final` 仅覆盖本次发送和接收，不涵盖后续消息。
+
 ## 7. 未覆盖 / 待定
 
 - 架构表中的 `Reverted`（“原执行分支已回滚，保留可查历史”）需要分支历史索引。目前回滚后查询会回到 pending、unknown 或 incomplete，不保留旧分支的执行记录。
@@ -73,7 +85,9 @@ func PingTo(target uint64, remote string, n int64) (string, error) {
 
 ## 8. 验证
 
+- `TestInboundSend`、`TestInboundSendBudgetAndOrder` 检查 4 → 2 → 5、失败回滚、共享预算和发送顺序。`TestInboundSendRestart` 检查双片 PoA 发送后重启与重建。
+
 - `contract`：`TestAddressIsCode`、`TestDeployRejections`（同链重复部署）、`TestCrossChainLibrary`（上下文、Send 地址与 gas、非邻片与忽略错误时整树失败、事件保序、嵌套帧隔离、用户不能伪造跨链调用）、`TestCrossChainLibraryOffShard`。
-- `model/account`：`TestAdjacentContractCalls`（两片同地址、Seq/ID、占位块强制消费、状态隔离、重放一致、重复消费拒绝、失败隔离、派生禁止、目标未部署）、`TestCrossChainBudget`（源片 gas 与条数预算、下一块恢复、目标超额拒块）、`TestDeployCodeAddress`。
+- `model/account`：`TestAdjacentContractCalls`（两片同地址、Seq/ID、占位块强制消费、状态隔离、重放一致、重复消费拒绝、失败隔离、派生预算不足、目标未部署）、`TestCrossChainBudget`（源片 gas 与条数预算、下一块恢复、目标超额拒块）、`TestDeployCodeAddress`。
 - `cmd/gochainkit-shard`：`TestAdjacentMessageQuery`；`api/http/account`：消息路由。
 - `scripts/shard-wallet-demo.sh` 第 6、7 步：同地址、独立状态、重复部署回滚、真正未部署的地址调用失败；Ping（1）→ Pong（2）实链执行，网关追踪成功、失败和终局。

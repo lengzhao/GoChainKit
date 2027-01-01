@@ -54,7 +54,7 @@ func Pong(n int64) (int64, error) {
 		return 0, errors.New("negative")
 	}
 	if n == 0 {
-		// A delivered call may not derive further messages.
+		// Forwarding the entire inbound budget leaves nothing for the Send fee.
 		_,err:=crosschain.Send(crosschain.SourceShard(),"", 200000, "Pong", int64(1));return 0,err
 	}
 	v, _, _ := contractapi.GetAs[int64](contractapi.OpenObject(""), "pong")
@@ -297,13 +297,13 @@ func TestAdjacentContractCalls(t *testing.T) {
 		t.Fatalf("second consumption: %v", err)
 	}
 
-	// Failure isolation: a failing call rolls back alone; a derived send fails
+	// Failure isolation: a failing call rolls back alone; an underfunded send exhausts
 	// the delivered call; later messages still run.
 	bad := callEnvelope(2, 4, 50, 0, address, "Pong", int64(-1))
 	derive := callEnvelope(2, 4, 51, 0, address, "Pong", int64(0))
 	good := callEnvelope(2, 4, 52, 0, address, "Pong", int64(10))
 	dst.run([]shardcap.Envelope{bad, derive, good})
-	for m, want := range map[*shardcap.Envelope]string{&bad: account.CallFailed, &derive: account.CallFailed, &good: account.CallSuccess} {
+	for m, want := range map[*shardcap.Envelope]string{&bad: account.CallFailed, &derive: account.CallOutOfGas, &good: account.CallSuccess} {
 		if r, ok := dst.result(*m); !ok || r.Status != want {
 			t.Fatalf("result %+v %v, want %s", r, ok, want)
 		}
@@ -565,5 +565,108 @@ func Supply()([]byte,error){return contractapi.CallAs[[]byte]("go:3","GetSupply"
 	flow, err := account.ReadSupply(t.Context(), core.NewMapState(src.state, ""))
 	if err != nil || flow.Out != assetcap.Units(3) {
 		t.Fatal(flow, err)
+	}
+}
+
+func TestInboundSend(t *testing.T) {
+	a, b, c := newShard(t, 4, account.GasSchedule{}), newShard(t, 2, account.GasSchedule{}), newShard(t, 5, account.GasSchedule{})
+	pkg := compile(t, pingSource+`
+func Start() (string,error) {return crosschain.Send(2,"",700000,"Relay")}
+func Relay() (string,error) {return crosschain.Send(5,"",200000,"Pong",int64(7))}
+`)
+	addr, err := contract.Address(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, chain := range []*shardChain{a, b, c} {
+		chain.run(nil, chain.deploy(pkg))
+	}
+	first, _ := a.run(nil, a.call(addr, "Start"))
+	inputs := sent(t, a.engine, first)
+	if len(inputs) != 1 {
+		t.Fatal("missing first message")
+	}
+	before := b.state
+	out, err := b.try(inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.commit(out)
+	r, ok := b.result(inputs[0])
+	if !ok || r.Status != account.CallSuccess || r.GasUsed < contract.CrossChainSendGas+200000 || r.GasUsed > 700000 {
+		t.Fatalf("relay result %+v", r)
+	}
+	children := sent(t, b.engine, out)
+	if len(children) != 1 || children[0].Origin != 2 || children[0].Dst != 5 || children[0].OriginTx != inputs[0].ID() || children[0].Seq != 0 {
+		t.Fatalf("derived %+v", children)
+	}
+	again, err := b.engine.ExecuteInContext(t.Context(), core.NewMapState(before, ""), nil, b.env(inputs...).at(b.slot))
+	if err != nil || !reflect.DeepEqual(again, out) {
+		t.Fatalf("relay replay: %v", err)
+	}
+	locations, err := b.engine.IndexMessages("block", out.Receipts)
+	if err != nil || locations[children[0].ID()].Origin != 2 {
+		t.Fatalf("derived index %v %v", locations, err)
+	}
+	c.run(children)
+	if c.pongs(addr) != 7 {
+		t.Fatal("missing downstream effect")
+	}
+	if _, err = b.try(inputs); err == nil {
+		t.Fatal("parent consumed twice")
+	}
+}
+
+// A reverted call must not reserve gas or publish. Successful inbound and
+// local calls then contend for exactly the same per-neighbor block budget.
+func TestInboundSendBudgetAndOrder(t *testing.T) {
+	b := newShard(t, 2, account.GasSchedule{CrossGas: 600_000})
+	pkg := compile(t, pingSource)
+	addr, err := contract.Address(pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.run(nil, b.deploy(pkg))
+	makeInput := func(tag byte, fn string) shardcap.Envelope {
+		m := callEnvelope(4, 2, tag, 0, addr, fn, uint64(5))
+		call, err := shardcap.DecodeCall(m.Payload)
+		if err != nil {
+			t.Fatal(err)
+		}
+		call.Gas = 500000
+		m.Payload = call.Encode()
+		return m
+	}
+	bad, good := makeInput(1, "PingThenFail"), makeInput(2, "PingTwice")
+	bad.Origin = 1
+	local := b.call(addr, "Ping", uint64(5), int64(3))
+	over := b.call(addr, "Ping", uint64(5), int64(4))
+	env := b.env(bad, good)
+	out, err := b.engine.ExecuteInContext(t.Context(), core.NewMapState(b.state, ""), []core.Transaction{local, over}, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.commit(out)
+	if r, ok := b.result(bad); !ok || r.Status != account.CallFailed {
+		t.Fatalf("reverted: %+v", r)
+	}
+	if r, ok := b.result(good); !ok || r.Status != account.CallSuccess || r.GasUsed < 2*(contract.CrossChainSendGas+200000) {
+		t.Fatalf("double send: %+v", r)
+	}
+	if len(out.Receipts) != 3 || out.Receipts[0].TransactionID != local.ID() || !b.engine.IsBlockReceipt(out.Receipts[2]) {
+		t.Fatalf("bad receipt order")
+	}
+	failed, err := account.DecodeReceipt(out.Receipts[1].Data)
+	if err != nil || failed.Status != account.StatusRevert || len(failed.Messages) != 0 {
+		t.Fatalf("overspent shared gas %+v %v", failed, err)
+	}
+	ms := sent(t, b.engine, out)
+	if len(ms) != 3 || ms[0].OriginTx != good.ID() || ms[1].OriginTx != good.ID() || ms[1].Seq != 1 || core.ID(ms[2].OriginTx[:]) != local.ID() {
+		t.Fatal("outbound order or identity")
+	}
+	for i, m := range ms {
+		if !bytes.Equal(env.block.Output.Lists[shardcap.Right][i], m.Encode()) {
+			t.Fatal("cold reconstruction differs")
+		}
 	}
 }

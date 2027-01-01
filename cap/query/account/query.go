@@ -27,11 +27,12 @@ type MessageResult struct {
 
 // MessageLocation is a local, rebuildable pointer into a source receipt.
 type MessageLocation struct {
-	Block  core.ID
-	Tx     core.ID
-	Index  uint64
-	Seq    uint32
-	Origin uint64
+	Derived bool // Tx identifies the parent message for a derived send.
+	Block   core.ID
+	Tx      core.ID
+	Index   uint64
+	Seq     uint32
+	Origin  uint64
 }
 type MessageIndexer interface {
 	IndexMessages(core.ID, []core.Receipt) (map[[32]byte]MessageLocation, error)

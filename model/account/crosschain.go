@@ -11,19 +11,20 @@ import (
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
 	capstate "github.com/lengzhao/GoChainKit/cap/state"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	"github.com/lengzhao/GoChainKit/model/execution"
 	"github.com/lengzhao/GoChainKit/model/system"
 )
 
-// Adjacent contract calls (docs/sharding/2026-12-16-architecture.md §3)
+// Adjacent contract calls (docs/sharding/contracts.md)
 //
 //   - Send: a contract call on a sharded block may queue calls with the
 //     crosschain library (contract/crosschain). Each becomes a call
 //     envelope to a live neighbor, addressed to a VM contract
-//     on that shard, numbered Seq 0, 1, ... within the transaction. The
+//     on that shard, numbered Seq 0, 1, ... within each transaction or inbound call. The
 //     envelopes ride in the receipt (Receipt.Messages) and the block commits
-//     them in its out roots like transfers. A failed transaction sends
+//     them in ReceiptsRoot. A failed invocation sends
 //     nothing.
 //   - Budget: the source admits a message only within the block's budget
 //     toward its target: the per-pair message quota shared with transfers and
@@ -35,8 +36,8 @@ import (
 //     on the contract at Call.Contract with Gas as its budget, caller
 //     capcontract.CrossChainCaller(origin) and no fee; the source paid for it.
 //     A failure (revert, out of gas, missing contract, no runtime) rolls back
-//     that call only and does not block later messages. Delivered calls cannot
-//     send further messages yet; such a send fails the call.
+//     that call only and does not block later messages. Delivered calls can send to a direct neighbor
+//     using their remaining gas and the shared block quota.
 //   - Result: every consumed call leaves MessageResult under its message ID, so
 //     a message is consumed once on a branch (a second consumption makes the
 //     block invalid) and wallets query it by ID. Results are state: a rolled
@@ -66,11 +67,12 @@ func ReadMessageResult(ctx context.Context, s core.StateReader, id [32]byte) (Me
 
 // blockCross is the cross-chain state of one block execution.
 type blockCross struct {
-	e     *Engine
-	b     *shardcap.Block
-	quota *shardcap.Quota
-	gas   map[uint64]uint64 // call gas admitted toward each target
-	limit uint64            // GasSchedule.CrossGas
+	e       *Engine
+	b       *shardcap.Block
+	quota   *shardcap.Quota
+	gas     map[uint64]uint64 // call gas admitted toward each target
+	limit   uint64            // GasSchedule.CrossGas
+	derived []core.Receipt
 }
 
 func (e *Engine) crossGas() uint64 {
@@ -118,9 +120,6 @@ func (x *xchain) Send(contract, destination core.ID, target, gas uint64, input [
 	}
 	if gas == 0 || system.Reserved(to) {
 		return zero, fmt.Errorf("invalid VM target or budget")
-	}
-	if x.inbound != nil {
-		return zero, fmt.Errorf("delivered calls cannot send messages")
 	}
 	address, err := ContractAddress(contract)
 	if err != nil {
@@ -203,7 +202,12 @@ func (e *Engine) consume(ctx context.Context, st store, j capstate.Journal, env 
 		} else if c.Gas == 0 || system.IsSystemAddress(c.From) {
 			return total, fmt.Errorf("invalid VM call source or budget")
 		} else if e.contracts != nil && e.contracts.runtime != nil && j != nil {
-			h := &host{contracts: e.contracts, state: j, invocation: &execution.Context{Store: j, Env: env, Contract: c.Contract, Block: bc.b, GasLimit: c.Gas}, x: &xchain{bc: bc, source: ContractID(c.From), inbound: &m}}
+			sender := &execution.Sender{Block: b, ParentMessage: &id, Quota: bc.quota, UsedGas: bc.gas, Limit: bc.limit}
+			h := &host{
+				contracts: e.contracts, state: j,
+				invocation: &execution.Context{Store: j, Env: env, Contract: c.Contract, Block: b, GasLimit: c.Gas},
+				x:          &xchain{bc: bc, source: ContractID(c.From), inbound: &m, sender: sender},
+			}
 			receipt, err := h.execute(ctx, c.Input, nil)
 			if err != nil {
 				return total, err
@@ -211,6 +215,17 @@ func (e *Engine) consume(ctx context.Context, st store, j capstate.Journal, env 
 			r.GasUsed = receipt.GasUsed
 			switch receipt.Status {
 			case StatusSuccess:
+				if len(sender.Messages) > 0 {
+					record := Receipt{Status: StatusSuccess, GasUsed: receipt.GasUsed}
+					if err := publishMessages(sender, &record); err != nil {
+						return total, err
+					}
+					raw, err := wirecodec.Marshal(record)
+					if err != nil {
+						return total, err
+					}
+					bc.derived = append(bc.derived, core.Receipt{TransactionID: derivedKey(id), Data: raw})
+				}
 				r.Output = receipt.Output
 				r.Status = CallSuccess
 			case StatusOutOfGas:
@@ -271,15 +286,59 @@ func (e *Engine) IndexMessages(block core.ID, receipts []core.Receipt) (map[[32]
 		if err != nil {
 			return nil, err
 		}
+		source := r.TransactionID
+		derived := isDerivedKey(source)
+		if derived {
+			source = source[1:]
+		}
 		for j, m := range msgs {
-			if m.Origin != e.shard.ID || core.ID(m.OriginTx[:]) != r.TransactionID || m.Seq != uint32(j) {
+			if m.Origin != e.shard.ID || core.ID(m.OriginTx[:]) != source || m.Seq != uint32(j) {
 				return nil, fmt.Errorf("message identity mismatch in receipt %d", i)
 			}
 			if out == nil {
 				out = make(map[[32]byte]query.MessageLocation)
 			}
-			out[m.ID()] = query.MessageLocation{Block: block, Index: uint64(i), Tx: r.TransactionID, Seq: m.Seq, Origin: m.Origin}
+			out[m.ID()] = query.MessageLocation{Block: block, Index: uint64(i), Tx: source, Derived: derived, Seq: m.Seq, Origin: m.Origin}
 		}
 	}
 	return out, nil
+}
+
+// A disjoint 33-byte key keeps a parent message out of the 32-byte transaction namespace.
+func derivedKey(id [32]byte) core.ID { return "\x01" + core.ID(id[:]) }
+func isDerivedKey(key core.ID) bool  { return len(key) == 33 && key[0] == 1 }
+
+// IsBlockReceipt recognizes only successful, directly addressed derived VM outputs.
+func (e *Engine) IsBlockReceipt(r core.Receipt) bool {
+	if !isDerivedKey(r.TransactionID) || e.shard == nil || e.contracts == nil || e.contracts.runtime == nil {
+		return false
+	}
+	ms, err := ReceiptMessages(r.Data, [32]byte(e.shard.Platform))
+	if err != nil || len(ms) == 0 || len(ms) > shardcap.MaxCallsPerTransaction {
+		return false
+	}
+	for i, m := range ms {
+		c, err := shardcap.DecodeCall(m.Payload)
+		if err != nil || c.Gas == 0 || system.Reserved(c.Contract) || system.Reserved(c.From) || m.Origin != e.shard.ID || derivedKey(m.OriginTx) != r.TransactionID || m.Seq != uint32(i) || m.NextHop != m.Dst {
+			return false
+		}
+	}
+	return true
+}
+
+func publishMessages(s *execution.Sender, r *Receipt) error {
+	if s == nil || len(s.Messages) == 0 {
+		return nil
+	}
+	if err := s.Commit(); err != nil {
+		return err
+	}
+	for _, m := range s.Messages {
+		raw, err := s.Block.Output.Append(s.Block.Layout, s.Block.Slot, m)
+		if err != nil {
+			return err
+		}
+		r.Messages = append(r.Messages, raw)
+	}
+	return nil
 }

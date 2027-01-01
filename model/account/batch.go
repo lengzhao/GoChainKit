@@ -208,17 +208,8 @@ func (batch *blockBatch) call(ctx context.Context, tx *transaction, prepaid asse
 		}
 		return execution.Result{}, err
 	}
-	if sends := c.Outbound; sends != nil && len(sends.Messages) > 0 {
-		if err := sends.Commit(); err != nil {
-			return execution.Result{}, err
-		}
-		for _, m := range sends.Messages {
-			raw, err := c.Block.Output.Append(c.Block.Layout, c.Block.Slot, m)
-			if err != nil {
-				return execution.Result{}, err
-			}
-			result.Receipt.Messages = append(result.Receipt.Messages, raw)
-		}
+	if err := publishMessages(c.Outbound, &result.Receipt); err != nil {
+		return execution.Result{}, err
 	}
 	if batch.flow.Out, err = batch.flow.Out.Add(result.Out); err == nil {
 		batch.created, err = batch.created.Add(result.Burn)
@@ -271,6 +262,10 @@ func (batch *blockBatch) finish(ctx context.Context, journal capstate.Journal, v
 		if err := batch.settlePricing(ctx); err != nil {
 			return model.Transition{}, err
 		}
+	}
+	// Keep transaction positions stable. OutboundEnvelopes restores execution order.
+	if batch.cross != nil {
+		batch.receipts = append(batch.receipts, batch.cross.derived...)
 	}
 	out := model.Transition{Receipts: batch.receipts}
 	if journal != nil {

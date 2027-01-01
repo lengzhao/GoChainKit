@@ -30,6 +30,7 @@ func TestAdjacentMessageQuery(t *testing.T) {
 		{"badOrigin", "incomplete", false, "1"}, {"badStatus", "incomplete", false, "1"}, {"shortGas", "incomplete", false, "1"},
 		{"revert", "incomplete", false, "1"}, {"badRoot", "incomplete", false, "1"}, {"badGas", "incomplete", false, "1"}, {"badSlot", "incomplete", false, "1"}, {"offline", "incomplete", false, "1"}, {"success", "success", false, "1"}, {"failed", "failed", false, "1"}, {"final", "success", true, "1"}, {"first", "success", false, "0"},
 		{"created", "success", false, "1"},
+		{"derived", "success", false, "1"}, {"wrongParent", "incomplete", false, "1"},
 	} {
 		t.Run(tc.mode, func(t *testing.T) {
 			// created: the destination was created by the root and activates
@@ -96,13 +97,19 @@ func TestAdjacentMessageQuery(t *testing.T) {
 					case id == 2 && tc.mode == "offline":
 						w.WriteHeader(503)
 					case r.URL.Path == "/v1/receipts/"+tx:
-						if tc.mode == "unknown" {
+						if tc.mode == "unknown" || tc.mode == "derived" || tc.mode == "wrongParent" {
 							w.WriteHeader(404)
 							return
 						}
 						enc.Encode(map[string]any{"id": tx, "blockId": fmt.Sprintf("%x", src.ID()), "data": receipt})
 					case strings.Contains(r.URL.Path, "/outbox/"):
 						writePeer(w, neighbor.Page{Block: src.ID(), NextHop: 2, Pages: 1, Count: uint32(len(msgs)), Items: msgs})
+					case r.URL.Path == "/v1/messages/"+hex.EncodeToString(wantID[:])+"/source" && id == 1 && (tc.mode == "derived" || tc.mode == "wrongParent"):
+						parent := tx
+						if tc.mode == "wrongParent" {
+							parent = "wrong"
+						}
+						enc.Encode(map[string]any{"found": true, "id": hex.EncodeToString(wantID[:]), "origin": 1, "tx": tx, "parentMessage": parent, "block": fmt.Sprintf("%x", src.ID()), "seq": want.Seq, "data": receipt})
 					case strings.HasPrefix(r.URL.Path, "/v1/messages/"):
 						if r.URL.Path != "/v1/messages/"+hex.EncodeToString(wantID[:]) || r.URL.Query().Get("at") != fmt.Sprintf("%x", b.ID()) {
 							enc.Encode(map[string]any{"found": false})
@@ -172,6 +179,12 @@ func TestAdjacentMessageQuery(t *testing.T) {
 			status, out, _ := call(t, "GET", gw.URL+"/v1/messages/1/"+tx+"/"+tc.seq, nil)
 			if status != 200 || out["status"] != tc.status || out["final"] != tc.final || out["tx"] != tx {
 				t.Fatalf("%d %#v", status, out)
+			}
+			if tc.mode == "derived" {
+				status, out, _ = call(t, "GET", gw.URL+"/v1/messages/"+hex.EncodeToString(wantID[:])+"?shard=1", nil)
+				if status != 200 || out["parentMessage"] != tx || out["status"] != "success" {
+					t.Fatalf("derived lookup %d %#v", status, out)
+				}
 			}
 			if tc.status == "success" || tc.status == "failed" {
 				if out["id"] != hex.EncodeToString(wantID[:]) || out["contract"] != string(account.ContractID([32]byte{5})) || out["dst"] != float64(2) {

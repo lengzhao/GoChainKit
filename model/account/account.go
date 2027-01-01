@@ -348,6 +348,9 @@ func (e *Engine) Protocol() core.ProtocolDescriptor {
 	version := "1" // unified message state and signed transactions
 	if e.contracts != nil {
 		version += "+contract/" + e.contracts.binding
+		if e.shard != nil && e.contracts.runtime != nil {
+			version += "+inbound-send/v1"
+		}
 	}
 	if len(e.fees) != 0 {
 		version += "+fees/" + e.fees.binding()

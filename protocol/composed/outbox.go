@@ -433,3 +433,9 @@ func (p *Protocol) validateView(h Header) error {
 	}
 	return nil
 }
+
+// IsBlockReceipt delegates recognition of non-transaction execution records to the model.
+func (p *Protocol) IsBlockReceipt(r core.Receipt) bool {
+	model, ok := p.engine.(interface{ IsBlockReceipt(core.Receipt) bool })
+	return p.cfg.Shard != nil && ok && model.IsBlockReceipt(r)
+}

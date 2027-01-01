@@ -198,8 +198,22 @@ func blockRecords(p core.LedgerProtocol, b core.Block, txs []core.Transaction, r
 		out[t.ID()] = storedTransaction{bytes.Clone(encoded), b.ID(), uint64(i)}
 	}
 	rs := make(map[core.ID]core.Receipt, len(receipts))
+	// Protocol-specific block records stay in Result (and its commitment)
+	// but never enter the canonical transaction or receipt indexes.
+	records, _ := p.(interface{ IsBlockReceipt(core.Receipt) bool })
+	var extra map[core.ID]bool
 	for _, receipt := range receipts {
 		if _, ok := out[receipt.TransactionID]; !ok {
+			if records != nil && records.IsBlockReceipt(receipt) {
+				if extra == nil {
+					extra = make(map[core.ID]bool)
+				}
+				if extra[receipt.TransactionID] {
+					return nil, nil, fmt.Errorf("duplicate block receipt")
+				}
+				extra[receipt.TransactionID] = true
+				continue
+			}
 			return nil, nil, fmt.Errorf("receipt references absent transaction")
 		}
 		if _, ok := rs[receipt.TransactionID]; ok {

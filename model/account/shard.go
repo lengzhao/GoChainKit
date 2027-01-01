@@ -131,15 +131,22 @@ func (e *Engine) block(env model.ExecutionContext) (*shardcap.Block, error) {
 // OutboundEnvelopes implements cap/shard.Outbound: the envelopes one block's
 // receipts send, in execution order.
 func (e *Engine) OutboundEnvelopes(receipts []core.Receipt) ([]shardcap.Envelope, error) {
-	var out []shardcap.Envelope
+	var out, local []shardcap.Envelope
 	for _, r := range receipts {
 		ms, err := ReceiptMessages(r.Data, [32]byte(e.shard.Platform))
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, ms...)
+		if isDerivedKey(r.TransactionID) {
+			out = append(out, ms...)
+		} else {
+			local = append(local, ms...)
+		}
 	}
-	return out, nil
+	if len(out) == 0 {
+		return local, nil
+	}
+	return append(out, local...), nil
 }
 
 var _ shardcap.Outbound = (*Engine)(nil)

@@ -173,6 +173,8 @@ composed 的执行统一通过 `composed.NewExecutor(protocol, history)` 创建�
 
 `cap/replication.BlockImporter` 是验证、执行、分支提交及提交后交易池维护的独立能力，`cap/replication.Replicator` 是链追赶与交易传播的独立运行能力。两者都绑定协议和账本 owner。`replication/importer` 与 `replication/sync` 通过依赖图装配；PoW 调度器只依赖构块、封印和这些运行能力。同步插件拥有唯一网络消息 handler，不要求工作量证明能力。
 
+协议可选实现 `IsBlockReceipt(core.Receipt) bool`，识别独立于用户交易的区块执行记录。组合协议委托给模型。只有显式识别的非交易记录可以保留在区块结果中，它们参与回执根和按块读取，不进入交易确认索引。包装该能力时须保留识别规则和模型身份。未识别的孤立回执与重复记录仍拒绝导入。见[入站派生消息](sharding/data-structures.md#4-交易准备和消息状态)。
+
 Memory/Bolt 共享包内导入准备逻辑，后端分别持有原子提交和 CAS。正常导入只加载执行父块与规范链头的相关祖先，规范链交易和回执索引根据 Detached/Attached 增量更新；启动恢复仍全量核对。深链祖先遍历和全状态快照成本仍存在，不能据此承诺常数复杂度。
 
 ## 扩展能力入口

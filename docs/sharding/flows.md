@@ -69,23 +69,21 @@ flowchart LR
 
 实时前 2N 名 → 锁定前 N 名 → 下届启用
 
-## 6　应用如何衔接两次邻片调用
+## 6　合约如何衔接两次邻片调用
 
 ```mermaid
 sequenceDiagram
     participant A as 片 2
     participant B as 片 1
-    participant App as 应用
     participant C as 片 3
     A->>B: 消息 M1
-    B->>B: 消费消息并记录结果
-    App->>B: 核对 M1 结果和终局状态
-    App->>B: 提交独立交易
+    B->>B: 合约核验来源并用剩余 Gas 调用 Send
+    B->>B: 执行成功后提交出站消息
     B->>C: 新消息 M2
     C->>C: 记录独立执行结果
 ```
 
-每次调用都只发往直接邻片。应用决定是否继续，详见[非邻片业务](cross-shard.md#非邻片业务)。
+每次调用都只发往直接邻片。接收合约决定是否继续，详见[非邻片业务](cross-shard.md#非邻片业务)。
 
 ## 7　跨片合约调用立即返回 MessageID
 

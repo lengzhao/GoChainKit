@@ -2,6 +2,9 @@ package account
 
 import (
 	"context"
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
 	query "github.com/lengzhao/GoChainKit/cap/query/account"
@@ -53,5 +56,31 @@ func TestMessageIndexCanonicalHistory(t *testing.T) {
 	got, ok, err := fresh.lookup(context.Background(), h, h, [32]byte{'b'})
 	if err != nil || !ok || got.Block != "b2" || h.reads != 9 {
 		t.Fatal(got, ok, err, h.reads)
+	}
+}
+
+type derivedHistory struct{ query.AccountReader }
+
+func (derivedHistory) HeadID(context.Context) (core.ID, error) { return "b", nil }
+func (derivedHistory) ReceiptBlock(context.Context, core.ID) (core.ID, []core.Receipt, error) {
+	return "", []core.Receipt{{Data: []byte("local")}, {Data: []byte("derived")}}, nil
+}
+func (derivedHistory) IndexMessages(block core.ID, _ []core.Receipt) (map[[32]byte]query.MessageLocation, error) {
+	return map[[32]byte]query.MessageLocation{{1}: {Derived: true, Block: block, Index: 1, Tx: "parent", Origin: 2}}, nil
+}
+func TestDerivedMessageSource(t *testing.T) {
+	h := derivedHistory{}
+	routes := Routes{engine: h, history: h}
+	req := httptest.NewRequest("GET", "/", nil)
+	req.SetPathValue("id", "01"+strings.Repeat("00", 31))
+	w := httptest.NewRecorder()
+	routes.source(w, req)
+	var result struct {
+		Found             bool
+		ParentMessage, Tx string
+		Data              []byte
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &result); err != nil || w.Code != 200 || !result.Found || result.ParentMessage != "706172656e74" || result.ParentMessage != result.Tx || string(result.Data) != "derived" {
+		t.Fatalf("response %d %s", w.Code, w.Body.String())
 	}
 }

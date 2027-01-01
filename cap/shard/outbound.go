@@ -388,9 +388,9 @@ const MaxPayload = 1024
 type Envelope struct {
 	Version  uint8
 	Platform [HashSize]byte
-	Origin   uint64         // shard that executed the user transaction
-	OriginTx [HashSize]byte // that transaction's ID
-	Seq      uint32         // position among the messages of that transaction
+	Origin   uint64         // shard that executed this send
+	OriginTx [HashSize]byte // transaction ID or parent message ID
+	Seq      uint32         // send position within that transaction or inbound call
 	Dst      uint64         // final destination shard
 	NextHop  uint64         // neighbor receiving this hop
 	Payload  []byte
@@ -400,11 +400,10 @@ type Envelope struct {
 const envelopeHeader = 8 + HashSize + 4 + 8 + 4
 
 // ID is the message ID: sha256("gochainkit/shard/msg/v1\0" ‖ platform ‖
-// u64 origin ‖ originTx ‖ u32 seq). Wallets derive it from the source
-// transaction alone.
+// u64 origin ‖ originTx ‖ u32 seq). Derived calls use the parent message as originTx.
 func (m Envelope) ID() [HashSize]byte { return MessageID(m.Platform, m.Origin, m.OriginTx, m.Seq) }
 
-// MessageID derives the ID of message seq of transaction tx on shard origin.
+// MessageID derives the ID of message seq of transaction or parent tx on shard origin.
 func MessageID(platform [HashSize]byte, origin uint64, tx [HashSize]byte, seq uint32) [HashSize]byte {
 	h := sha256.New()
 	h.Write([]byte("gochainkit/shard/msg/v1\x00"))

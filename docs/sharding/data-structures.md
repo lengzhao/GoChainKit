@@ -12,7 +12,7 @@
 |---|---|---|---|
 | 区块 | [ShardBlock、ShardHeader](../../protocol/composed/shard_header.go) | composed.Envelope、Header | BlockID 绑定规范区块头 |
 | 账户交易 | [Transaction 编解码](../../model/account/wire.go) | account.Transaction | TxID 绑定链身份和完整签名交易 |
-| 跨片消息 | [WireMessage](../../cap/shard/outbound.go) | shard.Envelope | MessageID 绑定原始交易内的一次发送 |
+| 跨片消息 | [WireMessage](../../cap/shard/outbound.go) | shard.Envelope | MessageID 绑定交易或入站调用内的一次发送 |
 
 ## 1. 区块
 
@@ -33,7 +33,7 @@
 | ParentHash | 32 字节 | 指向本片父块，创世为 null。高度无法指定具体父块 |
 | TransactionsRoot | 32 字节 | 根据区块中有序交易重算，绑定交易内容及顺序 |
 | StateRoot | 32 字节 | 从父状态执行强制输入和本地交易后重算，绑定完整状态 |
-| ReceiptsRoot | 32 字节 | 按顺序绑定每条回执的交易 ID 与数据，覆盖回执内的跨片消息。节点重建出站列表前核对该根 |
+| ReceiptsRoot | 32 字节 | 按顺序绑定每条回执的键与数据，覆盖回执内的跨片消息。节点重建出站列表前核对该根 |
 | ProducerIndex | uint16 或 null | 普通块写入当届有序成员表的零基索引，首个出块人是 0。按 (Height − 1) mod N 校验。null 表示创世或无签名补块，不能用交易数量代替 |
 | NeighborRefs | 3 × 32 字节 | 按父、左、右固定排列。未建立引用的方向填全零。动态新片的创世块即引用父片 H−K 的区块，父片等待 K 槽才引用新片创世。有效引用只写源块哈希 |
 | Committee | 字节串 | 大端 uint16 成员数、32 字节成员集 ID，成员集切换时追加有序成员公告。普通块占 34 字节。全验证者可从父状态重算，保留该字段供只跟踪邻片头的校验器取得换届公钥并核对轮值 |
@@ -76,9 +76,9 @@ Asset.Transfer 的 Args 依次为 32 字节地址与 16 字节大端金额。Con
 
 | 字节区间 | 字段 | 用途及推导 |
 |---|---|---|
-| 0–8 | Origin | 最初执行交易的分片，转发时保持不变 |
-| 8–40 | OriginTx | 源交易 ID |
-| 40–44 | Seq | 同一交易中按发送顺序从 0 分配，最多 16 条 |
+| 0–8 | Origin | 执行本次发送的分片 |
+| 8–40 | OriginTx | 本地交易 ID，入站派生时为父 MessageID |
+| 40–44 | Seq | 每笔交易或每次入站调用按发送顺序从 0 分配，最多 16 条 |
 | 44–52 | Dst | 最终目标分片 |
 | 52–56 | Length | 后续调用体长度，含 72 字节固定字段及非空 Input，总长不超过 1024 字节 |
 | 56–88 | From | 发送合约地址，由执行环境绑定。原付款人或投票人由源系统合约写入 Input |
@@ -89,6 +89,8 @@ Asset.Transfer 的 Args 依次为 32 字节地址与 16 字节大端金额。Con
 消息没有业务 Kind。CrossShard.Receive 和 Election.ReceiveStake 都使用两个 32 字节地址及 16 字节金额。Election.ReceiveCandidate 在相同格式后追加 AppendMembers 编码的单个成员，两个地址必须同为付款人。各接收方法和来源约束见[系统合约](system-contracts.md#跨片转账与消息分发)。
 
 平台 ID 从布局恢复，消息版本由布局 v1 规定。下一跳为 NextHop(本跳发送片, Dst)。源回执使用 Origin 作为发送片，邻片输入使用被引用块所属的直接邻片。MessageID 沿用 gochainkit/shard/msg/v1 域，将平台 ID、Origin、OriginTx 和 Seq 绑定为 32 字节标识。改变下一跳不会改变消息编码或身份。MessageID 不替代内容校验。
+
+每次合约主动再次发送都创建新信封。Origin 改为当前片，OriginTx 使用父消息 ID，Seq 从零重新计数。接收方按新的 MessageID 去重。
 
 ### 一笔交易如何贯穿三种结构
 
@@ -105,6 +107,8 @@ Asset.Transfer 的 Args 依次为 32 字节地址与 16 字节大端金额。Con
 同一个引擎只缓存完成静态检查及验签的交易，按含签名的完整规范字节查找。FIFO 上限为 16,384 笔和 16 MiB 编码长度，任一达到即淘汰旧项。这个字节数不含 Go 对象开销。缓存未命中时从头验证。换链、重启或淘汰后允许重新解析。每次准入和执行仍根据当前状态检查 nonce、余额、费率、配额及合约规则。
 
 ### Receipt
+
+本片交易回执之后，按入站执行顺序为每个成功派生消息的调用追加一条区块回执。键为 `0x01 || 父 MessageID`（33 字节），区别于 32 字节交易 ID。记录成功状态、GasUsed 和出站消息，参与 ReceiptsRoot，不写用户交易索引。即使没有用户交易也可从区块回执重建输出。重建时先输出派生消息，再输出本片交易消息，与实时执行一致。
 
 每笔本片交易生成一条 core.Receipt，外层关联交易 ID，Data 是统一的 CBOR 回执。转账、原生合约和 VM 共用同一个编码器。交易种类和方法从原交易读取。
 
@@ -130,7 +134,7 @@ Asset.Transfer 的 Args 依次为 32 字节地址与 16 字节大端金额。Con
 
 ### 本地消息索引
 
-源片直接从规范链回执建立 MessageID → (Block, Index, Tx, Seq, Origin)。Block 和 Index 定位区块和交易，Tx、Seq、Origin 供网关核验。目的片和目标合约取自信封及 Call，槽位由区块高度和激活表推导。索引不进入状态根，首次查询或重启后扫描历史，后续只更新变化的链段。先准备完整新分支，再移除旧分支记录。
+源片直接从规范链回执建立 MessageID → (Block, Index, Tx, Seq, Origin)。Block 和 Index 定位区块和回执，Tx、Seq、Origin 供网关核验。派生消息由 Derived 标识，Tx 为父 MessageID。目的片和目标合约取自信封及 Call，槽位由区块高度和激活表推导。索引不进入状态根，首次查询或重启后扫描历史，后续只更新变化的链段。先准备完整新分支，再移除旧分支记录。
 
 节点 `GET /v1/messages/{id}/source` 返回源位置，目标节点 `GET /v1/messages/{id}?at=块哈希` 返回指定快照的消费结果。网关核对源交易、引用与目标状态，已发送且尚未到达消费槽时显示 pending。源片无须写入或更新 pending 状态。
 

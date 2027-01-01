@@ -45,7 +45,21 @@ func (g *routes) message(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(s)
 }
 
+type messageSource struct {
+	Found                        bool
+	ID, Block, Tx, ParentMessage string
+	Origin                       uint64
+	Seq                          uint32
+	Data                         []byte
+}
+
 func (g *routes) lookupMessage(ctx context.Context, s *api.MessageStatus, transfer *api.TransferStatus) {
+	g.verifyMessage(ctx, s, transfer, nil)
+}
+
+// Reuse a derived source response when lookup began with a message ID.
+// Tuple lookups first try the regular transaction receipt.
+func (g *routes) verifyMessage(ctx context.Context, s *api.MessageStatus, transfer *api.TransferStatus, located *reply) {
 	s.Hops = []api.TransferHop{{Shard: s.Origin, Error: "source unavailable"}}
 	defer func() {
 		for i := range s.Hops {
@@ -57,20 +71,53 @@ func (g *routes) lookupMessage(ctx context.Context, s *api.MessageStatus, transf
 		}
 	}()
 	src := &s.Hops[0]
-	r, e := g.do(ctx, g.by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
-	if e != nil {
-		return
-	}
 	unknown := func() { s.Status, s.Hops = api.MessageUnknown, nil }
-	if r.status == 404 {
-		unknown()
-		return
-	}
 	var rec struct {
 		ID, BlockID string
 		Data        []byte
 	}
-	if r.status != 200 || json.Unmarshal(r.body, &rec) != nil || rec.ID != s.Tx || len(rec.Data) == 0 {
+	r := located
+	var e error
+	if r == nil {
+		r, e = g.do(ctx, g.by[s.Origin], "GET", "/v1/receipts/"+s.Tx, nil)
+		if e != nil {
+			return
+		}
+		if r.status == 404 && transfer == nil {
+			raw, err := hex.DecodeString(s.Tx)
+			if err != nil || len(raw) != sc.HashSize {
+				return
+			}
+			mid := sc.MessageID(g.mf.PlatformID(), s.Origin, [32]byte(raw), s.Seq)
+			located, e = g.do(ctx, g.by[s.Origin], "GET", "/v1/messages/"+hex.EncodeToString(mid[:])+"/source", nil)
+			if e != nil {
+				return
+			}
+			r = located
+		}
+	}
+	if r.status == 404 {
+		unknown()
+		return
+	}
+	if r.status != 200 {
+		return
+	}
+	if located != nil {
+		var loc messageSource
+		if json.Unmarshal(r.body, &loc) != nil {
+			return
+		}
+		if !loc.Found {
+			unknown()
+			return
+		}
+		if loc.Tx != s.Tx || loc.ParentMessage != s.Tx || loc.Origin != s.Origin || loc.Seq != s.Seq || len(loc.Data) == 0 {
+			return
+		}
+		s.ParentMessage = loc.ParentMessage
+		rec.ID, rec.BlockID, rec.Data = loc.ID, loc.Block, loc.Data
+	} else if json.Unmarshal(r.body, &rec) != nil || rec.ID != s.Tx || len(rec.Data) == 0 {
 		return
 	}
 	msgs, e := account.ReceiptMessages(rec.Data, g.mf.PlatformID())
@@ -100,6 +147,9 @@ func (g *routes) lookupMessage(ctx context.Context, s *api.MessageStatus, transf
 		transfer.Amount = t.Amount
 	}
 	id := m.ID()
+	if located != nil && rec.ID != hex.EncodeToString(id[:]) {
+		return
+	}
 	s.ID, s.Dst, s.Contract = hex.EncodeToString(id[:]), m.Dst, string(account.ContractID(call.Contract))
 	if m.NextHop != m.Dst || !slices.Contains(g.mf.Neighbors(s.Origin), m.Dst) {
 		src.Error = "only adjacent calls are supported"
@@ -258,12 +308,7 @@ func (g *routes) messageByID(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		reply, err := g.do(r.Context(), node, "GET", "/v1/messages/"+id+"/source", nil)
-		var rec struct {
-			Found  bool
-			Origin uint64
-			Tx     string
-			Seq    uint32
-		}
+		var rec messageSource
 		if err != nil || reply.status != 200 || json.Unmarshal(reply.body, &rec) != nil {
 			s.Status = api.MessageIncomplete
 			continue
@@ -283,7 +328,10 @@ func (g *routes) messageByID(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		s.Origin, s.Tx, s.Seq, s.Status = rec.Origin, rec.Tx, rec.Seq, api.MessageIncomplete
-		g.lookupMessage(r.Context(), &s, nil)
+		if rec.ParentMessage == "" {
+			reply = nil
+		}
+		g.verifyMessage(r.Context(), &s, nil, reply)
 		break
 	}
 	w.Header().Set("Content-Type", "application/json")

@@ -44,7 +44,8 @@ type Transaction interface{ ID() ID }
 type Block interface{ ID() ID }
 
 // Receipt carries protocol bytes, aggregated to at most one receipt per tx.
-// Protocols may omit receipts. Returned data is caller-owned.
+// Protocols may omit receipts or use disjoint keys for block-only records
+// excluded from transaction indexes. Returned data is caller-owned.
 type Receipt struct {
 	TransactionID ID
 	Data          []byte

@@ -62,16 +62,18 @@ const (
 // target's record at the consuming block (status success, failed or
 // outOfGas).
 type MessageStatus struct {
-	Origin   uint64         `json:"origin"`
-	Tx       string         `json:"tx"`
-	Seq      uint32         `json:"seq"`
-	ID       string         `json:"id,omitempty"`
-	Dst      uint64         `json:"dst,omitempty"`
-	Contract string         `json:"contract,omitempty"`
-	Status   string         `json:"status"`
-	Final    bool           `json:"final"`
-	Result   *MessageResult `json:"result,omitempty"`
-	Hops     []TransferHop  `json:"hops"`
+	// For a derived send Tx is the parent message ID, not a signed transaction.
+	ParentMessage string         `json:"parentMessage,omitempty"`
+	Origin        uint64         `json:"origin"`
+	Tx            string         `json:"tx"`
+	Seq           uint32         `json:"seq"`
+	ID            string         `json:"id,omitempty"`
+	Dst           uint64         `json:"dst,omitempty"`
+	Contract      string         `json:"contract,omitempty"`
+	Status        string         `json:"status"`
+	Final         bool           `json:"final"`
+	Result        *MessageResult `json:"result,omitempty"`
+	Hops          []TransferHop  `json:"hops"`
 }
 
 // MessageResult is a target shard's record of a consumed call.

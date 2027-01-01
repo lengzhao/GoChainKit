@@ -97,6 +97,7 @@ func newNeighborNet(t *testing.T) *neighborNet {
 // neighborSpec configures a neighborNet: K, the user's genesis balance on
 // each shard (the same address on both chains) and each chain's fee table.
 type neighborSpec struct {
+	contracts   *account.ContractConfig
 	placeholder bool
 	compact     bool
 	full        bool
@@ -127,7 +128,7 @@ func newNeighborNetWith(t *testing.T, spec neighborSpec) *neighborNet {
 		}
 		self, fees := s+1, spec.fees[s]
 		c.model = func() (cmodel.Engine, error) {
-			return account.New(account.Config{Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc, Fees: fees,
+			return account.New(account.Config{Contracts: spec.contracts, Network: c.network, Signatures: suite.Verifier{}, Allocations: alloc, Fees: fees,
 				Shard: &account.ShardConfig{Platform: platform[:], ID: self}})
 		}
 		c.layout = l
