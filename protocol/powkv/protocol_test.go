@@ -75,7 +75,9 @@ func TestSealedRoundTripAndCommitments(t *testing.T) {
 	if err = p.ValidateBlock(ctx, nil, g, b, r); err != nil {
 		t.Fatal(err)
 	}
-	r.StateRoot = core.Commitment(string(make([]byte, 32)))
+	wrongRoot := []byte(r.StateRoot)
+	wrongRoot[0] ^= 1
+	r.StateRoot = core.Commitment(wrongRoot)
 	if err = p.ValidateBlock(ctx, nil, g, b, r); err == nil {
 		t.Fatal("accepted incorrect state root")
 	}

@@ -24,8 +24,6 @@ const (
 	maxExpiring              = 64
 	maxExpiringFields        = 512
 	maxExpiringBytes         = 2 << 20
-	expiryField              = "\x00gck/expiry"
-	renewField               = "\x00gck/renew"
 )
 
 type leasedObject struct {
@@ -223,19 +221,22 @@ func (h *host) ApplyObject(ctx context.Context, q cc.ObjectRequest) (r cc.Object
 	}
 	field := key + "/" + q.Key
 	if q.Op == "get" {
-		if q.Key == expiryField {
-			r.Exists = true
-			r.Value = binary.BigEndian.AppendUint64(nil, o.Expiry)
-			return r, nil
-		}
 		r.Value, r.Exists, err = h.state.Get(ctx, field)
 		return r, err
 	}
-	if q.Op == "set" && q.Key == renewField {
-		if len(q.Value) != 8 {
-			return r, cc.ErrRejected
-		}
-		blocks := binary.BigEndian.Uint64(q.Value)
+	switch q.Op {
+	case "balance":
+		r.Balance = o.Balance.String()
+		return r, nil
+	case "expiry":
+		r.Expiry = o.Expiry
+		return r, nil
+	case "deposit":
+		// The current contract pays from its own account. Only Collect can use
+		// the transaction allowance, and it is charged separately.
+		return r, h.moveObjectFunds(ctx, a, key, o, q)
+	case "renew":
+		blocks := q.Blocks
 		if blocks == 0 || blocks > maxLease || o.Expiry-now > maxLease-blocks || blocks > ^uint64(0)-o.Expiry {
 			return r, cc.ErrRejected
 		}
@@ -249,10 +250,13 @@ func (h *host) ApplyObject(ctx context.Context, q cc.ObjectRequest) (r cc.Object
 		}
 		return r, putLease(ctx, h.state, key, o)
 	}
-	if o.Owner != string(q.Sender) && o.Owner != string(q.Contract) || q.Key == expiryField || q.Key == renewField {
+	if o.Owner != string(q.Sender) && o.Owner != string(q.Contract) {
 		return r, cc.ErrRejected
 	}
 	switch q.Op {
+	case "withdraw":
+		// Same authenticated frame and owner policy as transfer and destroy.
+		return r, h.moveObjectFunds(ctx, a, key, o, q)
 	case "transfer":
 		if _, err = ownerAddress(q.Owner); err != nil {
 			return r, err
@@ -301,69 +305,39 @@ func (h *host) ApplyObject(ctx context.Context, q cc.ObjectRequest) (r cc.Object
 	return r, putLease(ctx, h.state, key, o)
 }
 
-func (h *host) objectAsset(ctx context.Context, caller asset.Address, method string, args cc.Arguments) (any, error) {
-	var id, raw string
-	env, ok := h.invocation.Env.(model.HeightContext)
-	want := 1
-	if method == "DepositToObject" {
-		want = 2
-	} else if method == "ObjectWithdraw" {
-		want = 3
+func (h *host) moveObjectFunds(ctx context.Context, contract asset.Address, key string, o *leasedObject, q cc.ObjectRequest) error {
+	if h.invocation.Tx == nil && (h.x == nil || h.x.inbound == nil) {
+		return cc.ErrRejected
 	}
-	if !ok || args.Len() != want || args.Decode(0, &id) != nil || len(id) == 0 || len(id) > 128 || !utf8.ValidString(id) {
-		return nil, cc.ErrRejected
-	}
-	key := objectKey(caller, id)
-	o, err := readObject(ctx, h.state, key)
-	if err != nil {
-		return nil, err
-	}
-	if o == nil || o.Expiry <= env.Height() {
-		return nil, cc.ErrRejected
-	}
-	if method == "ObjectBalanceOf" {
-		return o.Balance.String(), nil
-	}
-	if h.invocation.Tx == nil && (h.x == nil || h.x.inbound == nil) || args.Decode(want-1, &raw) != nil {
-		return nil, cc.ErrRejected
-	}
-	amount, err := asset.ParseAmount(raw)
+	amount, err := asset.ParseAmount(q.Amount)
 	if err != nil || amount.IsZero() {
-		return nil, cc.ErrRejected
+		return cc.ErrRejected
 	}
-	if method == "DepositToObject" {
+	switch q.Op {
+	case "deposit":
 		o.Balance, err = o.Balance.Add(amount)
 		if err != nil {
-			return nil, cc.ErrRejected
+			return cc.ErrRejected
 		}
-		err = system.DebitObjectDeposit(ctx, h.state, caller, amount)
-	} else {
-		// The final two frames are the object contract and Asset. A nested
-		// contract cannot inherit the outer signer's authority.
-		sender := ""
-		if n := len(h.stack); n >= 3 {
-			sender = string(ContractID(h.stack[n-3]))
-		} else if h.invocation.Tx != nil {
-			sender = string(SenderID(h.invocation.Caller()))
-		}
-		if o.Owner != sender && o.Owner != string(ContractID(caller)) || args.Decode(1, &raw) != nil {
-			return nil, cc.ErrRejected
-		}
-		to, e := ownerAddress(raw)
+		err = system.DebitBalance(ctx, h.state, contract, amount)
+	case "withdraw":
+		to, e := ownerAddress(q.To)
 		if e != nil {
-			return nil, e
+			return e
 		}
 		o.Balance, err = o.Balance.Sub(amount)
 		if err != nil {
-			return nil, cc.ErrRejected
+			return cc.ErrRejected
 		}
 		err = system.CreditBalance(ctx, h.state, to, amount)
+	default:
+		return cc.ErrRejected
 	}
 	if errors.Is(err, system.ErrFunds) {
-		return nil, cc.ErrRejected
+		return cc.ErrRejected
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
-	return amount.String(), putLease(ctx, h.state, key, o)
+	return putLease(ctx, h.state, key, o)
 }

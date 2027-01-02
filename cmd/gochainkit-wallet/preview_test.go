@@ -9,13 +9,9 @@ import (
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/vm/cap/abi"
 )
 
 func TestOfflineABI(t *testing.T) {
-	if abi.SchemaVersion != 3 {
-		t.Skip("requires V05")
-	}
 	dir := t.TempDir()
 	source := "../../contract/compiler/testdata/counter.contract"
 	preview, record, out := filepath.Join(dir, "preview"), filepath.Join(dir, "record"), filepath.Join(dir, "out")

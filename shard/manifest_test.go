@@ -376,7 +376,7 @@ func treeDistance(a, b uint64) int {
 	return d
 }
 
-const platformVector = "ab60f4b01e80d45bb5d3c48e17737e1260b6dc437ced188926399b1d7ab7c4d4"
+const platformVector = "0abaf0c23d6916c1d92b46d6b5d999ce55e3379c068ade03379b4040dd07de16"
 
 // TestPerChainAllocationsAndFees: one address funded on every chain, each
 // allocation counted toward the supply; fees per chain and height.
@@ -438,19 +438,15 @@ func TestBatchBFTTiming(t *testing.T) {
 	}
 	m.Management.PublicitySlots = 24
 	base := m.PlatformID()
-	legacy := *m
-	legacy.DelaySeconds = 120
-	legacy.CheckpointSlots = 0
-	el := *m.Election
-	el.TermSlots = 240
-	legacy.Election = &el
-	raw, err := legacy.Marshal()
+	implicit := *m
+	implicit.CheckpointSlots = 0
+	raw, err := implicit.Marshal()
 	if err != nil {
 		t.Fatal(err)
 	}
-	old, err := Parse(raw)
-	if err != nil || old.CheckpointSlots != 24 || old.PlatformID() != legacy.PlatformID() {
-		t.Fatalf("implicit legacy batch changed identity: %v", err)
+	parsed, err := Parse(raw)
+	if err != nil || parsed.CheckpointSlots != 24 || parsed.PlatformID() != base {
+		t.Fatalf("checkpoint default not normalized: %v", err)
 	}
 	for _, tc := range []struct {
 		slot, delay         int64

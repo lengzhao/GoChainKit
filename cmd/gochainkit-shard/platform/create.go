@@ -301,7 +301,7 @@ func runExpand(ctx context.Context, args []string) error {
 		// Running full nodes already execute the new shard on their
 		// expansion ports + its registration ordinal.
 		k := slices.Index(order, s.ID)
-		var legacy []string
+		var withoutExpansionPorts []string
 		for si := range layout.Shards {
 			for ni := range layout.Shards[si].Nodes {
 				n := &layout.Shards[si].Nodes[ni]
@@ -309,7 +309,7 @@ func runExpand(ctx context.Context, args []string) error {
 					continue
 				}
 				if n.Expand == nil {
-					legacy = append(legacy, n.Member)
+					withoutExpansionPorts = append(withoutExpansionPorts, n.Member)
 					continue
 				}
 				p2p, e := offsetPort(n.Expand.P2P, k)
@@ -324,8 +324,8 @@ func runExpand(ctx context.Context, args []string) error {
 				slices.SortFunc(n.Follow, func(a, b workspace.FollowLayout) int { return cmp.Compare(a.Shard, b.Shard) })
 			}
 		}
-		if len(legacy) > 0 && !*rewrite {
-			return fmt.Errorf("full nodes %v have no expansion ports: rerun with --rewrite and restart them", legacy)
+		if len(withoutExpansionPorts) > 0 && !*rewrite {
+			return fmt.Errorf("full nodes %v have no expansion ports: rerun with --rewrite and restart them", withoutExpansionPorts)
 		}
 		layout.Shards = append(layout.Shards, sl)
 		added = append(added, s.ID)

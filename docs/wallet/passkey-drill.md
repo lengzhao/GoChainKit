@@ -1,6 +1,6 @@
 # Passkey 真机演练脚本
 
-对应验收标准 2。演练用 `examples/passkey`，在内存中的 GoChainKit 两分片平台上签账户 v1 交易，密钥只在内存里，进程退出就清空。SPC 原生确认的演练见 [历史 SPC 演练](legacy-spc.md#真机演练rock)。
+对应验收标准 2。演练用 `examples/passkey`，在内存中的 GoChainKit 两分片平台上签账户 v1 交易，密钥只在内存里，进程退出就清空。
 
 ## 准备
 

@@ -1,6 +1,6 @@
 package composed
 
-// Deterministic placeholder blocks (2026-12-16-architecture.md §2). When a slot's
+// Deterministic placeholder blocks (docs/sharding/consensus.md). When a slot's
 // scheduled member does not produce, any node holding the parent and the
 // neighbor inputs derives the slot's placeholder block: exact slot timestamp, the
 // parent's view, no producer, signature, timeout certificate, user

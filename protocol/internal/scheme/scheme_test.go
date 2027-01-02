@@ -3,7 +3,7 @@ package scheme
 import "testing"
 
 func TestParse(t *testing.T) {
-	for in, want := range map[string]Scheme{"": Flat, FlatName: Flat, TreeName: Tree} {
+	for in, want := range map[string]Scheme{"": Tree, FlatName: Flat, TreeName: Tree} {
 		if got, err := Parse(in); err != nil || got != want {
 			t.Fatal(in, got, err)
 		}

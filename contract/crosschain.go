@@ -168,7 +168,7 @@ func crossError(format string, a ...any) error {
 
 func (f *crossFrame) Call(ctx context.Context, req capcall.CrossCallRequest) (*caprunner.CallResult, error) {
 	// Native and shard routes bypass the VM's child dispatcher.
-	if f.readOnly && (len(req.Events) > 0 || strings.HasPrefix(req.Address, "go:") || req.Address == capcontract.AssetAddress && req.Function != "BalanceOf" && req.Function != "ObjectBalanceOf" || req.Address == CrossChainAddress && req.Function == "Send") {
+	if f.readOnly && (len(req.Events) > 0 || strings.HasPrefix(req.Address, "go:") || req.Address == capcontract.AssetAddress && req.Function != "BalanceOf" || req.Address == CrossChainAddress && req.Function == "Send") {
 		if f.stack != nil {
 			f.stack.failed = true
 		}

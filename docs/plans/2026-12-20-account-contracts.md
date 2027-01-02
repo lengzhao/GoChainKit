@@ -6,7 +6,7 @@
 
 - R1 使用[统一编码](../../model/account/wire.go)和[方法名校验](../../cap/contract/method.go)。签名域和交易 ID 均为 v10。旧交易、费表和创世配置需要重新生成。
 - R2 [账户批执行](../../model/account/batch.go)负责预扣、Nonce 与结算。账户模型 v13 按[方法和遍历工作量](../sharding/system-contracts.md#gas-计量)计费。建片、质押和跨片转出在一次调用内直接将本金记入对应去向，不产生可支配的中间余额。
-- R3 [Go 扩展](../../model/account/go_contract.go)通过 ContractConfig.Native 注册编号 8～255、版本、方法和基础 Gas。节点装配日志工厂，按需启用 VM，按版本、方法表及费用绑定共识。变更 Go 行为必须更新版本。[统一注册表](../../model/account/directory.go)支持字符串接口及 [TypedMethod 和 CallAs](../../model/account/typed.go) 的值类型接口。Go 之间直接传参，VM 使用 `CallAs[string]("go:9", "Echo", value)`。内置业务入口仍使用各自的类型化参数，合约可通过 [Asset](../../contract/asset/asset.go) 操作余额。
+- R3 [Go 扩展](../../model/account/go_contract.go)通过 ContractConfig.Native 注册编号 8～255、版本、方法和基础 Gas。节点装配日志工厂，按需启用 VM，按版本、方法表及费用绑定共识。变更 Go 行为必须更新版本。[统一注册表](../../model/account/directory.go)支持字符串接口及 [TypedMethod 和 CallAs](../../model/account/typed.go) 的值类型接口。Go 之间直接传参，VM 使用 `CallAs[string]("go:9", "Echo", value)`。内置业务入口仍使用各自的类型化参数，合约可通过 [VM contractapi](../contract-vm.md) 操作账户和对象余额。
 - R4 [钱包](../sharding/wallet.md)、[节点接口](../api.md)、[协议字段](../sharding/data-structures.md)与[性能记录](../performance.md)同步更新。
 
 ### 复查后的执行规则

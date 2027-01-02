@@ -27,8 +27,8 @@ import (
 type Config struct {
 	Network       string
 	ReferenceBody bool
-	// StateCommitment selects "flat/v1" (default) or "state-tree/v1". A
-	// non-default scheme is appended to the genesis binding, so it changes the
+	// StateCommitment selects "state-tree/v1" (default) or "flat/v1". A
+	// selected scheme is appended to the genesis binding, so it changes the
 	// protocol descriptor and genesis of the chain.
 	StateCommitment string
 	GenesisTime     int64
@@ -204,9 +204,7 @@ func New(c Config, engine model.Engine, rule Rule, choice Choice) (*Protocol, er
 	if c.ReferenceBody {
 		bindingData = append(bindingData, []byte("/reference-body/v1")...)
 	}
-	if sc == scheme.Tree {
-		bindingData = append(bindingData, []byte("/"+scheme.TreeName)...)
-	}
+	bindingData = append(bindingData, []byte("/"+sc.String())...)
 	if c.Shard != nil {
 		bindingData = append(append(bindingData, '/'), c.Shard.Binding()...)
 	}

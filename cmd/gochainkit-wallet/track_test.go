@@ -73,7 +73,7 @@ func runWith(t *testing.T, stub *gatewayStub, dir, key string, args ...string) (
 
 // TestTrackCommand: track needs --origin (explicit 0 allowed, negatives
 // refused before any request) and a transaction ID; --wait --until final
-// follows the transfer through a rollback; a pre-S6 gateway is reported.
+// follows the transfer through a rollback; a missing route is reported.
 func TestTrackCommand(t *testing.T) {
 	old := trackInterval
 	trackInterval = 5 * time.Millisecond
@@ -123,14 +123,11 @@ func TestTrackCommand(t *testing.T) {
 	}
 	stub.transfers = nil
 	if _, err = runWith(t, stub, dir, "fay", "track", "--origin", "1", "--id", id); !errors.Is(err, gateway.ErrNoTransferQuery) {
-		t.Fatal("pre-S6 gateway:", err)
+		t.Fatal("missing route:", err)
 	}
 }
 
-// TestCrossShardWaitTracksByID: on an S6 gateway, transfer --wait follows
-// the transfer by origin and transaction ID (no balance observation); on a
-// gateway answering a JSON 404 (e.g. unknown shard) it fails instead of
-// silently falling back.
+// Track the signed transfer by origin and ID. Propagate application errors.
 func TestCrossShardWaitTracksByID(t *testing.T) {
 	old := trackInterval
 	trackInterval = 5 * time.Millisecond
@@ -148,7 +145,7 @@ func TestCrossShardWaitTracksByID(t *testing.T) {
 	}
 	var res struct {
 		Transfer    *gateway.Tracking
-		Destination *gateway.DestinationObservation
+		Destination json.RawMessage
 	}
 	if err = json.Unmarshal([]byte(out), &res); err != nil || res.Transfer == nil || res.Destination != nil || res.Transfer.Stage != "arrived" || !res.Transfer.Reached {
 		t.Fatalf("%s %v", out, err)

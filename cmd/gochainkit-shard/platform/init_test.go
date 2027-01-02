@@ -235,14 +235,14 @@ func TestInitWithContracts(t *testing.T) {
 	if mf.Contracts.Runtime != shard.ContractRuntime || mf.Contracts.CrossSendGas != 80000 || mf.Contracts.CrossByteGas != 4 || mf.Contracts.CrossMaxInput != 900 {
 		t.Fatalf("manifest contracts %+v", mf.Contracts)
 	}
-	legacy := *mf
-	legacy.Contracts.CrossSendGas = 0
-	legacy.Contracts.CrossByteGas = 0
-	legacy.Contracts.CrossMaxInput = 0
-	explicit := legacy
+	implicit := *mf
+	implicit.Contracts.CrossSendGas = 0
+	implicit.Contracts.CrossByteGas = 0
+	implicit.Contracts.CrossMaxInput = 0
+	explicit := implicit
 	explicit.Contracts.CrossSendGas = 20000
 	explicit.Contracts.CrossMaxInput = 768
-	if legacy.PlatformID() != explicit.PlatformID() || legacy.PlatformID() == mf.PlatformID() {
+	if implicit.PlatformID() != explicit.PlatformID() || implicit.PlatformID() == mf.PlatformID() {
 		t.Fatal("incorrect cross-send-gas platform binding")
 	}
 	plain := *mf

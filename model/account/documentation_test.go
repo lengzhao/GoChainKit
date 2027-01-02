@@ -66,7 +66,7 @@ func TestAccountDocumentation(t *testing.T) {
 
 func TestContractDocLinks(t *testing.T) {
 	link := regexp.MustCompile(`\]\(([^#)[:space:]]+)(?:#[^)]*)?\)`)
-	for _, name := range []string{"../README.md", "api.md", "interfaces.md", "package-layout.md", "execution-models.md", "contract-vm.md", "plans/2026-12-20-account-contracts.md", "sharding/*.md", "archive/*.md"} {
+	for _, name := range []string{"../README.md", "api.md", "interfaces.md", "package-layout.md", "execution-models.md", "contract-vm.md", "plans/2026-12-20-account-contracts.md", "sharding/*.md", "wallet/*.md"} {
 		files, err := filepath.Glob(filepath.Join("../../docs", name))
 		if err != nil || len(files) == 0 {
 			t.Fatalf("documentation path %s: %v", name, err)

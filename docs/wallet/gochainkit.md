@@ -1,6 +1,6 @@
 # GoChainKit 集成（账户 v1）
 
-`wallet/account` 属于 GoChainKit 根模块，包路径为（`github.com/lengzhao/GoChainKit/wallet/account`），用 WalletKit 的 `Sign` 流程签 GoChainKit 分片平台的账户 v1 交易。对齐 GoChainKit `docs/sharding/wallet.md`（分片 07）。
+`wallet/account` 属于 GoChainKit 根模块，包路径为（`github.com/lengzhao/GoChainKit/wallet/account`），用 WalletKit 的 `Sign` 流程签 GoChainKit 分片平台的账户 v1 交易。对齐 GoChainKit `docs/sharding/wallet.md`。
 
 ## 复用而不重写
 
@@ -21,9 +21,9 @@
 
 Explorer JSON v2 的区块摘要用 `TxCount` 表示交易数。交易列表仅由详情页单独返回。
 
-## 迁移与依赖方向
+## 依赖方向
 
-GoChainKit 单向依赖 WalletKit 根模块。将原导入路径 `github.com/lengzhao/WalletKit/chains/gochainkit` 改为 `github.com/lengzhao/GoChainKit/wallet/account`。新包名为 `accountwallet`，下例使用别名 `gochainkit`。gateway、keystore、passkey、webauthn 子包使用相同的路径前缀替换。终端示例在 `examples/terminal`。在应用中选用包含此次迁移的 GoChainKit 版本并运行 `go mod tidy`。
+GoChainKit 单向依赖 WalletKit 根模块。账户适配器的导入路径为 `github.com/lengzhao/GoChainKit/wallet/account`，包名为 `accountwallet`，下例使用别名 `gochainkit`。终端示例见 [examples/terminal](../../examples/terminal)。
 
 离线适配器实现 WalletKit 的 Adapter。它与账户 SDK 共用平台描述、费用计算、签名交易编解码和模型验签规则。合约 ABI 由链侧的 common/contractabi 解析。网络请求由 wallet/account/gateway 交给 client 层，浏览器授权由 passkey 和 webauthn 子包处理。
 
@@ -86,26 +86,7 @@ scripts/gochainkit-e2e.sh                       # 真实节点：使用当前检
 | `TestKeystoreSignerScope` | 原始字节、其他用途的域、带尾随字节的信封都被拒签 |
 | `TestCheckReceipt`、`TestCheckCrossShardReceipt` | 回执属于其他交易、其他片、无区块、类型不符，或信封的来源、交易、目的、金额、收款方不符时拒绝 |
 | `TestOptionalPasskeyAuthorization` | passkey 批准后改片号、费用、nonce 被拒；批准的交易签一次且节点接受；第二次使用和过期被拒；不用 passkey 也能签 |
-| `TestLiveNetwork`（e2e 脚本） | 见下 |
-
-### 本地双片验证（GoChainKit `v0.5.0`）
-
-两片各启动一个节点，使用加密密钥库、虚拟 Passkey 和本地网关。TestLiveNetwork 通过，生成 21 条记录，覆盖片内转账、篡改拒绝、授权消费与 2→1 跨片到账。30 单位转账从 `included` 变为 `arrived`，签名交易复查时两跳均已验证，实际槽位分别为 3 和 5，尚未终局。终局与重组撤销、再次到账由模拟网关测试覆盖。
-
-### 历史实测记录（2026-12-14，本机，GoChainKit 3e05f53，2 片 × 1 节点，费表：片 0 为 1/3，片 1 为 2/5）
-
-`scripts/gochainkit-e2e.sh` 一次通过，证据为 19 条（`evidence.jsonl`）：
-
-| 步骤 | 结果 |
-|---|---|
-| shard 1 转账 100，keystore 签名 | 确认并取得回执（`transfer: true`）；片 1 余额 1000000000000 → 999999999898（100 + 费用 2），nonce 1；片 0 不变 |
-| 同一笔重复提交 | 不重复执行，nonce 不变 |
-| 每笔提交前，先提交改过 `Shard` / `Fee` / `Nonce` / `Amount` 的副本 | 节点都返回 HTTP 400 `invalid_input`（3 笔 × 4 项） |
-| passkey 批准 shard 0 转账 70，再试用于 shard 1 | `ErrUnauthorized`，keystore 未被调用 |
-| passkey 批准的 shard 0 转账 | 确认并取得回执；片 0 余额 −71（费用 1）；再用一次同一批准返回 `ErrUnauthorized` |
-| 0→1 跨片 30 | 片 0 确认，回执信封与交易绑定；片 0 余额 −33（费用 3），nonce +1；目的链到账不判定 |
-
-CI 通过 `scripts/check.sh static` 和 `scripts/check.sh test` 检查所有 Go 模块。`gochainkit` 任务单独运行双片脚本并上传证据。
+| `TestLiveNetwork`（e2e 脚本） | 验证片内交易与跨片到账。 |
 
 ## 跨片到账与终局
 

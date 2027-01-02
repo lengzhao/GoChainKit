@@ -14,9 +14,13 @@ type ObjectHost interface {
 type ObjectRequest struct {
 	Contract, Sender   core.ID
 	ID, Op, Key, Owner string
+	Amount, To         string
+	Blocks             uint64
 	Value              []byte
 }
 type ObjectResult struct {
+	Balance              string
+	Expiry               uint64
 	Exists               bool
 	Owner                string
 	Value                []byte

@@ -29,7 +29,7 @@ func TestSourceWorker(t *testing.T) {
 		t.Skip("set GCK_WORKER to local image ID")
 	}
 	for i, src := range []string{`package contract
-import a "github.com/lengzhao/GoChainKit/contract/asset"
+import a "github.com/lengzhao/vm/contractapi"
 //vm:view
 func Read() uint64 { return 1 }
 func Pay() (string,error){return a.Collect("1")}`, "package contract\nfunc Bad(", "package contract\nfunc Bad() uint64{return missing}", "package contract\nvar x int\nfunc Bad() int{return x}"} {

@@ -10,7 +10,7 @@ import (
 )
 
 // Adopt adds the root management contract's registrations to mf (dynamic
-// topology, 2026-12-16-architecture.md §4). It is idempotent; existing shards
+// topology, docs/sharding/root-management.md). It is idempotent; existing shards
 // and their identities are unchanged.
 func Adopt(mf *Manifest, regs []shardcap.Registration) (*Manifest, error) {
 	return AdoptThrough(mf, regs, ^uint64(0))

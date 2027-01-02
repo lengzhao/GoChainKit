@@ -13,7 +13,7 @@
 | 03 | [Treasury](../../model/system/native_treasury.go)，各片 | 区块执行自动计入手续费、建片销毁额和出块奖励。 | GetSupply |
 | 04 | [Governance](../../model/system/native_governance.go)，根片 | SetCreateFee 调整平台建片费 | GetParameters |
 | 05 | [CrossShard](../../model/system/cross_shard.go)，各片 | Transfer 扣款并发出消息，Receive 只接受验证后的跨片输入 | 按 MessageID 查询到账结果 |
-| 06 | [Asset](../../model/system/asset.go) | Transfer 从直接调用者转出，Collect 仅供受权合约收款，DepositToObject / ObjectWithdraw 操作当前合约对象 | BalanceOf、ObjectBalanceOf |
+| 06 | [Asset](../../model/system/asset.go) | Transfer 从直接调用者转出，Collect 仅供受权合约收款 | BalanceOf |
 | 07 | [ContractManager](../../model/account/contract.go) | Deploy 部署不可升级的 VM 代码 | 无 |
 
 ## 执行边界
@@ -28,7 +28,7 @@ Go 扩展由节点信任，使用按地址隔离的 Store。VM 通过宿主访�
 
 [方法目录](../../model/account/directory.go)在启动时绑定已注册的方法及其调用适配器。签名系统调用复用预解析参数。Go 扩展既可以独立运行，也可以和 VM 互调。业务方法拿到的 Store 只允许访问本合约的键。Election 通过只读共识接口读取成员表，通过 Treasury.GetSupply 获取供给。ShardManager 通过 Governance.GetParameters 获取建片费。
 
-Asset 统一执行余额操作。系统方法消费本金时，由调度器按本帧授权把本金直接结算到金库、销毁额或出站消息。赎回只付给直接调用者。入站收款与质押失败退款由接收流程结算。固定结算和内部查询成本包含在所属方法报价中。显式调用 Asset.Collect 时只能收到受权合约自身账户，后续支付通过 Asset.Transfer 单独计费。
+Asset 负责账户余额。具名对象使用 [VM Object 接口](../contract-vm.md#具名-object-的余额与租期)，通过宿主的同一事务在合约账户与对象之间结算。系统方法消费本金时，由调度器按本帧授权把本金直接结算到金库、销毁额或出站消息。赎回只付给直接调用者。入站收款与质押失败退款由接收流程结算。固定结算和内部查询成本包含在所属方法报价中。显式调用 Asset.Collect 时只能收到受权合约自身账户，后续支付通过 Asset.Transfer 单独计费。
 
 同一笔交易内，Go 与 VM 的出站消息按成功入队顺序分配 0～15 的 Seq。接收端校验发送合约、目标、Gas 和序号范围，再按 MessageID 防重。任一同步调用失败都会撤销本笔尚未发布的消息。
 
@@ -53,9 +53,6 @@ Asset 统一执行余额操作。系统方法消费本金时，由调度器按�
 | 05 | Transfer | 交易、子调用 | 1 |
 | 06 | BalanceOf | 交易、子调用、查询 | 1 |
 | 06 | Collect | 仅子调用 | 1 |
-| 06 | DepositToObject | 仅子调用 | 200 |
-| 06 | ObjectBalanceOf | 仅子调用 | 100 |
-| 06 | ObjectWithdraw | 仅子调用 | 200 |
 | 06 | Transfer | 交易、子调用 | 1 |
 | 07 | Deploy | 仅交易 | 部署费表 |
 

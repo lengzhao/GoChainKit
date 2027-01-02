@@ -21,7 +21,7 @@ import (
 	"github.com/lengzhao/GoChainKit/model/execution"
 )
 
-// Root shard management contract (2026-12-16-architecture.md §4 创建分片).
+// Root shard management contract (docs/sharding/root-management.md).
 //
 // The root reserves an ID and schedules a launch after notice and relay.
 // Only the parent supplies the live roster, via its verified header.
@@ -29,7 +29,7 @@ import (
 // RootShard is the only shard that executes management transactions.
 const RootShard = 1
 
-// MaxShardMembers bounds the member list of a creation request.
+// MaxShardMembers bounds the configured size of an inherited roster.
 const MaxShardMembers = 64
 
 // CreateShard is the payload of "CreateShard".
@@ -40,8 +40,6 @@ type CreateShard struct {
 	Right bool `json:",omitempty"`
 	// Computed by checkCreate from the root block and consensus configuration.
 	activation uint64
-	// Members must be empty. Reject legacy requests with explicit keys.
-	Members []shardcap.ShardMember
 }
 
 // Child returns the ID the request creates, or an error when Parent is zero
@@ -68,9 +66,6 @@ func (c *CreateShard) checkShape() error {
 	if _, err := c.Child(); err != nil {
 		return err
 	}
-	if len(c.Members) != 0 {
-		return fmt.Errorf("created shards inherit members from their parent")
-	}
 	return nil
 }
 
@@ -95,15 +90,8 @@ type Management struct {
 	Keys     [][]byte
 }
 
-func (m *Management) checkpoint() uint64 {
-	if m.CheckpointSlots == 0 {
-		return shardcap.LegacyCheckpointSlots
-	}
-	return m.CheckpointSlots
-}
-
 func (m *Management) Validate() error {
-	if m.BatchBFTHandoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < m.checkpoint() || m.checkpoint() < 2 || m.checkpoint() > shardcap.MaxCheckpointSlots) {
+	if m.BatchBFTHandoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < m.CheckpointSlots || m.CheckpointSlots < 2 || m.CheckpointSlots > shardcap.MaxCheckpointSlots) {
 		return fmt.Errorf("BatchBFT requires 21 members and a valid checkpoint covered by notice")
 	}
 	if m.CreateFee.IsZero() || m.PublicitySlots == 0 || m.Members <= 0 || m.Members > MaxShardMembers || m.PairMessages == 0 || m.MaxInbound == 0 || m.MaxShards == 0 {
@@ -125,7 +113,7 @@ func (m *Management) Binding() string {
 	keys := slices.Clone(m.Keys)
 	slices.SortFunc(keys, bytes.Compare)
 	h := sha256.New()
-	fmt.Fprintf(h, "system-activation/v2/%t/%d\x00", m.BatchBFTHandoff, m.checkpoint())
+	fmt.Fprintf(h, "system-activation/v3/%t/%d\x00", m.BatchBFTHandoff, m.CheckpointSlots)
 	h.Write(binary.BigEndian.AppendUint64(nil, m.LastSlot))
 	h.Write(m.Governor[:])
 	fmt.Fprintf(h, "%s/%d/%d/%d/%d/%d/", m.CreateFee, m.PublicitySlots, m.Members, m.PairMessages, m.MaxInbound, m.MaxShards)
@@ -317,7 +305,7 @@ func (e *Engine) checkCreate(ctx context.Context, g getter, amount assetcap.Amou
 	if !m.BatchBFTHandoff && m.Members > shardcap.MaxMembers {
 		return fmt.Errorf("unsupported snapshot size %d", m.Members)
 	}
-	if m.BatchBFTHandoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < m.checkpoint() || k < m.checkpoint()) {
+	if m.BatchBFTHandoff && (m.Members != shardcap.MaxCommitteeMembers || m.PublicitySlots < m.CheckpointSlots || k < m.CheckpointSlots) {
 		return fmt.Errorf("BatchBFT requires 21 members and a checkpoint covered by both K and notice")
 	}
 	if k == 0 || k > ^uint64(0)/64 {

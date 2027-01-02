@@ -41,9 +41,8 @@ func IsSystemAddress(a assetcap.Address) bool {
 }
 
 type CreatePayload struct {
-	ID      uint64
-	Members []shardcap.ShardMember
-	Burn    assetcap.Amount
+	ID   uint64
+	Burn assetcap.Amount
 }
 type CandidatePayload struct {
 	ToShard   *uint64 `json:",omitempty"`
@@ -205,7 +204,7 @@ func Decode(meta execution.Metadata, p execution.Call) (Invocation, error) {
 }
 func (t Invocation) Creation() *CreateShard {
 	p := t.Args.(*CreatePayload)
-	return &CreateShard{Parent: p.ID >> 1, Right: p.ID&1 != 0, Members: p.Members}
+	return &CreateShard{Parent: p.ID >> 1, Right: p.ID&1 != 0}
 }
 func (t Invocation) Amount() assetcap.Amount {
 	switch p := t.Args.(type) {

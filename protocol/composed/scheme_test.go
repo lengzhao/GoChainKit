@@ -24,12 +24,12 @@ func TestComposedStateTreeScheme(t *testing.T) {
 	m := contextualCounter{counterModel{testprotocol.New("counter")}}
 	r, _ := pow.New(pow.Config{})
 	clock := func() time.Time { return time.Unix(1000000010, 0) }
-	cfg := composed.Config{Network: "counter", GenesisTime: 1000000000, Clock: clock}
+	cfg := composed.Config{Network: "counter", GenesisTime: 1000000000, Clock: clock, StateCommitment: "flat/v1"}
 	flat, err := composed.NewPoW(cfg, m, r, r)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg.StateCommitment = "state-tree/v1"
+	cfg.StateCommitment = ""
 	p, err := composed.NewPoW(cfg, m, r, r)
 	if err != nil {
 		t.Fatal(err)

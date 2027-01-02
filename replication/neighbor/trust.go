@@ -15,7 +15,7 @@ import (
 // reference stays unknown (ErrUnavailable) until the views agree again.
 var ErrTrustConflict = fmt.Errorf("trusted full node disagrees: %w", ErrUnavailable)
 
-// Trust is the local-verification mode (2026-12-16-architecture.md §1): the
+// Trust is the local-verification mode (docs/sharding/verification-modes.md): the
 // node executes only its own shard, keeps verified neighbor headers, members,
 // references and messages, and asks every configured trusted full node for
 // the canonical block at each height it depends on. A reference counts only

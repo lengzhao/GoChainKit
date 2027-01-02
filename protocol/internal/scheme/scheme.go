@@ -14,8 +14,7 @@ import (
 type Scheme uint8
 
 const (
-	// Flat hashes the full sorted state: O(state) per commitment. Default,
-	// and the only scheme of chains created before state-tree/v1 existed.
+	// Flat hashes the full sorted state: O(state) per commitment.
 	Flat Scheme = 1
 	// Tree commits to the statetree root (sha256, domain
 	// "gochainkit/statetree/v1"): O(changes × depth) per commitment.
@@ -27,12 +26,12 @@ const (
 	TreeName = "state-tree/v1"
 )
 
-// Parse maps a configuration value to a scheme; empty selects Flat.
+// Parse maps a configuration value to a scheme; empty selects Tree.
 func Parse(name string) (Scheme, error) {
 	switch name {
-	case "", FlatName:
+	case FlatName:
 		return Flat, nil
-	case TreeName:
+	case "", TreeName:
 		return Tree, nil
 	}
 	return 0, fmt.Errorf("unknown state commitment %q (want %q or %q)", name, FlatName, TreeName)

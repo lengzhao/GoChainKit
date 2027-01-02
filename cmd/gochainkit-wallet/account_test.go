@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	keycap "github.com/lengzhao/GoChainKit/cap/keystore"
@@ -271,16 +270,10 @@ type gatewayStub struct {
 	nonce        uint64
 	accountReads []uint64
 	hits         int
-	credits      map[uint64]uint64 // cross-shard amounts credited per chain
-	// creditMode shapes the destination after a cross-shard submission:
-	// "" credits the transfer; "none" leaves it in flight; "unrelated"
-	// leaves it in flight while another transfer credits the same amount;
-	// "spent" credits it and the recipient spends it in the same block.
-	creditMode string
-	confirmed  map[string]bool // submitted IDs reported confirmed
-	// transfers, when set, serves GET /v1/transfers (an S6 gateway): one
+	confirmed    map[string]bool // submitted IDs reported confirmed
+	// transfers, when set, serves GET /v1/transfers: one
 	// view per request, the last repeating. Unset, the route is absent and
-	// answers the mux's plain 404 like a pre-S6 gateway.
+	// answers the mux's plain 404.
 	transfers []gateway.TransferStatus
 	reads     int
 	foreign   bool // answer with the views' own origin/tx (another transfer)
@@ -302,7 +295,7 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fmt.Sscanf(r.URL.Path, "/v1/shards/%d/accounts/%s", &s, &addr)
 		w.Header().Set("X-Shard", strconv.FormatUint(s, 10))
 		g.accountReads = append(g.accountReads, s)
-		json.NewEncoder(w).Encode(map[string]any{"address": addr, "balance": jsonUint(100 + uint64(s-1) + g.credits[s]), "nonce": jsonUint(g.nonce)})
+		json.NewEncoder(w).Encode(map[string]any{"address": addr, "balance": jsonUint(100 + uint64(s-1)), "nonce": jsonUint(g.nonce)})
 	case r.URL.Path == "/v1/fees":
 		var s uint64
 		fmt.Sscanf(r.URL.Query().Get("shard"), "%d", &s)
@@ -355,18 +348,6 @@ func (g *gatewayStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			g.confirmed = map[string]bool{}
 		}
 		g.confirmed[hex.EncodeToString([]byte(wrapped.ID()))] = true
-		if tx.Destination() != nil {
-			if g.credits == nil {
-				g.credits = map[uint64]uint64{}
-			}
-			switch g.creditMode {
-			case "", "unrelated": // this transfer, or another of the same amount
-				call, _ := tx.Native()
-				v, _ := call.Amount().Uint64()
-				g.credits[*tx.Destination()] += v
-			case "none", "spent": // in flight; or credited and spent at once
-			}
-		}
 		code := 202
 		if g.status == "confirmed" {
 			code = 200
@@ -671,8 +652,7 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 		t.Fatalf("underpriced transactions submitted (%d requests)", stub.hits-hits)
 	}
 
-	// Same address both ways: only the source charges; the destination
-	// balance change is reported, unverified, never as this transfer's arrival.
+	// Only the source charges in either direction.
 	me, err := run("address")
 	if err != nil {
 		t.Fatal(err)
@@ -680,76 +660,32 @@ func TestFeesQuotedByExecutingChain(t *testing.T) {
 	var who struct{ Address string }
 	_ = json.Unmarshal([]byte(me), &who)
 	for _, dir := range [][2]string{{"1", "2"}, {"2", "1"}} {
-		out, err = run("transfer", "--shard", dir[0], "--dst-shard", dir[1], "--to", who.Address, "--amount", "40", "--wait", "--timeout", "30s")
+		out, err = run("transfer", "--shard", dir[0], "--dst-shard", dir[1], "--to", who.Address, "--amount", "40")
 		if err != nil {
 			t.Fatal(err)
 		}
 		var res struct {
-			Submitted   query.Signed
-			Destination gateway.DestinationObservation
+			Submitted query.Signed
 		}
 		if err = json.Unmarshal([]byte(out), &res); err != nil {
 			t.Fatal(out, err)
 		}
-		src, d := res.Submitted.Shard, res.Destination
-		want := map[uint64]uint64{1: 1, 2: 2}[src]
-		if d.Observation != gateway.BalanceIncreaseObserved || d.Verified || d.Amount != assetcap.Units(40) || d.Increase != "40" || res.Submitted.Fee != assetcap.Units(want) || fmt.Sprint(d.Shard) != dir[1] || d.To != who.Address {
+		src := res.Submitted.Shard
+		if fmt.Sprint(src) != dir[0] || res.Submitted.Fee != assetcap.Units(map[uint64]uint64{1: 1, 2: 2}[src]) {
 			t.Fatalf("%v: %s", dir, out)
-		}
-		if strings.Contains(out, "credited") {
-			t.Fatalf("%v: claims arrival before S6: %s", dir, out)
 		}
 	}
 }
-
-// TestDestinationObservationNeverClaimsArrival: before S6 a balance change
-// is reported as an unverified observation. An unrelated same-amount credit
-// while this transfer is in flight, a credit spent in the same block, and an
-// observation window that ends with nothing visible are all reported
-// faithfully, and none of them is "credited" or verified.
-func TestDestinationObservationNeverClaimsArrival(t *testing.T) {
-	old := trackInterval
-	trackInterval = 10 * time.Millisecond
-	defer func() { trackInterval = old }()
+func TestWaitRequiresTransferTracking(t *testing.T) {
 	f := newFixture(t, 2)
 	dir, _ := keystoreWith(t, "erin")
 	to := hex.EncodeToString(bytes.Repeat([]byte{6}, 32))
-	for _, c := range []struct {
-		mode, observation, increase string
-	}{
-		{"unrelated", gateway.BalanceIncreaseObserved, "25"},
-		{"spent", gateway.NoIncreaseObserved, "0"},
-		{"none", gateway.NoIncreaseObserved, "0"},
-	} {
-		stub := &gatewayStub{f: f, status: "pending", creditMode: c.mode}
-		srv := httptest.NewServer(stub)
-		var out bytes.Buffer
-		start := time.Now()
-		err := runAccount([]string{"transfer", "--shard", "1", "--dst-shard", "2", "--to", to, "--amount", "25", "--wait", "--observe-timeout", "300ms", "--api", srv.URL, "--keystore", dir, "--key", "erin"}, &out, strings.NewReader(""))
-		srv.Close()
-		if err != nil {
-			t.Fatalf("%s: %v", c.mode, err)
-		}
-		var res struct{ Destination map[string]any }
-		if err = json.Unmarshal(out.Bytes(), &res); err != nil {
-			t.Fatal(out.String(), err)
-		}
-		d := res.Destination
-		if d["observation"] != c.observation || d["increase"] != c.increase || d["verified"] != false || !strings.Contains(fmt.Sprint(d["note"]), "S6") {
-			t.Fatalf("%s: %s", c.mode, out.String())
-		}
-		if strings.Contains(out.String(), "credited") {
-			t.Fatalf("%s: claims arrival: %s", c.mode, out.String())
-		}
-		if c.observation == gateway.NoIncreaseObserved && time.Since(start) < 300*time.Millisecond {
-			t.Fatalf("%s: stopped observing before the window ended", c.mode)
-		}
-	}
-	// A balance that fell is reported as a negative change.
-	o := gateway.NewObservation(1, assetcap.Address{1}, assetcap.Units(10), assetcap.Units(100))
-	o.Sample(assetcap.Units(90))
-	if o.Increase != "-10" || o.Observation != gateway.NoIncreaseObserved || o.Verified {
-		t.Fatalf("%+v", o)
+	srv := httptest.NewServer(&gatewayStub{f: f, status: "pending"})
+	defer srv.Close()
+	var out bytes.Buffer
+	err := runAccount([]string{"transfer", "--shard", "1", "--dst-shard", "2", "--to", to, "--amount", "25", "--wait", "--observe-timeout", "1s", "--api", srv.URL, "--keystore", dir, "--key", "erin"}, &out, strings.NewReader(""))
+	if !errors.Is(err, gateway.ErrNoTransferQuery) || !strings.Contains(err.Error(), "source confirmed") {
+		t.Fatal(err, out.String())
 	}
 }
 

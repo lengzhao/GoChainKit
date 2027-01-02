@@ -100,7 +100,7 @@ admin:
 | 导入 | `BlockCommitted(imported)`、`Reorg(depth)`、`BlockRejected(reason)` | `replication/importer`：未携带执行结果的区块（同步收到的对端区块）存储后计导入；`BranchChange.Detached` 非空计一次重组；失败按原因粗分，本地服务故障与取消不计 |
 | 存储 | `StorageObserver.StorageError(op)` | `storage/kv` 有观测者时包装数据库句柄；不计未找到、回调自身返回的错误（冲突、已提交等）、关闭与取消 |
 | 交易池 | `MempoolObserver.MempoolRejected(reason)` | `mempool/memory.Add`：`ErrFull` 计 `full`，`ErrInvalidTransaction` 计 `invalid`；重复提交被静默接受，不计 |
-| 同步 | `SyncObserver.SyncStatus(local, best, known)` | `replication/sync` 每轮结束后；同步响应新增可选 `Height` 字段（对端规范链高度），旧版本节点不带该字段时不参与计算 |
+| 同步 | `SyncObserver.SyncStatus(local, best, known)` | `replication/sync` 每轮结束后；同步响应必须包含对端规范链高度 `Height`，缺失时拒绝该响应。高度仅用于监控 |
 | HTTP | `HTTPObserver.HTTPRequest(route, method, status, elapsed)` | `api/http`：外层包装 `api/transport` 有界处理器，记录最终状态码（含 429/503 与响应超限）；路由取 ServeMux 匹配的模板 |
 | PoA（可选扩展） | `AuthorityObserver.AuthoritySlot(signed)` | `protocol/composed/poa/sealer`：签名成功时报 signed；`Ready` 首次看到更晚的 slot 时，若上一个被观察的 slot 轮到本节点且未签名，报 missed |
 | PoW（可选扩展） | `WorkObserver.WorkDifficulty(expectedHashes)` | `consensus/pow`：每个轮询周期链头变化时读取链头区块的 `Work`（创世无工作量，不报） |

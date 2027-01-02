@@ -123,8 +123,6 @@ go vet ./...
 
 模型/协议专项测试额外覆盖成熟边界、无上下文拒绝、手续费、越权/超额/双花拒绝、减半与调难边界、分叉状态回滚和落盘重开。
 
-已完成的一次真实网络运行及验证边界见 [2026-10-24 验收记录](validation/2026-10-24-three-node.md)。
-
 ## 企业代理 CA
 
 如果本机代理 CA 没有进入 Docker BuildKit，模块下载可能报告 `x509: certificate signed by unknown authority`。可向构建器提供包含所需公开 CA 的 PEM 文件：

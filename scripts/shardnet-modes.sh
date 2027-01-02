@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Verification-mode drill (docs/sharding/2026-12-16-architecture.md §1, §6
-# item 6) on one host: SHARDS × VALIDATORS members, the last LOCALS members of
+# Verification-mode drill (docs/sharding/verification-modes.md) on one host: SHARDS × VALIDATORS members, the last LOCALS members of
 # every shard verify locally against trusted full nodes, the rest execute
 # every shard and sign only their own.
 #

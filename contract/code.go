@@ -332,7 +332,7 @@ type sourceHost interface {
 }
 
 // Only contracts authenticated by Get in this execution may use a source
-// address. Legacy deployments retain the VM deployment-v1 derivation.
+// address. Artifact deployments use the VM deployment record and code domain.
 type chainBinding struct{}
 
 func (chainBinding) ValidateContract(ctx context.Context, c *vmcontract.Contract) error {

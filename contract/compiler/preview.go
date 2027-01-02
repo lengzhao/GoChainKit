@@ -28,9 +28,6 @@ func digest(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 
 // PreviewSource performs ABI analysis only. No publication or activation is implied.
 func PreviewSource(src []byte) (Preview, error) {
-	if abi.SchemaVersion != 3 {
-		return Preview{}, errors.New("preview requires VM ABI v3 (V05)")
-	}
 	if len(src) == 0 || !utf8.Valid(src) {
 		return Preview{}, errors.New("expected nonempty UTF-8 source")
 	}

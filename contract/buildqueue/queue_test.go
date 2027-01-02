@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/lengzhao/GoChainKit/contract/compiler"
-	"github.com/lengzhao/vm/cap/abi"
 	cc "github.com/lengzhao/vm/cap/compiler"
 )
 
@@ -49,9 +48,6 @@ func ready(t *testing.T, q *Queue, r Record) Result {
 	}
 }
 func TestRecovery(t *testing.T) {
-	if abi.SchemaVersion != 3 {
-		t.Skip("V05 required")
-	}
 	src, e := os.ReadFile("../compiler/testdata/counter.contract")
 	if e != nil {
 		t.Fatal(e)

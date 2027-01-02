@@ -35,7 +35,7 @@ func CompileWithWarnings(ctx context.Context, source, workDir string, warn func(
 	return compile(ctx, source, workDir, warn, nil)
 }
 
-// CompileSource builds a V05 candidate and returns metadata from the actual artifact.
+// CompileSource builds a source candidate and returns metadata from the actual artifact.
 // Errors are local diagnostics, never a consensus rejection decision.
 func CompileSource(ctx context.Context, source, workDir string, warn func(string)) ([]byte, Preview, error) {
 	var p Preview

@@ -336,7 +336,7 @@ func (importPageProtocol) DecodeBlock(data []byte) (core.Block, error) {
 type importPageNetwork struct{ networkcap.Network }
 
 func (importPageNetwork) Request(context.Context, string, []byte) ([]byte, error) {
-	return wirecodec.Marshal(syncMessage{Descriptor: powTestProtocol{}.Protocol(), Blocks: [][]byte{[]byte("received")}})
+	return wirecodec.Marshal(syncMessage{Descriptor: powTestProtocol{}.Protocol(), Height: new(uint64), Blocks: [][]byte{[]byte("received")}})
 }
 
 type importPageFailure struct {

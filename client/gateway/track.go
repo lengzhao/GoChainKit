@@ -6,7 +6,7 @@ package gateway
 // the tree path and K give every hop and the slot it must be processed at,
 // and every shard answers from its own canonical state. The wallet only
 // presents that view and its changes over time; it never infers arrival from
-// balances when this endpoint exists.
+// balances.
 
 import (
 	"context"
@@ -63,7 +63,7 @@ func evaluateTransfer(s TransferStatus) transferView {
 		if !valid || claimedFinal && !h.Final {
 			credited = false
 		}
-		// Older gateways used Final for PoA confirmations. A missing or
+		// A missing or
 		// contradictory checkpoint cannot prove finality, even after arrival.
 		missing := h.Finality == nil || !h.Finality.Matches(h.Shard, h.Height, h.Block) || h.Finality.Final != h.Final
 		if !valid || missing && (h.Final || h.Finality != nil) {
@@ -166,7 +166,7 @@ func (g *Gateway) readTransfer(ctx context.Context, origin uint64, tx string) (t
 	e := g.do(ctx, "GET", "/v1/transfers/"+strconv.FormatUint(uint64(origin), 10)+"/"+tx, nil, &out)
 	var api *httpapi.APIError
 	if errors.As(e, &api) && api.Status == http.StatusNotFound && api.Code == "" {
-		// The mux's plain 404: the route does not exist (pre-S6 gateway).
+		// The mux's plain 404: the route does not exist.
 		return transferView{}, ErrNoTransferQuery
 	}
 	if e != nil {

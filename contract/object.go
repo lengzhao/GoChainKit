@@ -39,7 +39,11 @@ func (s *objectSession) Apply(ctx context.Context, c objects.ObjectCommand) (out
 	if s.closed || stack == nil || stack.objects == nil {
 		return out, &protocol.ExecutionError{Code: objects.CodeObjectFailure, Message: "object host unavailable"}
 	}
-	r, err := stack.objects.ApplyObject(ctx, cc.ObjectRequest{Contract: core.ID(s.scope.Contract), Sender: core.ID(s.scope.Sender), ID: c.ID, Op: c.Op, Key: c.Key, Owner: string(c.Owner), Value: c.Value})
+	r, err := stack.objects.ApplyObject(ctx, cc.ObjectRequest{
+		Contract: core.ID(s.scope.Contract), Sender: core.ID(s.scope.Sender),
+		ID: c.ID, Op: c.Op, Key: c.Key, Owner: string(c.Owner), Value: c.Value,
+		Amount: c.Amount, To: string(c.To), Blocks: c.Blocks,
+	})
 	if errors.Is(err, cc.ErrRejected) {
 		return out, &protocol.ExecutionError{Code: objects.CodeObjectFailure, Message: "object rejected"}
 	}
@@ -47,7 +51,7 @@ func (s *objectSession) Apply(ctx context.Context, c objects.ObjectCommand) (out
 		stack.fault = err
 		return out, err
 	}
-	// The v0.5 guest validates field surcharges exactly. Rent is settled once
+	// The VM guest validates field surcharges exactly. Rent is settled once
 	// at the enclosing VM boundary, including every synchronous child frame.
 	stack.rent += r.Rent
 	var extra uint64
@@ -69,6 +73,7 @@ func (s *objectSession) Apply(ctx context.Context, c objects.ObjectCommand) (out
 	if err = c.Charge(extra); err != nil {
 		return out, err
 	}
+	out.Balance, out.Expiry = r.Balance, r.Expiry
 	out.Exists = r.Exists
 	out.Owner = host.Address(r.Owner)
 	out.Value = r.Value

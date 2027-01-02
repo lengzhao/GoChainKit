@@ -180,10 +180,10 @@ func TestSyncReportsPeerHeightAndGap(t *testing.T) {
 	if _, e = client.syncPeer(ctx, "peer-a", nil); e != nil {
 		t.Fatal(e)
 	}
-	// An older peer omits the height and is not counted.
+	// Reject incomplete responses before updating metrics.
 	legacy := &chainSync{SyncDeps: SyncDeps{Rules: rules, Ledger: ledger, Pool: powTestPool{}, Router: heightRouter{}, Observer: rec}}
-	if _, e = legacy.syncPeer(ctx, "peer-b", nil); e != nil {
-		t.Fatal(e)
+	if _, e = legacy.syncPeer(ctx, "peer-b", nil); e == nil {
+		t.Fatal("missing height accepted")
 	}
 	client.reportSync(ctx, []string{"peer-a"})
 	legacy.reportSync(ctx, []string{"peer-b"})

@@ -138,7 +138,7 @@ go test ./tests/integration -run TestPersistentProductionGraph -v
 
 ## 当前边界
 
-状态以不可变状态树存储，每块只写入变更路径上的节点；读取快照为 O(1) 打开、按需加载。协议状态承诺 `state-tree/v1`（内置预设与生成器默认）增量计算；未配置 `stateCommitment` 时为 `flat/v1`，仍全量计算。默认保留所有历史；可按下文的最终性和保留窗口手动裁剪。设计见 [增量状态存储设计](plans/2026-12-07-state-storage-design.md)。
+状态以不可变状态树存储，每块只写入变更路径上的节点；读取快照为 O(1) 打开、按需加载。协议状态承诺 `state-tree/v1` 默认增量计算。显式配置 `flat/v1` 时全量计算。默认保留所有历史；可按下文的最终性和保留窗口手动裁剪。设计见 [增量状态存储设计](plans/2026-12-07-state-storage-design.md)。
 
 事务行为参考 [bbolt 官方说明](https://github.com/etcd-io/bbolt#transactions)。进程退出测试验证软件提交边界，不模拟硬件故障或所有文件系统异常。
 

@@ -106,7 +106,7 @@ func (f *growFixture) create(slot, parent uint64, right bool) (uint64, error) {
 	if e != nil {
 		return 0, e
 	}
-	raw := account.Transaction{MaxFee: assetcap.Units(uint64(4 + len(req.Members))), Shard: account.ShardID(1), Nonce: f.nonce + 1, Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: id, Members: req.Members, Burn: f.mf.Management.CreateFee})}
+	raw := account.Transaction{MaxFee: assetcap.Units(4), Shard: account.ShardID(1), Nonce: f.nonce + 1, Call: system.ShardManager.MustCall("CreateShard", system.CreatePayload{ID: id, Burn: f.mf.Management.CreateFee})}
 	if v, ok := raw.Native(); ok {
 		raw.Allowance = v.Principal()
 	}

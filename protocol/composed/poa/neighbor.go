@@ -361,7 +361,7 @@ func (v *NeighborVerifier) Verify(ctx context.Context, shard uint64, raw []byte,
 // when the set differs from the parent's. Header-only verification cannot
 // tell whether the neighbor elected the announced set; full nodes
 // check it by executing the neighbor (governed.go), and local verification
-// trusts them (2026-12-16-architecture.md §1).
+// trusts them (docs/sharding/verification-modes.md).
 func (n *neighborShard) set(parent shardcap.NeighborHeader, h composed.Header) ([]valcap.Member, error) {
 	if n.fixed {
 		return n.members, nil

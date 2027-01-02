@@ -12,13 +12,15 @@
 
 ## 数据格式与升级
 
-启用 VM 的分片账户链已支持[入站合约再次 Send](docs/sharding/contracts.md#入站调用再次发送)，模型版本增加 `+inbound-send/v1`。这会改变链身份，升级需重新生成创世和配置并使用新数据目录。
+**本次升级需要重新生成平台配置和创世，使用独立数据目录。** 停写后备份原目录、配置和密钥，保留旧程序用于回退。节点、网关、钱包和演练工具同步升级。没有旧格式回退或自动迁移。详见[部署与回退](docs/production-deployment.md#82-协议或链规则变更)。
+
+- 平台身份域为 `platform/v2`，系统激活规则绑定检查点周期，组合协议显式绑定状态承诺方案。启用 VM 的分片账户链还绑定[入站合约再次发送](docs/sharding/contracts.md#入站调用再次发送)规则 `+inbound-send/v1`。
+- 使用 [GoVM v0.6.0](docs/contract-vm.md#版本与装配) 重新编译合约并核对地址。Asset 管理账户余额，VM 管理[具名 Object 余额和租期](docs/contract-vm.md#具名-object-的余额与租期)。
+- [建片载荷](docs/sharding/root-management.md)只包含 `ID` 和 `Burn`。拓扑文件必须带版本号，同步响应必须携带高度。交易池恢复遇到替换冲突时返回错误。
 
 账户交易 v1 使用 [统一合约调用](docs/sharding/system-contracts.md)。本片转账调用 Asset.Transfer，部署调用 ContractManager.Deploy。所有调用显式指定方法和 GasLimit，MaxFee 限制总费用，Allowance 限制本次授权收款。详见[钱包](docs/sharding/wallet.md)和[交易格式](docs/sharding/data-structures.md)。
 
-节点间通信、区块、交易、回执和内部持久化记录使用二进制。原有专用二进制格式继续使用，原先用 JSON 编码的内部结构统一使用[确定性 CBOR](common/wirecodec/codec.go)。HTTP 和 CLI 保留 JSON，配置文件仍用 JSON 或 YAML。对外的 `data`、`raw` 等字节字段仍是 Base64，解码后按对应的二进制格式读取。邻片 HTTP 同步显式请求 `application/cbor`，默认响应仍为 JSON。
-
-从旧 JSON 格式切换到当前二进制格式会改变创世绑定、签名和 ID。请同步更新节点、钱包及演练工具，重新生成创世和节点配置，使用独立的新数据目录。没有旧格式回退或自动迁移，请保留旧目录及密钥备份。
+节点间通信、区块、交易、回执和内部持久化记录使用二进制。除专用格式外，内部结构使用[确定性 CBOR](common/wirecodec/codec.go)。HTTP 和 CLI 保留 JSON，配置文件仍用 JSON 或 YAML。对外的 `data`、`raw` 等字节字段仍是 Base64，解码后按对应的二进制格式读取。邻片 HTTP 同步显式请求 `application/cbor`，默认响应仍为 JSON。
 
 ## 开发
 
@@ -54,13 +56,11 @@ API 默认位于本机 8081–8083，钱包命令为 `gochainkit-wallet`。启�
 | 接入应用 | [HTTP API](docs/api.md) · [钱包 CLI](docs/sharding/wallet.md) · [本地 Web 钱包](docs/wallet/localhost-wallet.md) · [Explorer](cmd/explorer/README.md) · [历史索引](docs/history-index.md) |
 | 部署与排障 | [单链部署](docs/production-deployment.md) · [密钥](docs/key-management.md) · [指标](docs/operations.md) · [故障验证](docs/testing/fault-validation.md) · [性能](docs/performance.md) · [安全审查](docs/security-review.md) |
 
-`docs/plans`、`docs/archive`、历史附录和旧版演练保留当时的设计与实测条件。当前配置以对应入口和代码为准。
-
 ## 状态承诺与旧数据
 
-状态以共享子树的不可变状态树存储，历史版本只增不删。状态根方案由协议配置 `stateCommitment` 决定：内置预设、devnet 与 authority-init 生成的配置使用 `state-tree/v1`（增量计算，每块开销与状态规模无关）；未配置时为 `flat/v1`（全量计算，兼容此前的链）。方案属于链规则，见 [状态承诺方案](docs/interfaces.md#状态承诺方案)。
+状态以共享子树的不可变状态树存储，历史版本只增不删。状态根方案由协议配置 `stateCommitment` 决定：默认使用 `state-tree/v1` 增量计算，显式指定 `flat/v1` 时全量计算。方案属于链规则，见 [状态承诺方案](docs/interfaces.md#状态承诺方案)。
 
-切换状态承诺会改变创世。只有其余协议和数据格式均兼容时，显式配置原方案才能继续使用旧库。`flat/v1` 无法迁移不兼容的交易编码或 VM 状态。
+切换状态承诺会改变创世。指定 `flat/v1` 无法恢复旧组合协议的链身份。
 
 协议化接口与旧固定格式 API 不兼容。Bolt 使用格式 5（状态树，分支账本带链接与高度索引），并核对协议与创世绑定。数据库和快照只支持格式 5，详见[持久化存储](docs/storage.md)和[生产部署手册](docs/production-deployment.md#8-升级与迁移)。[UTXO 模型](model/utxo/README.md)的基础版本为 `1/owner-index`（所有者索引属于共识状态），此前的 UTXO 链需要新链或协调迁移。
 

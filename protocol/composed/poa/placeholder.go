@@ -1,7 +1,7 @@
 package poa
 
 // The placeholder block worker fills a missed slot with its deterministic placeholder
-// block (composed.Protocol.Placeholder, 2026-12-16-architecture.md §2). Every
+// block (composed.Protocol.Placeholder, docs/sharding/consensus.md). Every
 // node — member or not — builds the same block once the slot is Delay old
 // with no block at its height on the head, then imports it like any block:
 // no message, signature or timeout certificate is needed, and forced

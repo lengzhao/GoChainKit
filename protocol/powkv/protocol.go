@@ -20,8 +20,8 @@ import (
 
 type Config struct {
 	ChainID string `json:"chainID"`
-	// StateCommitment selects the state-root scheme: "flat/v1" (default) or
-	// "state-tree/v1". It is a chain rule bound into the protocol version
+	// StateCommitment selects the state-root scheme: "state-tree/v1" (default) or
+	// "flat/v1". It is a chain rule bound into the protocol version
 	// ("1" / "2") and every block header version.
 	StateCommitment string `json:"stateCommitment,omitempty"`
 }

@@ -7,7 +7,7 @@ import (
 )
 
 const (
-	DefaultCheckpointSlots = shard.LegacyCheckpointSlots
+	DefaultCheckpointSlots = 24
 	DefaultTermSlots       = 480
 	// The candidate journal has room for at most this many trial blocks.
 	MaxCheckpointSlots = shard.MaxCheckpointSlots

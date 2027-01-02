@@ -14,9 +14,7 @@ import (
 	cc "github.com/lengzhao/vm/cap/compiler"
 	"github.com/lengzhao/vm/gosource"
 
-	"github.com/lengzhao/GoChainKit/contract/asset"
 	"github.com/lengzhao/GoChainKit/contract/crosschain"
-	"github.com/lengzhao/GoChainKit/contract/object"
 )
 
 // CrossChainImport is the import path of the cross-chain base library.
@@ -32,21 +30,9 @@ const contractAPIImport = "github.com/lengzhao/vm/contractapi"
 // entry points, so the library adds nothing to the ABI. Sources without the
 // import are returned unchanged. Linking is part of the compiled source, so
 // the package digest and therefore the contract address cover it.
-const AssetImport = "github.com/lengzhao/GoChainKit/contract/asset"
-
-const ObjectImport = "github.com/lengzhao/GoChainKit/contract/object"
-
 func link(source string) (string, error) {
-	s, err := linkLibrary(source, CrossChainImport, "crosschain", crosschain.Source())
-	if err != nil {
-		return "", err
-	}
-	s, err = linkLibrary(s, ObjectImport, "object", object.Source())
-	if err != nil {
-		return "", err
-	}
-	linked, err := linkLibrary(s, AssetImport, "asset", asset.Source())
-	if err != nil || linked == s {
+	linked, err := linkLibrary(source, CrossChainImport, "crosschain", crosschain.Source())
+	if err != nil || linked == source {
 		return linked, err
 	}
 	f, err := parser.ParseFile(token.NewFileSet(), "linked.go", linked, parser.SkipObjectResolution)
@@ -195,31 +181,8 @@ func library(prefix, librarySource string) (string, map[string]bool, error) {
 	names := map[string]bool{}
 	var b bytes.Buffer
 	for _, d := range file.Decls {
-		if prefix == "object" {
-			if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.TYPE {
-				names["Handle"] = true
-				ast.Inspect(file, func(n ast.Node) bool {
-					if id, ok := n.(*ast.Ident); ok && id.Name == "Handle" {
-						id.Name = "objectHandle"
-					}
-					return true
-				})
-				if err := printer.Fprint(&b, fset, g); err != nil {
-					return "", nil, err
-				}
-				b.WriteString("\n")
-				continue
-			}
-		}
 		f, ok := d.(*ast.FuncDecl)
 		if !ok {
-			continue
-		}
-		if f.Recv != nil && prefix == "object" {
-			if err := printer.Fprint(&b, fset, f); err != nil {
-				return "", nil, err
-			}
-			b.WriteString("\n")
 			continue
 		}
 		if !f.Name.IsExported() || f.Recv != nil {

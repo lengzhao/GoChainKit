@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Dynamic shard creation drill (docs/sharding/2026-12-16-architecture.md §4,
+# Dynamic shard creation drill (docs/sharding/root-management.md,
 # 分片 12/16 根片管理合约与动态扩片). Starts a sharded network of SHARDS
 # initial shards (default 1: root only) × VALIDATORS members, the last LOCALS
 # of each shard verifying locally and the others fully (every shard in one

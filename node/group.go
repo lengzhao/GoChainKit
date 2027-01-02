@@ -10,7 +10,7 @@ import (
 )
 
 // GroupDeps lists the nodes one process runs side by side, e.g. every shard
-// of a full-verification node (docs/sharding/2026-12-16-architecture.md §1).
+// of a full-verification node (docs/sharding/verification-modes.md).
 type GroupDeps struct {
 	Nodes []core.Node `json:"nodes"`
 }

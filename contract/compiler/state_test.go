@@ -1,14 +1,15 @@
 package compiler
 
 import (
-	cc "github.com/lengzhao/vm/cap/compiler"
 	"testing"
+
+	cc "github.com/lengzhao/vm/cap/compiler"
 )
 
 func TestPackageState(t *testing.T) {
 	const src = `package contract
-import "github.com/lengzhao/GoChainKit/contract/asset"
-func Pay() (string,error){return asset.Collect("1")}
+import "github.com/lengzhao/vm/contractapi"
+func Pay() (string,error){return contractapi.Collect("1")}
 `
 	for _, d := range []string{"var x int", "func init(){}"} {
 		_, err := PreviewSource([]byte(src + d))
@@ -19,7 +20,7 @@ func Pay() (string,error){return asset.Collect("1")}
 		if cc.Classify(err) != cc.SourcePolicy {
 			t.Errorf("compile %s: %v", d, err)
 		}
-		_, err = linkLibrary(src, AssetImport, "asset", "package asset\n"+d+"\nfunc Collect(){}")
+		_, err = linkLibrary(`package contract; import "github.com/lengzhao/GoChainKit/contract/crosschain"; func ID()uint64{return crosschain.ShardID()}`, CrossChainImport, "crosschain", "package crosschain\n"+d+"\nfunc ShardID() uint64{return 0}")
 		if cc.Classify(err) != cc.SourcePolicy {
 			t.Errorf("library %s: %v", d, err)
 		}
@@ -29,14 +30,14 @@ func Pay() (string,error){return asset.Collect("1")}
 	}
 }
 
-func TestLinkedViewRejectsCollect(t *testing.T) {
+func TestViewRejectsCollect(t *testing.T) {
 	const src = `package contract
-import "github.com/lengzhao/GoChainKit/contract/asset"
+import "github.com/lengzhao/vm/contractapi"
 //vm:view
-func Pay() (string,error){return asset.Collect("1")}
+func Pay() (string,error){return contractapi.Collect("1")}
 `
 	if _, err := PreviewSource([]byte(src)); err == nil {
-		t.Fatal("preview accepted linked effect")
+		t.Fatal("preview accepted account mutation")
 	}
 	_, _, err := CompileSource(t.Context(), src, t.TempDir(), nil)
 	if cc.Classify(err) != cc.SourcePolicy {

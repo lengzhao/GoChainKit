@@ -73,16 +73,6 @@ func AssetCall(ctx context.Context, st store, caller asset.Address, root *execut
 }
 
 var assetMethods = map[string]definition{
-	"ObjectBalanceOf": define[string](100, runAsset, Ledger|NestedOnly|View),
-	"DepositToObject": define[struct {
-		ID     string
-		Amount asset.Amount
-	}](200, runAsset, Ledger|NestedOnly),
-	"ObjectWithdraw": define[struct {
-		ID     string
-		To     asset.Address
-		Amount asset.Amount
-	}](200, runAsset, Ledger|NestedOnly),
 	"Transfer":  define[Transfer](1, runAsset, Ledger),
 	"Collect":   define[asset.Amount](1, runAsset, Ledger|NestedOnly),
 	"BalanceOf": define[asset.Address](1, runAsset, Ledger|View),
@@ -108,8 +98,8 @@ func runAsset(ctx context.Context, e *Engine, c *execution.Context, t Invocation
 	}
 }
 
-// DebitObjectDeposit moves the calling contract's own principal into its
-// object in the same journal. It never consumes the transaction grant.
-func DebitObjectDeposit(ctx context.Context, st execution.Store, caller asset.Address, amount asset.Amount) error {
+// DebitBalance debits an authenticated principal, paired with a credit in
+// the same journal by the host. It does not consume a transaction grant.
+func DebitBalance(ctx context.Context, st execution.Store, caller asset.Address, amount asset.Amount) error {
 	return collectInto(ctx, st, caller, amount, amount, nil)
 }

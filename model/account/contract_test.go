@@ -821,12 +821,12 @@ func TestQueryCallReadOnly(t *testing.T) {
 func TestAssetBridge(t *testing.T) {
 	c := newChain(t)
 	pkg := compile(t, `package contract
-import "github.com/lengzhao/GoChainKit/contract/asset"
+import "github.com/lengzhao/vm/contractapi"
 func Charge(first,second string)(string,error){
- if _,err:=asset.Collect(first);err!=nil{return "",err}
- return asset.Collect(second)
+ if _,err:=contractapi.Collect(first);err!=nil{return "",err}
+ return contractapi.Collect(second)
 }
-func Send(to string)(string,error){return asset.Transfer(to,"10")}
+func Send(to string)(string,error){return contractapi.Transfer(to,"10")}
 `)
 	addr := c.address(pkg)
 	a, err := account.ContractAddress(addr)

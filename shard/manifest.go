@@ -28,9 +28,7 @@ import (
 // KeyAlgorithm is the only member key algorithm (keystore/ed25519).
 const KeyAlgorithm = "ed25519/gck-domain-v1"
 
-// Version is the only accepted manifest version. Version 3 used a dense
-// shardCount and bound every shard into the platform ID; version 4 used
-// 64-bit amounts. Version 5 amounts (allocations, fees, stakes) are uint128
+// Version is the only accepted manifest version. Amounts are uint128
 // counts of the smallest unit, 10^18 per coin (docs/sharding/asset-amount.md).
 const Version = 1
 
@@ -465,33 +463,31 @@ func (rules ManifestRules) validate(m *Manifest) error {
 	return nil
 }
 
-// PlatformID = sha256("gochainkit/shard/platform/v1\0" ‖ canonical CBOR of
+// PlatformID = sha256("gochainkit/shard/platform/v2\0" ‖ canonical CBOR of
 // the stable parameters). Every consensus constant (clock, delay, topology,
 // capacity, contracts, management, profile) is included; the shard list is not: each
 // shard's genesis binds its own members, allocations, fees and activation
 // slot, so registering a shard never changes another chain's identity.
 func (m *Manifest) PlatformID() [32]byte {
 	stable := *m
-	// Explicit and implicit legacy prices must bind identically.
-	if stable.Contracts.CrossMaxInput == capcontract.DefaultCrossMaxInput {
-		stable.Contracts.CrossMaxInput = 0
+	// Bind effective configuration, including default VM prices and input limits.
+	if stable.Contracts.Runtime == ContractRuntime {
+		if stable.Contracts.CrossMaxInput == 0 {
+			stable.Contracts.CrossMaxInput = capcontract.DefaultCrossMaxInput
+		}
+		if stable.Contracts.CrossSendGas == 0 {
+			stable.Contracts.CrossSendGas = capcontract.DefaultCrossSendGas
+		}
 	}
-	if stable.Contracts.CrossSendGas == capcontract.DefaultCrossSendGas {
-		stable.Contracts.CrossSendGas = 0
-	}
-	// Old manifests implicitly used 24 slots. Preserve their canonical CBOR.
-	if stable.CheckpointSlots == shardcap.LegacyCheckpointSlots {
-		stable.CheckpointSlots = 0
-	}
-	if stable.Profile == DefaultProfile {
-		stable.Profile = ""
+	if stable.Profile == "" {
+		stable.Profile = DefaultProfile
 	}
 	stable.Shards = nil
 	data, e := wirecodec.Marshal(stable)
 	if e != nil {
 		panic(e) // only plain fields
 	}
-	return sha256.Sum256(append([]byte("gochainkit/shard/platform/v1\x00"), data...))
+	return sha256.Sum256(append([]byte("gochainkit/shard/platform/v2\x00"), data...))
 }
 
 // Network is the shard's composed network name (D2), also the VM ChainID.

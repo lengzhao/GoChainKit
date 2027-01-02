@@ -21,7 +21,7 @@ const (
 	P2PKey       = "p2p"
 )
 
-// Verification modes (docs/sharding/2026-12-16-architecture.md §1).
+// Verification modes (docs/sharding/verification-modes.md).
 const (
 	// VerifyFull executes every shard in parallel and confirms neighbors from
 	// the local, fully validated history. It is the default.

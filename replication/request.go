@@ -16,8 +16,8 @@ type syncMessage struct {
 	Locator      [][]byte
 	Blocks       [][]byte
 	Transactions [][]byte
-	// Height is the responder's canonical height (genesis is 0). Optional and
-	// unauthenticated: older peers omit it, and it is used for monitoring only.
+	// Height is the responder's canonical height (genesis is 0). Required on responses,
+	// unauthenticated and used only for monitoring.
 	Height *uint64 `json:",omitempty"`
 }
 

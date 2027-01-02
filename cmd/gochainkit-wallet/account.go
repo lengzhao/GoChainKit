@@ -96,8 +96,7 @@ Fees use the executing chain's gas price. On dynamic shards the default cap
 includes up to 25% headroom. An explicit --fee must cover the current gas
 reservation. Actual cost follows gas used. A cross-shard transfer charges only the
 executing chain and credits the full amount on --dst-shard; with --wait the
-wallet tracks the transaction until arrival by default. Older gateways
-without transfer tracking only report an unverified balance change.
+wallet requires transfer tracking and follows the transaction ID.
 
 transfer, deploy and call with --offline only sign: they need --platform and
 --nonce, print the signed transaction and send nothing. --wait waits for
@@ -862,21 +861,13 @@ func submit(ctx context.Context, gw *gateway.Gateway, box *queue, signed query.S
 	if e != nil {
 		return e
 	}
-	var dst *gateway.DestinationObservation
+
 	call, native := t.Native()
 	vote := native && (call.Method == "Delegate" || call.Method == "Register") && call.Destination() != nil
 	if wait && vote {
 		if id, err := hex.DecodeString(signed.MessageID); err != nil || len(id) != 32 {
 			return fmt.Errorf("invalid vote message ID")
 		}
-	}
-	if wait && t.CrossTransfer() {
-		target, amount := call.Target(), call.Amount()
-		st, e := gw.Account(ctx, *t.Destination(), target)
-		if e != nil {
-			return fmt.Errorf("destination shard %d: %w", *t.Destination(), e)
-		}
-		dst = gateway.NewObservation(*t.Destination(), target, amount, st.Balance)
 	}
 	a, e := box.send(ctx, gw, signed)
 	if e != nil {
@@ -908,22 +899,12 @@ func submit(ctx context.Context, gw *gateway.Gateway, box *queue, signed query.S
 		}
 		out["vote"] = v
 	}
-	if dst != nil {
-		// S6: follow the transfer by origin and transaction ID. A gateway
-		// without the endpoint gets the unverified balance observation.
-		// The source confirmation used --timeout; tracking gets its own
-		// budget so a multi-hop route (i×K per hop) is not cut short.
-		tctx := context.WithoutCancel(ctx)
-		t, e := gw.Track(tctx, signed.Shard, signed.ID, until, observe)
-		switch {
-		case errors.Is(e, gateway.ErrNoTransferQuery):
-			gw.ObserveDestination(tctx, dst, observe)
-			out["destination"] = dst
-		case e != nil:
-			return fmt.Errorf("track transfer: %w", e)
-		default:
-			out["transfer"] = t
+	if t.CrossTransfer() {
+		tracking, err := gw.Track(context.WithoutCancel(ctx), signed.Shard, signed.ID, until, observe)
+		if err != nil {
+			return fmt.Errorf("source confirmed on shard %d, track transfer %s: %w", signed.Shard, signed.ID, err)
 		}
+		out["transfer"] = tracking
 	}
 	return print(out)
 }

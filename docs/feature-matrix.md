@@ -1,6 +1,6 @@
 # GoChainKit 功能矩阵
 
-基线为 `9f337d5`，已补充后续的 VM 入站发送回归。每行只列达到的最高阶段，验收范围以最后一列为准。可选预设和独立工具也算集成，默认启用情况另列。历史演练只证明当时的场景。
+功能状态按下表的代码、测试及演练范围记录。每行只列达到的最高阶段，验收范围以最后一列为准。可选预设和独立工具也算集成，默认启用情况另列。历史演练只证明当时的场景。
 
 | 阶段 | 判断依据 |
 |---|---|
@@ -48,6 +48,7 @@
 |---|---|---|
 | Go VM、部署、调用、Gas 与回滚 | 已验收 | [运行时](../contract)及[节点测试](../tests/integration/contract_test.go)覆盖部署、调用与重启。VM 版本以 [go.mod](../go.mod) 为准 |
 | 系统合约统一 ABI、表单和签名 | 已集成 | [钱包](../cmd/gochainkit-wallet)及 [SPC 示例](../examples/gck/README.md)已接入，实体支付凭据另验 |
+| VM Object 余额与租期 | 已集成 | [接口与租期规则](contract-vm.md#具名-object-的余额与租期)及[账户模型集成测试](../model/account/object_integration_test.go)。覆盖范围限本地执行 |
 | 源码发布、查询、ABI 导出和只读调用 | 已集成 | [源码查询](source-query.md)经节点、Gateway 和 CLI 接入，需启用源码发布 |
 | 密钥库、离线签名和交易跟踪 | 已验收 | [密钥库](../keystore)和[钱包 CLI](../cmd/gochainkit-wallet)包级回归 |
 | Web 钱包与 Passkey | 已验收 | [本地网络记录](wallet/gochainkit.md)使用虚拟凭据，覆盖授权消费和跨片到账 |

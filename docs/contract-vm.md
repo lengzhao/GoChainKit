@@ -14,11 +14,11 @@
 
 | 组件 | 版本 | 说明 |
 | --- | --- | --- |
-| github.com/lengzhao/vm | v0.5.0 | go.mod 固定正式版本，无 `replace ../vm` |
+| github.com/lengzhao/vm | v0.6.0 | go.mod 固定正式版本，无 `replace ../vm` |
 | github.com/lengzhao/pluginkit | v0.2.1 | VM 与 GoChainKit 使用相同版本 |
 | github.com/tetratelabs/wazero | v1.12.0 | 由 vm 引入 |
 
-VM v0.5.0 采用 Object v2 存储和计费规则。合约使用 `contractapi.OpenObject("")` 访问默认对象，宿主通过 `callcontext.FrameAddress(ctx)` 获取当前执行帧的合约地址。升级时需重新编译合约，旧版产物和对象状态不提供兼容读取。
+VM v0.6.0 引入账户与具名 Object 资产接口，运行时和 Gas 标识升级至 v7。合约使用 `contractapi.OpenObject("")` 访问默认对象，宿主通过 `callcontext.FrameAddress(ctx)` 获取当前执行帧的合约地址。升级时需重新编译合约，旧版产物和对象状态不提供兼容读取。
 
 `RuntimeID` = `vm/wasip1/<ArtifactRuntimeVersion>/<ArtifactGasVersion>`。升级 vm 时如果运行时或计费规则版本变了，RuntimeID 也会变，链必须在配置里明确选用新版本。`Runtime.Identity()` 在其后追加共识参数 `/leases=v2/crosschain=v1/maxGas=…/memoryMB=…/maxCallDepth=…`，模型把它写进创世 binding，配置不同的节点无法互连。
 
@@ -191,7 +191,7 @@ contract 为可选地址，系统方法、Go 扩展和部署成功时都可能�
 
 `go test ./tests/integration -run TestContractNode`：pow-account 预设节点启用合约，经 HTTP API 提交部署和调用，回执与余额正确；重启节点并换空缓存后继续调用，状态延续。
 
-## 已知限制（交给后续任务）
+## 已知限制
 
 - Journal 的资源上限（条目数、字节数）仍以本地故障返回。`blockGas` 按默认 Journal 限额（64 MiB）设定，正常不会触达；调大 `blockGas` 时要同步调大 Journal 限额。
 - wazero 内存上限触发时 vm 报 PROCESS_FAILURE，目前按本地故障处理，偏保守；如果要改成确定性失败，需要 vm 区分这类错误码。
@@ -208,32 +208,29 @@ Go 扩展通过 `account.TypedMethod[A, R]` 注册方法，使用 `account.CallA
 
 ## 具名 Object 的余额与租期
 
-账户模型通过 `contract/object` 提供具名对象。原有 `contractapi.OpenObject("")` 默认存储跟随合约，不参与租赁，不能存币。具名对象使用当前合约地址和非空 ID 定位。创建者是当前帧的直接调用方，Owner 必须是可接收本片基础币的地址，跨片来源标识不能直接作为 Owner。
+账户与具名对象共同使用 `github.com/lengzhao/vm/contractapi`。账户方法 `BalanceOf(address)`、`Transfer(to, amount)`、`Collect(amount)` 通过 Asset 系统合约执行。原有 `contractapi.OpenObject("")` 默认存储跟随合约，不参与租赁，不能存币。具名对象使用当前合约地址和非空 ID 定位。创建者是当前帧的直接调用方，Owner 必须是可接收本片基础币的地址，跨片来源标识不能直接作为 Owner。
 
 ```go
 package contract
 
-import (
-    "github.com/lengzhao/GoChainKit/contract/asset"
-    "github.com/lengzhao/GoChainKit/contract/object"
-)
+import "github.com/lengzhao/vm/contractapi"
 
 func Issue(id, amount string) (uint64, error) {
-    o, err := object.CreateObject(id)
+    o, err := contractapi.CreateObject(id)
     if err != nil { return 0, err }
-    if _, err = asset.Collect(amount); err != nil { return 0, err }
-    if _, err = asset.DepositToObject(o.ID(), amount); err != nil { return 0, err }
+    if _, err = contractapi.Collect(amount); err != nil { return 0, err }
+    if err = o.Deposit(amount); err != nil { return 0, err }
     return o.ExpireHeight()
 }
 
 func Extend(id string, blocks uint64) error {
-    return object.OpenObject(id).Renew(blocks)
+    return contractapi.OpenObject(id).Renew(blocks)
 }
 ```
 
 - 创建时统一预付一年（365 天）。任何调用者都可通过合约开放的方法代付续期。`Renew(blocks)` 要求正数，从原到期高度累加，距当前高度最多 1,825 天。按 `gas.objectBlockSeconds` 向下换算成整块，独立账户链默认 1 秒，分片自动使用平台 `slotSeconds`。按高度执行，实际停块期间不会经过租期。
 - 计费容量为 256 字节基础开销加每字段 64 字节及字段名、值的字节数。`gas.objectGasPerKiBDay` 默认 1000。每次按容量、区块数和区块秒数的乘积折算 KiB·天，乘单价后向上取整。增长补缴剩余租期，缩小和提前销毁不退款。租金与 VM 消耗在同一调用预算内结算，超限回滚。租金不从对象余额扣除。
-- 每个对象最多 128 个字段，字段名和值合计最多 1 MiB。字段名 `\x00gck/expiry`、`\x00gck/renew` 保留给 SDK 的租约操作。空 ID 仍用原 VM API。
-- `asset.ObjectBalanceOf(id)` 查询余额，`asset.DepositToObject(id, amount)` 从合约账户存入，`asset.WithdrawFromObject(id, to, amount)` 仅允许当前 Owner 授权提取。金额是最小单位十进制字符串。底层提取方法名为 `ObjectWithdraw`。对象由当前合约自身持有时可由该合约控制。合约应自行限制业务入口。转让不改变租期或余额，主动销毁退还当前 Owner。
+- 每个对象最多 128 个字段，字段名和值合计最多 1 MiB。租期和余额通过专用命令访问，普通字段不能修改系统元数据。
+- `o.Balance()` 查询余额，`o.Deposit(amount)` 从当前合约账户存入，`o.Withdraw(to, amount)` 从对象提取到指定账户。基础 Gas 分别为 100、200、200。金额使用最小单位十进制字符串。提取、销毁和转移按 VM 认证的当前帧直接调用者校验 Owner，子调用不会继承外层签名者的授权。对象由当前合约自身持有时可由该合约控制。合约应自行限制业务入口。转让不改变租期或余额，主动销毁退还当前 Owner。
 - 每个区块在入站消息和交易前，按当前高度的索引自动退还到期余额、删除字段及元数据。每个到期高度最多容纳 64 个对象、512 个字段、2 MiB 计费容量，写入、创建或续期超出对应桶的预算会回滚。到期即不可读写、删除、续期或转账，`Exists()` 返回 false。允许同名重建，不保留墓碑，旧 ID 引用会指向新对象。需要永不复用标识的业务应自行分配唯一 ID。
-- 租约版本和费表进入共识身份，升级需协调所有节点。旧 VM 产物的 `contractapi.Object` 不会自动多出方法，请使用 `contract/object` 并重新编译。节点本地[历史状态裁剪](storage.md)不影响到期判断和退款。
+- 租约版本和费表进入共识身份，升级需协调所有节点。合约统一使用 `contractapi`。升级步骤见[数据格式与升级](../README.md#数据格式与升级)。节点本地[历史状态裁剪](storage.md)不影响到期判断和退款。

@@ -15,7 +15,7 @@ type ComposedConfig struct {
 	ReferenceBody bool   `json:"referenceBody"`
 	GenesisTime   int64  `json:"genesisTime"`
 	Producer      string `json:"producer"`
-	// StateCommitment: "flat/v1" (default) or "state-tree/v1"; a chain rule.
+	// StateCommitment: "state-tree/v1" (default) or "flat/v1"; a chain rule.
 	StateCommitment string `json:"stateCommitment,omitempty"`
 	// Shard enables the neighbor-reference protocol (protocol.md D3).
 	Shard *shardcap.Layout `json:"shard,omitempty"`

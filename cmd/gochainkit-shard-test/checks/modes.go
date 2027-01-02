@@ -21,7 +21,7 @@ import (
 )
 
 // ModesReport is the result of `gochainkit-shard-test modes`: the deployment-mode
-// checks of docs/sharding/2026-12-16-architecture.md §6 item 6 against a
+// checks of docs/sharding/verification-modes.md against a
 // running network.
 type ModesReport struct {
 	Platform string       `json:"platform"`

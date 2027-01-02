@@ -12,7 +12,7 @@ import (
 
 // Pin the v1 header including its state scheme.
 func TestFlatGenesisIsStable(t *testing.T) {
-	p, _ := New(Config{ChainID: "golden"})
+	p, _ := New(Config{ChainID: "golden", StateCommitment: "flat/v1"})
 	g, _, _ := p.Genesis(context.Background())
 	if got := hex.EncodeToString([]byte(g.ID())); got != "973d7b7bf418e5f052330cdecb464b371190df0014c3b9a51d409c75d24c8c78" {
 		t.Fatal("flat genesis changed:", got)
@@ -24,8 +24,8 @@ func TestFlatGenesisIsStable(t *testing.T) {
 
 func TestStateTreeScheme(t *testing.T) {
 	ctx := context.Background()
-	flat, _ := New(Config{ChainID: "scheme"})
-	tree, err := New(Config{ChainID: "scheme", StateCommitment: "state-tree/v1"})
+	flat, _ := New(Config{ChainID: "scheme", StateCommitment: "flat/v1"})
+	tree, err := New(Config{ChainID: "scheme"})
 	if err != nil {
 		t.Fatal(err)
 	}

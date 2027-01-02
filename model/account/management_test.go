@@ -5,12 +5,12 @@ import (
 	"context"
 	"crypto/ed25519"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
 	assetcap "github.com/lengzhao/GoChainKit/cap/asset"
 	shardcap "github.com/lengzhao/GoChainKit/cap/shard"
+	"github.com/lengzhao/GoChainKit/common/wirecodec"
 	"github.com/lengzhao/GoChainKit/core"
 	gcked "github.com/lengzhao/GoChainKit/keystore/ed25519"
 	"github.com/lengzhao/GoChainKit/model/system"
@@ -45,12 +45,21 @@ func memberKey(shard uint64, i int) []byte {
 	return bytes.Repeat([]byte{byte(shard*16) + byte(i) + 1}, 32)
 }
 
-func creationMembers(shard uint64, n int) []shardcap.ShardMember {
-	out := make([]shardcap.ShardMember, n)
-	for i := range out {
-		out[i] = shardcap.ShardMember{ID: fmt.Sprintf("s%d-%d", shard, i), Key: memberKey(shard, i)}
+func TestCreateShardRejectsObsoleteRosterField(t *testing.T) {
+	f := newMgmt(t, nil)
+	raw := createReq(3, false, 0)
+	b, err := wirecodec.Marshal(struct {
+		ID      uint64
+		Members []shardcap.ShardMember
+		Burn    assetcap.Amount
+	}{ID: 6, Burn: assetcap.Units(testCreateFee)})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return out
+	raw.Args = b
+	if _, err = f.try(100, raw); err == nil {
+		t.Fatal("accepted obsolete creation payload")
+	}
 }
 
 func createReq(parent uint64, right bool, nonce uint64) Transaction {
@@ -156,7 +165,6 @@ func TestCreateShardRejects(t *testing.T) {
 		"publicity overflow": {change: func(m *system.Management) { m.PublicitySlots = ^uint64(0) }, want: "publicity"},
 		"overpayment":        {req: func(r *system.CreatePayload) { r.Burn = assetcap.Units(testCreateFee + 1) }, want: "creation amount"},
 		"low fee":            {req: func(r *system.CreatePayload) { r.Burn = assetcap.Units(testCreateFee - 1) }, want: "creation amount"},
-		"roster override":    {req: func(r *system.CreatePayload) { r.Members = creationMembers(6, 4) }, want: "inherit"},
 		"clock overflow":     {change: func(m *system.Management) { m.LastSlot = 159 }, want: "startup slot overflows"},
 		"capacity":           {change: func(m *system.Management) { m.MaxInbound = 10 }, want: "inbound capacity"},
 		"max shards":         {change: func(m *system.Management) { m.MaxShards = 3 }, want: "already has 3 shards"},

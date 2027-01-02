@@ -55,8 +55,8 @@ type Topology struct {
 
 // topologyFile is the persisted adoption state.
 type topologyFile struct {
-	Version       uint64                  `json:"version" cbor:"version,omitempty"`
-	RootFinal     uint64                  `json:"rootFinal" cbor:"rootFinal,omitempty"`
+	Version       uint64                  `json:"version" cbor:"version"`
+	RootFinal     uint64                  `json:"rootFinal" cbor:"rootFinal"`
 	Platform      string                  `json:"platform"`
 	Horizon       uint64                  `json:"horizon"`
 	Registrations []shardcap.Registration `json:"registrations"`
@@ -92,6 +92,9 @@ func NewTopology(c TopologyConfig, _ struct{}) (*Topology, error) {
 		var f topologyFile
 		if e := wirecodec.Unmarshal(data, &f); e != nil {
 			return nil, fmt.Errorf("topology %s: %w", c.File, e)
+		}
+		if f.Version == 0 {
+			return nil, fmt.Errorf("topology %s: missing checkpoint generation", c.File)
 		}
 		if f.Platform != t.platform {
 			return nil, fmt.Errorf("topology %s belongs to platform %s, not %s", c.File, f.Platform, t.platform)

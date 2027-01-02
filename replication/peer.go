@@ -29,12 +29,15 @@ func (p *chainSync) syncPeer(ctx context.Context, peer string, cursor []byte) ([
 	if resp.Descriptor != p.Rules.Protocol() {
 		return cursor, fmt.Errorf("incompatible protocol")
 	}
+	if resp.Height == nil {
+		return cursor, fmt.Errorf("sync response missing height")
+	}
 	if !pageFits(resp) {
 		return cursor, fmt.Errorf("oversized block page")
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.Observer != nil && resp.Height != nil {
+	if p.Observer != nil {
 		if p.peerHeights == nil {
 			p.peerHeights = map[string]uint64{}
 		}

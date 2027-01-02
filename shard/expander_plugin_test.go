@@ -163,7 +163,7 @@ func TestNestedParents(t *testing.T) {
 	}
 }
 
-func TestLegacyCheckpointAndView(t *testing.T) {
+func TestTopologyRejectsUnversionedCheckpointAndRestoresView(t *testing.T) {
 	mf := sample(2, 4)
 	b, err := mf.Marshal()
 	if err != nil {
@@ -182,20 +182,31 @@ func TestLegacyCheckpointAndView(t *testing.T) {
 	if err = os.WriteFile(cfg.File, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = NewTopology(cfg, struct{}{}); err == nil {
+		t.Fatal("unversioned topology accepted")
+	}
+	cfg.File = t.TempDir() + "/current"
 	topo, err := NewTopology(cfg, struct{}{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = topo.Advance(t.Context(), nil, 123); err != nil {
+		t.Fatal(err)
+	}
+	topo, err = NewTopology(cfg, struct{}{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	x := &Expander{d: ExpanderDeps{Topology: topo}, children: newSupervisor(Expand{}, nil)}
 	x.children.ensure(t.Context(), 2, 0)
 	view := x.View()
-	if view.Version != 0 || view.Horizon < 123 || !view.Shards[0].ActiveAtFinal || view.Shards[1].Runtime != "retrying" || view.Shards[1].RetryAt == nil || view.Shards[1].API != "" {
+	if view.Version != 1 || view.RootFinal != 123 || view.Horizon != horizon(123, topo.publicity) || !view.Shards[0].ActiveAtFinal || view.Shards[1].Runtime != "retrying" || view.Shards[1].RetryAt == nil || view.Shards[1].API != "" {
 		t.Fatal(view)
 	}
 	if _, err := topo.Advance(t.Context(), nil, 124); err != nil {
 		t.Fatal(err)
 	}
-	if v := x.View(); v.Version != 1 || v.RootFinal != 124 || v.Horizon != horizon(124, topo.publicity) {
+	if v := x.View(); v.Version != 2 || v.RootFinal != 124 || v.Horizon != horizon(124, topo.publicity) {
 		t.Fatal(v)
 	}
 }

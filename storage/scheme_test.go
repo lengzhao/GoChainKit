@@ -80,7 +80,7 @@ func TestStateTreeSchemeLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A flat-scheme protocol must not open the tree chain's database.
-	flat, _ := protocol.New(protocol.Config{ChainID: "tree"})
+	flat, _ := protocol.New(protocol.Config{ChainID: "tree", StateCommitment: "flat/v1"})
 	reopened.Stop(ctx)
 	wrong, _ := NewKV(KVConfig{}, KVDeps{Backend: testbackend.Bolt(t, path), Protocol: flat})
 	if err := wrong.Start(ctx); err == nil {

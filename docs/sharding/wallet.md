@@ -58,7 +58,7 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 
 **等待参数先校验**：`--until`（`included`/`arrived`/`final`）和两个超时在签名、提交之前校验，拼错时不会发出任何交易。片号参数（`--shard`、`--dst-shard`、`--origin`）使用 uint64，超出范围时由参数解析器拒绝。
 
-**`--wait`**：等待执行链确认，并打印回执。对跨片转账，再按 `--until`（默认 `arrived`）跟踪，在 `--observe-timeout` 内输出 `transfer` 字段（同 `track`）。网关没有 S6 接口时，退回下面的余额观察。
+**`--wait`**：等待执行链确认，并打印回执。对跨片转账，再按 `--until`（默认 `arrived`）跟踪，在 `--observe-timeout` 内输出 `transfer` 字段（同 `track`）。网关缺少跟踪接口时，钱包报告源片已确认并返回跟踪错误。
 
 ## 跨片转账跟踪
 
@@ -76,7 +76,7 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 | 目的块引用了另一源块 | `incomplete`，目的跳 `conflict` | 撤销，不算到账 |
 | 交易在新分支重新上链并被引用 | `credited`，块哈希变化 | 记为重新到账 |
 
-**索引与状态。** [源片本地索引](data-structures.md#本地消息索引)从规范链回执重建，不进入状态根。网关通过源回执和源片出站列表核对消息，再读取目的片相应快照中的 MessageResult。该结果属于目的片共识状态。网关无状态，旧网关缺少接口并返回普通 404 时，钱包仅报告未经验证的余额观察。
+**索引与状态。** [源片本地索引](data-structures.md#本地消息索引)从规范链回执重建，不进入状态根。网关通过源回执和源片出站列表核对消息，再读取目的片相应快照中的 MessageResult。该结果属于目的片共识状态。网关无状态。
 
 节点 `GET /v1/chain/finality/{height}` 和网关 `GET /v1/shards/{id}/chain/finality/{height}` 返回同一结构。钱包可用 `gochainkit-wallet account finality --shard 1 --height 23` 查询。网关响应还需要匹配的 `X-Shard`。
 
@@ -89,7 +89,7 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 查询信任配置的完整节点。节点在发布和恢复时验证决议，客户端没有独立验签。网关按每跳的分片、高度和处理块 ID 核对 `hops[].finality`，两端均终局才返回 `final=true`。两片可在不同时间读取。普通分片 PoA 的签名确认不计作终局，使用默认的 `--until arrived`。BatchBFT 可用 `--until final`。升级时先更新节点，再更新网关及客户端。
 全局槽号为分片激活槽加本地高度，查询目标块时需要减去目标片激活槽。
 
-[钱包客户端](../../client/gateway/track.go)检查 `credited` 的证据。至少需要源、目的两端，首尾片号须匹配，每跳均需 verified、found、非空处理块且无错误或冲突。到账证据矛盾时降为 `incomplete`。已验证到账但缺少终局记录时保留 `arrived`，包括仅返回布尔标志的旧网关。单次证据不足不能断定回滚。默认等待到 `arrived`，显式选择 `--until final` 才等待网关核实两端的[终局决议](finality.md)。
+[钱包客户端](../../client/gateway/track.go)检查 `credited` 的证据。至少需要源、目的两端，首尾片号须匹配，每跳均需 verified、found、非空处理块且无错误或冲突。到账证据矛盾时降为 `incomplete`。已验证到账但缺少终局记录时保留 `arrived`。单次证据不足不能断定回滚。默认等待到 `arrived`，显式选择 `--until final` 才等待网关核实两端的[终局决议](finality.md)。
 
 **整体状态**（网关）与**钱包阶段**：
 
@@ -116,21 +116,6 @@ UTXO 钱包由 `client/utxo` 查询余额和提交交易，`wallet/utxo` 根据�
 网关返回的视图必须属于所查的交易：响应里的 `origin` 和 `tx` 与请求不一致时，钱包报错，不会把另一笔交易的状态或确认当成本笔。
 
 `reached` 表示是否在窗口内达到 `--until` 指定的阶段；没达到时返回最后一次视图，不报错。
-
-## S6 之前的余额观察
-
-网关没有 S6 接口时，跨片 `--wait` **不判定到账**，只报告目的链余额的变化。提交前记下目的链上收款方的余额，源链确认后在 `--observe-timeout` 内采样，输出 `destination` 字段：
-- 目的链、收款方，以及到账时应入账的全额 `amount`；
-- 采样前后余额 `balanceBefore`、`balanceAfter`，以及差值 `increase`（可为负）；
-- `observation`：`balance_increase_observed` 表示余额至少增加了 `amount`，`no_increase_observed` 表示窗口内没有看到；
-- `verified` 恒为 `false`，`note` 说明这是未与交易绑定的余额变化。
-
-余额不与交易绑定，所以这只是观察，不是这笔交易的到账结论：
-- 本笔仍在途或已被回滚时，另一笔同额转入也会表现为余额增加；
-- 到账后同块支出会让增加不可见；
-- 窗口结束也不代表未到账。
-
-有 S6 接口时，钱包按上文逐跳跟踪，不再使用余额观察。
 
 ### 并发签名、重播与手续费替换
 
@@ -196,4 +181,4 @@ scripts/shard-wallet-demo.sh     # DEMO_DIR=data/wallet-demo VALIDATORS=4 DELAY_
 
 脚本以片 1 和片 2 验证本片转账、离线签名、双向跨片、停片与恢复、重复部署、同地址独立状态及目标调用回滚。片 1 和片 2 每 Gas 分别收取 1 和 2 个最小单位。跨片转账使用 1 Gas，费用只从源片扣除。
 
-使用 `go test ./cmd/gochainkit-shard/platform -run TestInitFees` 验证初始化费表和绑定。早期演练见[历史记录](../archive/wallet-2026-12-14.md)。
+使用 `go test ./cmd/gochainkit-shard/platform -run TestInitFees` 验证初始化费表和绑定。

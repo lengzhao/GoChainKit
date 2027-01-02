@@ -201,7 +201,7 @@ func minePoW(t *testing.T, n *powTestNode, count int) {
 	}
 }
 func TestPoWThreeNodesReorgRestartAndPagedCatchup(t *testing.T) {
-	// Runs under state-tree/v1; the other network tests keep flat/v1.
+	// Runs under state-tree/v1; also the default for other network tests.
 	p, e := pow.New(pow.Config{ChainID: "three-nodes", StateCommitment: "state-tree/v1"})
 	if e != nil {
 		t.Fatal(e)

@@ -31,8 +31,7 @@ func init() {
 type ServiceConfig struct {
 	Layout    *shardcap.Layout    `json:"layout"`
 	Endpoints map[string][]string `json:"endpoints"`
-	// Trusted switches to local verification (2026-12-16-architecture.md
-	// §1): it maps each neighbor shard onto the API base URLs of trusted
+	// Trusted switches to local verification (docs/sharding/verification-modes.md): it maps each neighbor shard onto the API base URLs of trusted
 	// full nodes serving it; every reference must match all of them.
 	Trusted map[string][]string `json:"trusted,omitempty"`
 	// TrustQuorum is how many trusted nodes of a shard must agree (default

@@ -287,9 +287,6 @@ func (p *pool) replay(ctx context.Context, rows []saved, j *journal) (err error)
 			}
 		}
 		if e = p.insert(item); e != nil {
-			if errors.Is(e, core.ErrReplacement) {
-				continue
-			} // legacy database with competing transactions
 			return fmt.Errorf("restore mempool: %w", e)
 		}
 	}

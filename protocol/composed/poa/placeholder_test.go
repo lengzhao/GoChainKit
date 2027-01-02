@@ -23,7 +23,7 @@ import (
 	"github.com/lengzhao/GoChainKit/tests/testbackend"
 )
 
-// Deterministic placeholder blocks (2026-12-16-architecture.md §2, §4 故障恢复):
+// Deterministic placeholder blocks (docs/sharding/consensus.md):
 // a missed slot is filled by an unsigned block every node derives alike;
 // it rejects user transactions, still consumes forced neighbor inputs,
 // waits for missing data, yields to a normal block of its slot unless

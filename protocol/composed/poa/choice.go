@@ -225,7 +225,7 @@ func (a anchorBlock) ID() core.ID { return core.ID(a) }
 // Signed counts the non-placeholder blocks since genesis: the branch with more
 // producer signatures wins, so a late normal block replaces the unfinalized
 // placeholder block of its slot even after placeholder blocks were stacked on it
-// (2026-12-16-architecture.md §2). Placeholder blocks only lengthen a branch,
+// (docs/sharding/consensus.md). Placeholder blocks only lengthen a branch,
 // which decides between equally signed ones.
 type score struct{ justified, view, height, signed uint64 }
 

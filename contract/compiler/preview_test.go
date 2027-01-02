@@ -7,13 +7,9 @@ import (
 	"testing"
 
 	"github.com/lengzhao/GoChainKit/common/wirecodec"
-	"github.com/lengzhao/vm/cap/abi"
 )
 
-func TestPreviewV05(t *testing.T) {
-	if abi.SchemaVersion != 3 {
-		t.Skip("requires V05")
-	}
+func TestPreviewABI(t *testing.T) {
 	for name, want := range map[string]string{"counter": "4adb5f27db42f90cbc9b160fcb1d5a3ed519b22e7cf8d72ec03945235bb50bb3", "complex": "d425c7da94d1587fbadec763a0b320125f26c8c3738ee22d0c10639a9db67b4a", "rejected": ""} {
 		src, err := os.ReadFile("testdata/" + name + ".contract")
 		if err != nil {
@@ -48,12 +44,9 @@ func TestPreviewV05(t *testing.T) {
 	}
 }
 func TestLinkedView(t *testing.T) {
-	src := "package contract\nimport a \"" + AssetImport + "\"\n// Read docs\n//vm:view\nfunc Read() int64{return 1}\nfunc Pay() (string,error){return a.Collect(\"1\")}\n"
-	if _, err := link(strings.Replace(src, "a.Collect", "a.//vm:view\nCollect", 1)); err == nil {
+	src := "package contract\nimport a \"" + CrossChainImport + "\"\n// Read docs\n//vm:view\nfunc Read() int64{return 1}\nfunc Shard() uint64{return a.ShardID()}\n"
+	if _, err := link(strings.Replace(src, "a.ShardID", "a.//vm:view\nShardID", 1)); err == nil {
 		t.Fatal("directive erased")
-	}
-	if abi.SchemaVersion != 3 {
-		t.Skip("requires V05")
 	}
 	p, err := PreviewSource([]byte(src))
 	if err != nil {
@@ -64,10 +57,7 @@ func TestLinkedView(t *testing.T) {
 	}
 }
 
-func TestCompileV05(t *testing.T) {
-	if abi.SchemaVersion != 3 {
-		t.Skip("requires V05")
-	}
+func TestCompileABI(t *testing.T) {
 	src, err := os.ReadFile("testdata/counter.contract")
 	if err != nil {
 		t.Fatal(err)

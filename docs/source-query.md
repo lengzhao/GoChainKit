@@ -13,4 +13,4 @@ go run ./cmd/gochainkit-wallet account view --api "$GW" --shard 2 --contract "$A
 
 POST /v1/shards/2/contracts/query?at=... 的 JSON 形如
 `{"address":"<64 hex>","method":"Read","gasLimit":1000000,"params":[]}`。
-按 ABI 顺序传参，结构体按导出字段名，切片和数组为列表，字节切片使用 Base64。64 位整数推荐传十进制字符串，解码后返回字符串。检查 result.status，成功时读取 value 和 result.gasUsed。inactive 表示尚未激活，not_view 表示没有该只读入口。旧版 Contract/Args 二进制调用仍可用。
+按 ABI 顺序传参，结构体按导出字段名，切片和数组为列表，字节切片使用 Base64。64 位整数推荐传十进制字符串，解码后返回字符串。检查 result.status，成功时读取 value 和 result.gasUsed。inactive 表示尚未激活，not_view 表示没有该只读入口。
